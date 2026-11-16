@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -54,16 +55,35 @@ func TestOpen(t *testing.T) {
 		}
 	})
 
-	t.Run("non-empty allow is pending", func(t *testing.T) {
+	t.Run("non-empty allow sends allowOut", func(t *testing.T) {
+		var gotReq createRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write([]byte(`{"sandboxID":"sb-allow"}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		defer srv.Close()
 		s := &Sandbox{cfg: config{template: "tpl"}, c: newTestClient(t, srv)}
 
 		_, err := s.Open(ctx, "", types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"example.com"}}})
-		if !errors.Is(err, ErrEgressGrammarPending) {
-			t.Fatalf("got %v", err)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if gotReq.Network == nil {
+			t.Fatalf("network block missing")
+		}
+		if !reflect.DeepEqual(gotReq.Network.AllowOut, []string{"example.com"}) {
+			t.Fatalf("allowOut %v", gotReq.Network.AllowOut)
+		}
+		if !reflect.DeepEqual(gotReq.Network.DenyOut, denyPrivateCIDRs) {
+			t.Fatalf("denyOut %v", gotReq.Network.DenyOut)
+		}
+		if gotReq.AllowInternetAccess != nil {
+			t.Fatalf("allow_internet_access %+v", gotReq.AllowInternetAccess)
 		}
 	})
 

@@ -39,20 +39,30 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 	if template == "" {
 		return nil, ErrNoTemplate
 	}
-	network, err := networkForPolicy(p)
-	if err != nil {
-		return nil, err
-	}
-	info, err := s.c.create(ctx, createRequest{
+	network := networkForPolicy(p)
+	req := createRequest{
 		TemplateID:          template,
 		Metadata:            map[string]string{metadataAdapterKey: metadataAdapterValue},
 		AllowInternetAccess: network.AllowInternetAccess,
-	})
+	}
+	if len(network.AllowOut) > 0 || len(network.DenyOut) > 0 {
+		req.Network = &network
+	}
+	info, err := s.c.create(ctx, req)
 	if err != nil {
 		if ref != "" {
 			return nil, fmt.Errorf("gohan/e2b: create sandbox from ref %q: %w", ref, err)
 		}
 		return nil, fmt.Errorf("gohan/e2b: create sandbox: %w", err)
 	}
-	return &workspace{c: s.c, id: info.SandboxID}, nil
+	domain := info.Domain
+	if domain == "" {
+		domain = s.cfg.sandboxDomain
+	}
+	return &workspace{
+		c:       s.c,
+		id:      info.SandboxID,
+		envd:    newEnvdClient(info.SandboxID, info.EnvdAccessToken, domain),
+		maxExec: p.MaxExecTime,
+	}, nil
 }

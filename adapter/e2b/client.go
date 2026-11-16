@@ -31,10 +31,6 @@ var ErrNotFound = errors.New("gohan/e2b: not found")
 // ErrConflict reports a 409 from the E2B control plane.
 var ErrConflict = errors.New("gohan/e2b: conflict")
 
-// ErrEgressGrammarPending reports an egress policy the adapter cannot
-// shape yet because the provider rule grammar is unresolved.
-var ErrEgressGrammarPending = errors.New("gohan/e2b: egress policy grammar pending")
-
 type config struct {
 	apiKey        string
 	apiURL        string
@@ -114,8 +110,14 @@ type createRequest struct {
 }
 
 type sandboxInfo struct {
-	SandboxID     string `json:"sandboxID"`
-	SandboxDomain string `json:"sandboxDomain,omitempty"`
+	SandboxID       string `json:"sandboxID"`
+	SandboxDomain   string `json:"sandboxDomain,omitempty"`
+	EnvdAccessToken string `json:"envdAccessToken,omitempty"`
+	Domain          string `json:"domain,omitempty"`
+}
+
+type snapshotInfo struct {
+	SnapshotID string `json:"snapshotID"`
 }
 
 type sandboxRow struct {
@@ -202,6 +204,14 @@ func (c *client) connect(ctx context.Context, id string) (sandboxInfo, error) {
 
 func (c *client) pause(ctx context.Context, id string) error {
 	return c.call(ctx, "pause", http.MethodPost, "/sandboxes/"+id+"/pause", nil, nil)
+}
+
+func (c *client) snapshot(ctx context.Context, id string) (snapshotInfo, error) {
+	var info snapshotInfo
+	if err := c.call(ctx, "snapshot", http.MethodPost, "/sandboxes/"+id+"/snapshots", struct{}{}, &info); err != nil {
+		return snapshotInfo{}, err
+	}
+	return info, nil
 }
 
 func (c *client) kill(ctx context.Context, id string) error {

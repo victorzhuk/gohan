@@ -3,8 +3,6 @@ package e2b
 import (
 	"net/http/httptest"
 	"testing"
-
-	"github.com/victorzhuk/gohan/core/types"
 )
 
 func newTestClient(t *testing.T, srv *httptest.Server) *client {
@@ -12,6 +10,13 @@ func newTestClient(t *testing.T, srv *httptest.Server) *client {
 	return &client{baseURL: srv.URL, apiKey: "test-key", http: srv.Client()}
 }
 
-func typesExecRequest() types.ExecRequest {
-	return types.ExecRequest{}
+func testWorkspace(t *testing.T, ctrl *httptest.Server, envdSrv *httptest.Server) *workspace {
+	t.Helper()
+	e := newEnvdClient("sb-1", "tok", envdDomain(envdSrv))
+	e.base = envdSrv.URL
+	return &workspace{c: newTestClient(t, ctrl), id: "sb-1", envd: e}
+}
+
+func envdDomain(srv *httptest.Server) string {
+	return srv.Listener.Addr().String()
 }
