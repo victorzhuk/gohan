@@ -5,6 +5,7 @@ use (
 	./adapter/adkgo
 	./adapter/anthropic
 	./adapter/docker
+	./adapter/e2b
 	./adapter/eino
 	./adapter/mcp
 	./adapter/openai

@@ -1,0 +1,119 @@
+package e2b
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/victorzhuk/gohan/core/types"
+)
+
+func TestOpen(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("zero policy deny all", func(t *testing.T) {
+		var gotReq createRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v2/sandboxes" {
+				t.Errorf("got %s %s", r.Method, r.URL.Path)
+			}
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write([]byte(`{"sandboxID":"sb-open"}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
+		}))
+		defer srv.Close()
+		s := &Sandbox{cfg: config{template: "tpl"}, c: newTestClient(t, srv)}
+
+		w, err := s.Open(ctx, "", types.SandboxPolicy{})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if gotReq.TemplateID != "tpl" {
+			t.Fatalf("templateID %q", gotReq.TemplateID)
+		}
+		if gotReq.Metadata[metadataAdapterKey] != metadataAdapterValue {
+			t.Fatalf("metadata %+v", gotReq.Metadata)
+		}
+		if gotReq.AllowInternetAccess == nil || *gotReq.AllowInternetAccess {
+			t.Fatalf("allow_internet_access %+v", gotReq.AllowInternetAccess)
+		}
+		res, ok := w.(types.WorkspaceResource)
+		if !ok {
+			t.Fatalf("Open returned %T without WorkspaceResource", w)
+		}
+		if got, want := res.ResourceRef(), types.WorkspaceRef(sandboxRefPrefix+"sb-open"); got != want {
+			t.Fatalf("ResourceRef %q, want %q", got, want)
+		}
+	})
+
+	t.Run("non-empty allow is pending", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}))
+		defer srv.Close()
+		s := &Sandbox{cfg: config{template: "tpl"}, c: newTestClient(t, srv)}
+
+		_, err := s.Open(ctx, "", types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"example.com"}}})
+		if !errors.Is(err, ErrEgressGrammarPending) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("ref in template position", func(t *testing.T) {
+		var gotReq createRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write([]byte(`{"sandboxID":"sb-restored"}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
+		}))
+		defer srv.Close()
+		s := &Sandbox{cfg: config{template: "tpl"}, c: newTestClient(t, srv)}
+
+		if _, err := s.Open(ctx, "snap-1", types.SandboxPolicy{}); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if gotReq.TemplateID != "snap-1" {
+			t.Fatalf("templateID %q", gotReq.TemplateID)
+		}
+	})
+
+	t.Run("404 names the ref", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+		s := &Sandbox{cfg: config{template: "tpl"}, c: newTestClient(t, srv)}
+
+		_, err := s.Open(ctx, "snap-gone", types.SandboxPolicy{})
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("got %v", err)
+		}
+		if !strings.Contains(err.Error(), "snap-gone") {
+			t.Fatalf("error %q does not name the ref", err.Error())
+		}
+	})
+
+	t.Run("missing template", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}))
+		defer srv.Close()
+		s := &Sandbox{cfg: config{}, c: newTestClient(t, srv)}
+
+		if _, err := s.Open(ctx, "", types.SandboxPolicy{}); !errors.Is(err, ErrNoTemplate) {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
