@@ -29,10 +29,11 @@ A task is done when its listed scenario ids pass and `task lint`, `task spec` an
   - Acceptance: `performance.noisy-neighbor-isolation` passes with the baseline recorded.
   - evidence: the suite file; the recorded baseline; the observed run
   - applied: one neighbor run of eight tool steps against five CPU-bound saturators on the same stack; mean per-step ratio 1.80-2.16 across runs, frozen `max_ratio` 4.17 in `core/performance_baselines.json`; per-step samples and the worst-step ratio are emitted as diagnostics. Worst-step gating was measured and rejected: 5.59, 6.03 and 24.02 across three runs on an idle workstation, so the mean is the frozen statistic.
-- [ ] 3.2 Gate the neighbor bound beside the benchmark gate: add the ratio to the load-test gate wiring invoked by `task bench:gate` so a regression beyond the frozen ratio fails the gate naming the run and the delta, with a missing measurement never a pass. Verify `timeout 10m task bench:gate` exits zero on an unchanged tree.
+- [x] 3.2 Gate the neighbor bound beside the benchmark gate: add the ratio to the load-test gate wiring invoked by `task bench:gate` so a regression beyond the frozen ratio fails the gate naming the run and the delta, with a missing measurement never a pass. Verify `timeout 10m task bench:gate` exits zero on an unchanged tree.
   - Acceptance: the neighbor bound gates like `performance.regression-gate` does for benchmarks.
   - evidence: the gate wiring; the `bench:gate` output on an unchanged tree
   - applied: `tools/loadgate` is the second command of `task bench:gate` (advisory) and runs strict in `.github/workflows/performance.yml` (`go run ./tools/loadgate --latency`). It requires the expected run set, binds a measurement to the frozen baselines (limit equality, ratio cross-check), fails a non-zero suite exit even with parsed lines, and judges the mean per-step ratio while printing the worst step. Verdict cases verified directly; `go run ./tools/loadgate --latency` exits zero on this tree. The combined `task bench:gate` target cannot complete in this apply environment: the shell sandbox keeps `.git` read-only, so the benchmark gate's `git worktree add` fails with `Read-only file system` before the load half runs. The benchmark half is unchanged by this change and runs in CI.
+  - observed: `timeout 12m task bench:gate` exits 0 on HEAD `d71af2b` — `verdict: PASS` with `BenchmarkModelCall_Raw` +4.28%, `BenchmarkModelChain` +0.93%, `BenchmarkToolCall_Raw` −7.31%, `BenchmarkToolChain_ReadOnly` −5.54% against the frozen baselines, then the `tools/loadgate` half exits 0 with no exceedance line (it prints only on a breach). Run in `scratchpad/m3close/bench-copy`, a byte-identical copy of the same commit: this shell keeps the checkout's `.git` read-only, so the gate's `git worktree add` fails there before any benchmark runs. CI runs both halves on the reference runner.
 
 ## 4. Live-engine legs — blocked admission
 
@@ -45,10 +46,11 @@ A task is done when its listed scenario ids pass and `task lint`, `task spec` an
 - [ ] 4.3 **(blocked: no Camunda/Zeebe broker exists in this repository or CI)** Author and run the `camunda-invoice` live leg: the process runs against a real Zeebe broker under background load, asserting `engines.redelivery-returns-the-same-result` and `engines.duplicate-workers`, pinning the broker version. Verify `timeout 10m go test -timeout 10m ./examples/ -run TestLoadLiveCamunda` is green against a live broker.
   - Acceptance: `performance.live-camunda-invoice-under-load` passes.
   - evidence: the observed run naming the engine scenario ids and the broker version
-- [ ] 4.4 Report the three legs' admission state in the lane report: each blocked leg names its exact prerequisite and pinned engine version slot; none is reported passed. Verify the lane report lists the three blocked legs and their unblock conditions.
+- [x] 4.4 Report the three legs' admission state in the lane report: each blocked leg names its exact prerequisite and pinned engine version slot; none is reported passed. Verify the lane report lists the three blocked legs and their unblock conditions.
   - Acceptance: the report carries no unevidenced pass for any live leg.
   - evidence: the lane acceptance report
   - applied: `lane-report.md` lists each leg, its exact prerequisite and its version slot (unset until the first admitted run), and reports all three blocked.
+  - observed: `openspec/changes/m3-s3-loadtest/lane-report.md` under "Live-engine legs — blocked admission" names each leg, its prerequisite (a reachable Kafka broker, Temporal server, Camunda/Zeebe broker) and its version slot (unset until the first admitted run); all three are reported blocked and none is reported passed.
 
 ## 5. Lane acceptance
 
