@@ -8,7 +8,6 @@ Capability: `redaction` · Spec v1.3 (ADR-0132) · Source of truth for this capa
 
 See `docs/overview.md` for how `redaction` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
-
 ## Contract
 
 ### 6.8d Redaction, erasure and residency
@@ -96,7 +95,6 @@ Detection is layered: `std/redact` ships rules with checksums (cards, IBANs, pho
 
 `Redactor` and the policy it takes are declared in `core` and implemented by `std/redact`: a flow registers one through `WithRedactor`, the harness applies it at the four placements above, and `core` never imports a redaction implementation. The `RedactionMap` is persisted through `Stores.RedactionMaps` (`stores`), retained independently of checkpoints and journal entries and keyed by tenant and session, so a resumed run reads the map back before it releases output and an erasure request finds it without scanning run state.
 
-
 ## Requirements
 
 ### Requirement: Redaction, erasure, residency
@@ -147,3 +145,35 @@ ID: `redaction.erase-removes-memory`
 ID: `redaction.residency-enforced-at-build`
 - WHEN a residency-bound tenant's flow can route to a profile in another region
 - THEN `Build` fails naming tenant, profile and regions
+
+### Requirement: Redaction failure fails closed
+
+A Detector, Redactor or KeySource error MUST fail the turn before unredacted content passes the redaction placement. The harness MUST NOT continue with raw entities in the prompt, stores or output.
+
+#### Scenario: detector outage fails the turn
+ID: `redaction.failure-fails-closed`
+- WHEN the detector errors during input redaction
+- THEN the turn fails with the redaction error and no raw content reaches the model or any store
+
+### Requirement: Telemetry and evaluation export carry no raw content
+
+Telemetry capture MUST run after redaction at its placement, and exported evaluation signals MUST carry no raw entity or injected secret.
+
+#### Scenario: telemetry capture is redacted
+ID: `redaction.telemetry-capture-redacted`
+- WHEN a turn containing a detected entity is captured by telemetry
+- THEN spans and events carry the redacted content only
+
+#### Scenario: evaluation export is redacted
+ID: `redaction.eval-export-redacted`
+- WHEN evaluation signals for a run with detected entities and injected secrets are exported
+- THEN no raw entity or injected secret value appears in the export records
+
+### Requirement: Erasure covers notes
+
+Subject erasure MUST delete the subject's notes and note-derived records together with the subject's other records.
+
+#### Scenario: notes erased with the subject
+ID: `redaction.erasure-covers-notes`
+- WHEN a subject with stored notes is erased
+- THEN no note or note-derived record for that subject remains in any store

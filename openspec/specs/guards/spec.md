@@ -8,7 +8,6 @@ Capability: `guards` · Spec v1.1 (ADR-0119) · Source of truth for this capabil
 
 See `docs/overview.md` for how `guards` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
-
 ## Contract
 
 ### 6.9 Guards
@@ -72,7 +71,6 @@ type Fallback func(ctx context.Context, err *GuardBlockedError) Message
 - `Rewrite` replaces content (e.g. PII redaction) and continues.
 - Guards are the detection layer; the enforced property at the tool boundary is the `taint` capability.
 
-
 ## Requirements
 
 ### Requirement: Guards
@@ -132,3 +130,12 @@ ID: `guards.blob-guard-input`
 ID: `guards.origin-not-caller-settable`
 - WHEN user code constructs a `Text` part and passes it as flow input
 - THEN the chain assigns `OriginUser` regardless of any value the caller set
+
+### Requirement: Guard error fails closed
+
+A guard error at any stage MUST be treated as `Block` at that stage: the output is cut and `*GuardBlockedError` carries the stage and reason.
+
+#### Scenario: guard error blocks
+ID: `guards.guard-error-fails-closed`
+- WHEN the injection detector returns an error at the input stage
+- THEN the stage blocks with `*GuardBlockedError{Stage: StageInput}` and no unguarded content reaches the model

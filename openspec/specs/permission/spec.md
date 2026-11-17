@@ -8,7 +8,6 @@ Capability: `permission` · Spec v1.3 (ADR-0127) · Source of truth for this cap
 
 See `docs/overview.md` for how `permission` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
-
 ## Contract
 
 ### 6.10 Permission gate
@@ -105,7 +104,6 @@ Order inside the gate: hard blocks (scope check, live emergency flags, `Deny` fr
 
 Expiry: `OnExpiry` defaults to `RejectOnExpiry` (the pending call becomes a `Failed(Permanent)` result whose reason is `not_executed: expired`; the run continues or ends by policy); a pending approval also ends undecided when the session is taken over (`not_executed: handed_off`, `flow` *Takeover*) or when the call is rejected (`not_executed: rejected by <approver>`, `runtime`) — every such result carries a `Failed(Permanent)` reason beginning `not_executed:` (`runtime`); `EscalateOnExpiry` re-suspends with an escalation target via `Waker`. `ApprovalPolicy.MaxPending` (per subject and per tenant, default 20) makes a further `Ask` fail with `*LimitExceededError{Limit: "pending_approvals"}` so a queue cannot be flooded. Metrics: `gohan.approval.requested/approved/rejected/expired/granted_by_scope`, `gohan.approval.review_time`, `gohan.approval.queue_age`, `gohan.approval.rate`; `gohan.approval.rubber_stamp_suspected` fires when the rolling approval rate exceeds a threshold (default 0.9) with median review time under a floor.
 
-
 ## Requirements
 
 ### Requirement: Approval scope and requests
@@ -187,7 +185,6 @@ ID: `permission.queue-flood`
 - WHEN a subject already has the policy's `MaxPending` approvals pending
 - THEN a further `Ask` fails the run with `*LimitExceededError{Limit: "pending_approvals"}`
 
-
 ### Requirement: Foreign tool approval reaches the gate on native terms
 
 A tool call made by a foreign runtime MUST reach the gate on the same terms a native call does: hard blocks, taint policy, existing session grants and the decider MUST all run per call. `Ask` MUST suspend the run with one `ApprovalRequest` built from the foreign call's identity and arguments, and `Deny` MUST yield the `Failed(Permanent)` `not_executed:` result without running the tool.
@@ -257,3 +254,11 @@ ID: `permission.legacy-rounded-grant-refused`
 - WHEN a later call finds only a grant recorded with the legacy fingerprint format
 - THEN the caller must obtain a new approval before execution
 
+### Requirement: Decider error fails closed
+
+A decider error MUST resolve to `Ask`: the gate suspends the call with an `ApprovalRequest` and MUST NOT widen to `Allow`. A gate without a decider keeps the effect defaults.
+
+#### Scenario: decider error asks
+ID: `permission.decider-error-asks`
+- WHEN the decider returns an error for a `SideEffect` call
+- THEN the call suspends with an `ApprovalRequest`, no tool executes, and the run is resumable through the normal approval path

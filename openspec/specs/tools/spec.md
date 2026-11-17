@@ -8,7 +8,6 @@ Capability: `tools` · Spec v1.4 (ADR-0129) · Source of truth for this capabili
 
 See `docs/overview.md` for how `tools` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
-
 ## Contract
 
 ### 6.6 Tools
@@ -185,7 +184,6 @@ func StoreOutput(ctx context.Context, s OutputStoreParams) ([]types.Block, strin
 
 `DefaultMaxOutput` is the per-stream inline cap and the tools contract default for `ToolSpec.MaxOutput`. `SanitizeFunc` rewrites one stream's bytes before they are capped or stored and reports how many occurrences it replaced. `OutputStoreParams` carries one stream through the shared step in this order: `Sanitize`, resolve the effective `Max`, store, render excerpt and marker, count. `Max` at or below zero resolves to `DefaultMaxOutput`; `ForceStore` stores under the cap; `Store` and `Tel` may be `nil`. `StoreOutput` returns the blocks, the stored document's ref (`""` when nothing was stored) and an error: a sanitize or store error returns no blocks and no ref, and the leak count `Sanitize` reports is emitted once as `gohan.sandbox.secret_leak`.
 
-
 ### Egress policy declaration
 
 A tool declares it with `WithEgress(p)`; `Build` fails with `ErrEgressPolicyRequired` for a tool that declares network capability (`WithExfil()`, `Effect` above `ReadOnly` with `WithHTTP()`, or a `std/tool/http` tool) without one, and derives `Capabilities.Exfil` from the policy: any `Allow` entry outside the private ranges makes the tool exfil-capable. `sandbox.SandboxPolicy.Egress` uses the same type.
@@ -251,8 +249,6 @@ ID: `tools.egress-audited`
 - WHEN a request is denied
 - THEN the audit record names the tool, the run id, the host and the reason, and never the request body
 
-
-
 ### Requirement: Shared-address destinations follow private-range policy
 
 `DenyPrivate` MUST reject resolved destinations in `100.64.0.0/10`, subject to the existing explicit literal allow exception.
@@ -279,7 +275,6 @@ ID: `tools.proxy-destination-pinned`
 ID: `tools.proxy-tls-authority-preserved`
 - WHEN HTTPS is routed through a supported proxy to a validated address
 - THEN CONNECT uses that address while certificate verification and the HTTP Host use the original authority
-
 
 ### Requirement: Names and identity
 
@@ -309,8 +304,6 @@ ID: `tools.rename-is-new-tool`
 ID: `tools.tool-value-shared-and-concurrent`
 - WHEN two runs call the same `Tool` value at once for different tenants
 - THEN each call reads its own principal from `ctx` and neither observes the other's arguments or results
-
-
 
 ### Requirement: Tool contract
 
@@ -346,7 +339,6 @@ ID: `tools.notes-survive-reset`
 - WHEN the agent writes to `notes_write` and the run ends; a new run starts in the same session with truncated history
 - THEN the first model request of the new run contains the notes in `SlotSession`
 
-
 ### Requirement: Tool author contract
 
 `NewTool` MUST derive a JSON schema from `In` at construction. It MUST pass `[]Block` and `ToolResult` through unchanged. It MUST map a `string` to one `Text` block and marshal other values to JSON.
@@ -376,7 +368,6 @@ ID: `tools.default-timeout`
 - WHEN a `ReadOnly` tool without `WithTimeout` blocks for 11 s
 - THEN it is cancelled at 10 s and the result is `Failed(Retryable)`
 
-
 ### Requirement: Tool spec pinning
 
 `Stack.Manifest()` MUST list every tool with `hash(name, description, schema, effect, scopes, trust)`. `gohan.WithPinnedManifest(path)` MUST make `Build` fail on any hash change with `ErrManifestDrift`.
@@ -396,7 +387,6 @@ ID: `tools.untrusted-effect-cap`
 - WHEN an imported tool declares `SideEffect` and no policy raises `MaxEffect`
 - THEN the tool is registered as `ReadOnly`, `gohan.tool.effect_capped` increments, and the gate treats it accordingly
 
-
 ### Requirement: Dynamic tools and inspection
 
 `ToolFilter` MUST select tools for each turn. `Inspect(runID)` MUST return the current turn, last `Seq`, pending calls and cost from stores.
@@ -410,7 +400,6 @@ ID: `tools.tool-filter-per-turn`
 ID: `tools.inspect-from-another-pod`
 - WHEN a run is in progress on pod A
 - THEN `Inspect(runID)` on pod B returns its current turn, last `Seq`, pending calls and cost from stores
-
 
 ### Requirement: Deferred tools
 
@@ -432,7 +421,6 @@ ID: `tools.governed-while-deferred`
 - THEN the call is an unknown-tool error; WHEN it calls it after discovery without the required scope
 - THEN the scope check denies it
 
-
 ### Requirement: tool/exec
 
 `exec.New` MUST use argv built from typed args, never a shell string. The env allowlist MUST default to empty. It MUST set the working directory and kill the process group on timeout. Stdout and stderr MUST default to 64 KiB each and truncate with a marker. Non-zero exit MUST return `Outcome: Failed`, exit code and capped stderr. A `SideEffect` timeout MUST return `Outcome: Unknown`. `Effect` MUST default to `SideEffect`.
@@ -452,12 +440,9 @@ ID: `tools.env-allowlist`
 - WHEN the parent has `SECRET=x` and the allowlist is empty
 - THEN the child environment does not contain `SECRET`
 
-
 ### Requirement: Provider-executed tools
 
 A provider-executed tool MUST be registered with `Executor: ByProvider`. Its effect, trust and `Capabilities.Exfil` MUST come from the registered spec, not the provider block. The harness MUST NOT invoke its `Call`. `Build` MUST already have refused a `ByProvider` spec whose name is absent from the profile's `Caps.ProviderTools` with `ErrProviderToolUnsupported` (`core/build.go:244-251`). The adapter MUST follow Provider-executed tools rule 1.
-
-
 
 #### Scenario: provider tool registered
 ID: `tools.provider-tool-registered`
@@ -482,7 +467,6 @@ ID: `tools.provider-approval-as-suspension`
 - WHEN a hosted-MCP tool is gated `Ask` and the provider returns an approval request
 - THEN the run suspends with `HumanApproval` naming the pending call, and `Resume(Approve())` replays the model call with the approval under the original `CallKey`
 
-
 ### Requirement: Provider result provenance
 
 Adapters MUST convert provider call blocks to `ToolUse` and result blocks to `ToolResult`. The executor MUST come from the registered spec. Result blocks MUST carry `OriginProvider{Name}`. Required opaque payloads MUST remain as `Raw` and round-trip per `model` rule 8. Fencing, guards and taint apply unchanged.
@@ -491,8 +475,6 @@ Adapters MUST convert provider call blocks to `ToolUse` and result blocks to `To
 ID: `tools.provider-result-origin`
 - WHEN a provider search returns result blocks
 - THEN they are appended as a `ToolResult` with `OriginProvider{"web_search"}` and the encrypted payload round-trips as `Raw` on the next call
-
-
 
 ### Requirement: Verification
 
@@ -518,8 +500,6 @@ ID: `tools.verify-error`
 - WHEN `Verify` returns an error
 - THEN the entry stays `Unknown` and `*UncertainOutcomeError` is returned
 
-
-
 ### Requirement: Fetched response cap and store
 
 A tool that returns a fetched response MUST bound its inline content by `ToolSpec.MaxOutput` and MUST spill the rendered response to a wired `OutputStore`, returning a head excerpt beside a `Ref`. `std/tool/http.Fetch` MUST honour this. A response of at most `MaxOutput` bytes MAY stay whole inline with no `Ref`. A larger response MUST NOT be returned whole inline, and the head excerpt MUST be at most `MaxOutput` bytes plus the truncation marker.
@@ -534,7 +514,6 @@ ID: `tools.fetch-output-no-store`
 - WHEN `web_fetch` receives a response larger than `MaxOutput` and no store is wired
 - THEN the result carries a bounded head excerpt and a marker naming the dropped bytes and the missing store
 
-
 ### Requirement: Fetched rendered text includes the status line
 
 The rendered response MUST be the HTTP status line followed by the body. The status prefix MUST count against `MaxOutput` and MUST be part of the stored document, so the prefix cannot push inline content past the cap.
@@ -543,7 +522,6 @@ The rendered response MUST be the HTTP status line followed by the body. The sta
 ID: `tools.fetch-options-compatible`
 - WHEN existing code calls `http.Fetch(policy)` with one argument and a response whose status line plus body fits `MaxOutput`
 - THEN the tool returns the whole fetched rendered text with no `Ref`, and no store option is required
-
 
 ### Requirement: Egress response lifetime
 
@@ -621,3 +599,16 @@ ID: `tools.legacy-intent-exact-match`
 - THEN replay preserves its original reserved key
 - AND a candidate with different or absent argument evidence does not authorize a new effect
 
+### Requirement: Egress literal allow exception
+
+An `Allow` entry exempts only an exact literal destination address. A hostname, glob or CIDR entry MUST NOT exempt a resolved private, loopback, link-local or shared-address (`100.64.0.0/10`) destination, and refusal MUST happen before dialing.
+
+#### Scenario: hostname glob cannot exempt a private resolution
+ID: `tools.egress-glob-no-exempt`
+- WHEN `Allow` carries a hostname glob and DNS resolves the destination to a private address
+- THEN the connection is refused before dialing
+
+#### Scenario: exact CGNAT literal remains reachable
+ID: `tools.egress-literal-cgnat-allowed`
+- WHEN `Allow` lists the exact literal `100.64.9.9` under `DenyPrivate`
+- THEN `100.64.9.9` is reachable and other literals inside `100.64.0.0/10` stay denied

@@ -159,7 +159,6 @@ ID: `sandbox.egress-allowlisted`
 - WHEN `Egress` lists `api.example.com` and code connects to it and to another host
 - THEN the first succeeds and the second is denied
 
-
 ### Requirement: Secrets
 
 Each `SecretRef` MUST be resolved at `Open` for the run originator through the optional `SecretResolver` port, `Resolve(ctx, Principal, name) (string, error)`, which is distinct from `CredentialSource` and takes the `SecretRef` name, and the resolved environment MUST be injected through `Workspace.SetEnv`. The run `Credential` MUST NOT substitute for a resolver and MUST NOT enter the workspace; a build without a resolver MUST inject nothing and the secret-named call MUST fail.
@@ -173,7 +172,6 @@ ID: `sandbox.secret-injected`
 ID: `sandbox.secret-leak-redacted`
 - WHEN `run_code` prints the injected value
 - THEN the tool result carries a redaction marker and `gohan.sandbox.secret_leak` increments
-
 
 ### Requirement: Lifecycle and resume
 
@@ -206,7 +204,6 @@ ID: `sandbox.per-call-closes`
 - WHEN a `PerCall` tool call finishes or panics
 - THEN `Close` has been called exactly once
 
-
 ### Requirement: Limits and outputs
 
 `Stdout` and `Stderr` MUST be capped by `ToolSpec.MaxOutput`; overflow and files the model asks to return MUST go to the `OutputStore` and come back as `File` blocks with a `Ref` beside a head excerpt. `RunLimits.MaxSandboxSeconds` MUST bound cumulative `ExecResult.Seconds` per run tree and `Usage.SandboxSeconds` MUST report the spend; exceeding the budget MUST return `*LimitExceededError{Limit: "MaxSandboxSeconds"}`.
@@ -226,7 +223,6 @@ ID: `sandbox.output-to-store`
 - WHEN stdout exceeds `MaxOutput` or the model returns a produced file
 - THEN the result carries a head excerpt plus `Ref` and the content is in `OutputStore`
 
-
 ### Requirement: Host runner
 
 `tool/exec` MUST stay the no-isolation runner for fixed-argv commands, and sandbox execution MUST NOT replace it. `Build` MUST warn when `tool/exec` is registered without `AllowHostExec()`, and the warning MUST name the tool.
@@ -240,7 +236,6 @@ ID: `sandbox.egress-shares-policy-type`
 ID: `sandbox.host-exec-warning`
 - WHEN `tool/exec` is registered without `AllowHostExec()`
 - THEN `Build` logs a warning naming the tool
-
 
 ### Requirement: Sanitization precedes persistence
 
@@ -514,3 +509,16 @@ ID: `sandbox.legacy-snapshot-ref-readable`
 - WHEN an existing labelled tagged snapshot reference is opened or removed
 - THEN restore and cleanup remain supported without retagging or deleting another snapshot
 
+### Requirement: Workload anchor posture
+
+A networked workload MUST drop all capabilities, add none and enable no-new-privileges; its image entrypoint MUST be overridden and inherited healthchecks disabled. Network policy administration MUST target the anchor, never public `Workspace.Exec`, and each administration operation MUST be bounded to ten seconds.
+
+#### Scenario: workload posture locked
+ID: `sandbox.workload-posture-locked`
+- WHEN a networked workload starts from a trusted base image
+- THEN it runs with zero capabilities, no-new-privileges and an overridden entrypoint, and a `Workspace.Exec` request cannot administer network policy
+
+#### Scenario: administration channel isolated and bounded
+ID: `sandbox.admin-channel-isolated`
+- WHEN a private administration operation on the anchor exceeds ten seconds
+- THEN the operation is cancelled, the failure stays visible and retryable, and no workload process started before policy setup completed

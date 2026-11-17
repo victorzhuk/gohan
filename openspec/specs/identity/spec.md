@@ -181,7 +181,6 @@ ID: `identity.token-never-exported`
 - WHEN content capture is enabled
 - THEN no span, log or metric contains the `Credential` token
 
-
 ### Requirement: Session ownership and resume boundaries
 
 A session is owned by the tenant that opened it. A call from another tenant MUST be refused before any store is read. A principal of the owner's tenant holding `session:read` MAY inspect without being the subject. A tool running inside a run MUST NOT consume that run's pending resume token. The recorded approver MUST come from the transport principal, with no API to pass another. A `Credential` MUST NOT appear in a checkpoint, an audit record or a span.
@@ -210,7 +209,6 @@ ID: `identity.approver-from-transport-only`
 ID: `identity.credential-not-on-principal`
 - WHEN a checkpoint, audit record or span is written for a run whose ctx carries a `Credential`
 - THEN none of them contains the token, and `Principal` has no field that could hold it
-
 
 ### Requirement: Context values
 
@@ -241,7 +239,6 @@ ID: `identity.idempotency-key-transport-only`
 - WHEN a tool calls `WithIdempotencyKey` on its own ctx and invokes a sub-flow
 - THEN `task lint` fails on the depguard rule and, at runtime, the sub-flow's `IdempotencyKey` returns `ok == false`
 
-
 ### Requirement: Run trees
 
 A sub-flow tree shares its root's run budget: cumulative cost across the hub and its sub-flows MUST be charged against the hub's limit, and the hub MUST abort when the limit is exceeded. `Recover` MUST reclaim a stale tree at its root and replay it, with the tree's spans nesting under the root `invoke_agent` span.
@@ -255,7 +252,6 @@ ID: `identity.tree-budget`
 ID: `identity.nested-spans-and-recovery`
 - WHEN a sub-flow run is stale after a crash
 - THEN `Recover` reclaims the root and replays the tree; spans nest under the root `invoke_agent`
-
 
 ### Requirement: Detached reissue timing and run-ID stability
 
@@ -296,3 +292,11 @@ ID: `identity.nested-excluded-arguments-not-decoded`
 - WHEN an excluded identity name appears in a nested field represented by the derived schema
 - THEN the callback receives no model-supplied value for that field
 
+### Requirement: Anonymous mode bypasses no authorization
+
+`AllowAnonymous` MUST bypass only the principal-presence check; every store authorization, owner check and scope check MUST still run.
+
+#### Scenario: anonymous bypasses no authorization
+ID: `identity.anonymous-bypasses-no-authorization`
+- WHEN an anonymous run attempts to read another owner's session
+- THEN the store owner check refuses with `ErrSessionForbidden` and no session content is disclosed

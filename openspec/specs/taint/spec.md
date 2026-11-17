@@ -8,7 +8,6 @@ Capability: `taint` · Spec v1.2 (ADR-0112) · Source of truth for this capabili
 
 Turns block provenance (`Origin`) into an enforced property at the tool boundary: values that came from untrusted content cannot flow into exfiltration or side-effecting tools without policy saying so, and a flow that combines private data, untrusted content and an external channel is visible at `Build`. Guards (`guards`) remain the detection layer beneath this. Out of scope: variable-level capability tracking of a code-emitting planner (CaMeL-style, see Q26).
 
-
 ## Contract
 
 ```go
@@ -54,7 +53,6 @@ Rules:
 7. **Provider-executed tools.** Their inputs are checked post hoc (`tools` rule 3): a tainted input into an `Exfil` provider tool aborts the run before its results are used. A provider tool with `Exfil` counts as both the exfil and the untrusted-content leg of rule 3.
 
 Metrics: `gohan.taint.window_truncated`, `gohan.taint.denied{tool}`, `gohan.taint.asked{tool}`, `gohan.taint.post_hoc{tool}`, `gohan.build.trifecta{flow}`.
-
 
 ## Requirements
 
@@ -152,3 +150,27 @@ ID: `taint.quarantine-carries-origin`
 ID: `taint.subflow-carries-origin`
 - WHEN a `FlowAsTool` child read untrusted content and returns a value derived from it
 - THEN the parent sees that value with the child's source origin, not `OriginTool` of the child alone
+
+### Requirement: Taint survives content transforms
+
+ClearToolResults, compaction, notes and memory read-back MUST NOT launder taint: transformed or read-back blocks carry their origins. Taint matching MUST run over the post-redaction text the model receives, and window truncation MUST increment `gohan.taint.window_truncated`.
+
+#### Scenario: clearing tool results does not launder taint
+ID: `taint.clear-tool-results-no-launder`
+- WHEN ClearToolResults replaces a tainted tool result and the history is compacted
+- THEN the surviving blocks carry the original origins and the trifecta check still fires
+
+#### Scenario: notes read-back carries origin
+ID: `taint.notes-readback-carries-origin`
+- WHEN a note written from tainted content is read back into assembly
+- THEN the read-back blocks carry the note's origin and taint propagates
+
+#### Scenario: window truncation reported
+ID: `taint.window-truncated-reported`
+- WHEN the taint window exceeds its cap and is truncated
+- THEN `gohan.taint.window_truncated` increments once
+
+#### Scenario: matching runs over post-redaction text
+ID: `taint.matches-post-redaction`
+- WHEN a Redactor pseudonymizes a tainted entity before assembly
+- THEN taint matching evaluates the post-redaction text the model receives and the exfil check still fires on the pseudonymized content
