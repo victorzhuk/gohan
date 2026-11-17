@@ -164,13 +164,13 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     adkgo/       runtime, workflow flows, Model/Tool bridges      M3          google.golang.org/adk
     mcp/         client + server (2026-07-28)                      M3          official go-sdk
     redis/       Limiter with quota pools + admission control, EventLog       M3     go-redis
-    jev/         Decider                                           M4
-    langfuse/    PromptSource, SkillSource, telemetry convention   M4          OTLP
-    openfeature/ Flags                                            M4          openfeature go-sdk
-    agui/        AG-UI server transport (SSE, WebSocket)           M4
-    httpapi/     REST + SSE transport generated from api/gohan.yaml  M4       ogen
-    cel/         ExprLang (default)                                M4          cel-go
-    lispico/     definition front-end, ExprLang where declared      M4         go-lispico
+    jev/         Decider                                  M4 (`m4-jev-decider`)
+    langfuse/    PromptSource, SkillSource, RecordSink, datasets  M4 (`m4-langfuse-prompts`)   OTLP
+    openfeature/ Flags                                    M4 (`m4-openfeature-flags`)  openfeature go-sdk
+    agui/        AG-UI server transport (SSE, WebSocket)  M4 (`m4-agui-transport`)
+    httpapi/     REST + SSE transport generated from api/gohan.yaml  M4 (`m4-httpapi`)  ogen
+    cel/         ExprLang (default)                       M4 (`m4-cel-expressions`)    cel-go
+    lispico/     definition front-end, restricted ExprLang  M4 (`m4-lispico-frontend`)  go-lispico
     e2b/         Sandbox                                           blocked (no E2B credential)
   examples/                                   ONE module depending on all adapters; each example is a runnable
                                               service with fixtures, cassettes, acceptance tests, depguard config
