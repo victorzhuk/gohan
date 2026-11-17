@@ -1,7 +1,113 @@
 #!/usr/bin/env python3
 """Generate docs/design/types.md from openspec/specs/*/spec.md code blocks."""
-import re, sys, json, pathlib, collections
+import re, sys, json, pathlib, collections, subprocess
 root = pathlib.Path(__file__).resolve().parent.parent
+dump_args = sys.argv[1:]
+dump_path = None
+if dump_args:
+    if len(dump_args) == 2 and dump_args[0] == '--port-dump':
+        dump_path = pathlib.Path(dump_args[1])
+    else:
+        print('usage: gen_types_index.py [--port-dump <file>]')
+        sys.exit(1)
+
+
+def parse_port_dump(text):
+    dumped = {}
+    for line in text.splitlines():
+        if not line:
+            continue
+        ipath, name, methods = line.split('\t')
+        dumped.setdefault(name, []).append((ipath, [m for m in methods.split(',') if m]))
+    return dumped
+
+
+def load_port_dump(root, dump_path):
+    if dump_path is not None:
+        text = dump_path.read_text()
+        bad = [ln for ln in text.splitlines() if ln and len(ln.split('\t')) != 3]
+        if bad:
+            print(f'port dump failed: {dump_path} emitted malformed lines:')
+            for ln in bad:
+                print(repr(ln))
+            sys.exit(1)
+        return text
+    cmd = ['go', 'run', './tools/apicheck', '-dump-ports']
+    r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    if r.returncode != 0:
+        print('port dump failed: ' + ' '.join(cmd))
+        print(r.stderr[-2000:])
+        sys.exit(1)
+    bad = [ln for ln in r.stdout.splitlines() if ln and len(ln.split('\t')) != 3]
+    if bad:
+        print('port dump failed: ' + ' '.join(cmd) + ' emitted malformed lines:')
+        for ln in bad:
+            print(repr(ln))
+        sys.exit(1)
+    return r.stdout
+
+
+def declared_ports(root):
+    ports = {}
+    parse_errors = []
+    for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
+        cap = p.parent.name
+        rel = f'openspec/specs/{cap}/spec.md'
+        for block in re.findall(r'```go\n(.*?)```', p.read_text(), re.S):
+            if '(illustrative)' in block:
+                continue
+            lines = block.splitlines()
+            i = 0
+            while i < len(lines):
+                m = re.match(r'^type (\w+)(?:\[[^\]]*\])? interface \{', lines[i])
+                if not m:
+                    i += 1
+                    continue
+                name = m.group(1)
+                i += 1
+                methods = []
+                depth = 1
+                while i < len(lines) and depth > 0:
+                    line = lines[i].strip()
+                    i += 1
+                    if line == '}':
+                        depth -= 1
+                        continue
+                    # Skip signature-internal lines; a wrapped struct/interface
+                    # literal would otherwise read as unclassifiable.
+                    if depth > 1 or name in HANDLES:
+                        depth += line.count('{') - line.count('}')
+                        continue
+                    mm = re.match(r'^(\w+)\(', line)
+                    if not line or line.startswith('//'):
+                        pass
+                    elif mm:
+                        methods.append(mm.group(1))
+                    elif re.match(r'^\w+(\.\w+)?$', line):
+                        pass
+                    else:
+                        parse_errors.append(f'port parse: {rel}: {line}')
+                    depth += line.count('{') - line.count('}')
+                if depth > 0 and name not in HANDLES:
+                    parse_errors.append(f'port parse: {rel}: unbalanced interface body: {name}')
+                if name not in HANDLES:
+                    ports[name] = {'capability': cap, 'file': rel, 'methods': methods}
+    return ports, parse_errors
+
+
+def pick_candidate(cands, pkg_name):
+    if len(cands) == 1:
+        return cands[0]
+    same = [c for c in cands if pkg_name and c[0].rsplit('/', 1)[-1] == pkg_name]
+    if same:
+        cands = same
+        if len(cands) == 1:
+            return cands[0]
+    fewest = min(c[0].count('/') for c in cands)
+    cands = [c for c in cands if c[0].count('/') == fewest]
+    return min(cands, key=lambda c: c[0])
+
+
 rows = collections.defaultdict(list)
 dups = collections.defaultdict(list)
 decls = []
@@ -46,6 +152,35 @@ for kind, title in [('type','Types'),('func','Functions'),('const','Constants'),
 out += ['## Interfaces', '', 'Kind per `docs/design/compatibility.md`: a *port* is implemented by users or adapters and is frozen at v1 (new capability comes as an optional interface); a *handle* is implemented by gohan only and may gain methods.', '', '| Name | Capability | Kind |', '|---|---|---|']
 for name, cap, kind in sorted(set(ifaces)):
     out.append(f'| `{name}` | `{cap}` | {kind} |')
+out.append('')
+# The dump tie-break resolves duplicate entries via package_map, so the map
+# must load before the port table is built.
+pkg_map_path = root / 'tools/package_map.json'
+if not pkg_map_path.exists():
+    print(f'missing package map: {pkg_map_path.relative_to(root)}')
+    sys.exit(1)
+pkg_of = json.loads(pkg_map_path.read_text())
+ports_declared, port_parse = declared_ports(root)
+dumped = parse_port_dump(load_port_dump(root, dump_path))
+drift_rows = []
+out += ['## Port method sets', '',
+        'Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, so a port declared only there has no row.', '',
+        '| Port | Capability | Spec methods | Shipped methods | Status |', '|---|---|---|---|---|']
+for name in sorted(ports_declared):
+    info = ports_declared[name]
+    spec_methods = info['methods']
+    spec_set = set(spec_methods)
+    cands = dumped.get(name)
+    if not cands:
+        ipath, shipped, status = '', [], 'not shipped'
+    else:
+        ipath, shipped = pick_candidate(cands, pkg_of.get(info['capability'], ''))
+        status = 'match' if set(shipped) == spec_set else 'drift'
+    spec_cell = ', '.join(f'`{m}`' for m in spec_methods) or '-'
+    shipped_cell = ', '.join(f'`{m}`' for m in shipped) or '-'
+    out.append(f'| `{name}` | `{info["capability"]}` | {spec_cell} | {shipped_cell} | {status} |')
+    if status == 'drift':
+        drift_rows.append((name, info, ipath, spec_methods, shipped))
 out.append('')
 catalog_path = root / 'openspec/specs/messages/spec.md'
 catalog_src = catalog_path.read_text()
@@ -119,11 +254,6 @@ out += ['## Example listings', '', ('all `gohan.*` identifiers in docs/design/sc
 # ADR-0139 removed by splitting the single core package. Package per capability
 # comes from tools/package_map.json (the machine-readable form of the package
 # plan in openspec/changes/m0-core/design.md).
-pkg_map_path = root / 'tools/package_map.json'
-if not pkg_map_path.exists():
-    print(f'missing package map: {pkg_map_path.relative_to(root)}')
-    sys.exit(1)
-pkg_of = json.loads(pkg_map_path.read_text())
 # Names the driver package `gohan` declares directly (ADR-0139): what users
 # call. A declaration whose name and kind match here routes to `gohan` even
 # when its capability maps to a leaf package, so it cannot collide with a
@@ -160,6 +290,19 @@ for (pkg, name), ds in sorted(by_pkg.items()):
         detail = ' vs '.join(f'{k}/{s}' for k, s in variants)
         collisions.append(f'`{name}` in package `{pkg}` ({caps}): {detail}')
 undefined.update({k: {'docs/design/scenarios.md'} for k in qs_missing})
-(root / 'docs/design/types.md').write_text('\n'.join(out))
-print({k: len(set(v)) for k, v in rows.items()}, 'dups:', d, 'undefined:', sorted(undefined), 'uncatalogued:', uncatalogued, 'missing-rows:', missing_rows, 'empty-source:', empty_source, 'undeclared-source:', undeclared_source, 'collisions:', collisions, 'unmapped-capabilities:', unmapped)
-sys.exit(1 if d or undefined or uncatalogued or missing_rows or empty_source or undeclared_source or collisions or unmapped else 0)
+# A parse failure leaves port rows untrustworthy; keep the previous doc.
+if not port_parse:
+    (root / 'docs/design/types.md').write_text('\n'.join(out))
+for name, info, ipath, spec_methods, shipped in drift_rows:
+    spec_set, shipped_set = set(spec_methods), set(shipped)
+    print(f'port method-set drift: {name} (capability {info["capability"]})')
+    print(f'  spec    {info["file"]}: ' + ', '.join(spec_methods))
+    print(f'  shipped {ipath}: ' + (', '.join(shipped) if shipped else '(none)'))
+    for m in sorted(shipped_set - spec_set):
+        print(f'  shipped but not declared: {m}')
+    for m in sorted(spec_set - shipped_set):
+        print(f'  declared but not shipped: {m}')
+for e in port_parse:
+    print(e)
+print({**{k: len(set(v)) for k, v in rows.items()}, 'port-drift': [n for n, *_ in drift_rows]}, 'dups:', d, 'undefined:', sorted(undefined), 'uncatalogued:', uncatalogued, 'missing-rows:', missing_rows, 'empty-source:', empty_source, 'undeclared-source:', undeclared_source, 'collisions:', collisions, 'unmapped-capabilities:', unmapped)
+sys.exit(1 if d or undefined or uncatalogued or missing_rows or empty_source or undeclared_source or collisions or unmapped or drift_rows or port_parse else 0)

@@ -38,8 +38,12 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("apicheck", flag.ContinueOnError)
 	dir := fs.String("dir", ".", "module directory inside the repository")
 	tag := fs.String("tag", "", "baseline tag to diff against (required)")
+	dumpPorts := fs.Bool("dump-ports", false, "print one line per exported interface type instead of diffing a tag")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *dumpPorts {
+		return dumpPortSets(*dir)
 	}
 	if *tag == "" {
 		fs.Usage()
@@ -331,14 +335,13 @@ func breaking(base, head *symbol) bool {
 	return base.render != head.render
 }
 
-// loadPackages type-checks the module tree rooted at dir and maps relative
-// import path to the package's exported symbols. Walk, parse and type-check
-// errors fail the comparison: an unrelated load error is never tolerated.
-// Module-internal imports resolve
-// from the same tree, external imports from export data built by
-// `go list -deps -export` against the module's own manifest. modMode is the
-// go list module mode passed to exportData.
-func loadPackages(dir, modMode string) (map[string]map[string]*symbol, error) {
+// loadTree type-checks the module tree rooted at dir and maps relative
+// import path to the checked package. Walk, parse and type-check errors
+// fail the load: an unrelated load error is never tolerated. Module-internal
+// imports resolve from the same tree, external imports from export data
+// built by `go list -deps -export` against the module's own manifest.
+// modMode is the go list module mode passed to exportData.
+func loadTree(dir, modMode string) (map[string]*types.Package, error) {
 	modPath := ""
 	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 		if p, err := modulePath(dir); err == nil {
@@ -377,15 +380,83 @@ func loadPackages(dir, modMode string) (map[string]map[string]*symbol, error) {
 		done:    map[string]*types.Package{},
 		doing:   map[string]bool{},
 	}
-	pkgs := map[string]map[string]*symbol{}
+	pkgs := map[string]*types.Package{}
 	for _, key := range sortedKeys(units) {
 		pkg, err := l.check(key)
 		if err != nil {
 			return nil, err
 		}
-		pkgs[key] = packageSymbols(pkg)
+		pkgs[key] = pkg
 	}
 	return pkgs, nil
+}
+
+// loadPackages maps each package of the loaded tree through packageSymbols,
+// keeping the relative import path key of loadTree.
+func loadPackages(dir, modMode string) (map[string]map[string]*symbol, error) {
+	loaded, err := loadTree(dir, modMode)
+	if err != nil {
+		return nil, err
+	}
+	pkgs := map[string]map[string]*symbol{}
+	for _, key := range sortedKeys(loaded) {
+		pkgs[key] = packageSymbols(loaded[key])
+	}
+	return pkgs, nil
+}
+
+// dumpPortSets prints one tab-separated line per exported named interface of
+// the tree rooted at dir: import path, type name and the sorted explicit
+// method names. Embedded interfaces contribute no member, matching
+// interfaceShape, so this render and the api:check comparison shape agree by
+// construction. The generator joins on this output, so it stays a pure
+// printer: no exceptions, no comparison, and load errors fail the run rather
+// than printing a partial dump.
+func dumpPortSets(dir string) error {
+	// parseUnits skips dot-prefixed entries, and the walk root itself is
+	// named "." when dir is relative, so load "." only in absolute form.
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	pkgs, err := loadTree(root, modModeReadOnly)
+	if err != nil {
+		return err
+	}
+	var lines []string
+	for _, key := range sortedKeys(pkgs) {
+		pkg := pkgs[key]
+		scope := pkg.Scope()
+		for _, name := range scope.Names() {
+			obj, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || !obj.Exported() || obj.IsAlias() {
+				continue
+			}
+			named, ok := obj.Type().(*types.Named)
+			if !ok {
+				continue
+			}
+			it, ok := named.Underlying().(*types.Interface)
+			if !ok {
+				continue
+			}
+			methods := make([]string, 0, it.NumExplicitMethods())
+			for i := range it.NumExplicitMethods() {
+				m := it.ExplicitMethod(i)
+				if _, ok := m.Type().(*types.Signature); !ok {
+					continue
+				}
+				methods = append(methods, m.Name())
+			}
+			sort.Strings(methods)
+			lines = append(lines, pkg.Path()+"\t"+name+"\t"+strings.Join(methods, ","))
+		}
+	}
+	sort.Strings(lines)
+	for _, line := range lines {
+		fmt.Fprintln(os.Stdout, line)
+	}
+	return nil
 }
 
 // unit is one package of the compared tree: its relative key, full import

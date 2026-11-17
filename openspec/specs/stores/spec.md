@@ -131,6 +131,7 @@ type Journal interface {
 	Reserve(ctx context.Context, k CallKey, fp Fingerprint) (Entry, bool, error)
 	Complete(ctx context.Context, k CallKey, res ToolResult) error
 	ByFingerprint(ctx context.Context, sessionID string, fp Fingerprint) ([]Entry, error)
+	Unknown(ctx context.Context, sessionID string) ([]Entry, error)
 }
 
 type RunState int
@@ -275,6 +276,7 @@ type WorkspaceMeta struct {
 type SessionWorkspaceMeta interface {
 	WorkspaceMeta(ctx context.Context, sessionID string) (WorkspaceMeta, bool, error)
 	SetWorkspaceMeta(ctx context.Context, sessionID string, expectedGeneration int64, m WorkspaceMeta) (int64, error)
+	ImportWorkspaceMeta(ctx context.Context, sessionID string, owner WorkspaceOwner, legacy WorkspaceSnapshot) (WorkspaceSnapshot, error)
 }
 
 // SessionWorkspaceOwnerGuard validates a workspace-metadata write owner while

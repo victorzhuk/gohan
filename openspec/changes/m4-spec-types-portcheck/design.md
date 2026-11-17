@@ -24,7 +24,7 @@ Goals:
 Non-Goals:
 
 - No comparison of method signatures. The spec renders illustrative shape; the frozen property at v1 is method-set membership, and `task api:check` already fails a signature change against the port's tag (`tools/apicheck/main.go:134-160`, `docs/design/compatibility.md:55`).
-- No new scenario id and no `openspec/specs/` change: the change observes existing declarations.
+- No new scenario id and no requirement change: the change observes existing declarations and corrects the two interface blocks that lag them (`docs/adr/0205-declarations-sync-with-shipped-ports.md`).
 - No change to any frozen port's method set, no new optional interface and no adapter code.
 - `task api:check` and its tag comparison are untouched. `-dump-ports` takes no tag and creates no worktree.
 
@@ -51,7 +51,9 @@ A port's declaration is therefore the explicit method names in its normative int
 
 ### D3 — The join and the table
 
-The generator joins the declared set to the shipped set from `go run ./tools/apicheck -dump-ports` on the type name. `tools/package_map.json` maps a capability to its leaf package (for example `runtime` to `runtime`, `stores` to `stores`), which locates the shipped package for the report; the join itself is by name.
+The generator joins the declared set to the shipped set from `go run ./tools/apicheck -dump-ports` on the type name. It accepts `--port-dump <file>` to read dump text instead of running the command; `task spec:types` uses the default path. `tools/package_map.json` maps a capability to its leaf package (for example `runtime` to `runtime`, `stores` to `stores`), which locates the shipped package for the report; the join itself is by name.
+
+A shipped name can appear in more than one package: `Waker` ships in `core` and in `std/permission`. The join prefers the candidate whose import-path basename matches the capability's `package_map` entry, then the shallowest import path, then lexicographic order. It never disambiguates by method-set equality, which would hide the drift it exists to find.
 
 `docs/design/types.md` gains a `## Port method sets` section after `## Interfaces`:
 
@@ -62,10 +64,8 @@ The generator joins the declared set to the shipped set from `go run ./tools/api
 Status is one of three values:
 
 - `match` — both sets are present and equal.
-- `not shipped` — the spec declares the port but the loaded tree carries no interface type of that name. Such a port has neither grown nor lost a method. The M4 children that ship `PromptSource` and `ForkSession` move these rows to `match` from the first tree that carries the interface.
+- `not shipped` — the spec declares the port but the loaded tree carries no interface type of that name. Such a port has neither grown nor lost a method. The M4 child that ships `PromptSource` moves that row to `match` from the first tree that carries the interface; `ForkSession` is a method on `Stores`, not an interface type, so it has no row.
 - `drift` — both sets are present and differ. This status fails the run.
-
-A port whose shipped declaration is not an interface type is `drift`; the shipped set renders empty.
 
 ### D4 — The failure mode
 
@@ -96,12 +96,13 @@ The shapes this change freezes, for task 1.2:
 - **The status vocabulary.** `match`, `not shipped`, `drift`. Only `drift` fails.
 - **No port method change.** Every method set this change compares is frozen at v1 as it ships. The change adds a printer and a comparison; it adds, removes and retypes no method.
 
-The change amends no spec, so it carries no spec delta and no ADR amendment pointer.
+The change corrects two declaration blocks to match shipped code; it adds no requirement, no scenario id and no delta, and carries ADR-0205 as its amendment pointer.
 
 ## Risks
 
 - **`task spec:types` gains a Go dependency.** The task was pure Python. A tree that does not type-check, or a machine without the toolchain, now fails `spec:types` instead of skipping the check. This is the intended direction: a loud failure beats a silent pass. The `-dump-ports` mode reports a load error the way `run` already reports one.
 - **A never-shipped normative port stays `not shipped`.** The membership check cannot fail a port that has no shipped interface, so a deleted shipped port escapes it. `task api:check` covers that case: a removed interface type is a removal against the port's tag (`tools/apicheck/main.go:249-284`). The two gates are complementary, and the design states the division rather than widening `spec:types` into a removal check.
+- **A port retyped to a non-interface also reads `not shipped`.** `-dump-ports` prints interface types only, so a shipped port retyped to a struct or alias produces no line and the row reads `not shipped` rather than `drift`. The same `task api:check` removal check covers it from the tag on; the dump format does not grow a non-interface marker for this case.
 - **Signature drift is not caught here.** A port whose method keeps its name and changes its signature is `match` in this table and a break in `task api:check` from the tag on. Stated in the Non-Goals so a reader does not read the `match` status as a full compatibility claim.
 - **Brittle spec parsing.** The method-line extractor reads a hand-written block. A block that writes a method across lines, or an embedded interface named on a line, must be handled or reported, never dropped. The extractor prints a `port parse:` line and exits 1 when a normative interface block's body carries a line it cannot classify.
 

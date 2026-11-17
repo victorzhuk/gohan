@@ -211,3 +211,26 @@ func captureStdout(t *testing.T) func() string {
 		return buf.String()
 	}
 }
+
+func TestDumpPorts(t *testing.T) {
+	// Port declares its methods out of alphabetical order and embeds Base,
+	// whose Zeta must not leak into Port's line; hidden, Alias and Plain
+	// exercise the unexported, alias and non-interface filters.
+	dir := writeTree(t, map[string]string{
+		"go.mod":     "module example.com/m\n\ngo 1.27\n",
+		"api.go":     "package m\n\ntype Base interface {\n\tZeta()\n}\n\ntype Port interface {\n\tBeta() error\n\tBase\n\tAlpha(n int) string\n}\n\ntype hidden interface {\n\tNope()\n}\n\ntype Alias = Port\n\ntype Plain struct{}\n",
+		"sub/sub.go": "package sub\n\ntype Other interface {\n\tGamma()\n}\n",
+	})
+	out := captureStdout(t)
+	err := run([]string{"-dump-ports", "-dir", dir})
+	got := out()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "example.com/m\tBase\tZeta\n" +
+		"example.com/m\tPort\tAlpha,Beta\n" +
+		"example.com/m/sub\tOther\tGamma\n"
+	if got != want {
+		t.Fatalf("dump-ports printed:\n%q\nwant:\n%q", got, want)
+	}
+}

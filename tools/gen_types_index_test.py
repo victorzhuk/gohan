@@ -32,13 +32,20 @@ var ErrFoo = errors.New("gohan: foo")
 ```
 """
 
+PORT_SPEC = """```go
+type Port interface {
+	Read(ctx context.Context) (string, error)
+}
+```
+"""
+
 MESSAGES = ""
 
 
 TOOLS = ""
 
 
-def make_tree(tmp, stores=STORES, messages=MESSAGES, tools=TOOLS, catalog=CATALOG):
+def make_tree(tmp, stores=STORES, messages=MESSAGES, tools=TOOLS, catalog=CATALOG, dump=''):
     for rel in ('openspec/specs/messages', 'openspec/specs/stores', 'tools', 'docs/design'):
         (tmp / rel).mkdir(parents=True, exist_ok=True)
     (tmp / 'openspec/specs/stores/spec.md').write_text(stores)
@@ -49,11 +56,13 @@ def make_tree(tmp, stores=STORES, messages=MESSAGES, tools=TOOLS, catalog=CATALO
     (tmp / 'docs/design/scenarios.md').write_text('')
     shutil.copy(SCRIPT, tmp / 'tools/gen_types_index.py')
     shutil.copy(SCRIPT.parent / 'package_map.json', tmp / 'tools/package_map.json')
+    (tmp / 'tools/portdump.txt').write_text(dump)
 
 
 def run_tree(tmp):
     return subprocess.run(
-        [sys.executable, str(tmp / 'tools/gen_types_index.py')],
+        [sys.executable, str(tmp / 'tools/gen_types_index.py'),
+         '--port-dump', str(tmp / 'tools' / 'portdump.txt')],
         capture_output=True, text=True, timeout=60,
     )
 
@@ -164,6 +173,208 @@ class GenTypesIndexTest(unittest.TestCase):
         self.assertIn('openspec/specs/messages/spec.md', r.stdout)
         self.assertIn('### Requirement: Blobs', r.stdout)
         self.assertNotIn('Traceback', r.stderr)
+
+    def test_port_method_sets_all_match(self):
+        make_tree(self.tmp, stores=STORES + PORT_SPEC,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        start = doc.index('## Port method sets')
+        section = doc[start:doc.index('\n## ', start)]
+        self.assertIn(
+            '| Port | Capability | Spec methods | Shipped methods | Status |\n'
+            '|---|---|---|---|---|', section)
+        self.assertIn('| `Port` | `stores` | `Read` | `Read` | match |', doc)
+
+    def test_shipped_extra_method_drifts(self):
+        make_tree(self.tmp, stores=STORES + PORT_SPEC,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Extra\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port method-set drift: Port (capability stores)', r.stdout)
+        self.assertIn('  spec    openspec/specs/stores/spec.md: Read', r.stdout)
+        self.assertIn('  shipped github.com/victorzhuk/gohan/stores: Read, Extra', r.stdout)
+        self.assertIn('shipped but not declared: Extra', r.stdout)
+        self.assertIn("'port-drift': ['Port']", r.stdout)
+
+    def test_shipped_missing_declared_method_drifts(self):
+        spec = """```go
+type Port interface {
+	Read(ctx context.Context) (string, error)
+	Other(ctx context.Context) error
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('declared but not shipped: Other', r.stdout)
+
+    def test_declared_port_without_dump_is_not_shipped(self):
+        make_tree(self.tmp, stores=STORES + PORT_SPEC)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        self.assertIn('| `Port` | `stores` | `Read` | - | not shipped |', doc)
+
+    def test_handle_interface_stays_out_of_port_table(self):
+        spec = """```go
+type Conversation interface {
+	Send(ctx context.Context) error
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec,
+                  dump='github.com/victorzhuk/gohan/stores\tConversation\tSend\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        start = doc.index('## Port method sets')
+        section = doc[start:doc.index('\n## ', start)]
+        # The exclusion paragraph names the handles, so assert on the
+        # backticked cell a leaked row would render.
+        self.assertNotIn('| `Conversation` |', section)
+
+    def test_unclassifiable_port_body_line_fails(self):
+        spec = """```go
+type Port interface {
+	Read(ctx context.Context) (string, error)
+	x (ctx context.Context) error
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port parse:', r.stdout)
+
+    def test_duplicate_dump_prefers_package_map_basename(self):
+        dump = ('github.com/victorzhuk/gohan/elsewhere\tPort\tWrite\n'
+                'github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+        make_tree(self.tmp, stores=STORES + PORT_SPEC, dump=dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        self.assertIn('| `Port` | `stores` | `Read` | `Read` | match |', doc)
+
+    def test_illustrative_block_excluded_from_port_table(self):
+        # A leak would pair the dump line below with a declared port and exit 1
+        # as drift, since the dumped method set differs.
+        spec = """```go
+// (illustrative)
+type Port interface {
+	Read(ctx context.Context) (string, error)
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tWrite\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        start = doc.index('## Port method sets')
+        section = doc[start:doc.index('\n## ', start)]
+        # The heading and the `| Port |` header cell carry the word, so assert
+        # on the backticked type-name cell a leaked row would render.
+        self.assertNotIn('| `Port` |', section)
+
+    def test_malformed_dump_line_fails_loudly(self):
+        make_tree(self.tmp, stores=STORES + PORT_SPEC, dump='github.com/x/y\tPort\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port dump failed', r.stdout)
+        self.assertNotIn('Traceback', r.stderr)
+
+    def test_port_body_noise_lines_are_skipped(self):
+        spec = """```go
+type Port interface {
+	// Read is the only real method.
+	io.Reader
+
+	Read(ctx context.Context) (string, error)
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('port parse:', r.stdout)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        self.assertIn('| `Port` | `stores` | `Read` | `Read` | match |', doc)
+
+    def test_two_drifting_ports_report_two_blocks(self):
+        spec = """```go
+type Port interface {
+	Read(ctx context.Context) (string, error)
+}
+```
+
+```go
+type Mirror interface {
+	Send(ctx context.Context) error
+}
+```
+"""
+        dump = ('github.com/victorzhuk/gohan/stores\tPort\tRead,Extra\n'
+                'github.com/victorzhuk/gohan/stores\tMirror\tSend,Lost\n')
+        make_tree(self.tmp, stores=STORES + spec, dump=dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.count('port method-set drift: '), 2)
+        self.assertIn('port method-set drift: Port (capability stores)', r.stdout)
+        self.assertIn('port method-set drift: Mirror (capability stores)', r.stdout)
+
+    def test_duplicate_dump_falls_back_to_fewest_segments(self):
+        # Neither basename matches package_map['stores'], so the fewest-segment
+        # candidate must win; lexicographic order would pick the deep one and
+        # wrongly render match.
+        dump = ('github.com/victorzhuk/gohan/aaa/deep/x\tPort\tRead\n'
+                'github.com/victorzhuk/gohan/zzz\tPort\tWrite\n')
+        make_tree(self.tmp, stores=STORES + PORT_SPEC, dump=dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('  shipped github.com/victorzhuk/gohan/zzz: Write', r.stdout)
+        self.assertIn('shipped but not declared: Write', r.stdout)
+
+    def test_nested_struct_signature_keeps_later_methods(self):
+        spec = """```go
+type Port interface {
+	Read(ctx context.Context, opts struct {
+		N int
+	}) (string, error)
+	Write(ctx context.Context) error
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec,
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Write\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('port parse:', r.stdout)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        self.assertIn('| `Port` | `stores` | `Read`, `Write` | `Read`, `Write` | match |', doc)
+
+    def test_parse_failure_leaves_doc_untouched(self):
+        make_tree(self.tmp)
+        doc_path = self.tmp / 'docs/design/types.md'
+        run_tree(self.tmp)
+        before = doc_path.read_bytes()
+        spec = """```go
+type Port interface {
+	Read(ctx context.Context) (string, error)
+	x (ctx context.Context) error
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port parse:', r.stdout)
+        self.assertEqual(doc_path.read_bytes(), before)
 
 
 if __name__ == '__main__':

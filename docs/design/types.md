@@ -832,6 +832,65 @@ Kind per `docs/design/compatibility.md`: a *port* is implemented by users or ada
 | `Waker` | `suspension` | port |
 | `Workspace` | `sandbox` | port |
 
+## Port method sets
+
+Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, so a port declared only there has no row.
+
+| Port | Capability | Spec methods | Shipped methods | Status |
+|---|---|---|---|---|
+| `Assembler` | `assembly` | `Assemble` | - | not shipped |
+| `AuditLog` | `stores` | `Append`, `Read`, `Purge` | `Append`, `Purge`, `Read` | match |
+| `BlobUploader` | `model` | `Upload` | `Upload` | match |
+| `Block` | `messages` | `isBlock`, `BlockOrigin` | `BlockOrigin`, `isBlock` | match |
+| `CheckpointResumer` | `stores` | `Peek`, `ConsumeIf`, `UpdatePending` | `ConsumeIf`, `Peek`, `UpdatePending` | match |
+| `CheckpointRuns` | `stores` | `SuspensionToken`, `ResumingCheckpoint` | `ResumingCheckpoint`, `SuspensionToken` | match |
+| `Checkpoints` | `stores` | `Put`, `Consume`, `PendingInput` | `Consume`, `PendingInput`, `Put` | match |
+| `CompactionAuditAppender` | `stores` | `AppendCompactionAudit` | `AppendCompactionAudit` | match |
+| `CompactionEventAppender` | `stores` | `AppendCompactionEvent` | `AppendCompactionEvent` | match |
+| `CompactionFallback` | `stores` | `ValidateCompactionFallback` | `ValidateCompactionFallback` | match |
+| `Compactor` | `context` | `Compact` | `Compact` | match |
+| `ContextProvider` | `assembly` | `Slot`, `Provide` | `Provide`, `Slot` | match |
+| `CredentialSource` | `identity` | `Credentials` | `Credentials` | match |
+| `Decider` | `decider` | `Decide` | `Decide` | match |
+| `Diagnostics` | `telemetry` | `Report` | `Report` | match |
+| `EventLog` | `streams` | `Append`, `Read`, `Expire` | `Append`, `Expire`, `Read` | match |
+| `ExportDestination` | `telemetry` | `Name`, `Capabilities`, `Export` | `Capabilities`, `Export`, `Name` | match |
+| `FeedbackStore` | `stores` | `PutFeedback`, `Feedback` | `Feedback`, `PutFeedback` | match |
+| `GaugeTelemetry` | `telemetry` | `Gauge` | `Gauge` | match |
+| `Journal` | `stores` | `Reserve`, `Complete`, `ByFingerprint`, `Unknown` | `ByFingerprint`, `Complete`, `Reserve`, `Unknown` | match |
+| `MemoryStore` | `working-state` | `Entries`, `Put`, `Forget` | `Entries`, `Forget`, `Put` | match |
+| `Model` | `model` | `Profile`, `Generate` | `Generate`, `Profile` | match |
+| `NotesStore` | `working-state` | `Read`, `Write` | `Read`, `Write` | match |
+| `Notifier` | `streams` | `Notify` | `Notify` | match |
+| `OutputStore` | `working-state` | `Put`, `Get` | `Get`, `Put` | match |
+| `PreemptedLister` | `stores` | `Preempted` | `Preempted` | match |
+| `Projection` | `context` | `Project` | `Project` | match |
+| `PromptSource` | `telemetry` | `Prompt` | - | not shipped |
+| `ProviderKeySource` | `model` | `ProviderKey` | `ProviderKey` | match |
+| `ProviderKeyValidator` | `model` | `Validate` | `Validate` | match |
+| `RecordSink` | `telemetry` | `Ingest`, `Flush`, `Shutdown` | `Flush`, `Ingest`, `Shutdown` | match |
+| `ResumeReadyLister` | `stores` | `ResumeReady` | `ResumeReady` | match |
+| `RetentionSource` | `stores` | `Retention` | `Retention` | match |
+| `RunCostRecorder` | `stores` | `RecordCost` | `RecordCost` | match |
+| `Runs` | `stores` | `Start`, `Heartbeat`, `Suspend`, `Resuming`, `Finish`, `ByOperation`, `Stale`, `Reclaim`, `Signal`, `Drain`, `Notices`, `AckNotice` | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | match |
+| `Sandbox` | `sandbox` | `Open` | `Open` | match |
+| `SandboxHandles` | `sandbox` | `Acquire`, `Publish`, `Release`, `Sweep` | `Acquire`, `Publish`, `Release`, `Sweep` | match |
+| `SessionCompactionAppender` | `stores` | `AppendCompaction` | `AppendCompaction` | match |
+| `SessionIndex` | `stores` | `Sessions`, `UpdateSession` | `Sessions`, `UpdateSession` | match |
+| `SessionLog` | `stores` | `Load`, `Append`, `Purge`, `Delete` | `Append`, `Delete`, `Load`, `Purge` | match |
+| `SessionRunFinder` | `stores` | `RunForSession` | `RunForSession` | match |
+| `SessionWorkspaceMeta` | `stores` | `WorkspaceMeta`, `SetWorkspaceMeta`, `ImportWorkspaceMeta` | `ImportWorkspaceMeta`, `SetWorkspaceMeta`, `WorkspaceMeta` | match |
+| `SessionWorkspaceOwnerGuard` | `stores` | `WithWorkspaceOwner` | `WithWorkspaceOwner` | match |
+| `Sink` | `runtime` | `Emit` | `Emit` | match |
+| `SkillSource` | `skills` | `List`, `Load`, `Resource` | `List`, `Load`, `Resource` | match |
+| `SummarizePolicySource` | `context` | `SummarizePolicy` | `SummarizePolicy` | match |
+| `Telemetry` | `telemetry` | `StartSpan`, `Count`, `Record` | `Count`, `Record`, `StartSpan` | match |
+| `TelemetryLifecycle` | `telemetry` | `Flush`, `Shutdown` | `Flush`, `Shutdown` | match |
+| `TokenCounter` | `model` | `Count` | `Count` | match |
+| `TokenEstimator` | `model` | `Estimate` | `Estimate` | match |
+| `Waker` | `suspension` | `Schedule` | `Schedule` | match |
+| `Workspace` | `sandbox` | `Exec`, `Put`, `Get`, `SetEnv`, `Snapshot`, `Close` | `Close`, `Exec`, `Get`, `Put`, `SetEnv`, `Snapshot` | match |
+
 ## Duplicate definitions
 
 none
