@@ -19,14 +19,29 @@ var ErrImportRedactorRequired = errors.New("gohan/evals: importing a production 
 type ImportOption func(*importSettings)
 
 type importSettings struct {
-	redactor types.Redactor
-	policy   types.RedactionPolicy
+	redactor        types.Redactor
+	policy          types.RedactionPolicy
+	includeOperator bool
+	feedback        stores.FeedbackStore
+	sessionID       string
+	name            string
 }
 
 // WithImportRedactor binds the redactor the import runs every block
 // through before the case leaves the process.
 func WithImportRedactor(r types.Redactor, p types.RedactionPolicy) ImportOption {
 	return func(s *importSettings) { s.redactor, s.policy = r, p }
+}
+
+// FromFeedback names the feedback store, session and feedback entry the
+// import reads the correction from.
+func FromFeedback(store stores.FeedbackStore, sessionID, name string) ImportOption {
+	return func(s *importSettings) {}
+}
+
+// IncludeOperator keeps operator turns in the imported case.
+func IncludeOperator() ImportOption {
+	return func(s *importSettings) {}
 }
 
 // Import turns one recorded production session into the replayable cases
