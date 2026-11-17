@@ -30,6 +30,8 @@ const (
 
 	MetricFeedback = "gohan.feedback"
 
+	MetricPromptFallback = "gohan.prompt.fallback"
+
 	MetricEvalScore    = "gohan.eval.score"
 	MetricEvalUnstable = "gohan.eval.unstable"
 
@@ -53,6 +55,7 @@ var DefaultMetrics = []Metric{
 	{Name: MetricSkillRejected, Labels: []string{"reason"}},
 	{Name: MetricSkillResourceReads},
 	{Name: MetricToolManifestDrift, Labels: []string{"source"}},
+	{Name: MetricPromptFallback, Labels: []string{"name", "flow", "release", "variant"}},
 }
 
 // Metric is one metric registration: its name and the label names it
@@ -104,6 +107,7 @@ var labelCanonical = map[string]string{
 	types.KeyRunID:         "run_id",
 	types.KeySubject:       "subject",
 	types.KeyApprover:      "approver",
+	types.KeyPromptName:    "name",
 }
 
 // Metrics forwards counter and histogram emissions to a sink, carrying the
