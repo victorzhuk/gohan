@@ -92,6 +92,7 @@ type Stack struct {
 	egressClient       func(p types.EgressPolicy) *http.Client
 	pinned             *types.PinnedManifest
 	prompts            chains.PromptSet
+	skillSet           SkillSet
 	sequentialTools    bool
 	allowAnonymous     bool
 	allowCache         bool
@@ -210,6 +211,7 @@ func Build(opts ...Option) (*Stack, error) {
 		egressClient:       cfg.egressClient,
 		pinned:             cfg.pinned,
 		prompts:            cfg.prompts,
+		skillSet:           cfg.skillSet,
 		sequentialTools:    cfg.sequentialTools,
 		allowAnonymous:     cfg.allowAnonymous,
 		allowCache:         cfg.allowCache,
@@ -247,6 +249,11 @@ func Build(opts ...Option) (*Stack, error) {
 		return nil, err
 	}
 	s.manifest = computeReleaseManifest(profiles, cfg.prompts, cfg.pinned)
+	if s.skillSet != nil {
+		for k, v := range s.skillSet.SkillHashes() {
+			s.manifest.Skills[k] = v
+		}
+	}
 	logger := cfg.logger
 	if logger == nil {
 		logger = slog.Default()

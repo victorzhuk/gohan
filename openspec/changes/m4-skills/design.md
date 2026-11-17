@@ -45,6 +45,7 @@ Proposed scenarios:
 - `core/aliases.go` gains `type ContextProvider = types.ContextProvider`; the alias is additive and makes the spec name `gohan.ContextProvider` resolve.
 - Frontmatter parsing uses a restricted YAML subset: flat `key: value` scalars plus one string-list key `required_tools`. ADR-0192 records the subset and its failure mode.
 - `std/telemetry/metrics.go` gains `gohan.skill.loaded`, `gohan.skill.rejected` and `gohan.skill.resource_reads` beside the existing registrations. `gohan.tool.manifest_drift{source="skill"}` reuses the pinned-manifest surface in `std/manifest.go`.
+- Core gains the `SkillSet` floor port (`SkillHashes`, `RequiredTools`) and the `WithSkillSet` Build option: Build validates required tools for flows registering `load_skill`, fills `ReleaseManifest.Skills`, and `Explain` lists the registered catalog. The growth is additive and opt-in.
 
 **9. flowdef (`m4-flowdef-core`).**
 

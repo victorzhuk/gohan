@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,4 +275,40 @@ func mustBuild(t *testing.T, sink *recordingSink) *Metrics {
 		t.Fatalf("build: %v", err)
 	}
 	return metrics
+}
+
+func TestDefaultMetricsSkillRegistrations(t *testing.T) {
+	tests := []struct {
+		name     string
+		constant string
+		labels   []string
+	}{
+		{"gohan.skill.loaded", MetricSkillLoaded, []string{"name"}},
+		{"gohan.skill.rejected", MetricSkillRejected, []string{"reason"}},
+		{"gohan.skill.resource_reads", MetricSkillResourceReads, nil},
+		{"gohan.tool.manifest_drift", MetricToolManifestDrift, []string{"source"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.constant != tc.name {
+				t.Fatalf("metric name = %q, want %q", tc.constant, tc.name)
+			}
+			var found *Metric
+			for i := range DefaultMetrics {
+				if DefaultMetrics[i].Name == tc.name {
+					found = &DefaultMetrics[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatalf("DefaultMetrics has no %q registration", tc.name)
+			}
+			if !slices.Equal(found.Labels, tc.labels) {
+				t.Fatalf("%s labels = %v, want %v", tc.name, found.Labels, tc.labels)
+			}
+		})
+	}
+	if _, err := Build(&recordingSink{}, DefaultMetrics); err != nil {
+		t.Fatalf("Build refused DefaultMetrics: %v", err)
+	}
 }

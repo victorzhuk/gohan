@@ -1,4 +1,40 @@
 {
+  "flow.route-selects-subflow": {
+    "capability": "flow",
+    "origin": "m4-flow-recipes",
+    "title": "route selects subflow",
+    "deferred_to": "M4"
+  },
+  "flow.pipeline-sequential-composition": {
+    "capability": "flow",
+    "origin": "m4-flow-recipes",
+    "title": "pipeline composes sequentially",
+    "deferred_to": "M4"
+  },
+  "flow.rag-retrieval-guarded": {
+    "capability": "flow",
+    "origin": "m4-flow-recipes",
+    "title": "retrieval is guarded",
+    "deferred_to": "M4"
+  },
+  "flow.judge-decider-score": {
+    "capability": "flow",
+    "origin": "m4-flow-recipes",
+    "title": "judge returns a score",
+    "deferred_to": "M4"
+  },
+  "flow.refine-iteration-cap": {
+    "capability": "flow",
+    "origin": "m4-flow-recipes",
+    "title": "refinement has an iteration cap",
+    "deferred_to": "M4"
+  },
+  "flow.quarantine-origins": {
+    "capability": "flow",
+    "origin": "m4-flow-recipes",
+    "title": "quarantine retains origins",
+    "deferred_to": "M4"
+  },
   "flow.plain-invoke": {
     "capability": "flow",
     "origin": "R1",
@@ -1125,6 +1161,18 @@
     "title": "live camunda invoice under load",
     "deferred_to": "M3"
   },
+  "context.summarize-prompt-from-promptset": {
+    "capability": "context",
+    "origin": "m4-flow-recipes",
+    "title": "summarize uses PromptSet compaction prompt",
+    "deferred_to": "M4"
+  },
+  "context.summarize-policy-source": {
+    "capability": "context",
+    "origin": "m4-flow-recipes",
+    "title": "summarize policy follows profile",
+    "deferred_to": "M4"
+  },
   "context.projection-does-not-write": {
     "capability": "context",
     "origin": "ADR-0090",
@@ -1553,74 +1601,82 @@
   "skills.catalog-prefix-stable": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "catalog in prefix",
-    "deferred_to": "M4"
+    "title": "catalog in prefix"
   },
   "skills.body-on-demand": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "body on demand",
-    "deferred_to": "M4"
+    "title": "body on demand"
   },
   "skills.body-clearable": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "body clearable",
-    "deferred_to": "M4"
+    "title": "body clearable"
   },
   "skills.resource-to-store": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "resource via store",
-    "deferred_to": "M4"
+    "title": "resource via store"
   },
   "skills.untrusted-no-scripts": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "untrusted is instructions-only",
-    "deferred_to": "M4"
+    "title": "untrusted is instructions-only"
   },
   "skills.script-sandboxed": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "scripts only in sandbox",
-    "deferred_to": "M4"
+    "title": "scripts only in sandbox"
   },
   "skills.description-guarded": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "injected description excluded",
-    "deferred_to": "M4"
+    "title": "injected description excluded"
   },
   "skills.body-guarded": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "body guarded",
-    "deferred_to": "M4"
+    "title": "body guarded"
   },
   "skills.required-tool-missing": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "missing required tool",
-    "deferred_to": "M4"
+    "title": "missing required tool"
   },
   "skills.no-widening": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "loading never widens",
-    "deferred_to": "M4"
+    "title": "loading never widens"
   },
   "skills.manifest-drift": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "skill drift",
-    "deferred_to": "M4"
+    "title": "skill drift"
   },
   "skills.explain-lists": {
     "capability": "skills",
     "origin": "ADR-0094",
-    "title": "explain lists skills",
-    "deferred_to": "M4"
+    "title": "explain lists skills"
+  },
+  "skills.frontmatter-inline-tools": {
+    "capability": "skills",
+    "origin": "m4-skills",
+    "title": "inline required tools"
+  },
+  "skills.frontmatter-rejected": {
+    "capability": "skills",
+    "origin": "m4-skills",
+    "title": "unsupported frontmatter"
+  },
+  "skills.metric-emission": {
+    "capability": "skills",
+    "origin": "m4-skills",
+    "title": "skill metric emission"
+  },
+  "skills.manifest-drift-metric": {
+    "capability": "skills",
+    "origin": "m4-skills",
+    "title": "skill manifest drift metric"
   },
   "agui.message-id-stable": {
     "capability": "agui",

@@ -3,7 +3,9 @@ package gohan
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -139,6 +141,20 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			return fmt.Errorf("flow %q: %w", name, types.ErrExtraGovernedKey{Key: key})
 		}
 		req.Tools = toolSpecs(spec.Tools)
+		if s.skillSet != nil && flowLoadsSkills(req.Tools) {
+			registered := make(map[string]struct{}, len(req.Tools))
+			for _, t := range req.Tools {
+				registered[t.Name] = struct{}{}
+			}
+			required := s.skillSet.RequiredTools()
+			for _, skill := range slices.Sorted(maps.Keys(required)) {
+				for _, tool := range required[skill] {
+					if _, ok := registered[tool]; !ok {
+						return fmt.Errorf("flow %q: skill %q requires unregistered tool %q", name, skill, tool)
+					}
+				}
+			}
+		}
 		clients := make(map[string]*http.Client)
 		for i := range req.Tools {
 			toolSpec := req.Tools[i]

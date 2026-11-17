@@ -72,7 +72,11 @@ func CallTool(ctx context.Context, set ToolSet, name string, args jsontext.Value
 		var suspended *SuspendError
 		var aborted *AbortError
 		var handedOff *types.HandoffError
-		if errors.As(err, &suspended) || errors.As(err, &aborted) || errors.As(err, &handedOff) || errors.Is(err, context.Canceled) {
+		var blocked *types.GuardBlockedError
+		// A guard block is a control signal the driver renders as
+		// GuardBlocked plus Done{StopGuardBlocked}, not an ordinary tool
+		// failure.
+		if errors.As(err, &suspended) || errors.As(err, &aborted) || errors.As(err, &handedOff) || errors.Is(err, context.Canceled) || errors.As(err, &blocked) {
 			return types.ToolResult{}, err
 		}
 		var unknown types.UnknownOutcomeError

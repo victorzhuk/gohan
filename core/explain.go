@@ -56,7 +56,7 @@ func (s *Stack) Explain(f any) chains.Explanation {
 		// The native runtime steps at effect boundaries.
 		Granularity: granularity,
 		Prompts:     chains.PromptFields(s.prompts),
-		Skills:      map[string]string{},
+		Skills:      s.skillHashes(),
 		Release:     s.manifest.ID(),
 	}
 	if step, ok := cacheStep(cfg.modelChain); ok && s.allowCache {

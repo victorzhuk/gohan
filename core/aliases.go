@@ -87,6 +87,7 @@ type (
 	UncertainOutcomeError = types.UncertainOutcomeError
 
 	Capabilities          = types.Capabilities
+	ContextProvider       = types.ContextProvider
 	Effect                = types.Effect
 	EgressDenied          = types.EgressDenied
 	EgressPolicy          = types.EgressPolicy

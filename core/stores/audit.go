@@ -34,6 +34,7 @@ const (
 	AuditEgressDenied AuditKind = "egress_denied"
 	AuditNoticeDead   AuditKind = "notice_dead"
 	AuditCompacted    AuditKind = "compaction"
+	AuditSkillLoaded  AuditKind = "skill.loaded"
 )
 
 // AuditRecord is one entry of the decision trail. It carries checksums and

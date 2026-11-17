@@ -35,6 +35,11 @@ const (
 
 	MetricShadowRuns       = "gohan.shadow.runs"
 	MetricShadowSuppressed = "gohan.shadow.suppressed"
+
+	MetricSkillLoaded        = "gohan.skill.loaded"
+	MetricSkillRejected      = "gohan.skill.rejected"
+	MetricSkillResourceReads = "gohan.skill.resource_reads"
+	MetricToolManifestDrift  = "gohan.tool.manifest_drift"
 )
 
 // DefaultMetrics are the metric registrations the std presets carry. A
@@ -44,6 +49,10 @@ var DefaultMetrics = []Metric{
 	{Name: MetricFeedback, Labels: []string{"name", "flow"}},
 	{Name: MetricShadowRuns, Labels: []string{"flow", "release", "variant"}},
 	{Name: MetricShadowSuppressed, Labels: []string{"tool", "release", "variant"}},
+	{Name: MetricSkillLoaded, Labels: []string{"name"}},
+	{Name: MetricSkillRejected, Labels: []string{"reason"}},
+	{Name: MetricSkillResourceReads},
+	{Name: MetricToolManifestDrift, Labels: []string{"source"}},
 }
 
 // Metric is one metric registration: its name and the label names it

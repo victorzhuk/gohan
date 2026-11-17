@@ -23,4 +23,4 @@ None.
 
 ## Impact
 
-The implementation affects `std/skills`, `std/internal/yamlmini`, `std/telemetry` and the additive alias in `core`. ADR-0192 records the package and parser decisions. Existing skill contracts and port method sets remain unchanged.
+The implementation affects `std/skills`, `std/internal/yamlmini`, `std/telemetry` and the additive alias, the `SkillSet` port and `WithSkillSet` option in `core`. ADR-0192 records the package and parser decisions. Existing skill contracts and port method sets remain unchanged.

@@ -19,6 +19,8 @@ Reject unsupported keys, duplicate keys, malformed syntax, non-string list entri
 
 Register `gohan.skill.loaded{name}`, `gohan.skill.rejected{reason}` and `gohan.skill.resource_reads` in standard telemetry. Reuse the pinned-manifest surface for `gohan.tool.manifest_drift{source="skill"}`.
 
+Build consumes skills through the `SkillSet` floor port registered with `WithSkillSet`; required-tool validation, release-manifest hashes and Explain's skill list read that port. No existing port changes.
+
 ## Consequences
 
 The root module needs no YAML dependency. Frontmatter outside the specified subset fails even if a general YAML parser accepts it. Skill source and tool controls retain their existing trust and containment rules. The parser serves both consumers without widening the skills grammar.

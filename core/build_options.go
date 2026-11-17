@@ -152,6 +152,7 @@ type config struct {
 	telemetry          types.Telemetry
 	pinned             *types.PinnedManifest
 	prompts            chains.PromptSet
+	skillSet           SkillSet
 	sequentialTools    bool
 	allowAnonymous     bool
 	allowCache         bool
@@ -354,6 +355,16 @@ func WithLogger(l *slog.Logger) Option {
 func WithTelemetry(t types.Telemetry) Option {
 	return func(c *config) error {
 		c.telemetry = t
+		return nil
+	}
+}
+
+// WithSkillSet registers the skills catalog Build validates required
+// tools against and hashes into the release manifest. Without it no
+// skill check runs.
+func WithSkillSet(s SkillSet) Option {
+	return func(c *config) error {
+		c.skillSet = s
 		return nil
 	}
 }
