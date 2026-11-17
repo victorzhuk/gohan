@@ -643,6 +643,10 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				info.Mode = run.Mode
 			}
 		}
+		if prev, ok := types.RunInfoFrom(runCtx); ok {
+			info.PromptName = prev.PromptName
+			info.PromptVersion = prev.PromptVersion
+		}
 		runCtx = types.WithRunInfo(runCtx, info)
 		var unresolved []types.CallKey
 		if c.verifier != nil && c.journal != nil {

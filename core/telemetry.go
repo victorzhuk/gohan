@@ -80,6 +80,12 @@ func runSpanAttrs(info types.RunInfo) []types.Attr {
 	if info.Variant != "" {
 		attrs = append(attrs, types.String(types.KeyVariant, info.Variant))
 	}
+	if info.PromptName != "" {
+		attrs = append(attrs, types.String(types.KeyPromptName, info.PromptName))
+	}
+	if info.PromptVersion != "" {
+		attrs = append(attrs, types.String(types.KeyPromptVersion, info.PromptVersion))
+	}
 	return attrs
 }
 

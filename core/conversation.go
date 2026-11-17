@@ -447,6 +447,28 @@ func (c *conversation) runIdentityCtx(ctx context.Context, runID, sessionID stri
 	return types.WithRunInfo(ctx, info)
 }
 
+// auditPromptRunStart appends the run-start record a prompt-referencing run
+// owns when the flags path appended none. A failed append is logged and
+// never aborts the run.
+func (c *conversation) auditPromptRunStart(ctx context.Context, info types.RunInfo) {
+	rec := stores.AuditRecord{
+		Kind:          stores.AuditRunStarted,
+		SessionID:     info.SessionID,
+		RunID:         info.RunID,
+		RootRunID:     info.RootRunID,
+		Flow:          c.spec,
+		ReleaseID:     info.ReleaseID,
+		Variant:       info.Variant,
+		Tenant:        info.Principal.Tenant,
+		Subject:       info.Principal.Subject,
+		PromptName:    info.PromptName,
+		PromptVersion: info.PromptVersion,
+	}
+	if err := c.consolidationAudit.Append(ctx, rec); err != nil {
+		slog.WarnContext(ctx, "prompt run-start audit failed", "session", info.SessionID, "run", info.RunID, "err", err)
+	}
+}
+
 // resolveVariant resolves the variant a run carries: the frozen flag
 // snapshot overrides the literal when the named flag is set.
 func (c *conversation) resolveVariant(flags map[string]any) string {

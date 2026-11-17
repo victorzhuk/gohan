@@ -68,20 +68,22 @@ const (
 // budgets and recovery for the whole tree; ParentRunID is set only on
 // sub-flows.
 type RunInfo struct {
-	Flow         string
-	SessionID    string
-	RunID        string
-	RootRunID    string
-	ParentRunID  string
-	Depth        int
-	Turn         int
-	Principal    Principal
-	LatencyClass LatencyClass
-	CostTags     CostTags
-	Residency    string
-	ReleaseID    string
-	Variant      string
-	Mode         RunMode
+	Flow          string
+	SessionID     string
+	RunID         string
+	RootRunID     string
+	ParentRunID   string
+	Depth         int
+	Turn          int
+	Principal     Principal
+	LatencyClass  LatencyClass
+	CostTags      CostTags
+	Residency     string
+	ReleaseID     string
+	Variant       string
+	PromptName    string
+	PromptVersion string
+	Mode          RunMode
 	// Flags is the frozen snapshot evaluated once at run start; it has
 	// the shape of runtime.FlagSnapshot, which the checkpoint state
 	// reuses, so steer and cancel never re-evaluate.

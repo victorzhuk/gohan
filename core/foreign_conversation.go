@@ -112,6 +112,14 @@ func (s *Stack) foreignAgentRun(ctx context.Context, sessionID string, name stri
 	// rt.Start. This env stays separate from the tool-ask env above,
 	// whose zero config the governed ask path relies on.
 	tc := s.nativeTurnConfig(cfg)
+	prctx, blocks, perr := s.resolvePrompt(ctx, cfg, sessionID)
+	if perr != nil {
+		return nil, nil, runtime.AgentRun{}, nil, perr
+	}
+	ctx = prctx
+	if blocks != nil {
+		tc.instruction = blocks
+	}
 	if s.stores.SessionLog == nil {
 		tc.compactionLoad = nil
 	}

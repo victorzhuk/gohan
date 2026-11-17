@@ -60,6 +60,14 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 		}
 
 		tc := stack.nativeTurnConfig(cfg)
+		prctx, blocks, perr := stack.resolvePrompt(ctx, cfg, sessionID)
+		if perr != nil {
+			return ctx, runtime.AgentRun{}, perr
+		}
+		ctx = prctx
+		if blocks != nil {
+			tc.instruction = blocks
+		}
 		if info, ok := types.RunInfoFrom(ctx); ok && info.Mode == types.Shadow {
 			// A shadow run never rewrites the primary history, so the
 			// compaction stage and its publication seams stay unwired.
@@ -99,6 +107,14 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 		ctx = chains.WithLimitsState(ctx, ledger)
 
 		tc := stack.nativeTurnConfig(cfg)
+		prctx, blocks, perr := stack.resolvePrompt(ctx, cfg, sessionID)
+		if perr != nil {
+			return ctx, runtime.NewNative(), runtime.AgentRun{}, nil, perr
+		}
+		ctx = prctx
+		if blocks != nil {
+			tc.instruction = blocks
+		}
 		if info, ok := types.RunInfoFrom(ctx); ok && info.Mode == types.Shadow {
 			// A shadow run never rewrites the primary history, so the
 			// compaction stage and its publication seams stay unwired.

@@ -273,6 +273,13 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 		ctx = withPendingReplay(ctx)
 	}
 	var driveErr error
+	if _, ok := types.RunInfoFrom(ctx); !ok {
+		// Mirrors replayState: the completion writes record as the
+		// originator, so their redaction map joins the session's map
+		// instead of a zero-tenant one.
+		ctx = types.WithPrincipal(ctx, p)
+		ctx = types.WithRunInfo(ctx, types.RunInfo{SessionID: run.SessionID, RunID: run.RunID, Flow: run.Flow, Principal: p})
+	}
 	if _, ok := s.resolvedForeign(run.Flow); ok {
 		// A registered foreign flow re-drives through the same governed
 		// wiring a live run got: the context, the runtime and the ledger
@@ -310,7 +317,15 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 				hist = h
 			}
 		}
+		prctx, blocks, perr := s.resolvePrompt(ctx, cfg, run.SessionID)
+		if perr != nil {
+			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, perr))
+		}
+		ctx = prctx
 		tc := s.nativeTurnConfig(cfg)
+		if blocks != nil {
+			tc.instruction = blocks
+		}
 		tc.gate = nativeBatchGate(cfg, hist)
 		restored := false
 		tc.reserve = func(ctx context.Context, n int) (context.Context, func(), error) {
@@ -340,13 +355,6 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 	}
 	var uncertain []types.CallKey
 	rt = pre.Runtime(rt)
-	if _, ok := types.RunInfoFrom(ctx); !ok {
-		// Mirrors replayState: the completion writes record as the
-		// originator, so their redaction map joins the session's map
-		// instead of a zero-tenant one.
-		ctx = types.WithPrincipal(ctx, p)
-		ctx = types.WithRunInfo(ctx, types.RunInfo{SessionID: run.SessionID, RunID: run.RunID, Flow: run.Flow, Principal: p})
-	}
 	// The tail read carries one bounded completion context; every
 	// completion write in recordRecovered carries its own fresh bound, so
 	// a drive that outlives one bound still records its tail and exactly

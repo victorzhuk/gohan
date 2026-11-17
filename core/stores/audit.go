@@ -40,35 +40,37 @@ const (
 // AuditRecord is one entry of the decision trail. It carries checksums and
 // sizes of args and results, never their content.
 type AuditRecord struct {
-	Kind         AuditKind
-	At           time.Time
-	SessionID    string
-	RunID        string
-	RootRunID    string
-	Flow         string
-	ReleaseID    string
-	Variant      string
-	Subject      string
-	Tenant       string
-	Tool         string
-	Effect       types.Effect
-	ArgsChecksum string
-	Decision     string
-	Host         string
-	Reason       string
-	Confidence   float64
-	Approver     string
-	Verdict      string
-	Outcome      types.Outcome
-	ResultSHA    string
-	ResultBytes  int
-	Stage        types.GuardStage
-	Model        string
-	ModelVersion string
-	Compaction   *CompactionAudit
-	ManifestHash string
-	PrevHash     string
-	Hash         string
+	Kind          AuditKind
+	At            time.Time
+	SessionID     string
+	RunID         string
+	RootRunID     string
+	Flow          string
+	ReleaseID     string
+	Variant       string
+	PromptName    string
+	PromptVersion string
+	Subject       string
+	Tenant        string
+	Tool          string
+	Effect        types.Effect
+	ArgsChecksum  string
+	Decision      string
+	Host          string
+	Reason        string
+	Confidence    float64
+	Approver      string
+	Verdict       string
+	Outcome       types.Outcome
+	ResultSHA     string
+	ResultBytes   int
+	Stage         types.GuardStage
+	Model         string
+	ModelVersion  string
+	Compaction    *CompactionAudit
+	ManifestHash  string
+	PrevHash      string
+	Hash          string
 }
 
 // AuditLog is the append-only decision trail. Only chain steps and the
@@ -373,6 +375,11 @@ func auditHash(r AuditRecord) string {
 	// identity-less record writes no bytes for it, keeping legacy seals.
 	if r.ReleaseID != "" || r.Variant != "" {
 		_, _ = fmt.Fprintf(h, "\n%s\n%s", r.ReleaseID, r.Variant)
+	}
+	// Prompt identity entered the chain after release identity; a record
+	// without it writes no bytes, keeping legacy seals.
+	if r.PromptName != "" || r.PromptVersion != "" {
+		_, _ = fmt.Fprintf(h, "\n%s\n%s", r.PromptName, r.PromptVersion)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
