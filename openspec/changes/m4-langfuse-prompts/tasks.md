@@ -11,7 +11,7 @@ Risk depth: existing-service-strict.
 
 - [x] 2.1 Implement prompt resolution, required fallback, TTL caching, sticky session selection, and prompt version attribution.
   Acceptance: `telemetry.prompt-source-outage` passes with fallback text, fallback version and the fallback metric. Cache expiry, sticky selection, and literal instructions are covered.
-- [ ] 2.2 Bind the Langfuse convention and implement the HTTP prompt, skill, dataset, and evaluation adapter.
+- [x] 2.2 Bind the Langfuse convention and implement the HTTP prompt, skill, dataset, and evaluation adapter.
   Acceptance: `telemetry.langfuse-preset` passes with the prescribed attributes and content capture off. Remote skills remain untrusted, datasets return `[]evals.Case`, and evaluation export uses `types.SignalEval` through `types.RecordSink`.
 
 ## 3. Integration
