@@ -8,6 +8,7 @@ use (
 	./adapter/e2b
 	./adapter/eino
 	./adapter/jev
+	./adapter/langfuse
 	./adapter/mcp
 	./adapter/openai
 	./adapter/openfeature

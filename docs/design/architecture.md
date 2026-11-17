@@ -165,7 +165,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     mcp/         client + server (2026-07-28)                      M3          official go-sdk
     redis/       Limiter with quota pools + admission control, EventLog       M3     go-redis
     jev/         Decider                                  ON DISK     blocked live transport (no official Jev API)
-    langfuse/    PromptSource, SkillSource, RecordSink, datasets  M4 (`m4-langfuse-prompts`)   OTLP
+    langfuse/    PromptSource, SkillSource, RecordSink, datasets  ON DISK   OTLP
     openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
     agui/        AG-UI server transport (SSE, WebSocket)  M4 (`m4-agui-transport`)
     httpapi/     REST + SSE transport generated from api/gohan.yaml  M4 (`m4-httpapi`)  ogen
