@@ -16,7 +16,7 @@ Risk depth: existing-service-strict.
 
 ## 3. Integration
 
-- [ ] 3.1 Run the assigned scenarios and race checks for concurrent prompt resolution and export. Check source outage, cache expiry, unsupported evaluation destinations, and sink lifecycle behavior.
+- [x] 3.1 Run the assigned scenarios and race checks for concurrent prompt resolution and export. Check source outage, cache expiry, unsupported evaluation destinations, and sink lifecycle behavior.
   Acceptance: `telemetry.langfuse-preset` and `telemetry.prompt-source-outage` pass as exact-ID subtests. Concurrent resolution and export pass race checks. Unsupported destinations fail with `types.ErrExportUnsupportedSignal`.
-- [ ] 3.2 Verify `task lint`, `task spec`, `task test`, and `task api:check`. Add an `[Unreleased]` changelog entry.
+- [x] 3.2 Verify `task lint`, `task spec`, `task test`, and `task api:check`. Add an `[Unreleased]` changelog entry.
   Acceptance: all four targets pass and the changelog describes prompt resolution and Langfuse integration.
