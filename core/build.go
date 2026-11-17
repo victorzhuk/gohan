@@ -75,6 +75,7 @@ type StrategyPlan struct {
 type Stack struct {
 	logger             *slog.Logger
 	telemetry          types.Telemetry
+	promptSource       types.PromptSource
 	sandboxHandles     types.SandboxHandles
 	sandboxPolicy      types.SandboxPolicy
 	models             []types.Model
@@ -157,6 +158,35 @@ func (s *Stack) Prompts() chains.PromptSet { return s.prompts }
 // profiles, prompts and tool hashes.
 func (s *Stack) Manifest() ReleaseManifest { return s.manifest }
 
+// promptRefs collects the deduped prompt references the registered flow
+// definitions declare, native and foreign; Build hashes the name and label
+// pairs into the manifest's prompt bindings.
+func promptRefs(natives []NativeSpec, foreign []ForeignSpec) []PromptRef {
+	var refs []PromptRef
+	seen := make(map[PromptRef]struct{})
+	for _, spec := range natives {
+		if spec.PromptRef == nil {
+			continue
+		}
+		if _, dup := seen[*spec.PromptRef]; dup {
+			continue
+		}
+		seen[*spec.PromptRef] = struct{}{}
+		refs = append(refs, *spec.PromptRef)
+	}
+	for _, spec := range foreign {
+		if spec.PromptRef == nil {
+			continue
+		}
+		if _, dup := seen[*spec.PromptRef]; dup {
+			continue
+		}
+		seen[*spec.PromptRef] = struct{}{}
+		refs = append(refs, *spec.PromptRef)
+	}
+	return refs
+}
+
 // Build applies the options and validates everything knowable before the
 // first call: option bounds, and the strategy resolution each configured
 // flow resolves to. Flows validate further in their constructors.
@@ -196,6 +226,7 @@ func Build(opts ...Option) (*Stack, error) {
 	s := &Stack{
 		logger:             cfg.logger,
 		telemetry:          cfg.telemetry,
+		promptSource:       cfg.promptSource,
 		models:             cfg.models,
 		middleware:         cfg.middleware,
 		estimator:          cfg.estimator,
@@ -248,7 +279,7 @@ func Build(opts ...Option) (*Stack, error) {
 	if err := s.resolveForeign(cfg.foreign, profiles, cfg.redactor, cfg.redactionPolicy); err != nil {
 		return nil, err
 	}
-	s.manifest = computeReleaseManifest(profiles, cfg.prompts, cfg.pinned)
+	s.manifest = computeReleaseManifest(profiles, cfg.prompts, cfg.pinned, promptRefs(cfg.native, cfg.foreign))
 	if s.skillSet != nil {
 		for k, v := range s.skillSet.SkillHashes() {
 			s.manifest.Skills[k] = v

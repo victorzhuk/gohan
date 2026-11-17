@@ -41,10 +41,11 @@ func hashString(s string) string {
 }
 
 // computeReleaseManifest hashes what M0 can pin: the configured profile
-// versions, every PromptSet string, and the reviewed tool hashes from the
-// pinned manifest when one was supplied. The absent sections stay empty
-// and named.
-func computeReleaseManifest(profiles map[string]types.ModelProfile, prompts chains.PromptSet, pinned *types.PinnedManifest) ReleaseManifest {
+// versions, every PromptSet string, the reviewed tool hashes from the
+// pinned manifest when one was supplied, and the referenced prompt
+// bindings the registered flow definitions declare. The absent sections
+// stay empty and named.
+func computeReleaseManifest(profiles map[string]types.ModelProfile, prompts chains.PromptSet, pinned *types.PinnedManifest, refs []PromptRef) ReleaseManifest {
 	m := ReleaseManifest{
 		Models:      map[string]string{},
 		Prompts:     map[string]string{},
@@ -58,6 +59,9 @@ func computeReleaseManifest(profiles map[string]types.ModelProfile, prompts chai
 	}
 	for name, val := range chains.PromptFields(prompts) {
 		m.Prompts[name] = hashString(val)
+	}
+	for _, ref := range refs {
+		m.Prompts["ref:"+ref.Name+"/"+ref.Label] = hashString(ref.Name + "\x00" + ref.Label)
 	}
 	if pinned != nil {
 		for _, t := range pinned.Tools {

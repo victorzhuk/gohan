@@ -36,6 +36,8 @@ func TestCanonicalKeys(t *testing.T) {
 		KeyApprover:         "gohan.approver",
 		KeySuspendReason:    "gohan.suspend.reason",
 		KeyNoticeKind:       "gohan.notice.kind",
+		KeyPromptName:       "gohan.prompt.name",
+		KeyPromptVersion:    "gohan.prompt.version",
 	}
 	for k, want := range keys {
 		if k != want {

@@ -1,7 +1,7 @@
 # ADR-0193: Langfuse prompt and dataset adapter
 
 Date: 2026-11-17
-Status: Proposed (m4-langfuse-prompts)
+Status: Accepted
 
 ## Context
 

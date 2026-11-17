@@ -64,7 +64,7 @@ type Prompt struct {
 }
 ```
 
-`AgentSpec.Instruction` may be a literal or `gohan.PromptRef{Name, Label}` resolved through the `PromptSource` at run start (cached with TTL; embedded fallback text is required so an unavailable source never blocks a request). The resolved `Version` is stamped on the run span, the audit record and, for A/B, chosen by a sticky selector (`Decider` over session hash). `adapter/langfuse` implements `PromptSource` over the prompt-management API, an `evals.Sink` for scores via the ingestion API, and a dataset provider.
+A flow definition's instruction may be a literal (`NativeSpec.Instruction` / `ForeignSpec.Instruction`) or `gohan.PromptRef{Name, Label}` resolved through the `PromptSource` at run start (cached with TTL; embedded fallback text is required so an unavailable source never blocks a request). A reference is declared as `NativeSpec.PromptRef` / `ForeignSpec.PromptRef` (`*gohan.PromptRef`); setting both the blocks and the reference fails Build. The resolved `Version` is stamped on the run span, the audit record and, for A/B, chosen by a sticky selector (`Decider` over session hash). `adapter/langfuse` implements `PromptSource` over the prompt-management API, evaluation export through `types.RecordSink` accepting `types.SignalEval`, and a dataset provider.
 
 Spans (OTel GenAI semantic conventions where defined, *verify* current names): `invoke_agent` / `gohan.flow` (run), `invoke_workflow` (graph/workflow flow), `chat` (model call), `plan` (router/decider), `execute_tool` (tool call), `retrieval` (tool call returning `Document` blocks), `gohan.guard` (guard evaluation), `gohan.suspend`, `gohan.resume`.
 
@@ -74,6 +74,7 @@ Canonical attribute keys (core emits these; the `Convention` layer maps them to 
 |---|---|---|
 | `gohan.flow`, `gohan.session_id`, `gohan.run_id`, `gohan.root_run_id`, `gohan.parent_run_id`, `gohan.turn` | run, model, tool spans | `gen_ai.conversation.id` for session |
 | `gohan.tenant`, `gohan.subject` | run span | — |
+| `gohan.prompt.name`, `gohan.prompt.version` | run span | — |
 | `gohan.release`, `gohan.variant`, `gohan.mode` | all spans, all metrics | — |
 | `gohan.model.profile`, `gohan.model.version`, `gohan.model.endpoint`, `gohan.model.key_id` | model span | `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.provider.name` |
 | `gohan.usage.input`, `gohan.usage.cached_input`, `gohan.usage.cache_write`, `gohan.usage.output`, `gohan.usage.hedge_loser`, `gohan.cost` | model span, run span (sums) | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
@@ -637,6 +638,8 @@ ID: `telemetry.no-content-in-logs`
 ### Requirement: Telemetry conventions and prompts
 
 `Stack.Feedback` MUST record each signal through `stores.FeedbackStore`, append the `feedback` audit record and the `FeedbackRecorded` event, and emit `gohan.feedback`. The metric MUST be registered with the labels `name` and `flow` only; the metric layer stamps `release` and `variant`, so the observed series is exactly `gohan.feedback{name, flow, release, variant}`.
+
+`core/types` MUST declare `PromptSource{Prompt(ctx context.Context, name, label string) (Prompt, error)}` and `Prompt{Name, Label, Version, Text string}`. A flow definition's instruction MAY be a literal (`NativeSpec.Instruction` / `ForeignSpec.Instruction`) or a `gohan.PromptRef{Name, Label}` (`NativeSpec.PromptRef` / `ForeignSpec.PromptRef`); setting both fails Build. `WithPromptSource(src)` MUST bind the source the reference resolves through at run start. The resolver MUST cache with a TTL, require embedded fallback text so an unavailable source never blocks a run, select an A/B variant by a sticky session hash, and stamp the resolved `Version` on the run span and the audit record. `adapter/langfuse` MUST implement `PromptSource` over the prompt-management API, a `SkillSource` returning `Untrusted` skills, evaluation export through `types.RecordSink` accepting `SignalEval`, and a dataset provider returning `[]evals.Case`. The `Langfuse` convention MUST map the resolved prompt version with content capture off.
 
 #### Scenario: rename is config
 ID: `telemetry.rename-is-config`

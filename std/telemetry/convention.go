@@ -150,9 +150,9 @@ func langfuseExtraAttributes(attr string) []string {
 		return []string{"langfuse.release"}
 	case types.KeyModeAttr:
 		return []string{"langfuse.trace.tags"}
-	case "gohan.prompt.version":
+	case types.KeyPromptVersion:
 		return []string{"langfuse.prompt.version"}
-	case "gohan.prompt.name":
+	case types.KeyPromptName:
 		return []string{"langfuse.prompt.name"}
 	}
 	return nil

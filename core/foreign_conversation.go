@@ -43,6 +43,7 @@ func (s *Stack) resolveForeign(defs []ForeignSpec, profiles map[string]types.Mod
 			Request:       spec.Request,
 			Profile:       spec.Profile,
 			Instruction:   spec.Instruction,
+			PromptRef:     spec.PromptRef,
 			Tools:         spec.Tools,
 			ModelOptions:  spec.ModelOptions,
 			Assemble:      spec.Assemble,

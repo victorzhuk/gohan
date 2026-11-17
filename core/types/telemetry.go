@@ -88,4 +88,6 @@ const (
 	KeyApprover         = "gohan.approver"
 	KeySuspendReason    = "gohan.suspend.reason"
 	KeyNoticeKind       = "gohan.notice.kind"
+	KeyPromptName       = "gohan.prompt.name"
+	KeyPromptVersion    = "gohan.prompt.version"
 )

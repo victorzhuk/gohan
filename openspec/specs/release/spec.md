@@ -168,7 +168,7 @@ ID: `release.online-unscored`
 - **THEN** each result is unscored with a reason and cannot pass a required gate
 
 ### Requirement: Evaluation provenance is durable
-Results MUST retain evaluator versions, evidence references, sampling probability and release identity. Retried exports MUST preserve evaluation IDs.
+Results MUST retain evaluator versions, evidence references, sampling probability and release identity. Retried exports MUST preserve evaluation IDs. Evaluation export MUST use the shipped `types.RecordSink` and `types.SignalEval` records. The Langfuse adapter MUST translate `ExportRecord.Eval` to its ingestion API without introducing a new sink or record shape. A destination that does not admit `SignalEval` MUST fail with `types.ErrExportUnsupportedSignal`.
 
 #### Scenario: Result export resumes
 ID: `release.online-provenance`

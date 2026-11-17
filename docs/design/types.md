@@ -865,7 +865,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `OutputStore` | `working-state` | `Put`, `Get` | `Get`, `Put` | match |
 | `PreemptedLister` | `stores` | `Preempted` | `Preempted` | match |
 | `Projection` | `context` | `Project` | `Project` | match |
-| `PromptSource` | `telemetry` | `Prompt` | - | not shipped |
+| `PromptSource` | `telemetry` | `Prompt` | `Prompt` | match |
 | `ProviderKeySource` | `model` | `ProviderKey` | `ProviderKey` | match |
 | `ProviderKeyValidator` | `model` | `Validate` | `Validate` | match |
 | `RecordSink` | `telemetry` | `Ingest`, `Flush`, `Shutdown` | `Flush`, `Ingest`, `Shutdown` | match |

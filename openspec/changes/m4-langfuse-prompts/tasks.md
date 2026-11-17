@@ -2,9 +2,9 @@ Risk depth: existing-service-strict.
 
 ## 1. Contracts
 
-- [ ] 1.1 Register the delta's proposed scenario IDs in `openspec/scenarios.json` with `origin` = `m4-langfuse-prompts` and `deferred_to: "M4"`. There are no new IDs to register. Regenerate `docs/design/types.md` and sync the telemetry and release deltas. Verify `openspec validate m4-langfuse-prompts --strict` and `task spec:types`.
+- [x] 1.1 Register the delta's proposed scenario IDs in `openspec/scenarios.json` with `origin` = `m4-langfuse-prompts` and `deferred_to: "M4"`. There are no new IDs to register. Regenerate `docs/design/types.md` and sync the telemetry and release deltas. Verify `openspec validate m4-langfuse-prompts --strict` and `task spec:types`.
   Acceptance: existing scenario registry entries remain unchanged at admission. Strict validation passes and the types index has no unrelated changes.
-- [ ] 1.2 Freeze the prompt port, reference, resolver, dataset and export shapes against the frozen contract and shipped record sink.
+- [x] 1.2 Freeze the prompt port, reference, resolver, dataset and export shapes against the frozen contract and shipped record sink.
   Acceptance: the prompt port matches the telemetry contract exactly. Existing sink and evaluation record method sets remain unchanged.
 
 ## 2. Behavior

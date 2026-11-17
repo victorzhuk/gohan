@@ -16,9 +16,12 @@ import (
 // Request.Tools is derived from Tools during resolution, never supplied
 // independently.
 type NativeSpec struct {
-	Request      FlowRequest
-	Profile      string
-	Instruction  []types.Block
+	Request     FlowRequest
+	Profile     string
+	Instruction []types.Block
+	// PromptRef names the versioned prompt this flow's instruction resolves
+	// from at run start. Set either Instruction blocks or PromptRef, never both.
+	PromptRef    *PromptRef
 	Tools        []types.Tool
 	ModelOptions types.ModelOptions
 	Assemble     func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error)
@@ -73,10 +76,13 @@ func (s *Stack) ContextPolicy(flow string) (stores.ContextPolicy, bool) {
 // name is Request.Name. NewRuntime runs once per run, so concurrent
 // sessions share no backend state.
 type ForeignSpec struct {
-	Request      FlowRequest
-	Profile      string
-	NewRuntime   func() runtime.Runtime
-	Instruction  []types.Block
+	Request     FlowRequest
+	Profile     string
+	NewRuntime  func() runtime.Runtime
+	Instruction []types.Block
+	// PromptRef names the versioned prompt this flow's instruction resolves
+	// from at run start. Set either Instruction blocks or PromptRef, never both.
+	PromptRef    *PromptRef
 	Tools        []types.Tool
 	ModelOptions types.ModelOptions
 	// ToolChain declares the per-call tool middleware the flow's calls run

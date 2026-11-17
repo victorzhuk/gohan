@@ -24,6 +24,7 @@ type resolvedNativeConfig struct {
 	plan            StrategyPlan
 	request         FlowRequest
 	instruction     []types.Block
+	promptRef       *PromptRef
 	tools           []types.Tool
 	specs           []types.ToolSpec
 	clients         map[string]*http.Client
@@ -243,6 +244,17 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 		if err != nil {
 			return err
 		}
+		if spec.PromptRef != nil {
+			if len(spec.Instruction) > 0 {
+				return fmt.Errorf("flow %q: instruction and prompt reference are mutually exclusive", name)
+			}
+			if spec.PromptRef.Name == "" {
+				return fmt.Errorf("flow %q: prompt reference needs a name", name)
+			}
+			if s.promptSource == nil {
+				return fmt.Errorf("flow %q: prompt reference needs WithPromptSource", name)
+			}
+		}
 		resolved[name] = &resolvedNativeConfig{
 			flow:               name,
 			model:              model,
@@ -250,6 +262,7 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			plan:               plan,
 			request:            req,
 			instruction:        cloneBlocks(spec.Instruction),
+			promptRef:          spec.PromptRef,
 			tools:              cloneTools(spec.Tools),
 			specs:              req.Tools,
 			clients:            clients,

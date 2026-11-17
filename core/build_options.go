@@ -150,6 +150,7 @@ type config struct {
 	egressClient       func(p types.EgressPolicy) *http.Client
 	logger             *slog.Logger
 	telemetry          types.Telemetry
+	promptSource       types.PromptSource
 	pinned             *types.PinnedManifest
 	prompts            chains.PromptSet
 	skillSet           SkillSet
@@ -355,6 +356,18 @@ func WithLogger(l *slog.Logger) Option {
 func WithTelemetry(t types.Telemetry) Option {
 	return func(c *config) error {
 		c.telemetry = t
+		return nil
+	}
+}
+
+// WithPromptSource binds the source a flow's PromptRef resolves through at
+// run start. Without it a registered PromptRef fails Build.
+func WithPromptSource(src types.PromptSource) Option {
+	return func(c *config) error {
+		if src == nil {
+			return errors.New("gohan: nil prompt source")
+		}
+		c.promptSource = src
 		return nil
 	}
 }

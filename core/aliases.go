@@ -94,6 +94,8 @@ type (
 	Executor              = types.Executor
 	IdentityFieldExcluder = types.IdentityFieldExcluder
 	PrivateRanges         = types.PrivateRanges
+	Prompt                = types.Prompt
+	PromptSource          = types.PromptSource
 	RiskTier              = types.RiskTier
 	SchemaBuilder         = types.SchemaBuilder
 	SchemaOption          = types.SchemaOption
