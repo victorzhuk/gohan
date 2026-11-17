@@ -9,6 +9,7 @@ use (
 	./adapter/eino
 	./adapter/mcp
 	./adapter/openai
+	./adapter/openfeature
 	./adapter/otel
 	./adapter/postgres
 	./adapter/redis

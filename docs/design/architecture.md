@@ -166,7 +166,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     redis/       Limiter with quota pools + admission control, EventLog       M3     go-redis
     jev/         Decider                                  M4 (`m4-jev-decider`)
     langfuse/    PromptSource, SkillSource, RecordSink, datasets  M4 (`m4-langfuse-prompts`)   OTLP
-    openfeature/ Flags                                    M4 (`m4-openfeature-flags`)  openfeature go-sdk
+    openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
     agui/        AG-UI server transport (SSE, WebSocket)  M4 (`m4-agui-transport`)
     httpapi/     REST + SSE transport generated from api/gohan.yaml  M4 (`m4-httpapi`)  ogen
     cel/         ExprLang (default)                       M4 (`m4-cel-expressions`)    cel-go

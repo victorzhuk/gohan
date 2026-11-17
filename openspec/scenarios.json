@@ -2018,6 +2018,18 @@
     "title": "replay asserts snapshot",
     "deferred_to": "M1"
   },
+  "flags.openfeature-freshness": {
+    "capability": "flags",
+    "origin": "m4-openfeature-flags",
+    "title": "provider freshness follows evaluation details",
+    "deferred_to": "M4"
+  },
+  "flags.openfeature-default-suspends": {
+    "capability": "flags",
+    "origin": "m4-openfeature-flags",
+    "title": "SDK fallback suspends live control",
+    "deferred_to": "M4"
+  },
   "working-state.notes-survive-compaction": {
     "capability": "working-state",
     "origin": "ADR-0100",
