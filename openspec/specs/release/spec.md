@@ -54,8 +54,9 @@ func (m ReleaseManifest) ID() string
 - **Delta gating**: `evals.Gate{Baseline, HardBlock: -0.05, Review: -0.02}`; a candidate score below `Baseline+HardBlock` fails, between `HardBlock` and `Review` returns `NeedsReview`, above passes. Absolute thresholds remain available (`MinScore`).
 - **Judges**: `Decider`s at temperature 0 with pinned `Version`; `evals.Judge{Repeat: 3}` takes the median and flags cases whose spread exceeds `0.10` as `Unstable`; judge fingerprint (profile version + instruction hash) is recorded in the report.
 - **Shadow runner**: `evals.Shadow(champion, challenger Flow, inputs)` runs both — from recorded inputs (cassettes) or live, with the challenger in `Shadow` mode — and reports pairwise per input (score delta, tool-sequence diff, cost, latency), never aggregate-only.
-- **Import from feedback**: `evals.Import(ctx, sessionID, evals.FromFeedback(name))` builds cases from the targets carrying that score; a redacted `Correction` becomes the expected output and the score is recorded as the case's provenance. `evals.Online` may weight sampling by feedback (`Rate` per score value); that selection bias is declared in the report.
-- **Import**: `evals.Import(ctx, sessionID) (Case, error)` turns a session into a case through the `Redactor` (`EraseSubject` policy), preserving the tool sequence as a trajectory assertion; intended for the one-case-per-incident rule.
+- **Import**: `evals.Import(ctx, h stores.History, opts ...ImportOption) ([]Case, error)` turns a recorded session into replayable cases through the `Redactor` (`EraseSubject` policy), preserving the tool sequence as a trajectory assertion. A production import without a redactor fails with `ErrImportRedactorRequired`.
+- **Import from feedback**: `evals.FromFeedback(store stores.FeedbackStore, sessionID, name string)` reads `store.Feedback(ctx, sessionID)` and selects the entry named `name`; its redacted `Correction` becomes the expected output and `Case.Tags` records `feedback:<name>` as provenance. `evals.Online` may weight sampling by feedback (`Rate` per score value); that selection bias is declared in the report.
+- **Operator turns**: `evals.IncludeOperator()` admits `types.OriginOperator` turns into an import. Without it, no operator turn becomes an expected output and the trajectory assertion ends at the last model turn before the handoff.
 - **Online**: `evals.Online{Rate, Window, Judges}` is a `Done` hook that samples finished primary runs, runs judges asynchronously outside the request path, and emits `gohan.eval.score{flow, variant, judge}` and `gohan.eval.unstable`.
 - Reports carry `ReleaseID`, `Variant`, dataset hash and judge fingerprint.
 
@@ -108,7 +109,7 @@ ID: `release.run-attributes`
 
 ### Requirement: Evals
 
-The suite MUST fail on an unpinned dataset, and gate results MUST follow the delta bands with judge medians and pairwise shadow reporting.
+The suite MUST fail on an unpinned dataset, and gate results MUST follow the delta bands with judge medians and shadow reports. `Import(ctx, h stores.History, opts ...ImportOption) ([]Case, error)` runs history through the `Redactor`. `FromFeedback(store stores.FeedbackStore, sessionID, name string)` reads `store.Feedback(ctx, sessionID)` by name. `IncludeOperator()` includes `types.OriginOperator`. Provenance rides `Case.Tags`. `gohan.eval.score` carries labels `flow`, `variant` and `judge`.
 
 #### Scenario: dataset pinned
 ID: `release.dataset-pinned`
@@ -143,12 +144,12 @@ ID: `release.import-redacted`
 #### Scenario: import from feedback
 ID: `release.import-from-feedback`
 - WHEN a session has `thumbs: false` on `m3` with a correction
-- THEN `Import(FromFeedback("thumbs"))` yields one case whose expected output is the redacted correction and whose provenance names the score
+- THEN `Import` with `FromFeedback(store, sessionID, "thumbs")` yields one case whose expected output is the redacted correction, whose provenance names the score, and whose `Tags` carry `feedback:thumbs`
 
 #### Scenario: online sampling off the request path
 ID: `release.online-sampling`
 - WHEN `evals.Online{Rate: 0.1}` is installed and 1 000 runs finish
-- THEN about 100 are judged, no `Done` is delayed by a judge call, and `gohan.eval.score` carries `variant`
+- THEN about 100 are judged, no `Done` is delayed by a judge call, and `gohan.eval.score` carries `flow`, `variant` and `judge`
 
 ### Requirement: Online evaluation is bounded
 Evaluation MUST NOT delay primary completion. Queue, worker, deadline and budget limits MUST be explicit and enforced.

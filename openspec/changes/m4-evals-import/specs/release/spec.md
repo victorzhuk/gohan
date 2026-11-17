@@ -39,7 +39,7 @@ ID: `release.import-redacted`
 #### Scenario: import from feedback
 ID: `release.import-from-feedback`
 - WHEN a session has `thumbs: false` on `m3` with a correction
-- THEN `Import` with `FromFeedback("thumbs")` yields one case whose expected output is the redacted correction, whose provenance names the score, and whose `Tags` carry `feedback:thumbs`
+- THEN `Import` with `FromFeedback(store, sessionID, "thumbs")` yields one case whose expected output is the redacted correction, whose provenance names the score, and whose `Tags` carry `feedback:thumbs`
 
 #### Scenario: online sampling off the request path
 ID: `release.online-sampling`
