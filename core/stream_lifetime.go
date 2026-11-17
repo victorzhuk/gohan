@@ -250,7 +250,7 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 		}
 		if info, ok := types.RunInfoFrom(runCtx); ok && info.PromptVersion != "" &&
 			info.Mode != types.Shadow && c.consolidationAudit != nil &&
-			!(c.flags != nil && len(c.frozen) > 0) {
+			(c.flags == nil || len(c.frozen) == 0) {
 			c.auditPromptRunStart(runCtx, info)
 		}
 		if c.cps != nil {

@@ -131,8 +131,10 @@ type promptScenarioForeignRuntime struct {
 	ag runtime.AgentRun
 }
 
-func (r *promptScenarioForeignRuntime) Name() string                         { return "prompt-scenario" }
-func (r *promptScenarioForeignRuntime) Granularity() runtime.StepGranularity { return runtime.GranularityTurn }
+func (r *promptScenarioForeignRuntime) Name() string { return "prompt-scenario" }
+func (r *promptScenarioForeignRuntime) Granularity() runtime.StepGranularity {
+	return runtime.GranularityTurn
+}
 
 func (r *promptScenarioForeignRuntime) Start(_ context.Context, ag runtime.AgentRun) (runtime.State, error) {
 	r.ag = ag
