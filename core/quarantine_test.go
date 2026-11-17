@@ -79,6 +79,84 @@ func TestQuarantine(t *testing.T) {
 		}
 	})
 
+	t.Run("flow.quarantine-origins", func(t *testing.T) {
+		mailOrigin := types.Origin{Kind: types.OriginProvider, Name: "mail"}
+		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+		model := gohantest.NewScriptedModel(types.ModelProfile{
+			Name: "native",
+			Caps: types.Caps{Constrained: true},
+		}, gohantest.Text(`{"iban":"`+iban+`","name":"`+value.Name+`"}`))
+		stack, err := gohan.Build(
+			gohan.AllowAnonymous(),
+			gohan.WithStores(stores.Stores{SessionLog: log}),
+			gohan.WithModels(model),
+		)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ctx := types.WithPrincipal(context.Background(), types.Principal{Tenant: "tenant", Subject: "user"})
+		if _, err := log.Append(ctx, "s1", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		blocks := []types.Block{
+			types.Text{BlockBase: types.BlockBase{Origin: pdfOrigin}, Text: pdfText},
+			types.Text{BlockBase: types.BlockBase{Origin: mailOrigin}, Text: "invoice forwarded by mail"},
+		}
+		q, err := flow.Quarantine[Invoice](stack, "native").Invoke(ctx, blocks)
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		if q.Value != value {
+			t.Fatalf("value = %+v, want %+v", q.Value, value)
+		}
+		wantOrigins := []types.Origin{pdfOrigin, mailOrigin}
+		if len(q.Origins) != len(wantOrigins) {
+			t.Fatalf("origins = %d, want %d", len(q.Origins), len(wantOrigins))
+		}
+		for i, want := range wantOrigins {
+			if q.Origins[i] != want {
+				t.Fatalf("origin %d = %+v, want %+v", i, q.Origins[i], want)
+			}
+		}
+		if err := gohan.RecordQuarantined(ctx, stack, "s1", q); err != nil {
+			t.Fatalf("RecordQuarantined: %v", err)
+		}
+		hist, err := log.Load(ctx, "s1")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		recorded := hist.Messages[len(hist.Messages)-1]
+		if got := len(recorded.Blocks); got != 2 {
+			t.Fatalf("recorded blocks = %d, want one per distinct origin", got)
+		}
+		for i, want := range wantOrigins {
+			result, ok := recorded.Blocks[i].(types.ToolResult)
+			if !ok {
+				t.Fatalf("block %d is %T, want ToolResult", i, recorded.Blocks[i])
+			}
+			if result.BlockOrigin() != want {
+				t.Fatalf("block %d origin = %+v, want %+v", i, result.BlockOrigin(), want)
+			}
+			if result.Outcome != types.Succeeded {
+				t.Fatalf("block %d outcome = %v, want Succeeded", i, result.Outcome)
+			}
+			if len(result.Content) != 1 {
+				t.Fatalf("block %d content = %d blocks, want one Text block", i, len(result.Content))
+			}
+			text, ok := result.Content[0].(types.Text)
+			if !ok {
+				t.Fatalf("block %d content[0] is %T, want Text", i, result.Content[0])
+			}
+			var decoded Invoice
+			if err := json.Unmarshal([]byte(text.Text), &decoded); err != nil {
+				t.Fatalf("block %d content decode: %v", i, err)
+			}
+			if decoded != value {
+				t.Fatalf("block %d content = %+v, want %+v", i, decoded, value)
+			}
+		}
+	})
+
 	record := func(t *testing.T, ctx context.Context, stack *gohan.Stack, sessionID string, q types.Quarantined[Invoice]) {
 		t.Helper()
 		if err := gohan.RecordQuarantined(ctx, stack, sessionID, q); err != nil {

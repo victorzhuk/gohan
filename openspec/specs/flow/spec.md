@@ -98,9 +98,10 @@ Implementations:
 | `flow.Quarantine[Out](stack, profile string, opts...) Flow[[]Block, types.Quarantined[Out]]` | untrusted-content extraction that carries the origins of the blocks it read (M1) |
 | `flow.Route[In, Out](stack, decider, routes map[string]Flow[In, Out]) Flow[In, Out]` | decider-selected sub-flow (M1) |
 | `flow.Pipeline[A, B, C](f Flow[A, B], g Flow[B, C]) Flow[A, C]` | sequential composition (M1) |
-| `flow.MapReduce[In, Item, Out](stack, split, each Flow[Item, Out], reduce, opts...)` | fan-out with `OnError`, `MaxParallelChildren` (M3, `subflows`) |
-| `flow.RAG[In, Out](stack, retriever, answer Flow[[]Block, Out])` | retrieval as a `ContextProvider` around a flow (M2) |
-| `flow.Judge[In](stack, profile string, rubric) Decider[In, Score]` | LLM judge as a decider (M4, evals) |
+| `flow.MapReduce[In, Mid, Out](child, reduce, opts...)` | fan-out with `OnError` and `MaxParallelChildren` (M3) |
+| `flow.Fork[In, Out](child, opts...)` | fan-out over inputs with ordered results (M3) |
+| `flow.RAG[In, Out](stack, retriever types.Tool, answer Flow[[]Block, Out])` | governed retrieval as a `ContextProvider` around a flow (M4) |
+| `flow.Judge[In](stack, profile string, rubric string) Decider[In, float64]` | LLM judge as a decider (M4) |
 
 Streams returned by `Send`, `Resume` and `Attach` follow the error-tuple protocol in `streams`; non-streaming callers use `gohan.Last`/`gohan.Collect`.
 
@@ -127,12 +128,18 @@ Agent flows map `In` to the user message via `Render func(In) []Block` (default:
 
 ### Requirement: Flow contract
 
-The recipe surface MUST stay the governed single-call recipes `flow.Extract`,
-`flow.Classify` and `flow.Quarantine`. `Quarantine[Out]` MUST be `Extract`
-restricted to untrusted content, offering no tool, and MUST return
-`Quarantined[Out]`: the decoded value with the origins of the blocks it was
-extracted from. The recording path MUST attach those origins to the recorded
-result blocks.
+The governed single-call recipes MUST be `Extract`, `Classify` and
+`Quarantine`. The composition recipes `Route`, `Pipeline`, `MapReduce`,
+`Fork`, `RAG`, `Judge` and `Refine` MUST compose them and the agent flow.
+`Quarantine[Out]` MUST be `Extract` restricted to untrusted content, offering
+no tool, and MUST return `Quarantined[Out]`: the decoded value with the
+origins of the blocks it was extracted from. The recording path MUST attach
+those origins to the recorded result blocks.
+
+#### Scenario: quarantine retains origins
+ID: `flow.quarantine-origins`
+- WHEN quarantine extracts a value from untrusted blocks with distinct origins
+- THEN the returned value and recorded result blocks retain the input origins
 
 #### Scenario: plain invoke
 ID: `flow.plain-invoke`
@@ -238,6 +245,59 @@ ID: `flow.not-suspendable`
 ID: `flow.backend-swap`
 - WHEN the S1 acceptance test suite runs against the S1 native flow and the S4 eino graph flow with the same scripted model
 - THEN both pass without changes to test code
+
+### Requirement: Route selects a subflow
+
+`Route[In, Out](s *gohan.Stack, d types.Decider[In, string], routes map[string]gohan.Flow[In, Out]) gohan.Flow[In, Out]` MUST select the route whose key equals the decider value. An unknown key MUST fail `Failed(Permanent)` and name the key. Confidence MUST reach the `gohan.decide` span.
+
+#### Scenario: route selects subflow
+ID: `flow.route-selects-subflow`
+- WHEN the decider returns a route key that is present in the routes map
+- THEN that route's flow runs and its confidence reaches the `gohan.decide` span
+- WHEN the decider returns a key absent from the routes map
+- THEN the call fails `Failed(Permanent)` and the error names the key
+
+### Requirement: Sequential composition
+
+`Pipeline[A, B, C](f gohan.Flow[A, B], g gohan.Flow[B, C]) gohan.Flow[A, C]` MUST invoke the first flow, then the second with the first flow's output. A first-flow error MUST prevent the second invocation.
+
+#### Scenario: pipeline composes sequentially
+ID: `flow.pipeline-sequential-composition`
+- WHEN the first flow succeeds with output `b`
+- THEN the second flow is invoked with `b` and its output is returned
+- WHEN the first flow fails
+- THEN the second flow is not invoked and the first flow's error is returned
+
+### Requirement: Retrieval wrapping
+
+`RAG[In, Out](s *gohan.Stack, retriever types.Tool, answer gohan.Flow[[]types.Block, Out]) gohan.Flow[In, Out]` MUST invoke the retriever as a governed `ReadOnly` tool. Retrieved blocks MUST pass `StageToolResult` and enter assembly as a `ContextProvider`. The answer flow's input mapping MUST render `In`.
+
+#### Scenario: retrieval is guarded
+ID: `flow.rag-retrieval-guarded`
+- WHEN the retriever returns blocks
+- THEN it runs as a governed `ReadOnly` tool and its blocks pass `StageToolResult` before entering assembly
+- AND the answer flow receives them as a `ContextProvider` with `In` rendered through its input mapping
+
+### Requirement: Judge as decider
+
+`Judge[In](s *gohan.Stack, profile string, rubric string) types.Decider[In, float64]` MUST make one `Extract`-style call returning a score in `[0,1]`. It MUST NOT import `std/evals`. Rules-decider confidence semantics MUST remain unchanged.
+
+#### Scenario: judge returns a score
+ID: `flow.judge-decider-score`
+- WHEN the judge evaluates input through the named profile and rubric
+- THEN one `Extract`-style call returns a score in `[0,1]`
+- AND a rules decider still returns confidence `1`
+
+### Requirement: Bounded refinement
+
+`Refine[Out](s *gohan.Stack, generate gohan.Flow[[]types.Block, Out], judge types.Decider[Out, float64], threshold float64, maxIterations int) gohan.Flow[[]types.Block, Out]` MUST enforce the iteration cap. It MUST refuse a zero or negative cap at construction.
+
+#### Scenario: refinement has an iteration cap
+ID: `flow.refine-iteration-cap`
+- WHEN refinement reaches its iteration cap
+- THEN it stops and makes no further iteration
+- WHEN it is constructed with a zero or negative cap
+- THEN construction fails before any generation
 
 ### Requirement: Title generation
 

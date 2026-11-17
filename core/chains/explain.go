@@ -18,6 +18,7 @@ type PromptSet struct {
 	RepairInstruction     string
 	NotesPreamble         string
 	OperatorTurn          string
+	Compaction            string
 	Version               string
 }
 

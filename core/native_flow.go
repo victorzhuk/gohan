@@ -81,6 +81,8 @@ func promptField(ps chains.PromptSet, name string) string {
 		return ps.NotesPreamble
 	case "OperatorTurn":
 		return ps.OperatorTurn
+	case "Compaction":
+		return ps.Compaction
 	case "Version":
 		return ps.Version
 	}

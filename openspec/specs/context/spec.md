@@ -387,6 +387,51 @@ ID: `context.research-report-compaction`
 - WHEN the offline example discovers sources through `search_tools`, fans out over the discovered sources, writes a progress note through `take_notes`, starts the run detached via `gohan.Detached()` with a completed `conv.Send`, continues it over that run's durable history with `conv.Continue` until it publishes a durable compaction and suspends with a genuine `AwaitingControl` checkpoint carrying a nonempty token, resumes that same conversation with one `conv.Resume(ctx, token, stores.ResumeInput{Verdict: stores.VerdictApprove})`, and a client reattaches from its last event `Seq` through `conv.Attach` at the cursor it dropped on
 - THEN the first provider request the resumed run assembles carries the same serializable request fields the original run assembled at the suspension boundary, the discovered sources are the definitions the resumed request carries — recomputed by the flow's assembler from the discovery results in the reloaded history through `std.NarrowTools` and `toolsearch.DeferredFilter` — the progress note is still in the next request, the resumed run's persisted records continue the suspended run's `Seq` space consecutively and end in one completed terminal record, the consumed token is no longer readable from the checkpoint store, and the reattached client receives every event after its cursor without a gap or a duplicate; the projection that cleared the older retrieved results left `stores.SessionLog.Load` returning the full results and the history version unchanged
 
+### Requirement: Compaction prompt belongs to PromptSet
+
+`chains.PromptSet` MUST include `Compaction string`. `std.DefaultPrompts` MUST provide the canonical compaction instruction. `PromptFields` MUST include the field in prompt accounting. `std/context` MUST provide the prompt-backed summary source:
+
+```go
+type SummaryModel func(context.Context, SummaryRequest) ([]types.Block, error)
+
+type SummaryRequest struct {
+	Instruction string
+	History     stores.History
+	Profile     types.ModelProfile
+}
+
+func PromptSummaries(set chains.PromptSet, call SummaryModel) SummarySource
+```
+
+`PromptSummaries` MUST pass `set.Compaction` as the request instruction. A nil summary source MUST remain inert: `Compact` MUST return an error. Existing guarded and audited compaction rules MUST remain in force.
+
+#### Scenario: summarize uses PromptSet compaction prompt
+ID: `context.summarize-prompt-from-promptset`
+- WHEN `PromptSummaries` invokes its model callback
+- THEN its request instruction is `set.Compaction` and prompt accounting includes that field
+
+### Requirement: Profile-specific summarize policy
+
+`std/context` MUST provide the following policy and source:
+
+```go
+type SummarizePolicy struct {
+	TargetTokens int
+	KeepRecent   int
+}
+
+type SummarizePolicySource interface {
+    SummarizePolicy(ctx context.Context, p types.ModelProfile) (SummarizePolicy, error)
+}
+```
+
+`WithSummarizePolicySource(src)` MUST configure the policy source. The source MUST receive the selected model profile. Its policy MUST determine the token target and recent-message retention. A nil policy source MUST preserve caller-driven behavior. Safe compaction boundaries, guards and audit rules MUST remain in force.
+
+#### Scenario: summarize policy follows profile
+ID: `context.summarize-policy-source`
+- WHEN a policy source returns a token target and recent-message retention for the selected profile
+- THEN summarization uses that policy while preserving safe boundaries, guards and audit. A nil policy source retains caller-driven behavior.
+
 ### Requirement: Example claim boundary: research report
 
 The resume is native and same-conversation: the example MUST NOT claim another-pod `Replay`, and MUST NOT reconstruct a run from a hand-assembled session log. It MUST NOT claim that the harness restores a deferred-tool selection across that resume: the example's own assembler recomputes the active set from the reloaded history, and that recomputation is recorded as a caller-side bridge, not a harness guarantee.

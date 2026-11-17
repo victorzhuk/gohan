@@ -6,6 +6,7 @@ package context
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -21,8 +22,9 @@ type SummarySource func(context.Context, stores.History, types.ModelProfile) ([]
 // Summarize is the harness-side stores.Compactor. A nil source is inert:
 // Compact returns an error rather than persisting an empty summary.
 type Summarize struct {
-	source    SummarySource
-	estimator types.TokenEstimator
+	source       SummarySource
+	estimator    types.TokenEstimator
+	policySource SummarizePolicySource
 }
 
 // SummarizeOption configures a Summarize compactor.
@@ -60,23 +62,59 @@ func (s Summarize) Compact(ctx context.Context, h stores.History, p types.ModelP
 		return types.Compaction{}, errors.New("gohan: summarize compactor has no summary source")
 	}
 	newly, prior := uncoveredMessages(h.Messages)
-	blocks, err := s.source(ctx, stores.History{
-		Owner:      h.Owner,
-		Messages:   newly,
-		Version:    h.Version,
-		ForkedFrom: h.ForkedFrom,
-	}, p)
-	if err != nil {
-		return types.Compaction{}, err
+	var policy SummarizePolicy
+	if s.policySource != nil {
+		pol, err := s.policySource.SummarizePolicy(ctx, p)
+		if err != nil {
+			return types.Compaction{}, fmt.Errorf("summarize policy: %w", err)
+		}
+		policy = pol
 	}
-	for _, b := range blocks {
-		if _, ok := b.(types.Compaction); ok {
-			return types.Compaction{}, errors.New("gohan: summarize source returned a compaction block")
+	forSource := newly
+	var retained []types.Message
+	if policy.KeepRecent > 0 {
+		keep := policy.KeepRecent
+		if keep > len(newly) {
+			keep = len(newly)
+		}
+		retained = append([]types.Message(nil), newly[len(newly)-keep:]...)
+		forSource = newly[:len(newly)-keep]
+	}
+	var blocks []types.Block
+	skipSource := s.policySource != nil && policy.KeepRecent > 0 && len(forSource) == 0
+	if !skipSource {
+		var err error
+		blocks, err = s.source(ctx, stores.History{
+			Owner:      h.Owner,
+			Messages:   forSource,
+			Version:    h.Version,
+			ForkedFrom: h.ForkedFrom,
+		}, p)
+		if err != nil {
+			return types.Compaction{}, err
+		}
+		for _, b := range blocks {
+			if _, ok := b.(types.Compaction); ok {
+				return types.Compaction{}, errors.New("gohan: summarize source returned a compaction block")
+			}
 		}
 	}
-	summary := make([]types.Block, 0, len(prior)+len(blocks))
+	if policy.TargetTokens > 0 {
+		if s.estimator == nil {
+			return types.Compaction{}, errors.New("summarize policy: token target needs an estimator")
+		}
+		if n := s.estimator.Estimate(types.ModelRequest{Messages: []types.Message{{Blocks: blocks}}}, p.Caps); n > policy.TargetTokens {
+			return types.Compaction{}, fmt.Errorf("summarize policy: summary is %d tokens, target %d", n, policy.TargetTokens)
+		}
+	}
+	var retainedBlocks []types.Block
+	for _, m := range retained {
+		retainedBlocks = append(retainedBlocks, m.Blocks...)
+	}
+	summary := make([]types.Block, 0, len(prior)+len(blocks)+len(retainedBlocks))
 	summary = append(summary, prior...)
 	summary = append(summary, modelOrigin(blocks)...)
+	summary = append(summary, retainedBlocks...)
 	if len(summary) == 0 {
 		return types.Compaction{}, errors.New("gohan: summarize source produced no summary content")
 	}

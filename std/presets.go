@@ -21,7 +21,8 @@ var DefaultPrompts = chains.PromptSet{
 	RepairInstruction:   "The previous answer failed validation. Repair it against the reported problems and answer again.",
 	NotesPreamble:       "Working notes carried over from earlier turns:",
 	OperatorTurn:        "An operator asks you to:",
-	Version:             "1",
+	Compaction:          "Summarize the covered conversation so far. Keep decisions, facts and open tasks; drop small talk. Add no new information.",
+	Version:             "2",
 }
 
 // Preset bundles a latency class: prompts plus the recommended tool chain.
