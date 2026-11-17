@@ -1,0 +1,13 @@
+{
+  "state": {"message": "printer is on fire", "tenant": "acme"},
+  "schema": {
+    "type": "object",
+    "properties": {
+      "category": {"type": "string", "enum": ["billing", "bug", "feature"]},
+      "priority": {"type": "string"},
+      "escalate": {"type": "boolean"}
+    },
+    "required": ["category", "priority", "escalate"],
+    "additionalProperties": false
+  }
+}

@@ -7,6 +7,7 @@ use (
 	./adapter/docker
 	./adapter/e2b
 	./adapter/eino
+	./adapter/jev
 	./adapter/mcp
 	./adapter/openai
 	./adapter/openfeature

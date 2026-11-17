@@ -121,7 +121,7 @@ With an event log configured, recovered execution records its redacted event tai
 | `adapter/jev` | – | – | – | – | ✓ |
 | `testkit/gohantest` | – | – | scripted, record/replay | fakes | fixed |
 
-`↔` = import (foreign → gohan, for mixing) and export (governed gohan → foreign, for execution). `adapter/adkgo` (M3) and `adapter/jev` (M4) are scheduled roles: no module exists for either yet (§5).
+`↔` = import (foreign → gohan, for mixing) and export (governed gohan → foreign, for execution). `adapter/jev` now ships on disk with its live provider transport blocked: no official Jev API documentation, endpoint or client exists (§5).
 
 
 ## 5. Repository layout and modules
@@ -164,7 +164,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     adkgo/       runtime, workflow flows, Model/Tool bridges      M3          google.golang.org/adk
     mcp/         client + server (2026-07-28)                      M3          official go-sdk
     redis/       Limiter with quota pools + admission control, EventLog       M3     go-redis
-    jev/         Decider                                  M4 (`m4-jev-decider`)
+    jev/         Decider                                  ON DISK     blocked live transport (no official Jev API)
     langfuse/    PromptSource, SkillSource, RecordSink, datasets  M4 (`m4-langfuse-prompts`)   OTLP
     openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
     agui/        AG-UI server transport (SSE, WebSocket)  M4 (`m4-agui-transport`)
@@ -178,7 +178,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
   docs/
 ```
 
-`ON DISK` marks a module that exists in this repository today; a bare milestone mark marks one the milestone table in `docs/overview.md` §12 schedules and the tree does not hold yet. `adapter/e2b` is blocked: no E2B credential, API URL or sandbox domain exists in the repository or the environment, so `m2-e2b-sandbox` is 0/28 with every live task blocked.
+`ON DISK` marks a module that exists in this repository today; a bare milestone mark marks one the milestone table in `docs/overview.md` §12 schedules and the tree does not hold yet. `adapter/e2b` is blocked: no E2B credential, API URL or sandbox domain exists in the repository or the environment, so `m2-e2b-sandbox` is 0/28 with every live task blocked. `adapter/jev` is on disk and buildable, its live transport is blocked because no official Jev API documentation, endpoint or client exists, and both of its registered scenarios are proven offline from cassette-shaped fixtures.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 

@@ -1988,6 +1988,18 @@
     "origin": "ADR-0100",
     "title": "decider is observable"
   },
+  "decider.jev-schema-validated": {
+    "capability": "decider",
+    "origin": "m4-jev-decider",
+    "title": "schema-validated Jev decision",
+    "deferred_to": "M4"
+  },
+  "decider.jev-failure-closed": {
+    "capability": "decider",
+    "origin": "m4-jev-decider",
+    "title": "Jev failure closes",
+    "deferred_to": "M4"
+  },
   "flags.frozen-snapshot": {
     "capability": "flags",
     "origin": "ADR-0100",

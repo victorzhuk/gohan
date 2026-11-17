@@ -55,7 +55,7 @@ Resume strategy: `Replay`.
 
 ### 7.4 Jev
 
-`adapter/jev` implements `Decider[S, D]`: marshals `S` as state, requests output typed by `D`'s schema, maps returned probability to `Confidence`. Primary uses: router, permission gate, guards. Transport pending (Q2).
+`adapter/jev` implements `Decider[S, D]`: marshals `S` as state, requests output typed by `D`'s schema, maps returned probability to `Confidence`. Primary uses: router, permission gate, guards. The module ships its offline contract: the state, schema and probability-to-`Confidence` mapping, the fail-closed paths and the `gohan.decide` span are proven offline from cassette-shaped fixtures. The live transport is blocked because no official Jev API documentation, endpoint or client exists; when documentation arrives the client is implemented behind the same seam.
 
 ### 7.5 Providers
 
