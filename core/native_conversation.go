@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/permission"
@@ -27,6 +28,37 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 	if !ok {
 		return nil, fmt.Errorf("gohan: flow %q is not a registered native definition", name)
 	}
+	return newNativeConversationWithConfig(stack, name, cfg, opts...)
+}
+
+// NewNativeConversationWithTools builds a native conversation whose tool set is
+// the resolved flow's tools plus the per-request tools. The resolved
+// configuration is cloned; the stack's registered flow is untouched.
+func NewNativeConversationWithTools(stack *Stack, name string, tools []types.Tool, opts ...ConversationOption) (Conversation, error) {
+	if stack == nil {
+		return nil, fmt.Errorf("gohan: native conversation: no stack")
+	}
+	base, ok := stack.resolvedNative(name)
+	if !ok {
+		return nil, fmt.Errorf("gohan: flow %q is not a registered native definition", name)
+	}
+	for _, t := range tools {
+		spec := t.Spec()
+		for _, s := range base.specs {
+			if s.Name == spec.Name {
+				return nil, fmt.Errorf("gohan: flow %q already registers tool %q", name, spec.Name)
+			}
+		}
+	}
+	cfg := *base
+	cfg.tools = append(slices.Clone(base.tools), tools...)
+	extra := toolSpecs(tools)
+	cfg.specs = append(slices.Clone(base.specs), extra...)
+	cfg.request.Tools = append(slices.Clone(base.request.Tools), extra...)
+	return newNativeConversationWithConfig(stack, name, &cfg, opts...)
+}
+
+func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNativeConfig, opts ...ConversationOption) (Conversation, error) {
 	c := &conversation{spec: name, live: map[string]string{}}
 	c.bindStack(stack)
 	c.log = stack.stores.SessionLog
@@ -58,6 +90,7 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 		if err != nil {
 			return ctx, runtime.AgentRun{}, err
 		}
+		ctx = c.loadSessionState(ctx, sessionID)
 
 		tc := stack.nativeTurnConfig(cfg)
 		prctx, blocks, perr := stack.resolvePrompt(ctx, cfg, sessionID)
@@ -105,6 +138,7 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 	c.newResumeRun = func(ctx context.Context, sessionID string, hist stores.History, seed float64) (context.Context, runtime.Runtime, runtime.AgentRun, *chains.LimitsState, error) {
 		ledger := chains.NewLimitsStateSeeded(seed, chains.WithCostTelemetry(c.telemetry))
 		ctx = chains.WithLimitsState(ctx, ledger)
+		ctx = c.loadSessionState(ctx, sessionID)
 
 		tc := stack.nativeTurnConfig(cfg)
 		prctx, blocks, perr := stack.resolvePrompt(ctx, cfg, sessionID)

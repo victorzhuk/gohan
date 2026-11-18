@@ -381,12 +381,13 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 			driveErr = fmt.Errorf("recover run %s: %w", run.RunID, err)
 			break
 		}
-		if rerr := s.recordRecovered(ctx, run, ev); rerr != nil {
+		payload, child := splitChildEvent(ev, run.RunID)
+		if rerr := s.recordRecoveredEvent(ctx, run, payload, child); rerr != nil {
 			driveErr = fmt.Errorf("recover run %s: %w", run.RunID, rerr)
 			break
 		}
 		tail++
-		if d, ok := ev.(types.Done); ok && len(d.Uncertain) > 0 {
+		if d, ok := payload.(types.Done); ok && len(d.Uncertain) > 0 {
 			uncertain = d.Uncertain
 		}
 	}
@@ -413,9 +414,15 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 // recoveredEventBound bounds one completion write of a recovered drive.
 var recoveredEventBound = 30 * time.Second
 
-// recordRecovered appends one recovered event to the run's log with live
-// execution's redacted record-before-delivery semantics.
+// recordRecovered appends one recovered event to the run's log.
 func (s *Stack) recordRecovered(ctx context.Context, run stores.Run, ev types.Event) error {
+	return s.recordRecoveredEvent(ctx, run, ev, nil)
+}
+
+// recordRecoveredEvent appends one recovered event with live execution's
+// redacted record-before-delivery semantics; a nested run's identity rides
+// the stored meta so recovered logs match live attribution.
+func (s *Stack) recordRecoveredEvent(ctx context.Context, run stores.Run, ev types.Event, child *types.EventMeta) error {
 	if s.stores.EventLog == nil {
 		return nil
 	}
@@ -429,7 +436,17 @@ func (s *Stack) recordRecovered(ctx context.Context, run stores.Run, ev types.Ev
 	if err != nil {
 		return fmt.Errorf("redact event: %w", err)
 	}
-	if err := s.stores.EventLog.Append(ctx, run.RunID, stores.Event{Payload: stored, Meta: types.EventMeta{RunID: run.RunID}}); err != nil {
+	meta := types.EventMeta{RunID: run.RunID}
+	if child != nil {
+		meta.RootRunID = child.RootRunID
+		meta.ParentRunID = child.ParentRunID
+		meta.ChildRunID = child.RunID
+		meta.Depth = child.Depth
+		if child.Flow != "" {
+			meta.Flow = child.Flow
+		}
+	}
+	if err := s.stores.EventLog.Append(ctx, run.RunID, stores.Event{Payload: stored, Meta: meta}); err != nil {
 		return fmt.Errorf("record event: %w", err)
 	}
 	return nil

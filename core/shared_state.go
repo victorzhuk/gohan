@@ -96,3 +96,18 @@ func SetSharedState[S any](ctx context.Context, next S) (int64, error) {
 	}
 	return version, nil
 }
+
+// loadSessionState binds the session's shared state for a run whose history
+// has just loaded. A log without the metadata surface, an unknown session or
+// a read failure leaves the context unchanged.
+func (c *conversation) loadSessionState(ctx context.Context, sessionID string) context.Context {
+	meta, ok := c.log.(stores.SessionStateMeta)
+	if !ok {
+		return ctx
+	}
+	sctx, err := WithSessionState(ctx, meta, sessionID)
+	if err != nil {
+		return ctx
+	}
+	return sctx
+}

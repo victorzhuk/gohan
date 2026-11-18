@@ -42,6 +42,7 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 		maxTurns:           cfg.limits.MaxTurns,
 		limits:             cfg.limits,
 		profile:            cfg.profile,
+		reasoningVisible:   cfg.profile.Caps.ReasoningVisible,
 		specs:              cfg.specs,
 		taintPolicy:        cfg.taintPolicy,
 		redactor:           cfg.redactor,

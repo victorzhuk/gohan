@@ -85,6 +85,13 @@ func (s *Stack) foreignAgentRun(ctx context.Context, sessionID string, name stri
 	ledger := chains.NewLimitsStateSeeded(seed, chains.WithCostTelemetry(s.telemetry))
 	ctx = chains.WithLimitsState(ctx, ledger)
 	ctx = withHistoryVersion(ctx, hist.Version)
+	// A log without the shared-state metadata surface or a failed read
+	// leaves the run context unchanged.
+	if meta, ok := s.stores.SessionLog.(stores.SessionStateMeta); ok {
+		if sctx, err := WithSessionState(ctx, meta, sessionID); err == nil {
+			ctx = sctx
+		}
+	}
 	// The gate, the journal keys and the approval receipts key on the
 	// session: a run whose caller context carries no session id adopts the
 	// one the conversation resolved.

@@ -42,10 +42,11 @@ type ReasoningDelta struct {
 }
 
 type AssistantMessage struct {
-	Turn     int
-	Message  Message
-	Usage    *Usage
-	Operator bool
+	Turn      int
+	Message   Message
+	MessageID string
+	Usage     *Usage
+	Operator  bool
 }
 
 type ToolArgsDelta struct {
@@ -138,6 +139,7 @@ type EventMeta struct {
 	RunID       string
 	RootRunID   string
 	ParentRunID string
+	ChildRunID  string
 	Depth       int
 	Flow        string
 	ReleaseID   string

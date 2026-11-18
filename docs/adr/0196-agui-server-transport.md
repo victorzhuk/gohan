@@ -15,6 +15,10 @@ The AG-UI contract specifies server event mappings and input rules. The streams 
 
 The adapter's `ForkSession` seam wraps `stores.SessionForker.Fork` at the last common message. Regeneration calls `Continue` on the fork. Editing calls `Send` with the edited message on the fork. Run metadata returns the new thread ID.
 
+Frontend tools are registered per request through `NewNativeConversationWithTools`: it clones the resolved native configuration and appends the client tools and their specs. The adapter takes a conversation factory, so no port method changes.
+
+A nested run's sink-forwarded events reach the parent's `EventLog` with `EventMeta.ChildRunID` set from the emitting run, alongside `ParentRunID` and `Depth`. `RunID` remains the partition key. The AG-UI adapter maps `ChildRunID` to `subagentRunId`.
+
 ## Consequences
 
 - The additive event field makes assistant message identity explicit. Existing port method sets do not change.

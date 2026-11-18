@@ -137,10 +137,11 @@ func (c *conversation) OperatorSend(ctx context.Context, sessionID string, opera
 	if err != nil {
 		return nil, err
 	}
-	if _, aerr := c.log.Append(ctx, sessionID, h.Version, msg); aerr != nil {
+	appended := []types.Message{msg}
+	if _, aerr := c.log.Append(ctx, sessionID, h.Version, appended...); aerr != nil {
 		return nil, aerr
 	}
-	return AssistantMessage{Message: msg, Operator: true}, nil
+	return AssistantMessage{Message: appended[0], MessageID: appended[0].ID, Operator: true}, nil
 }
 
 // operatorBlocks stamps every origin-bearing block with OriginOperator.

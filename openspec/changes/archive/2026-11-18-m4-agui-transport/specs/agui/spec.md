@@ -55,11 +55,6 @@ ID: `agui.subagent-events`
 - WHEN a `FlowAsTool` child runs
 - THEN `SUBAGENT_STARTED`/`SUBAGENT_FINISHED` bracket its events and each carries `subagentRunId == child RunID`
 
-#### Scenario: reconnect
-ID: `agui.reconnect-last-event-id`
-- WHEN a client reconnects with `Last-Event-ID: 17`
-- THEN events with `Seq > 17` are replayed from `EventLog` before live events, with no gap or duplicate
-
 #### Scenario: run error carries code
 ID: `agui.run-error-code`
 - WHEN a run fails with `ErrSessionForbidden`

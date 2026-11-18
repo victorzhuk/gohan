@@ -337,11 +337,12 @@ func (c *conversation) drivePrepared(ctx context.Context, lease stores.Lease, lc
 			fail(err)
 			return
 		}
-		if !c.relay(ctx, lease.RunID, ev, emit) {
+		payload, child := splitChildEvent(ev, lease.RunID)
+		if !c.relayChild(ctx, lease.RunID, payload, child, emit) {
 			return
 		}
 		recorded++
-		if !emit(ev, nil) {
+		if !emit(payload, nil) {
 			return
 		}
 	}

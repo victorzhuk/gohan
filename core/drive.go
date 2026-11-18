@@ -4,6 +4,7 @@ import (
 	"context"
 	"iter"
 	"sync"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
@@ -55,7 +56,11 @@ func (r *sinkRelay) Emit(ctx context.Context, e types.Event) {
 	if r.next != nil {
 		r.next.Emit(ctx, e)
 	}
-	if !r.em.yield(e, nil) {
+	out := e
+	if info, ok := types.RunInfoFrom(ctx); ok && info.RunID != "" {
+		out = types.WithChildEvent(e, RunMeta(info, 0, time.Time{}))
+	}
+	if !r.em.yield(out, nil) {
 		r.stopped = true
 		if r.cancel != nil {
 			r.cancel()

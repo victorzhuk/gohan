@@ -662,12 +662,28 @@ func (c *conversation) stream(ctx context.Context, lease stores.Lease, sessionID
 // reattaching later would otherwise miss the event, and an error tuple is
 // never followed by another tuple.
 func (c *conversation) relay(ctx context.Context, runID string, ev Event, yield func(Event, error) bool) bool {
+	return c.relayChild(ctx, runID, ev, nil, yield)
+}
+
+// relayChild records ev in the run's log; a non-nil child carries the nested
+// run's identity, so the parent's record points at the run that emitted it.
+func (c *conversation) relayChild(ctx context.Context, runID string, ev Event, child *types.EventMeta, yield func(Event, error) bool) bool {
 	stored, err := c.redactEvent(ctx, ev)
 	if err != nil {
 		yield(nil, fmt.Errorf("redact event: %w", err))
 		return false
 	}
-	if err := c.events.Append(ctx, runID, stores.Event{Payload: stored, Meta: c.eventMeta(ctx, runID)}); err != nil {
+	meta := c.eventMeta(ctx, runID)
+	if child != nil {
+		meta.RootRunID = child.RootRunID
+		meta.ParentRunID = child.ParentRunID
+		meta.ChildRunID = child.RunID
+		meta.Depth = child.Depth
+		if child.Flow != "" {
+			meta.Flow = child.Flow
+		}
+	}
+	if err := c.events.Append(ctx, runID, stores.Event{Payload: stored, Meta: meta}); err != nil {
 		yield(nil, fmt.Errorf("record event: %w", err))
 		return false
 	}
@@ -681,6 +697,19 @@ func (c *conversation) relay(ctx context.Context, runID string, ev Event, yield 
 	}
 	c.notify(runID)
 	return true
+}
+
+// splitChildEvent separates a sink-forwarded child payload from the nested
+// run's identity; identity that matches the parent run needs no carrying.
+func splitChildEvent(ev Event, parentRunID string) (Event, *types.EventMeta) {
+	ce, ok := ev.(types.ChildEvent)
+	if !ok {
+		return ev, nil
+	}
+	if ce.Meta.RunID == "" || ce.Meta.RunID == parentRunID {
+		return ce.Payload, nil
+	}
+	return ce.Payload, &ce.Meta
 }
 
 // eventMeta builds the meta an appended event carries from the ctx run

@@ -78,12 +78,15 @@ func replayModelStep(ctx context.Context, st runtime.State, env *turnEnv, entry 
 	retainReasoning(&asst, reasoning.String())
 	env.msgs = append(env.msgs, asst)
 	if h, ok := historyAppenderFrom(ctx); ok {
-		v, err := h.Append(ctx, st.HistoryVersion, asst)
+		appended := []types.Message{asst}
+		v, err := h.Append(ctx, st.HistoryVersion, appended...)
 		if err != nil {
 			return st, nil, runtime.Continue, err
 		}
 		st.HistoryVersion = v
+		asst = appended[0]
+		env.msgs[len(env.msgs)-1] = asst
 	}
 	env.flushDeltas(ctx)
-	return st, []types.Event{types.AssistantMessage{Turn: env.turn, Message: asst}}, runtime.DoneStatus, nil
+	return st, []types.Event{types.AssistantMessage{Turn: env.turn, Message: asst, MessageID: asst.ID}}, runtime.DoneStatus, nil
 }

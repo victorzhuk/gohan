@@ -24,4 +24,4 @@ None.
 
 ## Impact
 
-Production changes are additive: `core/types/event.go` gains the field, the four assistant-message producers in `core` populate it from the id `SessionLog.Append` assigned, and `adapter/agui` is new. The adapter owns the wire types and fork coordination. Existing store interfaces remain unchanged. ADR-0196 records the transport and additive event field. The fourteen existing AG-UI scenarios remain assigned to this change. No new scenario IDs are proposed.
+Production changes are additive: `core/types/event.go` gains the field, the four assistant-message producers in `core` populate it from the id `SessionLog.Append` assigned, `core/types/event.go` gains `EventMeta.ChildRunID` and the parent relay carries nested-run identity, `core/native_conversation.go` gains `NewNativeConversationWithTools` for per-request frontend tools, and `adapter/agui` is new. The adapter owns the wire types and fork coordination. Existing store interfaces remain unchanged. ADR-0196 records the transport, the additive event field and the two registration seams. The fourteen existing AG-UI scenarios remain assigned to this change. No new scenario IDs are proposed.

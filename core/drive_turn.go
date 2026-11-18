@@ -699,12 +699,15 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	retainReasoning(&asst, reasoning.String())
 	env.msgs = append(env.msgs, asst)
 	if h, ok := historyAppenderFrom(ctx); ok {
-		v, aerr := h.Append(ctx, st.HistoryVersion, asst)
+		appended := []types.Message{asst}
+		v, aerr := h.Append(ctx, st.HistoryVersion, appended...)
 		if aerr != nil {
 			env.flushDeltas(ctx)
 			return st, nil, runtime.Continue, aerr
 		}
 		st.HistoryVersion = v
+		asst = appended[0]
+		env.msgs[len(env.msgs)-1] = asst
 	}
 	if c.resultPreview != nil {
 		for _, d := range c.resultPreview(asst) {
@@ -717,7 +720,7 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	// merges the sink into the same stream. The terminal transition
 	// belongs to the driver: the model effect returns the assistant
 	// message and its status only, so the run ends with one Done.
-	ev := types.AssistantMessage{Turn: env.turn, Message: asst}
+	ev := types.AssistantMessage{Turn: env.turn, Message: asst, MessageID: asst.ID}
 	return st, []types.Event{ev}, runtime.DoneStatus, nil
 }
 

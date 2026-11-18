@@ -22,3 +22,14 @@ func SinkFrom(ctx context.Context) (Sink, bool) {
 	s, ok := ctx.Value(ctxSink).(Sink)
 	return s, ok
 }
+
+// ChildEvent is a sink-forwarded event carrying the identity of the run that
+// emitted it. The parent relay records Payload with Meta and delivers Payload.
+type ChildEvent struct {
+	Payload Event
+	Meta    EventMeta
+}
+
+func (ChildEvent) isEvent() {}
+
+func WithChildEvent(e Event, m EventMeta) Event { return ChildEvent{Payload: e, Meta: m} }

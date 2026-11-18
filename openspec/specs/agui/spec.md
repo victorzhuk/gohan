@@ -64,7 +64,7 @@ Rules:
 
 ### Requirement: Core additions
 
-The adapter MUST deliver message ids, reasoning deltas and typed shared state losslessly over the AG-UI event protocol.
+The adapter MUST deliver message IDs, reasoning deltas and typed shared state losslessly over the AG-UI event protocol. `types.AssistantMessage` MUST carry `MessageID string` equal to the ID assigned to its message by `SessionLog.Append`. Message IDs MUST remain stable across replay and compaction. Reasoning deltas MUST follow the profile's visibility policy. Client state MUST pass `StageInput` before it replaces shared state.
 
 #### Scenario: input on live run steers
 ID: `agui.input-on-live-run-steers`
@@ -74,7 +74,7 @@ ID: `agui.input-on-live-run-steers`
 #### Scenario: message id stable
 ID: `agui.message-id-stable`
 - WHEN a session is replayed on another pod after compaction
-- THEN every surviving message keeps the `ID` it had at append
+- THEN every surviving message keeps the `ID` it had at append and each `AssistantMessage.MessageID` equals its appended message ID
 
 #### Scenario: reasoning gated
 ID: `agui.reasoning-gated`
@@ -93,7 +93,7 @@ ID: `agui.client-state-guarded`
 
 ### Requirement: Mapping
 
-The adapter MUST map gohan run events onto the AG-UI protocol according to the mapping table and rules in the Contract.
+The adapter MUST map gohan run events onto the AG-UI protocol according to the mapping table and rules in the Contract. For a changed or removed last assistant message after a strict history prefix, the adapter MUST use `ForkSession` at the last common message. This adapter-owned seam MUST wrap `stores.SessionForker.Fork`. Regeneration MUST call `Continue` on the fork. Editing MUST call `Send` on the fork with the edited message. The run metadata MUST return the new thread ID.
 
 #### Scenario: interrupt round-trip
 ID: `agui.interrupt-roundtrip`
@@ -115,11 +115,6 @@ ID: `agui.subagent-events`
 - WHEN a `FlowAsTool` child runs
 - THEN `SUBAGENT_STARTED`/`SUBAGENT_FINISHED` bracket its events and each carries `subagentRunId == child RunID`
 
-#### Scenario: reconnect
-ID: `agui.reconnect-last-event-id`
-- WHEN a client reconnects with `Last-Event-ID: 17`
-- THEN events with `Seq > 17` are replayed from `EventLog` before live events, with no gap or duplicate
-
 #### Scenario: run error carries code
 ID: `agui.run-error-code`
 - WHEN a run fails with `ErrSessionForbidden`
@@ -139,3 +134,12 @@ ID: `agui.regenerate-maps-to-fork`
 ID: `agui.consumed-token`
 - WHEN an input answers an interrupt whose token was already consumed
 - THEN the adapter returns `RUN_ERROR{code: "token"}` and no component runs
+
+### Requirement: AG-UI server transports
+
+`adapter/agui` MUST serve SSE and WebSocket over `net/http` with adapter-owned wire types. Both transports MUST emit identical event JSON. The adapter MUST map run, text, reasoning, tool argument and result, structured result, suspension, child-run, state and custom events onto the AG-UI catalog. SSE MUST expose `Seq` as `id:`. Reconnection MUST replay through `EventLog` before live events, without a gap or duplicate.
+
+#### Scenario: reconnect
+ID: `agui.reconnect-last-event-id`
+- WHEN a client reconnects with `Last-Event-ID: 17`
+- THEN events with `Seq > 17` are replayed from `EventLog` before live events, with no gap or duplicate

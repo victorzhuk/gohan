@@ -90,7 +90,7 @@ func driveFlow[In, Out any](ctx context.Context, step *flowStep[In, Out]) iter.S
 					Text:      string(step.raw),
 				}},
 			}
-			if !yield(types.AssistantMessage{Message: msg}, nil) {
+			if !yield(types.AssistantMessage{Message: msg, MessageID: msg.ID}, nil) {
 				return
 			}
 			d.Result = step.raw
