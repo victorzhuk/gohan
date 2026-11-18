@@ -1,6 +1,6 @@
 // Command apicheck compares the exported API of a module directory in the
 // working tree against the same module at a tag, materialising the tag in a
-// temporary git worktree, and exits nonzero when an exported symbol was
+// temporary local clone, and exits nonzero when an exported symbol was
 // removed or changed in a way source compatibility cannot survive. The
 // comparison is semantic: it loads both module graphs with go/types export
 // data, so identity and inferred types matter, and compares the two graphs
@@ -64,11 +64,10 @@ func run(args []string) error {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	wt, err := gitWorktree(root, *tag, work)
+	wt, err := baselineCheckout(root, *tag, work)
 	if err != nil {
 		return err
 	}
-	defer func() { _, _ = gitOut(root, "worktree", "remove", "--force", wt) }()
 
 	mod, err := modulePath(filepath.Join(root, modDir))
 	if err != nil {
@@ -207,9 +206,17 @@ func gitOut(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func gitWorktree(root, sha, work string) (string, error) {
+func baselineCheckout(root, ref, work string) (string, error) {
+	sha, err := gitOut(root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
 	dir := filepath.Join(work, "base")
-	if _, err := gitOut(root, "worktree", "add", "--detach", dir, sha); err != nil {
+	// A shared local clone reads the original objects and owns its index and refs.
+	if _, err := gitOut(work, "clone", "--local", "--shared", "--no-checkout", "--", root, dir); err != nil {
+		return "", err
+	}
+	if _, err := gitOut(dir, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", sha); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -454,7 +461,7 @@ func dumpPortSets(dir string) error {
 	}
 	sort.Strings(lines)
 	for _, line := range lines {
-		fmt.Fprintln(os.Stdout, line)
+		_, _ = fmt.Fprintln(os.Stdout, line)
 	}
 	return nil
 }
