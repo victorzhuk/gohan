@@ -45,26 +45,29 @@ const (
 
 // Run is one stored run row. Seq is the session-log version the run's last
 // turn came from; Pending carries tool calls awaiting results across a
-// turn boundary.
+// turn boundary. NoticeEndpoint is the run's notice destination, kept for
+// its whole lifetime so a resumed run records notices to the same place;
+// notices carry it in-process only, never in the body.
 type Run struct {
-	SessionID   string
-	RunID       string
-	RootRunID   string
-	ParentRunID string
-	Depth       int
-	Flow        string
-	Backend     string
-	OperationID string
-	Mode        types.RunMode
-	State       RunState
-	Uncertain   []types.CallKey
-	Turn        int
-	Seq         int64
-	Pending     []types.ToolUse
-	Cost        float64
-	ResultRef   string
-	StartedAt   time.Time
-	Heartbeat   time.Time
+	SessionID      string
+	RunID          string
+	RootRunID      string
+	ParentRunID    string
+	Depth          int
+	Flow           string
+	Backend        string
+	OperationID    string
+	Mode           types.RunMode
+	State          RunState
+	Uncertain      []types.CallKey
+	Turn           int
+	Seq            int64
+	Pending        []types.ToolUse
+	Cost           float64
+	ResultRef      string
+	StartedAt      time.Time
+	Heartbeat      time.Time
+	NoticeEndpoint string
 }
 
 const (

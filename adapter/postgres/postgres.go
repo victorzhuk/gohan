@@ -58,6 +58,10 @@ type DB struct {
 	checkpointTTL time.Duration
 	autoMigrate   bool
 	tel           Telemetry
+	// schemaVersion is the applied migration version read at open. The
+	// notice SQL branches on it, so a store opened before an expand
+	// migration keeps using the row shape it was built for.
+	schemaVersion int64
 }
 
 // Option configures New.
@@ -199,6 +203,7 @@ func (db *DB) checkVersion(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	db.schemaVersion = v
 	if !ok || v < MinSchema {
 		return fmt.Errorf("postgres: schema %s: %w", db.schema, types.ErrSchemaTooOld)
 	}

@@ -28,6 +28,12 @@ func Detached() ConversationOption {
 	return func(c *conversation) { c.detached = true }
 }
 
+// WithNoticeEndpoint overrides the tenant notice endpoint for this
+// conversation's runs only. Delivery still rides the stack's egress client.
+func WithNoticeEndpoint(url string) ConversationOption {
+	return func(c *conversation) { c.noticeEndpoint = url }
+}
+
 // detachedContext derives the context a detached run executes under. It
 // keeps values from the caller's context but not its cancellation: the run
 // outlives the client that started it. The wall-clock bound comes from the
@@ -77,6 +83,7 @@ func (c *conversation) lifecycleOptions(sessionID string, lease stores.Lease, or
 		WithLifecycleSession(sessionID),
 		WithLifecycleFlow(c.spec),
 		WithLifecycleResidency(c.tenant.Residency),
+		WithLifecycleNoticeEndpoint(c.noticeEndpoint),
 	}
 	if c.telemetry != nil {
 		opts = append(opts, WithLifecycleTelemetry(c.telemetry))

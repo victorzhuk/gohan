@@ -134,7 +134,11 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 		return nil, err
 	}
 	if lc.runs != nil {
-		if sr, ok := lc.runs.(stores.SuspendReasonRecorder); ok {
+		if rec, ok := lc.noticeRecorder(); ok {
+			if err := rec.SuspendWithEndpoint(ctx, lc.lease, token, reason, lc.noticeEndpoint); err != nil {
+				return nil, err
+			}
+		} else if sr, ok := lc.runs.(stores.SuspendReasonRecorder); ok {
 			if err := sr.SuspendWithReason(ctx, lc.lease, token, reason); err != nil {
 				return nil, err
 			}

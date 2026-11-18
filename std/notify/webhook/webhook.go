@@ -55,6 +55,14 @@ func New(endpoint Endpoint, client *http.Client, opts ...Option) *Notifier {
 	for _, opt := range opts {
 		opt(n)
 	}
+	// The signature covers the body, so a redirect would replay it to a
+	// host the tenant registry never resolved; the first response is the
+	// delivery verdict.
+	if n.client.CheckRedirect == nil {
+		c := *n.client
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		n.client = &c
+	}
 	return n
 }
 
@@ -64,6 +72,9 @@ func (n *Notifier) Notify(ctx context.Context, notice types.RunNotice) error {
 	endpoint, secret, ok := n.endpoint(notice.Tenant)
 	if !ok || endpoint == "" || secret == "" {
 		return ErrUnrouted
+	}
+	if notice.Endpoint != "" {
+		endpoint = notice.Endpoint
 	}
 	body, err := json.Marshal(notice)
 	if err != nil {

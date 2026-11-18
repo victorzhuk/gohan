@@ -18,6 +18,18 @@ import (
 // notice returns to pending with its id unchanged.
 const noticeClaimTTL = stores.LeaseTTL
 
+// endpointSchemaVersion is the schema version that added the
+// run_notice.endpoint column. A store opened on an older version writes and
+// reads notices without the column, so the expand migration stays compatible
+// with pods still serving the previous schema.
+const endpointSchemaVersion = 9
+
+const (
+	noticeColumns = `seq, id, run_id, session_id, tenant, kind, reason, endpoint, at`
+	// noticeColumnsNoEndpoint serves the pre-endpoint row shape on schema 8.
+	noticeColumnsNoEndpoint = `seq, id, run_id, session_id, tenant, kind, reason, at`
+)
+
 var suspendReasonNames = map[types.SuspendReason]string{
 	types.HumanApproval:    "HumanApproval",
 	types.AwaitingExternal: "AwaitingExternal",
@@ -49,7 +61,7 @@ func noticeFor(state stores.RunState, stop types.StopReason, suspend types.Suspe
 
 // finish releases the lease, records the terminal state and writes the
 // notice outbox entry in the same transaction as the state change.
-func (s *Runs) finish(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason) error {
+func (s *Runs) finish(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason, endpoint string) error {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("finish run %s: %w", l.RunID, err)
@@ -91,7 +103,7 @@ func (s *Runs) finish(ctx context.Context, l stores.Lease, state stores.RunState
 	if err := s.persist(ctx, tx, r); err != nil {
 		return fmt.Errorf("finish run %s: %w", l.RunID, err)
 	}
-	if err := s.notic.append(ctx, txConn{tx}, s.tenant(ctx), run, state, stop, ""); err != nil {
+	if err := s.notic.append(ctx, txConn{tx}, s.tenant(ctx), run, state, stop, "", endpoint); err != nil {
 		return fmt.Errorf("finish run %s: %w", l.RunID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -115,15 +127,21 @@ func (s *Runs) refuseSteerPending(ctx context.Context, q executor, runID string)
 
 // Finish records the terminal state and releases the lease.
 func (s *Runs) Finish(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string) error {
-	return s.finish(ctx, l, state, uncertain, resultRef, "")
+	return s.finish(ctx, l, state, uncertain, resultRef, "", "")
 }
 
 // FinishWithReason records the stop reason with the terminal notice.
 func (s *Runs) FinishWithReason(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error {
-	return s.finish(ctx, l, state, uncertain, resultRef, reason)
+	return s.finish(ctx, l, state, uncertain, resultRef, reason, "")
 }
 
-func (s *Runs) suspend(ctx context.Context, l stores.Lease, t types.ResumeToken, reason types.SuspendReason) error {
+// FinishWithEndpoint records the stop reason and the per-run notice
+// endpoint override with the terminal notice.
+func (s *Runs) FinishWithEndpoint(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason, endpoint string) error {
+	return s.finish(ctx, l, state, uncertain, resultRef, reason, endpoint)
+}
+
+func (s *Runs) suspend(ctx context.Context, l stores.Lease, t types.ResumeToken, reason types.SuspendReason, endpoint string) error {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("suspend run %s: %w", l.RunID, err)
@@ -161,7 +179,7 @@ func (s *Runs) suspend(ctx context.Context, l stores.Lease, t types.ResumeToken,
 	if err := s.persist(ctx, tx, r); err != nil {
 		return fmt.Errorf("suspend run %s: %w", l.RunID, err)
 	}
-	if err := s.notic.append(ctx, txConn{tx}, s.tenant(ctx), run, stores.Suspended, "", reason); err != nil {
+	if err := s.notic.append(ctx, txConn{tx}, s.tenant(ctx), run, stores.Suspended, "", reason, endpoint); err != nil {
 		return fmt.Errorf("suspend run %s: %w", l.RunID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -173,20 +191,44 @@ func (s *Runs) suspend(ctx context.Context, l stores.Lease, t types.ResumeToken,
 // Suspend releases the lease and records the resume token; a suspended run
 // is not recoverable until Resuming takes a fresh lease.
 func (s *Runs) Suspend(ctx context.Context, l stores.Lease, t types.ResumeToken) error {
-	return s.suspend(ctx, l, t, "")
+	return s.suspend(ctx, l, t, "", "")
 }
 
 // SuspendWithReason records the suspension reason with the notice.
 func (s *Runs) SuspendWithReason(ctx context.Context, l stores.Lease, t types.ResumeToken, reason types.SuspendReason) error {
-	return s.suspend(ctx, l, t, reason)
+	return s.suspend(ctx, l, t, reason, "")
 }
+
+// SuspendWithEndpoint records the suspension reason and the per-run notice
+// endpoint override with the notice.
+func (s *Runs) SuspendWithEndpoint(ctx context.Context, l stores.Lease, t types.ResumeToken, reason types.SuspendReason, endpoint string) error {
+	return s.suspend(ctx, l, t, reason, endpoint)
+}
+
+var _ stores.NoticeEndpointRecorder = (*Runs)(nil)
 
 type noticeOutbox struct {
 	db *DB
 }
 
-func (o *noticeOutbox) append(ctx context.Context, q executor, tenant string, run stores.Run, state stores.RunState, stop types.StopReason, suspend types.SuspendReason) error {
+func (o *noticeOutbox) append(ctx context.Context, q executor, tenant string, run stores.Run, state stores.RunState, stop types.StopReason, suspend types.SuspendReason, endpoint string) error {
 	kind, reason := noticeFor(state, stop, suspend)
+	if endpoint == "" {
+		// A conversation without the override falls back to the
+		// destination recorded at start, so a resumed run's notices
+		// keep the original destination.
+		endpoint = run.NoticeEndpoint
+	}
+	if o.db.schemaVersion >= endpointSchemaVersion {
+		if _, err := q.Exec(ctx,
+			`INSERT INTO run_notice (id, run_id, session_id, tenant, kind, reason, endpoint, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			noticeID(), run.RunID, run.SessionID, tenant, kind, reason, endpoint, time.Now()); err != nil {
+			return fmt.Errorf("append notice: %w", err)
+		}
+		return nil
+	}
+	// No endpoint column: the override cannot be stored, so an endpoint
+	// argument behaves as the plain variant.
 	if _, err := q.Exec(ctx,
 		`INSERT INTO run_notice (id, run_id, session_id, tenant, kind, reason, at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		noticeID(), run.RunID, run.SessionID, tenant, kind, reason, time.Now()); err != nil {
@@ -220,15 +262,19 @@ func (s *Runs) Notices(ctx context.Context, limit int) ([]types.RunNotice, error
 		n := s.db.clock()
 		claimNow = &n
 	}
+	cols := noticeColumns
+	if s.db.schemaVersion < endpointSchemaVersion {
+		cols = noticeColumnsNoEndpoint
+	}
 	var rows pgx.Rows
 	if claimNow != nil {
 		rows, err = tx.Query(ctx,
-			`SELECT seq, id, run_id, session_id, tenant, kind, reason, at FROM run_notice
+			`SELECT `+cols+` FROM run_notice
 			 WHERE claim IS NULL OR claim <= $1 ORDER BY seq LIMIT $2 FOR UPDATE SKIP LOCKED`,
 			claimNow.Add(-noticeClaimTTL), limit)
 	} else {
 		rows, err = tx.Query(ctx,
-			`SELECT seq, id, run_id, session_id, tenant, kind, reason, at FROM run_notice
+			`SELECT `+cols+` FROM run_notice
 			 WHERE claim IS NULL OR claim <= clock_timestamp() - make_interval(secs => $1) ORDER BY seq LIMIT $2 FOR UPDATE SKIP LOCKED`,
 			noticeClaimTTL.Seconds(), limit)
 	}
@@ -242,7 +288,12 @@ func (s *Runs) Notices(ctx context.Context, limit int) ([]types.RunNotice, error
 	var out []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.seq, &p.n.ID, &p.n.RunID, &p.n.SessionID, &p.n.Tenant, &p.n.Kind, &p.n.Reason, &p.n.At); err != nil {
+		if s.db.schemaVersion >= endpointSchemaVersion {
+			err = rows.Scan(&p.seq, &p.n.ID, &p.n.RunID, &p.n.SessionID, &p.n.Tenant, &p.n.Kind, &p.n.Reason, &p.n.Endpoint, &p.n.At)
+		} else {
+			err = rows.Scan(&p.seq, &p.n.ID, &p.n.RunID, &p.n.SessionID, &p.n.Tenant, &p.n.Kind, &p.n.Reason, &p.n.At)
+		}
+		if err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("list notices: %w", err)
 		}

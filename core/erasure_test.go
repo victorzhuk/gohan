@@ -13,15 +13,12 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-type erasePrincipalKey struct{}
-
 func erasePrincipal(ctx context.Context) (types.Principal, bool) {
-	p, ok := ctx.Value(erasePrincipalKey{}).(types.Principal)
-	return p, ok
+	return types.PrincipalFrom(ctx)
 }
 
 func eraseCtx(tenant, subject string) context.Context {
-	return context.WithValue(context.Background(), erasePrincipalKey{},
+	return types.WithPrincipal(context.Background(),
 		types.Principal{Tenant: tenant, Subject: subject,
 			Scopes: []string{"session:read", "session:write", "session:hold"}})
 }

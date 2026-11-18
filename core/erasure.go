@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/victorzhuk/gohan/core/stores"
@@ -24,7 +25,21 @@ type EraseReport struct {
 	Memory   []string
 }
 
+// EraseSubject removes every record the subject owns across the wired
+// stores. The caller must carry the subject's tenant and either its
+// subject or the session:read scope checkMemoryOwner accepts; a refusal
+// is ErrSessionForbidden.
 func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (EraseReport, error) {
+	if err := requirePrincipal(ctx, s.allowAnonymous); err != nil {
+		return EraseReport{}, err
+	}
+	p, _ := types.PrincipalFrom(ctx)
+	if p.Tenant != tenant {
+		return EraseReport{}, fmt.Errorf("erase subject tenant %s: %w", p.Tenant, types.ErrSessionForbidden)
+	}
+	if p.Subject != subject && !slices.Contains(p.Scopes, types.ScopeSessionRead) {
+		return EraseReport{}, fmt.Errorf("erase subject %s: %w", p.Subject, types.ErrSessionForbidden)
+	}
 	report := EraseReport{}
 	er, ok := s.stores.SessionLog.(stores.SessionEraser)
 	if !ok {

@@ -183,6 +183,7 @@ type RunNotice struct {
 	RunID     string
 	Reason    string
 	At        time.Time
+	Endpoint  string
 }
 
 func (n RunNotice) MarshalJSONTo(enc *jsontext.Encoder) error {

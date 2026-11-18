@@ -382,15 +382,19 @@ func (s *MemorySessionLog) Append(ctx context.Context, sessionID string, expecte
 		if err != nil {
 			return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 		}
-		rec = &sessionRecord{
-			meta: SessionMeta{
-				ID:           sessionID,
-				Owner:        types.SessionOwner{Tenant: p.Tenant, Subject: p.Subject},
-				Kind:         SessionPrimary,
-				CreatedAt:    now,
-				LastActivity: now,
-			},
+		meta := SessionMeta{
+			ID:           sessionID,
+			Owner:        types.SessionOwner{Tenant: p.Tenant, Subject: p.Subject},
+			Kind:         SessionPrimary,
+			CreatedAt:    now,
+			LastActivity: now,
 		}
+		if meta.Flow == "" {
+			if info, ok := types.RunInfoFrom(ctx); ok && info.Flow != "" {
+				meta.Flow = info.Flow
+			}
+		}
+		rec = &sessionRecord{meta: meta}
 		s.sessions[sessionID] = rec
 	} else if _, err := s.get(ctx, sessionID, scopeSessionWrite); err != nil {
 		return 0, err
@@ -732,6 +736,11 @@ func (s *MemorySessionLog) Fork(ctx context.Context, from, upTo string) (string,
 			Control:      rec.meta.Control,
 		},
 	}
+	if child.meta.Flow == "" {
+		if info, ok := types.RunInfoFrom(ctx); ok && info.Flow != "" {
+			child.meta.Flow = info.Flow
+		}
+	}
 	child.hist = History{
 		Owner:      rec.meta.Owner,
 		Messages:   slices.Clone(rec.hist.Messages[:cut+1]),
@@ -938,6 +947,19 @@ func (s *MemorySessionLog) UpdateSession(ctx context.Context, sessionID string, 
 	}
 	rec.meta = candidate
 	return nil
+}
+
+var _ SessionMetaReader = (*MemorySessionLog)(nil)
+
+// Meta reads one row of the session index for an authorized principal.
+func (s *MemorySessionLog) Meta(ctx context.Context, sessionID string) (SessionMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.get(ctx, sessionID, scopeSessionRead)
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	return rec.meta, nil
 }
 
 // SharedStateMeta reads the session's shared state value and version.

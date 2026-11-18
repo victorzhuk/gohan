@@ -21,7 +21,7 @@ func compactionTestPrincipal() types.Principal {
 	return types.Principal{
 		Tenant:  compactionBindTenant,
 		Subject: "u1",
-		Scopes:  []string{"session:read", "session:write"},
+		Scopes:  []string{"session:read", "session:write", types.ScopeSessionHold},
 	}
 }
 

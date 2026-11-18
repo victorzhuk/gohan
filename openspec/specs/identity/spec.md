@@ -141,11 +141,6 @@ ID: `identity.steer-root-only`
 - WHEN a principal of another tenant calls `Steer`, or the owner steers a `FlowAsTool` child's session id
 - THEN the first returns `ErrSessionForbidden` and the second `ErrRunNotActive`; only the root run's history receives steers
 
-#### Scenario: HTTP authenticator required
-ID: `identity.http-authenticator-required`
-- WHEN `httpapi.NewHandler` is built without an `Authenticator`, or the authenticator returns an error for a request
-- THEN construction panics in the first case and the request answers `401 gohan.no_principal` in the second, and no `Stack` method runs
-
 #### Scenario: notice endpoint per tenant
 ID: `identity.notice-endpoint-per-tenant`
 - WHEN tenants `t1` and `t2` finish runs and `Endpoint` returns a different URL and secret for each
@@ -180,6 +175,15 @@ ID: `identity.credentials-on-resume`
 ID: `identity.token-never-exported`
 - WHEN content capture is enabled
 - THEN no span, log or metric contains the `Credential` token
+
+### Requirement: HTTP transport authentication
+
+`httpapi.NewHandler` MUST panic without an `Authenticator` and MUST NOT serve an anonymous principal. The authenticator MUST run before routing on every request. Transport code MUST set the verified `Principal` and `Credential` in the request context. The `Stack` checks scopes. An authentication error MUST return `401 gohan.no_principal` without invoking a `Stack` method.
+
+#### Scenario: HTTP authenticator required
+ID: `identity.http-authenticator-required`
+- WHEN `httpapi.NewHandler` is built without an `Authenticator`, or the authenticator returns an error for a request
+- THEN construction panics in the first case and the request answers `401 gohan.no_principal` in the second, and no `Stack` method runs
 
 ### Requirement: Session ownership and resume boundaries
 

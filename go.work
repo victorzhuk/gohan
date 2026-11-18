@@ -8,6 +8,7 @@ use (
 	./adapter/docker
 	./adapter/e2b
 	./adapter/eino
+	./adapter/httpapi
 	./adapter/jev
 	./adapter/langfuse
 	./adapter/mcp

@@ -123,18 +123,18 @@ func TestMigrateContract(t *testing.T) {
 				}
 				realFS["migrations/"+e.Name()] = &fstest.MapFile{Data: data}
 			}
-			realFS["migrations/00009_contract.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\n-- +gohan contract after-reader 9\nALTER TABLE journal_record DROP COLUMN IF EXISTS endpoint;\n-- +goose Down\nALTER TABLE journal_record ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '';")}
+			realFS["migrations/00010_contract.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\n-- +gohan contract after-reader 10\nALTER TABLE journal_record DROP COLUMN IF EXISTS endpoint;\n-- +goose Down\nALTER TABLE journal_record ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '';")}
 
 			schema := fmt.Sprintf("contract_roll_%d", time.Now().UnixNano())
 			pool := poolFor(t, schema)
 
 			// (a) A reader with no floor applies the expand history only.
-			applied, err := migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 0, TargetVersion: 8})
+			applied, err := migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 0, TargetVersion: 9})
 			if err != nil {
 				t.Fatalf("migrateFS with MinReaderVersion 0: %v", err)
 			}
-			want := make([]int64, 0, 8)
-			for v := int64(1); v <= 8; v++ {
+			want := make([]int64, 0, 9)
+			for v := int64(1); v <= 9; v++ {
 				want = append(want, v)
 			}
 			if !slices.Equal(applied, want) {
@@ -183,20 +183,20 @@ func TestMigrateContract(t *testing.T) {
 				}
 			}
 
-			// (b) The version 8 stack serves the old reader/writer path.
+			// (b) The version 9 stack serves the old reader/writer path.
 			useStack(t)
 
-			// (c) The contract migration holds while the reader sits below 9.
-			_, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 8, TargetVersion: 9})
+			// (c) The contract migration holds while the reader sits below 10.
+			_, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 9, TargetVersion: 10})
 			if !errors.Is(err, ErrContractMigrationBlocked) {
-				t.Fatalf("migrateFS with MinReaderVersion 8 = %v, want ErrContractMigrationBlocked", err)
+				t.Fatalf("migrateFS with MinReaderVersion 9 = %v, want ErrContractMigrationBlocked", err)
 			}
 			var maxv int64
 			if qerr := pool.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM `+quoteIdent(schema)+`.schema_migrations`).Scan(&maxv); qerr != nil {
 				t.Fatalf("read applied versions: %v", qerr)
 			}
-			if maxv >= 9 {
-				t.Fatalf("version 9 recorded in schema_migrations (max %d), want blocked", maxv)
+			if maxv >= 10 {
+				t.Fatalf("version 10 recorded in schema_migrations (max %d), want blocked", maxv)
 			}
 			var cols int
 			if qerr := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'journal_record' AND column_name = 'endpoint'`, schema).Scan(&cols); qerr != nil {
@@ -209,13 +209,13 @@ func TestMigrateContract(t *testing.T) {
 			// (d) The old shape still serves reads and writes.
 			useStack(t)
 
-			// (e) Once the reader declares 9 the contract migration applies.
-			applied, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 9, TargetVersion: 9})
+			// (e) Once the reader declares 10 the contract migration applies.
+			applied, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 10, TargetVersion: 10})
 			if err != nil {
-				t.Fatalf("migrateFS with MinReaderVersion 9: %v", err)
+				t.Fatalf("migrateFS with MinReaderVersion 10: %v", err)
 			}
-			if len(applied) != 1 || applied[0] != 9 {
-				t.Fatalf("applied %v, want [9]", applied)
+			if len(applied) != 1 || applied[0] != 10 {
+				t.Fatalf("applied %v, want [10]", applied)
 			}
 			if qerr := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'journal_record' AND column_name = 'endpoint'`, schema).Scan(&cols); qerr != nil {
 				t.Fatalf("check endpoint column: %v", qerr)

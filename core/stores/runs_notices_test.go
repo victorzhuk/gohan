@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,4 +212,58 @@ func TestNoticeReason(t *testing.T) {
 			t.Fatalf("notice = %+v, want finished/completed", n)
 		}
 	})
+}
+
+func TestNoticeEndpointPersistsAcrossResume(t *testing.T) {
+	s := NewMemoryRuns(
+		WithMemoryRunClock(time.Now),
+		WithMemoryRunInfo(func(context.Context) (types.RunInfo, bool) {
+			return types.RunInfo{Principal: types.Principal{Tenant: "acme"}}, true
+		}),
+	)
+	const endpoint = "https://hooks.acme.example/run"
+	lease, err := s.Start(context.Background(), Run{
+		SessionID:      "s-1",
+		RunID:          "r-1",
+		NoticeEndpoint: endpoint,
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := s.Suspend(context.Background(), lease, "cp_1"); err != nil {
+		t.Fatalf("Suspend() error = %v", err)
+	}
+	claimed, err := s.Notices(context.Background(), 10)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("Notices() = %v, %d notices, want 1", err, len(claimed))
+	}
+	if claimed[0].Endpoint != endpoint {
+		t.Fatalf("suspend notice endpoint = %q, want %q", claimed[0].Endpoint, endpoint)
+	}
+	if err := s.AckNotice(context.Background(), claimed[0].ID); err != nil {
+		t.Fatalf("AckNotice() error = %v", err)
+	}
+
+	lease, err = s.Resuming(context.Background(), "r-1", time.Minute)
+	if err != nil {
+		t.Fatalf("Resuming() error = %v", err)
+	}
+	if err := s.Finish(context.Background(), lease, Finished, nil, "res://out"); err != nil {
+		t.Fatalf("Finish() error = %v", err)
+	}
+	claimed, err = s.Notices(context.Background(), 10)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("Notices() = %v, %d notices, want 1", err, len(claimed))
+	}
+	if claimed[0].Endpoint != endpoint {
+		t.Fatalf("finish notice endpoint = %q, want %q", claimed[0].Endpoint, endpoint)
+	}
+
+	raw, err := json.Marshal(types.RunNotice{ID: "nt-1", Kind: types.NoticeFinished, Endpoint: endpoint})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	if strings.Contains(string(raw), endpoint) {
+		t.Fatalf("notice body leaks the endpoint override: %s", raw)
+	}
 }

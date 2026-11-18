@@ -1,0 +1,1352 @@
+openapi: 3.1.0
+info:
+  title: gohan HTTP API
+  version: 0.3.0
+servers:
+  - url: /
+paths:
+  /sessions/{id}/runs:
+    post:
+      operationId: sendRun
+      summary: Run one turn in a session.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [wait, stream, background]
+            default: wait
+        - name: X-Gohan-Multitask
+          in: header
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                flow:
+                  type: string
+                message:
+                  $ref: '#/components/schemas/Message'
+                webhook:
+                  type: string
+              required: [message]
+      responses:
+        '200':
+          description: Run result, or an event stream in stream mode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+            text/event-stream:
+              x-ogen-raw-response: true
+              schema:
+                type: string
+        '202':
+          description: Run accepted for background execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflicting run state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Checkpoint or session no longer exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Run capacity unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}/continue:
+    post:
+      operationId: continueSession
+      summary: Continue a session with the stored history.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [wait, stream, background]
+            default: wait
+        - name: X-Gohan-Multitask
+          in: header
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Run result, or an event stream in stream mode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+            text/event-stream:
+              x-ogen-raw-response: true
+              schema:
+                type: string
+        '202':
+          description: Run accepted for background execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflicting run state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Session no longer exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Run capacity unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /runs/{id}/resume:
+    post:
+      operationId: resumeRun
+      summary: Resume a suspended run with an approval decision.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [wait, stream, background]
+            default: wait
+        - name: X-Gohan-Multitask
+          in: header
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResumeRequest'
+      responses:
+        '200':
+          description: Run result, or an event stream in stream mode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+            text/event-stream:
+              x-ogen-raw-response: true
+              schema:
+                type: string
+        '202':
+          description: Run accepted for background execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflicting run state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Checkpoint expired or missing.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Run capacity unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /runs/{id}/cancel:
+    post:
+      operationId: cancelRun
+      summary: Cancel a running run.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Run cancelled.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Run is not cancellable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Run capacity unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /runs/{id}/events:
+    get:
+      operationId: getRunEvents
+      summary: Replay run events as a stream.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: after
+          in: query
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: Last-Event-ID
+          in: header
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Event stream for the run.
+          content:
+            text/event-stream:
+              x-ogen-raw-response: true
+              schema:
+                type: string
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Run events are not readable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Run no longer exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /runs/{id}:
+    get:
+      operationId: inspectRun
+      summary: Read the current state of a run.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Run view.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunView'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Internal error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions:
+    get:
+      operationId: listSessions
+      summary: List sessions in a page.
+      parameters:
+        - name: after
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 25
+            minimum: 1
+            maximum: 200
+        - name: archived
+          in: query
+          schema:
+            type: boolean
+        - name: control
+          in: query
+          schema:
+            type: string
+            enum: [agent, handoff_requested, human]
+      responses:
+        '200':
+          description: Session page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionList'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Internal error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}:
+    patch:
+      operationId: updateSession
+      summary: Update session metadata.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionPatch'
+      responses:
+        '200':
+          description: Updated session metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionMeta'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflicting session state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      operationId: deleteSession
+      summary: Delete a session and its history.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Session deleted.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Session held by a live run.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}/fork:
+    post:
+      operationId: forkSession
+      summary: Fork a session up to a message.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                up_to:
+                  type: string
+              required: [up_to]
+      responses:
+        '201':
+          description: Forked session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session_id:
+                    type: string
+                required: [session_id]
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflicting session state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /feedback:
+    post:
+      operationId: postFeedback
+      summary: Record feedback on a run or message.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                session_id:
+                  type: string
+                run_id:
+                  type: string
+                message_id:
+                  type: string
+                name:
+                  type: string
+                value: {}
+                comment:
+                  type: string
+                correction:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Block'
+                source:
+                  type: string
+                  enum: [explicit, implicit]
+                  default: explicit
+              required: [session_id, name, value, correction]
+      responses:
+        '204':
+          description: Feedback recorded.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}/control/takeover:
+    post:
+      operationId: takeOver
+      summary: Take human control of a session.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+      responses:
+        '204':
+          description: Control taken.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Control already held.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}/control/handback:
+    post:
+      operationId: handBack
+      summary: Return control to the agent.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Control returned.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}/control/message:
+    post:
+      operationId: operatorMessage
+      summary: Send an operator message to a session.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  $ref: '#/components/schemas/Message'
+              required: [message]
+      responses:
+        '200':
+          description: Stored operator message.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message_id:
+                    type: string
+                required: [message_id]
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Session does not hold human control.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{id}/hold:
+    put:
+      operationId: setHold
+      summary: Place a hold on a session.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hold_id:
+                  type: string
+                  minLength: 1
+              required: [hold_id]
+      responses:
+        '204':
+          description: Hold placed.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      operationId: clearHold
+      summary: Clear the hold on a session.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Hold cleared.
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /flows/{name}/explain:
+    get:
+      operationId: explainFlow
+      summary: Explain a resolved flow.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Flow explanation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Explanation'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Internal error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /flows/{name}/invoke:
+    post:
+      operationId: invokeFlow
+      summary: Invoke a flow directly.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Gohan-Multitask
+          in: header
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  $ref: '#/components/schemas/Message'
+                session_id:
+                  type: string
+              required: [message]
+      responses:
+        '200':
+          description: Run result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflicting run state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request failed validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Run capacity unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /subjects/{id}:
+    delete:
+      operationId: eraseSubject
+      summary: Erase every record of a subject.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Erase report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EraseReport'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Internal error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /memory/{subject}:
+    get:
+      operationId: getMemory
+      summary: List memory entries of a subject.
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Memory entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryList'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Forbidden.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Internal error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Liveness probe.
+      responses:
+        '200':
+          description: Service is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthOK'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /readyz:
+    get:
+      operationId: readyz
+      summary: Readiness probe.
+      responses:
+        '200':
+          description: Service is ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReport'
+        '503':
+          description: Service is not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReport'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+components:
+  schemas:
+    Problem:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+      required: [type, title, status, code]
+    TextBlock:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [text]
+        text:
+          type: string
+      required: [type, text]
+    Block:
+      oneOf:
+        - $ref: '#/components/schemas/TextBlock'
+      discriminator:
+        propertyName: type
+        mapping:
+          text: '#/components/schemas/TextBlock'
+    Message:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [user]
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Block'
+      required: [role, blocks]
+    ResumeInput:
+      type: object
+      properties:
+        verdict:
+          type: string
+          enum: [approve, reject, edit]
+        args: {}
+        data: {}
+        reason:
+          type: string
+        scope_ttl_seconds:
+          type: integer
+      required: [verdict, args, data, reason, scope_ttl_seconds]
+    ResumeRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: Resume token from the run's Suspended event.
+        verdict:
+          type: string
+          enum: [approve, reject, edit]
+        args: {}
+        data: {}
+        reason:
+          type: string
+        scope_ttl_seconds:
+          type: integer
+      required: [token, verdict]
+    RunView:
+      type: object
+      properties:
+        run_id:
+          type: string
+        session_id:
+          type: string
+        flow:
+          type: string
+        state:
+          type: string
+          enum: [running, suspended, resuming, finished, failed]
+        mode:
+          type: integer
+        operation_id:
+          type: string
+        seq:
+          type: integer
+          format: int64
+        started_at:
+          type: string
+          format: date-time
+        heartbeat:
+          type: string
+          format: date-time
+        input:
+          oneOf:
+            - $ref: '#/components/schemas/ResumeInput'
+            - type: 'null'
+      required: [run_id, session_id, flow, state, mode, operation_id, seq, started_at, heartbeat, input]
+    RunResult:
+      type: object
+      properties:
+        run_id:
+          type: string
+        session_id:
+          type: string
+        reason:
+          type: string
+        result: {}
+        token:
+          type: string
+        suspend_reason:
+          type: string
+      required: [run_id, session_id, reason, result, token, suspend_reason]
+    RunAccepted:
+      type: object
+      properties:
+        run_id:
+          type: string
+        session_id:
+          type: string
+      required: [run_id, session_id]
+    SessionMeta:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        title_locked:
+          type: boolean
+        archived:
+          type: boolean
+        pinned:
+          type: boolean
+        flow:
+          type: string
+        kind:
+          type: string
+          enum: [primary, fork, child, shadow]
+        control:
+          type: string
+          enum: [agent, handoff_requested, human]
+        hold:
+          type: string
+        messages:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        last_activity:
+          type: string
+          format: date-time
+        forked_from:
+          type: [object, 'null']
+          properties:
+            session_id:
+              type: string
+            up_to:
+              type: string
+          required: [session_id, up_to]
+      required: [id, title, title_locked, archived, pinned, flow, kind, control, hold, messages, created_at, last_activity, forked_from]
+    SessionPatch:
+      type: object
+      properties:
+        title:
+          type: string
+        archived:
+          type: boolean
+        pinned:
+          type: boolean
+        handoff:
+          type: object
+          properties:
+            reason:
+              type: string
+            skill:
+              type: string
+            fields: {}
+          required: [reason, skill, fields]
+    SessionList:
+      type: object
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionMeta'
+        next_cursor:
+          type: string
+      required: [sessions, next_cursor]
+    EraseReport:
+      type: object
+      properties:
+        sessions:
+          type: integer
+        entries:
+          type: integer
+        outputs:
+          type: integer
+        held:
+          type: array
+          items:
+            type: string
+        blob_refs:
+          type: array
+          items:
+            type: string
+        memory:
+          type: array
+          items:
+            type: string
+      required: [sessions, entries, outputs, held, blob_refs, memory]
+    MemoryEntry:
+      type: object
+      properties:
+        id:
+          type: string
+        value: {}
+        run_id:
+          type: string
+        stored_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+      required: [id, value, run_id, stored_at, version]
+    MemoryList:
+      type: object
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemoryEntry'
+      required: [entries]
+    HealthCheck:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        detail:
+          type: string
+        latency_ns:
+          type: integer
+          format: int64
+      required: [ok, detail, latency_ns]
+    HealthReport:
+      type: object
+      properties:
+        ready:
+          type: boolean
+        checks:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/HealthCheck'
+      required: [ready, checks]
+    HealthOK:
+      type: object
+      properties:
+        status:
+          type: string
+      required: [status]
+    Explanation:
+      type: object
+      properties:
+        flow:
+          type: string
+        profile:
+          type: string
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExplanationStep'
+        tool_steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExplanationStep'
+        tools:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              executor:
+                type: string
+              egress:
+                type: [object, 'null']
+                properties:
+                  allow:
+                    type: array
+                    items:
+                      type: string
+                  schemes:
+                    type: array
+                    items:
+                      type: string
+            required: [name, executor, egress]
+        strategies:
+          type: object
+          properties:
+            structured:
+              type: string
+            parallel_tools:
+              type: boolean
+            max_parallel_tools:
+              type: integer
+          required: [structured, parallel_tools, max_parallel_tools]
+        fallback:
+          type: string
+        granularity:
+          type: string
+        release:
+          type: string
+        warnings:
+          type: array
+          items:
+            type: string
+      required: [flow, profile, steps, tool_steps, tools, strategies, fallback, granularity, release, warnings]
+    ExplanationStep:
+      type: object
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+        applies:
+          type: array
+          items:
+            type: string
+      required: [name, kind, applies]

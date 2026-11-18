@@ -203,3 +203,9 @@ type SessionBlobs interface {
 	BlobProviderID(ctx context.Context, sessionID, ref string) (provider, id string, ok bool)
 	SetBlobProviderID(ctx context.Context, sessionID, ref, provider, id string) error
 }
+
+// SessionMetaReader is the optional per-session metadata read on a session
+// log. A log without it cannot answer Stack.Session.
+type SessionMetaReader interface {
+	Meta(ctx context.Context, sessionID string) (SessionMeta, error)
+}

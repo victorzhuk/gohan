@@ -62,7 +62,8 @@ var (
 // none, because the transitions are the conversation's own vocabulary.
 const (
 	auditHandoffAccepted stores.AuditKind = "handoff_accepted"
-	auditHandback        stores.AuditKind = "handback"
+	auditOperatorMessage stores.AuditKind = "operator_message"
+	auditHandback        stores.AuditKind = "handoff_completed"
 	auditHandoffRequest  stores.AuditKind = "handoff_requested"
 
 	decisionControlHuman = "control_human"
@@ -115,6 +116,9 @@ func (c *conversation) HandBack(ctx context.Context, sessionID string, operator 
 	if operator.Subject == "" {
 		return types.ErrNoPrincipal
 	}
+	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
+		return err
+	}
 	if err := c.setControl(ctx, sessionID, stores.ControlAgent); err != nil {
 		return err
 	}
@@ -128,6 +132,9 @@ func (c *conversation) OperatorSend(ctx context.Context, sessionID string, opera
 	if operator.Subject == "" {
 		return nil, types.ErrNoPrincipal
 	}
+	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
+		return nil, err
+	}
 	if err := rejectReservedMeta([]types.Message{msg}); err != nil {
 		return nil, err
 	}
@@ -140,6 +147,10 @@ func (c *conversation) OperatorSend(ctx context.Context, sessionID string, opera
 	appended := []types.Message{msg}
 	if _, aerr := c.log.Append(ctx, sessionID, h.Version, appended...); aerr != nil {
 		return nil, aerr
+	}
+	run, _ := c.find(ctx, sessionID)
+	if err := c.auditControl(ctx, sessionID, run.RunID, operator, auditOperatorMessage, decisionControlHuman); err != nil {
+		return nil, err
 	}
 	return AssistantMessage{Message: appended[0], MessageID: appended[0].ID, Operator: true}, nil
 }
@@ -205,3 +216,13 @@ func (c *conversation) waitForStop(ctx context.Context, sessionID string) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// SessionController is the operator control surface of a conversation.
+// Transports discover it by type assertion on Conversation.
+type SessionController interface {
+	TakeOver(ctx context.Context, sessionID string, token types.ResumeToken, operator types.Principal) error
+	HandBack(ctx context.Context, sessionID string, operator types.Principal) error
+	OperatorSend(ctx context.Context, sessionID string, operator types.Principal, msg Message) (Event, error)
+}
+
+var _ SessionController = (*conversation)(nil)

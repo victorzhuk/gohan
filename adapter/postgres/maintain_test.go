@@ -233,7 +233,8 @@ VALUES ('mi', 'stale', 0, 'fp', 'tool', $1, $1, ''::bytea)`, expired)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := postgres.Migrate(ctx, pool, postgres.MigrateOptions{Schema: "maint_upg", TargetVersion: postgres.HeadVersion() - 1}); err != nil {
+		// time partitions arrive in migration 8; the upgrade test must start below it.
+		if _, err := postgres.Migrate(ctx, pool, postgres.MigrateOptions{Schema: "maint_upg", TargetVersion: 7}); err != nil {
 			t.Fatal(err)
 		}
 		past := time.Now().UTC().Add(-72 * time.Hour)

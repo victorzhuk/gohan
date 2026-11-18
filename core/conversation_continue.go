@@ -50,10 +50,11 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			return
 		}
 		lease, serr := c.runs.Start(ctx, stores.Run{
-			SessionID:   sessionID,
-			RunID:       runID,
-			Flow:        c.spec,
-			OperationID: key,
+			SessionID:      sessionID,
+			RunID:          runID,
+			Flow:           c.spec,
+			OperationID:    key,
+			NoticeEndpoint: c.noticeEndpoint,
 		}, stores.LeaseTTL)
 		if serr != nil {
 			c.dropRun(runID)
@@ -72,7 +73,7 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			err = types.ErrEmptyHistory
 		}
 		if err != nil {
-			lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
+			lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 			if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
 				c.dropRun(runID)
 				yield(nil, ferr)

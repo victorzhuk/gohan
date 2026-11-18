@@ -27,6 +27,13 @@ type FinishReasonRecorder interface {
 	FinishWithReason(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error
 }
 
+// NoticeEndpointRecorder is the optional Runs extension that carries a
+// per-run notice endpoint override into the outbox.
+type NoticeEndpointRecorder interface {
+	FinishWithEndpoint(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason, endpoint string) error
+	SuspendWithEndpoint(ctx context.Context, l Lease, t types.ResumeToken, reason types.SuspendReason, endpoint string) error
+}
+
 type noticeEntry struct {
 	notice types.RunNotice
 	claim  time.Time
@@ -74,7 +81,13 @@ func noticeFor(state RunState, stop types.StopReason, suspend types.SuspendReaso
 
 // appendNoticeLocked records the outbox entry under the caller's lock, so
 // the notice commits with the state change it belongs to or not at all.
-func (s *MemoryRuns) appendNoticeLocked(ctx context.Context, rec *runRecord, state RunState, stop types.StopReason, suspend types.SuspendReason) {
+func (s *MemoryRuns) appendNoticeLocked(ctx context.Context, rec *runRecord, state RunState, stop types.StopReason, suspend types.SuspendReason, endpoint string) {
+	if endpoint == "" {
+		// A conversation without the override falls back to the
+		// destination recorded at start, so a resumed run's notices
+		// keep the original destination.
+		endpoint = rec.run.NoticeEndpoint
+	}
 	kind, reason := noticeFor(state, stop, suspend)
 	s.noticeSeq++
 	s.notices = append(s.notices, &noticeEntry{notice: types.RunNotice{
@@ -85,11 +98,13 @@ func (s *MemoryRuns) appendNoticeLocked(ctx context.Context, rec *runRecord, sta
 		RunID:     rec.run.RunID,
 		Reason:    reason,
 		At:        s.now(),
+		Endpoint:  endpoint,
 	}})
 }
 
-// finish is Finish with the stop reason the notice outbox records.
-func (s *MemoryRuns) finish(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason) error {
+// finish is Finish with the stop reason and notice endpoint the outbox
+// records.
+func (s *MemoryRuns) finish(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason, endpoint string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.heldLocked(l)
@@ -109,31 +124,31 @@ func (s *MemoryRuns) finish(ctx context.Context, l Lease, state RunState, uncert
 	if err := s.encodeRunLocked(rec); err != nil {
 		return err
 	}
-	s.appendNoticeLocked(ctx, rec, state, stop, "")
+	s.appendNoticeLocked(ctx, rec, state, stop, "", endpoint)
 	return nil
 }
 
 func (s *MemoryRuns) Finish(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string) error {
-	return s.finish(ctx, l, state, uncertain, resultRef, "")
+	return s.finish(ctx, l, state, uncertain, resultRef, "", "")
 }
 
 // FinishWithReason records the stop reason with the terminal notice.
 func (s *MemoryRuns) FinishWithReason(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error {
-	return s.finish(ctx, l, state, uncertain, resultRef, reason)
+	return s.finish(ctx, l, state, uncertain, resultRef, reason, "")
 }
 
 // Suspend releases the lease and records the resume token; a suspended run
 // is not recoverable until Resuming takes a fresh lease.
 func (s *MemoryRuns) Suspend(ctx context.Context, l Lease, t types.ResumeToken) error {
-	return s.suspend(ctx, l, t, "")
+	return s.suspend(ctx, l, t, "", "")
 }
 
 // SuspendWithReason records the suspension reason with the notice.
 func (s *MemoryRuns) SuspendWithReason(ctx context.Context, l Lease, t types.ResumeToken, reason types.SuspendReason) error {
-	return s.suspend(ctx, l, t, reason)
+	return s.suspend(ctx, l, t, reason, "")
 }
 
-func (s *MemoryRuns) suspend(ctx context.Context, l Lease, t types.ResumeToken, reason types.SuspendReason) error {
+func (s *MemoryRuns) suspend(ctx context.Context, l Lease, t types.ResumeToken, reason types.SuspendReason, endpoint string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.heldLocked(l)
@@ -148,9 +163,23 @@ func (s *MemoryRuns) suspend(ctx context.Context, l Lease, t types.ResumeToken, 
 	if err := s.encodeRunLocked(rec); err != nil {
 		return err
 	}
-	s.appendNoticeLocked(ctx, rec, Suspended, "", reason)
+	s.appendNoticeLocked(ctx, rec, Suspended, "", reason, endpoint)
 	return nil
 }
+
+// FinishWithEndpoint records the stop reason and the per-run notice
+// endpoint override with the terminal notice.
+func (s *MemoryRuns) FinishWithEndpoint(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason, endpoint string) error {
+	return s.finish(ctx, l, state, uncertain, resultRef, reason, endpoint)
+}
+
+// SuspendWithEndpoint records the suspension reason and the per-run notice
+// endpoint override with the notice.
+func (s *MemoryRuns) SuspendWithEndpoint(ctx context.Context, l Lease, t types.ResumeToken, reason types.SuspendReason, endpoint string) error {
+	return s.suspend(ctx, l, t, reason, endpoint)
+}
+
+var _ NoticeEndpointRecorder = (*MemoryRuns)(nil)
 
 // Notices claims up to limit pending notices for the calling dispatcher
 // for noticeClaimTTL. A notice another dispatcher still holds is skipped;

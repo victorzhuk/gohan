@@ -662,6 +662,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			WithLifecycleSession(cp.SessionID),
 			WithLifecycleFlow(c.spec),
 			WithLifecycleResidency(c.tenant.Residency),
+			WithLifecycleNoticeEndpoint(c.noticeEndpoint),
 			WithLifecycleOriginator(cp.Originator),
 			WithLifecycleResumeState(st),
 			WithLifecycleSandboxHandles(c.stack.sandboxHandles),

@@ -220,6 +220,7 @@ func TestSessionTakeover(t *testing.T) {
 		sid := "sess-t"
 		rt := &takeoverRT{}
 		f := takeoverSetup(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))})
+		seedSession(t, f, sid)
 		ctx := takeoverCtx(principalCtx(context.Background()), f)
 
 		ev, err := f.conv.OperatorSend(ctx, sid, takeoverOperator, userMsg("try the other region"))
@@ -303,6 +304,7 @@ func TestSessionTakeover(t *testing.T) {
 		sid := "sess-t"
 		rt := &takeoverRT{}
 		f := takeoverSetup(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))})
+		seedSession(t, f, sid)
 		ctx := takeoverCtx(principalCtx(context.Background()), f)
 
 		for i := range 3 {

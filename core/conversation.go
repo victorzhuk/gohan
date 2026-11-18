@@ -102,6 +102,11 @@ type conversation struct {
 	// fires; the zero action preempts.
 	stallAction StallAction
 
+	// noticeEndpoint overrides the tenant notice endpoint for this
+	// conversation's runs only; delivery still rides the stack's egress
+	// client.
+	noticeEndpoint string
+
 	allowAnonymous bool
 	tenant         types.Tenant
 	titleProfile   string
@@ -338,11 +343,12 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			return
 		}
 		lease, serr := c.runs.Start(ctx, stores.Run{
-			SessionID:   c.shadowSession(sessionID, runID),
-			RunID:       runID,
-			Flow:        c.spec,
-			OperationID: key,
-			Mode:        c.runMode(),
+			SessionID:      c.shadowSession(sessionID, runID),
+			RunID:          runID,
+			Flow:           c.spec,
+			OperationID:    key,
+			Mode:           c.runMode(),
+			NoticeEndpoint: c.noticeEndpoint,
 		}, stores.LeaseTTL)
 		if serr != nil {
 			c.dropRun(runID)
@@ -520,7 +526,7 @@ func (c *conversation) appendInput(ctx context.Context, lease stores.Lease, sess
 		}
 	}
 	if err != nil {
-		lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
+		lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 		if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
 			yield(nil, ferr)
 			return false

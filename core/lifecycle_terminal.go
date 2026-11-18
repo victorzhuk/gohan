@@ -251,8 +251,29 @@ func (lc *Lifecycle) finishRun(ctx context.Context, st runtime.State, state stor
 	return nil
 }
 
+// WithLifecycleNoticeEndpoint carries the conversation's per-run notice
+// endpoint override into the terminal and suspension notices the run
+// records.
+func WithLifecycleNoticeEndpoint(url string) LifecycleOption {
+	return func(lc *Lifecycle) { lc.noticeEndpoint = url }
+}
+
+// noticeRecorder narrows the runs store to its endpoint recorder only
+// while this lifecycle carries a notice endpoint override, so the
+// terminal and suspension paths share one override branch.
+func (lc *Lifecycle) noticeRecorder() (stores.NoticeEndpointRecorder, bool) {
+	if lc.noticeEndpoint == "" {
+		return nil, false
+	}
+	rec, ok := lc.runs.(stores.NoticeEndpointRecorder)
+	return rec, ok
+}
+
 // finishStore performs the terminal store transition.
 func (lc *Lifecycle) finishStore(ctx context.Context, state stores.RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason) error {
+	if rec, ok := lc.noticeRecorder(); ok {
+		return rec.FinishWithEndpoint(ctx, lc.lease, state, uncertain, resultRef, stop, lc.noticeEndpoint)
+	}
 	if fr, ok := lc.runs.(stores.FinishReasonRecorder); ok {
 		return fr.FinishWithReason(ctx, lc.lease, state, uncertain, resultRef, stop)
 	}

@@ -38,6 +38,7 @@ var defaultModules = []string{
 	"adapter/otel",
 	"adapter/postgres",
 	"adapter/redis",
+	"adapter/httpapi",
 }
 
 // requiredConformance maps a module directory base name to the conformance
@@ -66,17 +67,21 @@ var requiredConformance = map[string][]string{
 		"TestRedisEventLogScenarios",
 		"TestRedisPoolScenarios",
 	},
+	"httpapi": {"TestHTTPScenarios", "TestHealth"},
 }
 
 // expectedRoot returns the published root version the adapter in dir must
 // pin. adapter/otel consumes the telemetry export contracts first published
 // in root v0.3.0; adapter/redis consumes the published record-envelope and
-// event-log contracts from the same release; every other adapter pins the
-// lowest verified root v0.2.0.
+// event-log contracts from the same release; adapter/httpapi pins the root
+// v0.4.0 release its generated server contracts ship in; every other adapter
+// pins the lowest verified root v0.2.0.
 func expectedRoot(dir string) string {
 	switch filepath.Base(dir) {
 	case "otel", "redis":
 		return "v0.3.0"
+	case "httpapi":
+		return "v0.4.0"
 	default:
 		return "v0.2.0"
 	}

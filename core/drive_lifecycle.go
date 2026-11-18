@@ -98,6 +98,7 @@ type Lifecycle struct {
 	sessionID          string
 	flow               string
 	residency          string
+	noticeEndpoint     string
 	originator         types.Principal
 	telemetry          types.Telemetry
 	reason             types.SuspendReason

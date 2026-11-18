@@ -128,8 +128,13 @@ func TestOperatorSendRefusesReservedReceiptMeta(t *testing.T) {
 		p, _ := types.PrincipalFrom(ctx)
 		return types.RunInfo{Principal: p}, true
 	}))}
+	if _, err := log.SessionLog.Append(types.WithPrincipal(context.Background(), authOwner), "s1", 0, userMsg("seed")); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	op := authOp
+	op.Scopes = append(append([]string{}, authOp.Scopes...), types.ScopeSessionControl)
 	conv := receiptConv(t, log, runs, &receiptRT{}).(*conversation)
-	_, err := conv.OperatorSend(principalCtx(context.Background()), "s1", authOp, reservedMetaMsg("note"))
+	_, err := conv.OperatorSend(types.WithPrincipal(context.Background(), authOwner), "s1", op, reservedMetaMsg("note"))
 	if !errors.Is(err, types.ErrInputInvalid) {
 		t.Fatalf("err = %v, want ErrInputInvalid", err)
 	}

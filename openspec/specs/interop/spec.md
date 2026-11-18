@@ -140,14 +140,18 @@ ID: `interop.client-awaiting-input-schema`
 - WHEN a server replies `input_required` with a non-boolean schema and the resume delivers non-conforming data
 - THEN the run suspends with `AwaitingInput{Schema}` and invalid data fails the guard before the `tools/call` replay
 
-### Requirement: HTTP API
+### Requirement: Generated HTTP API document and divergence check
 
-The HTTP API MUST follow `api/gohan.yaml` as the source of truth, require identity on every request and return errors as `application/problem+json`.
+`api/gohan.yaml` (OpenAPI 3.1) MUST be the source of truth. The server MUST be generated with ogen v1.25.0 and the generated code committed. Handlers MUST only translate requests and responses. `task api:check` MUST fail when the document and the generated server diverge, including a missing artifact or a generation failure; it retains the existing tagged-module comparison.
 
 #### Scenario: OpenAPI matches handlers
 ID: `interop.http-openapi-matches-handlers`
-- WHEN `task api:check` runs with a route added to the server but not to `api/gohan.yaml`
-- THEN the check fails naming the route
+- WHEN `task api:check` runs with a route added to the server but not to `api/gohan.yaml`, or the committed generated server differs from a fresh regeneration
+- THEN the check fails naming the route or the divergent generated file, and `api/gohan.yaml` enumerates exactly these resources: `POST /sessions/{id}/runs` (`Send`; `mode=stream|background|wait`), `POST /sessions/{id}/continue`, `POST /runs/{id}/resume`, `POST /runs/{id}/cancel`, `GET /runs/{id}/events?after=<seq>` (SSE, `id:` = `Seq`, `Last-Event-ID` reattaches), `GET /runs/{id}` (`Inspect`), `GET /sessions`, `PATCH /sessions/{id}` (`UpdateSession`), `POST /sessions/{id}/fork`, `DELETE /sessions/{id}`, `POST /feedback`, `POST /sessions/{id}/control/{takeover|handback|message}`, `PUT`/`DELETE /sessions/{id}/hold`, `GET /flows/{name}/explain`, `POST /flows/{name}/invoke`, `DELETE /subjects/{id}` (`EraseSubject`), `GET /memory/{subject}`, `GET /healthz`, `GET /readyz`
+
+### Requirement: HTTP operation semantics
+
+The HTTP adapter MUST implement streaming and reattachment, multitask handling, idempotency and problem responses. `Idempotency-Key` becomes `WithIdempotencyKey`. A background run's webhook override passes `EgressPolicy`. Without a multitask header, a live run answers `409 gohan.run_active`. The adapter MUST NOT queue requests server-side. `GET /healthz` MUST answer 200 while the process runs. `GET /readyz` MUST return the JSON report from `Stack.Health(ctx)`, with status 200 when `Ready` is true and 503 otherwise. The `runtime.readyz-false-on-schema-skew` and `runtime.readyz-false-during-shutdown` scenarios remain declared by `runtime`; `adapter/httpapi` MUST bind them as subtests.
 
 #### Scenario: stream and reattach
 ID: `interop.http-send-stream-reattach`

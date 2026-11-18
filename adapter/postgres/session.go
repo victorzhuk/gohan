@@ -21,6 +21,7 @@ import (
 const (
 	scopeSessionRead  = "session:read"
 	scopeSessionWrite = "session:write"
+	scopeSessionHold  = "session:hold"
 
 	defaultSessionPage = 25
 	maxSessionPage     = 200
@@ -204,6 +205,27 @@ func (s *SessionLog) Load(ctx context.Context, sessionID string) (stores.History
 	}
 	return stores.History{Owner: r.owner, Version: r.version, ForkedFrom: r.forked, Messages: msgs}, nil
 }
+
+// Meta reads one row of the session index for an authorized principal.
+func (s *SessionLog) Meta(ctx context.Context, sessionID string) (stores.SessionMeta, error) {
+	r, _, _, err := s.getSession(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead)
+	if err != nil {
+		return stores.SessionMeta{}, err
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return stores.SessionMeta{}, err
+	}
+	return stores.SessionMeta{
+		ID: r.id, Owner: r.owner, Title: meta.Title, TitleLocked: meta.TitleLocked,
+		Archived: r.archived, Pinned: meta.Pinned, Flow: meta.Flow, Kind: r.kind,
+		ForkedFrom: r.forked, Messages: meta.Messages,
+		CreatedAt: meta.CreatedAt, LastActivity: meta.LastActivity,
+		Control: meta.Control, Hold: meta.Hold, Handoff: derefHandoff(meta.Handoff),
+	}, nil
+}
+
+var _ stores.SessionMetaReader = (*SessionLog)(nil)
 
 // Append assigns message ids, wraps every message in a record envelope and
 // advances the version only when the caller held the expected one.
@@ -445,6 +467,11 @@ func (s *SessionLog) appendLocked(ctx context.Context, tx pgx.Tx, sessionID stri
 			}
 		}
 		meta := sessionMetaRecord{CreatedAt: now, LastActivity: now, Messages: len(msgs)}
+		if meta.Flow == "" {
+			if info, ok := types.RunInfoFrom(ctx); ok && info.Flow != "" {
+				meta.Flow = info.Flow
+			}
+		}
 		history, err := s.envelopes(ctx, msgs)
 		if err != nil {
 			return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
@@ -972,6 +999,13 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 		meta.Pinned = *p.Pinned
 	}
 	if p.Hold != nil {
+		pr, err := s.principal(ctx)
+		if err != nil {
+			return fmt.Errorf("update session %s: %w", sessionID, err)
+		}
+		if !slices.Contains(pr.Scopes, scopeSessionHold) {
+			return fmt.Errorf("update session %s: %w", sessionID, stores.ErrHoldScopeMissing)
+		}
 		meta.Hold = *p.Hold
 	}
 	if p.Handoff != nil {
