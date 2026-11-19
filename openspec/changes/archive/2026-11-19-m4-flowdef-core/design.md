@@ -168,6 +168,7 @@ Validation runs at `Build`, in this order, and every failure names the step it c
 | `Kind` is one of the ten verbs and exactly its payload is set | definition rejected, naming the step and the kind |
 | `call.Name` non-empty and resolvable by name in the registry | rejected, naming the step and the missing name |
 | `call.In` matches the producing step's `Out` schema | rejected, naming both steps |
+| a `call` names a message schema absent from the configured schema registry | rejected, naming the step and the schema |
 | `for.Max` present and positive | rejected, naming the step |
 | `fork.Parallelism` present and positive; empty `onError` defaults to `failFast` | rejected, naming the step |
 | `switch` sets exactly one of `Expr`, `Classify`; `Cases` non-empty; `Classify.Labels` non-empty | rejected, naming the step |
@@ -209,6 +210,18 @@ A definition compiles to one flow over `flowdef.Data`, so a compiled definition 
 
 The change proposes no new scenario id, and the `languages` requirement that owns this behavior already exists with eight scenarios. A delta requirement owns at least one scenario, so new normative text for the model, the front-end, `Compile` and admission lands in the body of that existing requirement, which the delta restates in full with all eight scenarios unchanged. Ownership of the assertions is unaffected: this change asserts the five `languages` ids and `engines.definition-pinned-across-deploy`; `languages.expression-cannot-escape`, `languages.expression-budget` and `languages.same-definition-two-front-ends` stay with the changes that own them.
 
+### 9. Registration, retention and the pinned version
+
+`WithDefinitions(DefinitionSource)` registers definitions with `Build`. A source carries either a parsed `flowdef.Definition` or a `flowdef.DefinitionParser` with source bytes, so `Build` parses through the declared front-end while `core` stays free of `std`. `WithDefinitionCompiler` carries the compilation floor (`std/flow.Compiler()`); `Build` fails when a definition is registered without one. `WithSchemas` supplies the named message-schema registry, `WithExprLang` and `WithExprEnv` supply the expression language, and `WithScriptLang` exists only to refuse the script role in v1 with `ErrLangNotAdmitted`.
+
+`Build` validates every definition under decision 3 before compiling it, retains each admitted version on the `Stack`, and registers each admitted definition as a flow through the existing foreign-resolution path, so `Conversation`, checkpoints and resume serve definitions with no new registration surface. `Stack.DefinitionFlow(name)` returns the compiled `gohan.Flow[flowdef.Data, flowdef.Data]`.
+
+Two adjacent steps in one body compare schemas by resolution: a named schema resolves through `WithSchemas` (an unknown name fails the build), an inline `Doc` is used as written, and two constrained sides must be canonically equal. Equality, not subsumption, is the v1 rule.
+
+The release manifest keys definitions `name@version` over `flowdef.CanonicalJSON`, so every admitted version reaches the release identity. A run stamps `RunInfo.DefinitionVersion` with the definition's current version; suspension copies it into the checkpoint inside the existing `run` object, and resume selects exactly that retained version and emits `gohan.definition.version`. A pinned version the deployment no longer registers refuses resume with `ErrCheckpointIncompatible`, naming the definition and the version, rather than silently upgrading.
+
+A `call` step that declares `approval: required` executes under `types.StepApproval` carried on the context; the gate forces `Ask` after hard denies, live control and taint denial — before the grant check and the decider — so no grant or policy bypasses a step-declared approval, and the `ApprovalRequest` carries the definition and the step through suspension.
+
 ## Frozen contracts
 
 1. `core/flowdef` declares the ports exactly as `openspec/specs/languages/spec.md:25-81` carries them. No method is added to `Lang`, `ExprLang`, `Program` or `DefinitionParser`.
@@ -227,7 +240,8 @@ The change proposes no new scenario id, and the `languages` requirement that own
 - **Restricted YAML.** The subset rejects documents a full parser accepts. The failure must be loud and named, never a silently dropped key, and the two callers must agree on the grammar.
 - **Schema checking at the boundary.** `In`/`Out` compatibility is checked between adjacent steps only; a schema a definition names but the registry does not declare fails the build rather than passing as an opaque name.
 - **Compile breadth.** One compiled flow per definition keeps the model simple; a definition that needs per-step parallelism beyond `fork` would push toward generated flows, which this change does not do.
+- **Model calls replay on resume.** A resumed definition re-executes from its start; tool calls replay from their journaled call identity, so a granted approval is not re-asked, but `call model` steps run again. A definition whose later approvals depend on model text is therefore sensitive to that drift until model calls carry a per-step journal identity.
 
 ## Migration Plan
 
-Additive. `core/flowdef`, `std/flowdef`, `std/internal/yamlmini` and `std/flow.Compile` are new; `ErrLangNotAdmitted` is a new sentinel; the `languages` and `messages` deltas sync at admission and replace one existing requirement in each. Nothing shipped changes shape, so no caller migrates. Registration of the deltas and the types index regeneration happen in task 1.1, and the behavior lands with an exact-id subtest per scenario.
+Additive. `core/flowdef`, `std/flowdef`, `std/internal/yamlmini` and `std/flow.Compile` are new; `ErrLangNotAdmitted` is a new sentinel; the `languages` and `messages` deltas sync at admission and replace one existing requirement in each. `types.RunInfo`, `permission.ApprovalRequest`, `permission.ToolInvocation`, `types.SuspendError`, `chains.Explanation` and the checkpoint approvals gain additive fields; `checkpointEnvelopeVersion` stays 2. Nothing shipped changes shape, so no caller migrates. Registration of the deltas and the types index regeneration happen in task 1.1, and the behavior lands with an exact-id subtest per scenario.
