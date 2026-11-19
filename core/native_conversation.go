@@ -221,6 +221,9 @@ func nativeBatchGate(cfg *resolvedNativeConfig, hist stores.History, grants ...p
 		}
 		run, _ := RunInfoFrom(ctx)
 		inv := &permission.ToolInvocation{Spec: spec, Call: call, Run: run}
+		if a, ok := types.StepApprovalFrom(ctx); ok {
+			inv.Step = &a
+		}
 		if run.Mode == types.Shadow && nativeEffectOf(cfg.tools)(call) != types.ReadOnly {
 			// A shadow run never owes an approval for a call it never
 			// executes: a live-control ask suspends into the terminal
@@ -248,6 +251,12 @@ func nativeBatchGate(cfg *resolvedNativeConfig, hist stores.History, grants ...p
 					return runtime.BatchDecision{Outcome: runtime.BatchAsk, Taints: taints}
 				}
 			}
+			// A required step approval still owes the ask: the shadow
+			// allow path must not bypass the definition's demand for
+			// human approval.
+			if inv.Step != nil && inv.Step.Required {
+				return runtime.BatchDecision{Outcome: runtime.BatchAsk, Reason: "definition step requires approval"}
+			}
 			return runtime.BatchDecision{Outcome: runtime.BatchAllow}
 		}
 		granted := func(ctx context.Context, candidate *permission.ToolInvocation) bool {
@@ -261,7 +270,11 @@ func nativeBatchGate(cfg *resolvedNativeConfig, hist stores.History, grants ...p
 			}
 			return false
 		}
-		opts := []permission.Option{permission.WithGrantCheck(granted), permission.WithControlWait(cfg.controlWait)}
+		opts := []permission.Option{
+			permission.WithGrantCheck(granted),
+			permission.WithReceiptCheck(grant),
+			permission.WithControlWait(cfg.controlWait),
+		}
 		if cfg.taintPolicy != nil {
 			opts = append(opts, permission.WithTaintHook(cfg.taintPolicy))
 		}

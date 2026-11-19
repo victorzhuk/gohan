@@ -54,12 +54,14 @@ func (e *AskError) Unwrap() error { return ErrApprovalRequired }
 
 // ToolInvocation is the input the gate's decider sees. The run wiring
 // supplies Spec and Run per call; Taints are filled by the taint hook when
-// one is wired.
+// one is wired. Step names the definition step the call executes under,
+// when one is wired in ctx.
 type ToolInvocation struct {
 	Spec   types.ToolSpec
 	Call   types.ToolUse
 	Run    types.RunInfo
 	Taints []types.ArgTaint
+	Step   *types.StepApproval
 }
 
 // Option configures the gate.
@@ -67,6 +69,7 @@ type Option func(*gate)
 
 type gate struct {
 	grantCheck    func(ctx context.Context, inv *ToolInvocation) bool
+	receiptCheck  func(ctx context.Context, inv *ToolInvocation) bool
 	decider       types.Decider[*ToolInvocation, Verdict]
 	minConfidence float64
 	taintHook     types.TaintHook
@@ -123,6 +126,14 @@ func WithGrantCheck(check func(ctx context.Context, inv *ToolInvocation) bool) O
 	return func(g *gate) { g.grantCheck = check }
 }
 
+// WithReceiptCheck installs the approval-receipt slot. The check runs
+// before the required-step ask: a delivered approval receipt for this
+// exact call satisfies a step-declared approval, while a standing grant
+// still cannot.
+func WithReceiptCheck(check func(ctx context.Context, inv *ToolInvocation) bool) Option {
+	return func(g *gate) { g.receiptCheck = check }
+}
+
 // WithSpecLookup resolves the ToolSpec for a call. The registry is the
 // assembled tool set, so a miss is an unknown tool and denies the call.
 func WithSpecLookup(lookup func(name string) (types.ToolSpec, bool)) Option {
@@ -169,6 +180,9 @@ func (g *gate) middleware(next types.ToolFunc) types.ToolFunc {
 			return denied(call.Name, "unknown tool"), nil
 		}
 		inv := &ToolInvocation{Spec: spec, Call: call, Run: g.runLookup(ctx)}
+		if a, ok := types.StepApprovalFrom(ctx); ok {
+			inv.Step = &a
+		}
 
 		switch d := g.decideCall(ctx, inv); d.Verdict {
 		case Allow:
@@ -217,6 +231,14 @@ func (g *gate) decideCall(ctx context.Context, inv *ToolInvocation) Decision {
 		case types.TaintAsk:
 			return Decision{Verdict: Ask, Taints: taints}
 		}
+	}
+
+	// A required step approval asks regardless of the tool's effect; the
+	// hard denies, taint denials and ControlWait above keep winning. A
+	// delivered approval receipt for this exact call satisfies the step;
+	// a standing scope grant does not.
+	if inv.Step != nil && inv.Step.Required && (g.receiptCheck == nil || !g.receiptCheck(ctx, inv)) {
+		return Decision{Verdict: Ask}
 	}
 
 	granted := g.grantCheck != nil && g.grantCheck(ctx, inv)

@@ -71,10 +71,16 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 		Generation: 1,
 		State:      st,
 	}
+	if info, ok := types.RunInfoFrom(ctx); ok {
+		env.Run.DefinitionVersion = info.DefinitionVersion
+	}
 	if budget, ok := types.RunBudgetFrom(ctx); ok {
 		env.Budget = (*envelopeBudget)(&budget)
 	}
 	if reason == types.HumanApproval && (sig == nil || sig.Token == "") {
+		if sig != nil && sig.Step != nil {
+			ctx = types.WithStepApproval(ctx, *sig.Step)
+		}
 		aps, aerr := lc.approvalsFor(ctx, r, st)
 		if aerr != nil {
 			return nil, aerr
@@ -85,6 +91,8 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 			payload = permission.ApprovalRequest{
 				Tool:        lc.specFor(r, ap.Call.Name),
 				Call:        ap.Call,
+				Definition:  ap.Definition,
+				StepID:      ap.StepID,
 				Fingerprint: ap.Fingerprint,
 				Risk:        ap.Risk,
 				Reversible:  ap.Reversible,

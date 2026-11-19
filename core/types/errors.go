@@ -68,6 +68,9 @@ var (
 	ErrWorkspaceListingRequired = errors.New("gohan: workspace does not support listing")
 	// sandbox: the per-session call path lands with the resume change
 	ErrPerSessionUnsupported = errors.New("gohan: sandbox per-session lifecycle is not supported yet")
+
+	// languages
+	ErrLangNotAdmitted = errors.New("gohan: language not admitted as an expression language")
 )
 
 // UnknownOutcomeError reports a sandbox mutation whose durable publication
@@ -104,6 +107,7 @@ type SuspendError struct {
 	Reason  SuspendReason
 	Payload any
 	WakeAt  time.Time
+	Step    *StepApproval
 }
 
 func (e *SuspendError) Error() string {

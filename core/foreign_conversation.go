@@ -102,6 +102,13 @@ func (s *Stack) foreignAgentRun(ctx context.Context, sessionID string, name stri
 		ctx = types.WithRunInfo(ctx, run)
 	}
 	ri, _ := types.RunInfoFrom(ctx)
+	if _, isDef := s.definitions[name]; isDef {
+		factory, ok := s.definitionRuntime(name, ri.DefinitionVersion)
+		if !ok {
+			return nil, nil, runtime.AgentRun{}, nil, fmt.Errorf("%w: definition %q version %q is not registered", types.ErrCheckpointIncompatible, name, ri.DefinitionVersion)
+		}
+		newRT = factory
+	}
 	fs := newForeignRunState(ri.RunID, hist.Version)
 	if p, ok := foreignProgressFrom(ctx); ok {
 		if err := restoreForeignRun(fs, p); err != nil {
@@ -296,7 +303,7 @@ func governedForeignCall(
 			return types.ToolResult{}, err
 		}
 		if report.Suspend != nil {
-			return types.ToolResult{}, &types.SuspendError{Reason: types.HumanApproval, Payload: report.Suspend.Pending}
+			return types.ToolResult{}, &types.SuspendError{Reason: types.HumanApproval, Payload: report.Suspend.Pending, Step: approvalStep(rctx)}
 		}
 		if len(report.Results) == 0 {
 			return types.ToolResult{}, fmt.Errorf("gohan: governed foreign call %q produced no result", call.ID)

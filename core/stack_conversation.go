@@ -14,11 +14,15 @@ func (s *Stack) Conversation(flow string, opts ...ConversationOption) (Conversat
 		bound = append(bound, WithConversationEventLog(s.stores.EventLog))
 	}
 	bound = append(bound, opts...)
-	if _, ok := s.resolvedNative(flow); ok {
-		return NewNativeConversation(s, flow, bound...)
-	}
+	// Foreign wins: an admitted definition registers through both maps —
+	// the native pipeline resolves its governed wiring, the foreign map
+	// carries its backend runtime — so a definition name must resolve to
+	// its foreign conversation, never the native agent loop.
 	if _, ok := s.resolvedForeign(flow); ok {
 		return NewForeignConversation(s, flow, bound...)
+	}
+	if _, ok := s.resolvedNative(flow); ok {
+		return NewNativeConversation(s, flow, bound...)
 	}
 	return nil, fmt.Errorf("gohan: flow %q is not registered", flow)
 }

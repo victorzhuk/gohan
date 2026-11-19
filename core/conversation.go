@@ -394,6 +394,11 @@ func (c *conversation) runIdentityCtx(ctx context.Context, runID, sessionID stri
 		ReleaseID: c.releaseID,
 		Residency: c.tenant.Residency,
 	}
+	if c.stack != nil {
+		if v, ok := c.stack.DefinitionVersion(c.spec); ok {
+			info.DefinitionVersion = v
+		}
+	}
 	if p, ok := types.PrincipalFrom(ctx); ok {
 		info.Principal = p
 	}

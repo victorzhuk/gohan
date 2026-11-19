@@ -35,35 +35,39 @@ func ExplainHandler(stack *gohan.Stack) http.Handler {
 			return
 		}
 		body, err := json.Marshal(struct {
-			Flow        string
-			Profile     string
-			Steps       []chains.StepInfo
-			ToolSteps   []chains.StepInfo
-			Tools       []chains.ToolInfo
-			Strategies  chains.StrategyInfo
-			Fallback    string
-			Limits      types.RunLimits
-			Granularity string
-			Sample      json.RawMessage
-			Prompts     map[string]string
-			Skills      map[string]string
-			Release     string
-			Warnings    []string
+			Flow              string
+			Profile           string
+			Steps             []chains.StepInfo
+			ToolSteps         []chains.StepInfo
+			Tools             []chains.ToolInfo
+			Strategies        chains.StrategyInfo
+			Fallback          string
+			Limits            types.RunLimits
+			Granularity       string
+			Sample            json.RawMessage
+			Prompts           map[string]string
+			Skills            map[string]string
+			Release           string
+			Definition        json.RawMessage `json:"definition,omitempty"`
+			DefinitionVersion string          `json:"definition_version,omitempty"`
+			Warnings          []string
 		}{
-			Flow:        ex.Flow,
-			Profile:     ex.Profile,
-			Steps:       ex.Steps,
-			ToolSteps:   ex.ToolSteps,
-			Tools:       ex.Tools,
-			Strategies:  ex.Strategies,
-			Fallback:    ex.Fallback,
-			Limits:      ex.Limits,
-			Granularity: ex.Granularity,
-			Sample:      sample,
-			Prompts:     ex.Prompts,
-			Skills:      ex.Skills,
-			Release:     ex.Release,
-			Warnings:    ex.Warnings,
+			Flow:              ex.Flow,
+			Profile:           ex.Profile,
+			Steps:             ex.Steps,
+			ToolSteps:         ex.ToolSteps,
+			Tools:             ex.Tools,
+			Strategies:        ex.Strategies,
+			Fallback:          ex.Fallback,
+			Limits:            ex.Limits,
+			Granularity:       ex.Granularity,
+			Sample:            sample,
+			Prompts:           ex.Prompts,
+			Skills:            ex.Skills,
+			Release:           ex.Release,
+			Definition:        ex.Definition,
+			DefinitionVersion: ex.DefinitionVersion,
+			Warnings:          ex.Warnings,
 		})
 		if err != nil {
 			writeProblem(w, http.StatusInternalServerError, err.Error())

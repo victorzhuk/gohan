@@ -74,7 +74,7 @@ func providerSpec(specs []types.ToolSpec, name string) bool {
 // identity so the resumed replay and the journal keep the same CallKey. The
 // taints the pre-call hook produced travel with the batch continuation, so
 // the suspension payload's ArgOrigins carry them.
-func providerApprovalPending(st *runtime.State, call types.ToolUse, taints []types.ArgTaint) (*types.SuspendError, error) {
+func providerApprovalPending(ctx context.Context, st *runtime.State, call types.ToolUse, taints []types.ArgTaint) (*types.SuspendError, error) {
 	b, err := decodeNativeBackend(*st)
 	if err != nil {
 		return nil, err
@@ -89,7 +89,7 @@ func providerApprovalPending(st *runtime.State, call types.ToolUse, taints []typ
 	}
 	st.Backend = enc
 	st.Pending = []types.ToolUse{call}
-	return &types.SuspendError{Reason: types.HumanApproval}, nil
+	return &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}, nil
 }
 
 // replayProviderApproval settles an approved provider ask on resume: the

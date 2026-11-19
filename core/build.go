@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/guards"
 	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/runtime"
@@ -103,6 +104,9 @@ type Stack struct {
 	tenant             types.Tenant
 	native             map[string]*resolvedNativeConfig
 	foreign            map[string]func() runtime.Runtime
+	definitions        map[string]*resolvedDefinition
+	exprLang           flowdef.ExprLang
+	exprEnv            flowdef.ExprEnv
 	recovery           map[string]runtime.Runtime
 	manifest           ReleaseManifest
 	consolidator       func(ConsolidationWiring) MemoryConsolidator
@@ -122,6 +126,14 @@ type Stack struct {
 // TitleProfile returns the profile the title recipe runs on: the option's
 // choice, or the cheapest configured profile when unset.
 func (s *Stack) TitleProfile() string { return s.titleProfile }
+
+// ExprLang returns the admitted expression language definition
+// expressions resolve with.
+func (s *Stack) ExprLang() flowdef.ExprLang { return s.exprLang }
+
+// ExprEnv returns the expression environment definition expressions
+// resolve against.
+func (s *Stack) ExprEnv() flowdef.ExprEnv { return s.exprEnv }
 
 // cheapestProfile names the profile with the lowest uncached input and
 // output price. A tie keeps the first name in map order's tie-break: the
@@ -263,6 +275,8 @@ func Build(opts ...Option) (*Stack, error) {
 		controlWait:        cfg.controlWait,
 		streamBuffer:       cfg.streamBuffer,
 		latencyTimeouts:    cfg.latencyTimeouts,
+		exprLang:           cfg.exprLang,
+		exprEnv:            cfg.exprEnv,
 		sandboxHandles:     cfg.sandboxReg.Handles,
 		sandboxPolicy:      cfg.sandboxReg.Policy,
 	}
@@ -279,10 +293,18 @@ func Build(opts ...Option) (*Stack, error) {
 	if err := s.resolveForeign(cfg.foreign, profiles, cfg.redactor, cfg.redactionPolicy); err != nil {
 		return nil, err
 	}
+	if err := s.admitDefinitions(&cfg, profiles); err != nil {
+		return nil, err
+	}
 	s.manifest = computeReleaseManifest(profiles, cfg.prompts, cfg.pinned, promptRefs(cfg.native, cfg.foreign))
 	if s.skillSet != nil {
 		for k, v := range s.skillSet.SkillHashes() {
 			s.manifest.Skills[k] = v
+		}
+	}
+	for name, resolved := range s.definitions {
+		for version, compiled := range resolved.versions {
+			s.manifest.Definitions[name+"@"+version] = compiled.hash
 		}
 	}
 	logger := cfg.logger

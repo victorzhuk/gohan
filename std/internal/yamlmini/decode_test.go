@@ -1,0 +1,253 @@
+package yamlmini
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestDecode(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		want     any
+		wantLine int // 0 means Decode must succeed
+	}{
+		{
+			name: "nested mapping",
+			src: `name: gohan
+spec:
+  replicas: 3
+  labels:
+    tier: web
+`,
+			want: map[string]any{
+				"name": "gohan",
+				"spec": map[string]any{
+					"replicas": int64(3),
+					"labels":   map[string]any{"tier": "web"},
+				},
+			},
+		},
+		{
+			name: "sequence of scalars",
+			src: `items:
+  - one
+  - 2
+  - true
+`,
+			want: map[string]any{
+				"items": []any{"one", int64(2), true},
+			},
+		},
+		{
+			name: "sequence of mappings",
+			src: `ports:
+  - name: http
+    port: 80
+  - name: https
+    port: 443
+`,
+			want: map[string]any{
+				"ports": []any{
+					map[string]any{"name": "http", "port": int64(80)},
+					map[string]any{"name": "https", "port": int64(443)},
+				},
+			},
+		},
+		{
+			name: "root sequence",
+			src:  "- a\n- b\n",
+			want: []any{"a", "b"},
+		},
+		{
+			name: "quoted escapes",
+			src: `a: "line\nbreak"
+b: 'it''s'
+c: "tab\tstop"
+d: 'plain \n stays'
+`,
+			want: map[string]any{
+				"a": "line\nbreak",
+				"b": "it's",
+				"c": "tab\tstop",
+				"d": `plain \n stays`,
+			},
+		},
+		{
+			name: "ints bools nil",
+			src: `i: -7
+j: 0
+t: true
+f: false
+n: null
+w: ~
+e:
+`,
+			want: map[string]any{
+				"i": int64(-7),
+				"j": int64(0),
+				"t": true,
+				"f": false,
+				"n": nil,
+				"w": nil,
+				"e": nil,
+			},
+		},
+		{
+			name: "trailing comments",
+			src: `a: 1 # note
+# full line
+b: text # cut
+c: "keep # inside"
+d: 'sq # too'
+`,
+			want: map[string]any{
+				"a": int64(1),
+				"b": "text",
+				"c": "keep # inside",
+				"d": "sq # too",
+			},
+		},
+		{
+			name: "empty document",
+			src:  "",
+			want: nil,
+		},
+		{
+			name: "comments only",
+			src:  "# one\n# two\n",
+			want: nil,
+		},
+		{
+			name:     "tab in indentation",
+			src:      "\ta: 1",
+			wantLine: 1,
+		},
+		{
+			name:     "anchor",
+			src:      "a: &x val",
+			wantLine: 1,
+		},
+		{
+			name:     "alias",
+			src:      "a: *x",
+			wantLine: 1,
+		},
+		{
+			name:     "tag",
+			src:      "a: !!str v",
+			wantLine: 1,
+		},
+		{
+			name:     "block literal scalar",
+			src:      "a: |\n  text\n",
+			wantLine: 1,
+		},
+		{
+			name:     "block folded scalar",
+			src:      "a: >\n  text\n",
+			wantLine: 1,
+		},
+		{
+			name:     "flow sequence",
+			src:      "a: [1, 2]",
+			wantLine: 1,
+		},
+		{
+			name:     "flow mapping",
+			src:      "a: {b: 1}",
+			wantLine: 1,
+		},
+		{
+			name:     "merge key",
+			src:      "<<: *base",
+			wantLine: 1,
+		},
+		{
+			name:     "second document",
+			src:      "---\na: 1\n---\nb: 2\n",
+			wantLine: 3,
+		},
+		{
+			name:     "document end marker",
+			src:      "---\na: 1\n...\n",
+			wantLine: 3,
+		},
+		{
+			name:     "duplicate key",
+			src:      "a: 1\nb: 2\na: 3\n",
+			wantLine: 3,
+		},
+		{
+			name:     "unterminated single quote",
+			src:      "a: 'oops",
+			wantLine: 1,
+		},
+		{
+			name:     "unterminated double quote",
+			src:      `a: "oops`,
+			wantLine: 1,
+		},
+		{
+			name:     "invalid key",
+			src:      "a b: 1",
+			wantLine: 1,
+		},
+		{
+			name:     "deeper sibling line",
+			src:      "a: 1\n  b: 2\n",
+			wantLine: 2,
+		},
+		{
+			name:     "indent matches no open block",
+			src:      "a:\n    b: 1\n  c: 2\n",
+			wantLine: 3,
+		},
+		{
+			name:     "expected list item",
+			src:      "- a\nb: 1\n",
+			wantLine: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Decode([]byte(tt.src))
+			if tt.wantLine != 0 {
+				if err == nil {
+					t.Fatalf("Decode() error = nil, want error at line %d", tt.wantLine)
+				}
+				if !strings.Contains(err.Error(), fmt.Sprintf("line %d", tt.wantLine)) {
+					t.Fatalf("Decode() error = %q, want line %d named", err.Error(), tt.wantLine)
+				}
+				parts := strings.SplitN(err.Error(), ": ", 3)
+				if len(parts) != 3 || parts[2] == "" {
+					t.Fatalf("Decode() error = %q, want non-empty reason", err.Error())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("Decode() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeNestedParseRejects(t *testing.T) {
+	src := []byte("spec:\n  replicas: 3\n")
+	if _, err := Parse(src); err == nil {
+		t.Fatal("Parse() error = nil, want nested mapping rejected")
+	}
+	got, err := Decode(src)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	want := map[string]any{"spec": map[string]any{"replicas": int64(3)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Decode() = %+v, want %+v", got, want)
+	}
+}

@@ -1,6 +1,7 @@
 package std_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -12,6 +13,8 @@ import (
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/flowdef"
+	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std"
 	"github.com/victorzhuk/gohan/testkit/gohantest"
@@ -249,4 +252,68 @@ func TestExplainHandler(t *testing.T) {
 			t.Errorf("rendered egress schemes = %v, want [https]", infos[0].Egress.Schemes)
 		}
 	})
+}
+
+func TestExplainHandlerDefinition(t *testing.T) {
+	def := flowdef.Definition{
+		Name:    "checkout",
+		Version: "1",
+		Steps: []flowdef.Step{{
+			ID:    "deny",
+			Kind:  flowdef.StepRaise,
+			Raise: &flowdef.RaiseStep{Message: "checkout is not implemented"},
+		}},
+	}
+	canonical, err := flowdef.CanonicalJSON(def)
+	if err != nil {
+		t.Fatalf("CanonicalJSON: %v", err)
+	}
+	model := gohantest.NewScriptedModel(types.ModelProfile{Name: "interactive", Caps: types.Caps{Tools: true}})
+	preset := std.Interactive()
+	opts := append(preset.Options(),
+		gohan.WithModels(model),
+		gohan.WithLimits("interactive", types.InteractiveLimits),
+		gohan.WithEgressClient(func(types.EgressPolicy) *http.Client { return &http.Client{} }),
+		gohan.WithNativeAgent(gohan.NativeSpec{
+			Request:   gohan.FlowRequest{Name: "interactive"},
+			Profile:   "interactive",
+			ToolChain: preset.ToolChain,
+			Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+				return types.ModelRequest{System: in.System, Messages: in.Input, Tools: in.Tools}, nil
+			},
+		}),
+		gohan.WithDefinitions(gohan.DefinitionSource{Def: def}),
+		gohan.WithDefinitionCompiler(func(*gohan.Stack, flowdef.Definition) (gohan.CompiledDefinition, error) {
+			return gohan.CompiledDefinition{NewRuntime: func() runtime.Runtime { return runtime.NewNative() }}, nil
+		}),
+	)
+	stack, err := gohan.Build(opts...)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	srv := httptest.NewServer(std.ExplainHandler(stack))
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/explain?flow=checkout")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 200: body=%s", resp.StatusCode, b)
+	}
+	var body struct {
+		Definition        json.RawMessage `json:"definition"`
+		DefinitionVersion string          `json:"definition_version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !bytes.Equal(body.Definition, canonical) {
+		t.Fatalf("definition = %s, want the canonical form %s", body.Definition, canonical)
+	}
+	if body.DefinitionVersion != "1" {
+		t.Fatalf("definition version = %q, want 1", body.DefinitionVersion)
+	}
 }

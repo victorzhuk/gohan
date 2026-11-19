@@ -1,6 +1,7 @@
 package gohan
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/guards"
 	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/runtime"
@@ -171,6 +173,12 @@ type config struct {
 	sunsetWarnOnly     bool
 	titleProfile       string
 	sandboxReg         SandboxRegistration
+	definitions        []DefinitionSource
+	definitionCompiler DefinitionCompiler
+	scriptLang         flowdef.Lang
+	exprLang           flowdef.ExprLang
+	exprEnv            flowdef.ExprEnv
+	schemas            map[string]json.RawMessage
 }
 
 // WithTenant binds the build to a tenant identity. A tenant with a

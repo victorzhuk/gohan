@@ -59,6 +59,8 @@ type checkpointApproval struct {
 	Call        types.ToolUse          `json:"call"`
 	Risk        types.RiskTier         `json:"risk"`
 	Fingerprint stores.Fingerprint     `json:"fingerprint"`
+	Definition  string                 `json:"definition,omitempty"`
+	StepID      string                 `json:"step_id,omitempty"`
 	Taints      []types.ArgTaint       `json:"taints,omitempty"`
 	Reversible  bool                   `json:"reversible"`
 	Eligible    permission.Eligibility `json:"eligible"`

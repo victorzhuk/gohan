@@ -179,6 +179,7 @@ var sentinelRows = []sentinelRow{
 	{ErrPartitionMissing, catalog[30]},
 	{ErrShutdownIncomplete, catalog[30]},
 	{ErrEgressPolicyRequired, catalog[30]},
+	{ErrLangNotAdmitted, catalog[30]},
 	{ErrEgressClientRequired{}, catalog[30]},
 }
 

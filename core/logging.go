@@ -41,6 +41,9 @@ func runLoggerAttrs(info types.RunInfo) []slog.Attr {
 	if info.Variant != "" {
 		attrs = append(attrs, slog.String(types.KeyVariant, info.Variant))
 	}
+	if info.DefinitionVersion != "" {
+		attrs = append(attrs, slog.String(types.KeyDefinitionVersion, info.DefinitionVersion))
+	}
 	return attrs
 }
 

@@ -878,6 +878,16 @@ func admittedToolTotalFrom(ctx context.Context) (int, bool) {
 // cancelled, so an
 // in-flight side effect finishes under the injected shield; after it the
 // run stops.
+// approvalStep follows the governed call's step approval onto the
+// suspension, so the checkpoint keeps naming the definition step across
+// resume.
+func approvalStep(ctx context.Context) *types.StepApproval {
+	if a, ok := types.StepApprovalFrom(ctx); ok {
+		return &a
+	}
+	return nil
+}
+
 func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.Event, runtime.Status, error) {
 	env := turnEnvFrom(ctx)
 	c := env.c
@@ -1171,7 +1181,7 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			return st, nil, runtime.Continue, err
 		}
 		st.Backend = enc
-		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval}
+		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
 	}
 	env.calls = nil
 	if c.poll == nil {
@@ -1224,7 +1234,7 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 	if !b.Driver.Batch.Ready {
 		// The client never decided, or decided without reaching quorum:
 		// the same head asks again under a fresh token.
-		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval}
+		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
 	}
 	gate := c.gate
 	if gate == nil {
@@ -1241,7 +1251,7 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 			return st, nil, runtime.Continue, cerr
 		}
 		st.Backend = enc
-		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval}
+		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
 	case runtime.BatchDeny, runtime.BatchTaintDenied:
 		res = types.ToolResult{
 			ID:      head.ID,
@@ -1269,7 +1279,7 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 		env.emitToolFinished(ctx, res)
 	}
 	if len(st.Pending) > 0 {
-		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval}
+		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
 	}
 	env.calls = nil
 	if c.poll == nil {

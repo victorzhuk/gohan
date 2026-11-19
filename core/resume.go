@@ -512,6 +512,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 					ri = types.RunInfo{SessionID: cp.SessionID}
 				}
 				ri.RunID = consumed.RunID
+				ri.DefinitionVersion = env.Run.DefinitionVersion
 				credCtx = types.WithRunInfo(credCtx, ri)
 			}
 			rctx, nrt, nag, nled, berr := c.foreignRun(credCtx, cp.SessionID, hDrive, seed, nil)
@@ -647,6 +648,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			info.PromptName = prev.PromptName
 			info.PromptVersion = prev.PromptVersion
 		}
+		info.DefinitionVersion = env.Run.DefinitionVersion
 		runCtx = types.WithRunInfo(runCtx, info)
 		var unresolved []types.CallKey
 		if c.verifier != nil && c.journal != nil {
@@ -685,6 +687,9 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		}
 		if c.journal != nil {
 			opts = append(opts, WithLifecycleJournal(c.journal))
+		}
+		if c.telemetry != nil {
+			opts = append(opts, WithLifecycleTelemetry(c.telemetry))
 		}
 		if len(unresolved) > 0 {
 			opts = append(opts, WithLifecycleUncertain(func(runtime.State) []types.CallKey {

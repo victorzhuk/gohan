@@ -21,7 +21,7 @@ func TestProviderApproval(t *testing.T) {
 
 	t.Run("tools.provider-approval-as-suspension", func(t *testing.T) {
 		var st runtime.State
-		susp, err := providerApprovalPending(&st, call, taints)
+		susp, err := providerApprovalPending(context.Background(), &st, call, taints)
 		if err != nil {
 			t.Fatalf("providerApprovalPending: %v", err)
 		}

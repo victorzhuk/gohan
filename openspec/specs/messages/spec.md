@@ -262,7 +262,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 | `gohan.content_policy` | Permanent | 422 | `ModelError{ClassContentPolicy}` |
 | `gohan.aborted` | Permanent (carries `reason`) | 422 | `*AbortError` |
 | `gohan.stream_interrupted` | Retryable | — (client-side) | stream closed without `done` or `error` |
-| `gohan.configuration` | Permanent | 500 | build- and startup-time errors that reach a request only through misconfiguration: `ErrToolName`, `ErrToolCollision`, `ErrToolDescription`, `ErrManifestDrift`, `ErrToolSetDrift`, `ErrMemoryStoreRequired`, `ErrNoTokenEstimator`, `ErrSessionIndexRequired`, `ErrSchemaTooOld`, `ErrPartitionMissing`, `ErrShutdownIncomplete`, `ErrEgressPolicyRequired` |
+| `gohan.configuration` | Permanent | 500 | build- and startup-time errors that reach a request only through misconfiguration: `ErrToolName`, `ErrToolCollision`, `ErrToolDescription`, `ErrManifestDrift`, `ErrToolSetDrift`, `ErrMemoryStoreRequired`, `ErrNoTokenEstimator`, `ErrSessionIndexRequired`, `ErrSchemaTooOld`, `ErrPartitionMissing`, `ErrShutdownIncomplete`, `ErrEgressPolicyRequired`, `ErrLangNotAdmitted` |
 | `gohan.version_conflict` | Permanent | 409 | `ErrVersionConflict` |
 | `gohan.structured_output` | Permanent | 422 | `ErrStructuredOutput` |
 | `gohan.chain_step` | Permanent | 500 | `StepError` |

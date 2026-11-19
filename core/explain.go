@@ -59,6 +59,12 @@ func (s *Stack) Explain(f any) chains.Explanation {
 		Skills:      s.skillHashes(),
 		Release:     s.manifest.ID(),
 	}
+	if resolved, ok := s.definitions[flow]; ok {
+		if v, ok := resolved.versions[resolved.current]; ok {
+			ex.Definition = slices.Clone(v.canonical)
+			ex.DefinitionVersion = resolved.current
+		}
+	}
 	if step, ok := cacheStep(cfg.modelChain); ok && s.allowCache {
 		ex.Warnings = append(ex.Warnings,
 			fmt.Sprintf("flow %q: cache step %q runs under AllowCache: the conversation and read-only refusals are waived", cfg.flow, step))

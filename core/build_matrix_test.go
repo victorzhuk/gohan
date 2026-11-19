@@ -2,11 +2,14 @@ package gohan
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -131,7 +134,7 @@ func TestBuildResolvedMatrix(t *testing.T) {
 				}
 			case "Definitions":
 				if len(m.Definitions) != 0 {
-					t.Errorf("Definitions must be empty in M0, got %v", m.Definitions)
+					t.Errorf("Definitions must be empty when no definition is registered, got %v", m.Definitions)
 				}
 			}
 		}
@@ -140,6 +143,51 @@ func TestBuildResolvedMatrix(t *testing.T) {
 		}
 		if id := m.ID(); len(id) != 64 {
 			t.Errorf("ID must be a SHA-256 hex string, got %q", id)
+		}
+	})
+}
+
+func TestBuildMatrix(t *testing.T) {
+	t.Run("manifest pins definition identity", func(t *testing.T) {
+		def := flowdef.Definition{
+			Name:    "checkout",
+			Version: "1",
+			Steps: []flowdef.Step{{
+				ID:    "deny",
+				Kind:  flowdef.StepRaise,
+				Raise: &flowdef.RaiseStep{Message: "checkout is not implemented"},
+			}},
+		}
+		build := func(d flowdef.Definition) *Stack {
+			t.Helper()
+			s, err := Build(
+				WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
+				WithDefinitions(DefinitionSource{Def: d}),
+				WithDefinitionCompiler(stubCompiler),
+			)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			return s
+		}
+		s := build(def)
+		canonical, err := flowdef.CanonicalJSON(def)
+		if err != nil {
+			t.Fatalf("CanonicalJSON: %v", err)
+		}
+		sum := sha256.Sum256(canonical)
+		if got, want := s.Manifest().Definitions["checkout@1"], hex.EncodeToString(sum[:]); got != want {
+			t.Fatalf("Definitions[checkout@1] = %q, want %q", got, want)
+		}
+
+		changed := def
+		changed.Steps = []flowdef.Step{{
+			ID:    "deny",
+			Kind:  flowdef.StepRaise,
+			Raise: &flowdef.RaiseStep{Message: "checkout moved"},
+		}}
+		if build(changed).Manifest().ID() == s.Manifest().ID() {
+			t.Error("changing one step must change the manifest ID")
 		}
 	})
 }

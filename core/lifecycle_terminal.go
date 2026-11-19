@@ -136,14 +136,19 @@ func (lc *Lifecycle) approvalsFor(ctx context.Context, r runtime.AgentRun, st ru
 		if pol.SeparateFromOriginator {
 			elig.ExcludeSubjects = []string{lc.originator.Subject}
 		}
-		aps = append(aps, checkpointApproval{
+		ap := checkpointApproval{
 			Call:        call,
 			Risk:        spec.Risk,
 			Fingerprint: ToolFingerprint(spec, json.RawMessage(call.Args)),
 			Taints:      taints,
 			Reversible:  reversible,
 			Eligible:    elig,
-		})
+		}
+		if step, ok := types.StepApprovalFrom(ctx); ok {
+			ap.Definition = step.Definition
+			ap.StepID = step.Step
+		}
+		aps = append(aps, ap)
 	}
 	return aps, nil
 }

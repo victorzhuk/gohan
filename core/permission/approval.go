@@ -85,6 +85,8 @@ type GrantStore interface {
 type ApprovalRequest struct {
 	Tool         types.ToolSpec
 	Call         types.ToolUse
+	Definition   string
+	StepID       string
 	Fingerprint  stores.Fingerprint
 	Risk         types.RiskTier
 	Reversible   bool
@@ -102,9 +104,15 @@ type ApprovalRequest struct {
 // tool in the session, or nil on the first call. expires is judged by the
 // caller's clock.
 func NewApprovalRequest(inv *ToolInvocation, lastApproved jsontext.Value, expires time.Time) ApprovalRequest {
+	var definition, stepID string
+	if inv.Step != nil {
+		definition, stepID = inv.Step.Definition, inv.Step.Step
+	}
 	return ApprovalRequest{
 		Tool:         inv.Spec,
 		Call:         inv.Call,
+		Definition:   definition,
+		StepID:       stepID,
 		Risk:         inv.Spec.Risk,
 		ReadBack:     inv.Spec.ReadBack,
 		ArgOrigins:   ArgOrigins(inv.Call.Args, inv.Taints),

@@ -1,6 +1,7 @@
 package chains
 
 import (
+	"encoding/json"
 	"reflect"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -60,6 +61,11 @@ type Explanation struct {
 	Prompts     map[string]string
 	Skills      map[string]string
 	Release     string
+	// Definition carries the canonical form of the flow's definition's
+	// current version, and DefinitionVersion names that version; both
+	// stay nil and empty for a flow without an admitted definition.
+	Definition        json.RawMessage
+	DefinitionVersion string
 	// Warnings carries the build-time waivers Explain reports, such as a
 	// flow whose AllowCache opts out of the cache refusals.
 	Warnings []string

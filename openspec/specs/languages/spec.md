@@ -83,7 +83,7 @@ type DefinitionParser interface {
 
 `flowdef.Definition` (borrowed from the Serverless Workflow vocabulary, trimmed to gohan's seams): `call` (flow | tool | model by registered name, typed `In`/`Out`, optional `approval: required` → forces `Ask`), `do`, `for` (with a mandatory `max`), `fork` (with a mandatory `parallelism` and an `onError: failFast | collect`, default `failFast`), `switch` (expression or `Classify`), `try` (step-level catch → fallback step; model/tool retries stay in the chains), `wait` (→ `Scheduled`), `listen` (→ `AwaitingExternal` with a correlation key), `set` (expression), `raise`. Each step has `input`/`output` expressions over a run-scoped `Data` object; a step may not select a tool, flow or model by a value that is tainted (`taint`). Steps map onto `std/flow` recipes (`Pipeline`, `MapReduce`, `Route`, …) and the agent flow; nothing in a definition or expression can call a tool, a model or `suspend` directly.
 
-`Build`: parse with the declared front-end → validate every `call` against the registry (`stack.RegisterFlow(name, flow)`, tools by name) including `In`/`Out` schemas → compile expressions with the configured `ExprLang` and reject any referencing host calls → hash the canonical JSON form into the manifest (ADR-0081) → `Explain` prints the compiled definition in canonical form. `Build` refuses an `ExprLang` lacking `Deterministic + StepLimit`, and a `ScriptLang` role entirely in v1.
+`Build`: parse with the declared front-end → validate every `call` against the registry (the definitions registered through `WithNativeAgent` and `WithForeignAgent` before `Build`, and the tools those definitions declare, resolved by name) including `In`/`Out` schemas → compile expressions with the configured `ExprLang` and reject any referencing host calls → hash the canonical JSON form into the manifest (ADR-0081) → `Explain` prints the compiled definition in canonical form. `Build` refuses an `ExprLang` lacking `Deterministic + StepLimit`, and a `ScriptLang` role entirely in v1.
 
 Adapters: `adapter/cel` (default `ExprLang`; non-Turing-complete, linear evaluation, cost estimate and runtime cost limit, type-checked against the `Data` schema); `adapter/lispico` (definition front-end; `ExprLang` if go-lispico declares `Deterministic + StepLimit` for a restricted evaluation mode; the `Continuations` route for scripts is the natural Lisp option and is tracked in Q21); `std` ships the JSON/YAML front-end with no dependencies. `adapter/starlark`, `adapter/goja`, `adapter/wasm` are possible later under the same matrix and none is required.
 
@@ -92,7 +92,20 @@ Adapters: `adapter/cel` (default `ExprLang`; non-Turing-complete, linear evaluat
 
 ### Requirement: Definitions and languages
 
-`Build` MUST parse definitions with the declared front-end, validate and compile them, and refuse unadmitted languages.
+`Build` MUST parse definitions with the declared front-end, validate and compile them, and refuse unadmitted languages. The definition model MUST be `core/flowdef` and MUST stay behavior-free and language-agnostic: it carries the `call`, `do`, `for`, `fork`, `switch`, `try`, `wait`, `listen`, `set` and `raise` verbs, and every step carries `input`/`output` expressions over the run-scoped `Data` object.
+
+`Build` MUST resolve every `call` by name against the shipped definition registry: the definitions registered before `Build` through `WithDefinitions`, the tools the registered native and foreign flows declare, and the configured model profiles, all resolved by name. No `stack.RegisterFlow` surface exists, and no definition shape refers to one. A `call` name that resolves to nothing MUST fail, naming the step and the missing name. A `call` whose `Out` schema does not match the next step's declared `In` schema MUST fail, naming both steps. A `for` step without a mandatory positive `max` MUST be rejected.
+
+`Build` MUST compile every expression with the configured `ExprLang` and MUST reject an expression that references a function outside the `ExprEnv` or that reaches a host call. `Build` MUST refuse an `ExprLang` whose declared capability set lacks `Deterministic + StepLimit`, and it MUST refuse the script role in v1. Both refusals MUST fail with `ErrLangNotAdmitted`. `std/flow.Compile` MUST produce a `gohan.Flow[flowdef.Data, flowdef.Data]` from a definition by mapping every step onto the `std/flow` recipes and the agent flow.
+
+A `call` step that declares `approval: required` MUST force the gate to ask regardless of the tool's `Effect`, and the `ApprovalRequest` MUST name the definition and the step.
+
+```go
+// ErrLangNotAdmitted reports a Lang that Build refuses as an expression
+// language because its declared capability set lacks Deterministic + StepLimit,
+// and the script role, which v1 does not admit.
+var ErrLangNotAdmitted = errors.New("gohan: language not admitted as an expression language")
+```
 
 #### Scenario: same definition, two front-ends
 ID: `languages.same-definition-two-front-ends`
