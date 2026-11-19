@@ -12,6 +12,7 @@ use (
 	./adapter/httpapi
 	./adapter/jev
 	./adapter/langfuse
+	./adapter/lispico
 	./adapter/mcp
 	./adapter/openai
 	./adapter/openfeature
