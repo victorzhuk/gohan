@@ -37,6 +37,11 @@ func newConformanceFactory(t *testing.T) *Factory {
 		t.Skipf("docker daemon unavailable: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	if err := c.ensureBaseImage(ctx, apkCacheDir(t)); err != nil {
+		t.Fatalf("docker: provision base image: %v", err)
+	}
 	return &Factory{c: c, rec: NewRecorder()}
 }
 

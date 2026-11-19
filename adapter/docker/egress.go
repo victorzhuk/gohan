@@ -69,20 +69,17 @@ func attachEgress(host *container.HostConfig, netName string, fxNetIDs []string)
 // the default deny, matching std/egress. The whole installation runs
 // through the private administration runner against the anchor only and
 // is bounded by a fresh adminTimeout per administration operation,
-// independently of the workload policy. The chain needs the iptables
-// binary, installed through the still-open network before the deny
-// rules land.
+// independently of the workload policy. The chain requires iptables
+// already present in the base image; setup installs no packages.
 func (w *workspace) installEgressChain(ctx context.Context) error {
 	out, err := w.adminExec(ctx, "sh", "-c", "command -v iptables")
 	if err != nil {
-		// An administration transport failure fails the setup closed;
-		// only a missing binary (non-zero exit) installs it.
+		// An administration transport failure fails the setup closed
+		// too: an unprobed anchor proves nothing about enforcement.
 		return fmt.Errorf("docker: probe iptables: %w", err)
 	}
 	if out.ExitCode != 0 {
-		if res, err := w.adminExec(ctx, "apk", "add", "--no-cache", "iptables"); err != nil || res.ExitCode != 0 {
-			return fmt.Errorf("docker: install iptables: %w", err)
-		}
+		return fmt.Errorf("docker: base image %s lacks iptables", w.baseImage)
 	}
 	w.egressAllowIPs = w.resolveAllowInside(ctx)
 	for _, cmd := range w.egressRules() {

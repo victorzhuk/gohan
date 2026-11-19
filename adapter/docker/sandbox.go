@@ -96,6 +96,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 		policy:    p,
 		rec:       s.rec,
 		ownerName: newOwnerName(),
+		baseImage: s.c.BaseImage(),
 		env:       map[string]string{},
 	}
 	if len(p.Egress.Allow) == 0 {

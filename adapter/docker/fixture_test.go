@@ -41,9 +41,9 @@ type fixtureResources struct {
 	hostNetID string
 	privNetID string
 	peers     []string
-	// workloadImage names the committed image carrying iptables, so a
-	// firewall-mutation attempt fails on capability, not on a missing
-	// binary.
+	// workloadImage is a tag on the provisioned base image carrying
+	// iptables, so a firewall-mutation attempt fails on capability,
+	// not on a missing binary.
 	workloadImage string
 }
 
@@ -64,12 +64,14 @@ func (f *Factory) NetworkFixture(t *testing.T) sandboxtest.NetworkFixture {
 	f.fxNetIDs = []string{fx.hostNetID, fx.privNetID}
 	f.mu.Unlock()
 	t.Cleanup(func() { f.dropFixtureChecked(t, fx) })
-	// Provision the trusted attack utility before the measured scenario:
-	// without iptables in the image a flush attempt fails on a missing
-	// binary and proves nothing about kernel authority.
-	fx.workloadImage, err = f.buildWorkloadImage(ctx)
-	if err != nil {
-		t.Fatalf("docker: build workload image: %v", err)
+	// The workload image is a distinct tag on the provisioned base
+	// image, which already carries iptables: a firewall-mutation
+	// attempt fails on capability, not on a missing binary, and the
+	// daemon request log can tell the workload's create from the
+	// anchor's.
+	fx.workloadImage = fmt.Sprintf("%sworkload-%d", fixtureNetNamePrefix, time.Now().UnixNano())
+	if _, err := f.c.api.ImageTag(ctx, client.ImageTagOptions{Source: f.c.BaseImage(), Target: fx.workloadImage}); err != nil {
+		t.Fatalf("docker: tag workload image: %v", err)
 	}
 	// Verify each hostname listener independently from the fixture side,
 	// before any policy assertion can mistake a dead peer for enforcement.
@@ -78,57 +80,13 @@ func (f *Factory) NetworkFixture(t *testing.T) sandboxtest.NetworkFixture {
 	return sandboxtest.NetworkFixture{PrivateHost: fixturePrivAddr, PrivatePort: fixturePrivPort}
 }
 
-// WorkloadImage returns the iptables-provisioned image NetworkFixture
-// built. It is valid only after NetworkFixture.
+// WorkloadImage returns the iptables-carrying image tag NetworkFixture
+// created; a tag on the provisioned base image. It is valid only after
+// NetworkFixture.
 func (f *Factory) WorkloadImage() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.fx.workloadImage
-}
-
-// buildWorkloadImage commits a copy of the base image with iptables
-// installed, tagged as a fixture-owned image.
-func (f *Factory) buildWorkloadImage(ctx context.Context) (string, error) {
-	tag := fmt.Sprintf("%sworkload-%d", fixtureNetNamePrefix, time.Now().UnixNano())
-	created, err := f.c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config: &container.Config{
-			Image:  f.c.BaseImage(),
-			Cmd:    []string{"apk", "add", "--no-cache", "iptables", "libcap"},
-			Labels: map[string]string{LabelSandbox: "true"},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("create workload build container: %w", err)
-	}
-	if _, err := f.c.api.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
-		_, _ = f.c.api.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{Force: true})
-		return "", fmt.Errorf("start workload build container: %w", err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		insp, err := f.c.api.ContainerInspect(ctx, created.ID, client.ContainerInspectOptions{})
-		if err != nil {
-			return "", fmt.Errorf("inspect workload build container: %w", err)
-		}
-		if st := insp.Container.State; st != nil && !st.Running {
-			if st.ExitCode != 0 {
-				return "", fmt.Errorf("apk add iptables exit %d", st.ExitCode)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("workload image build timed out")
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if _, err := f.c.api.ContainerCommit(ctx, created.ID, client.ContainerCommitOptions{
-		Reference: tag,
-		NoPause:   true,
-	}); err != nil {
-		return "", fmt.Errorf("commit workload image: %w", err)
-	}
-	_, _ = f.c.api.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{Force: true})
-	return tag, nil
 }
 
 // waitPeerReady probes one peer listener over its own loopback until a

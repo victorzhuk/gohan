@@ -29,6 +29,9 @@ type workspace struct {
 	// namespace the workload shares.
 	ownerName string
 	anchorID  string
+	// baseImage names the image the egress chain validates; the chain
+	// needs iptables shipped in it and installs nothing at run time.
+	baseImage string
 	policy    types.SandboxPolicy
 	rec       *Recorder
 	netID     string
