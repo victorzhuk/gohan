@@ -184,7 +184,7 @@ tasks:
   examples:run:
     desc: Run each shipped example main offline
     vars:
-      DIRS: quickstart excursions kafka-refunds temporal-travel camunda-invoice data-analyst research-report
+      DIRS: quickstart excursions kafka-refunds temporal-travel camunda-invoice data-analyst research-report support-triage invoice-extraction ops-agent pr-review catalog-enrichment
     cmds:
       - |
         set -euo pipefail

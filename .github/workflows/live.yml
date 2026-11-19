@@ -1,0 +1,282 @@
+name: live
+
+# Scheduled live legs. This workflow never runs on a push or a pull request:
+# live legs never gate a change review.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # One provider-live job per example that drives a model provider. The
+  # step-level guard skips the leg while the PROVIDER_API_KEY secret is unset,
+  # so a missing credential is a blocked admission, never a pass. When the
+  # credential exists but an example still wires no live provider transport,
+  # the leg fails and names its unblock condition instead of reporting a pass
+  # it cannot evidence.
+  provider-live-quickstart:
+    name: provider-live quickstart (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "quickstart against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live quickstart cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-excursions:
+    name: provider-live excursions (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "excursions against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live excursions cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-support-triage:
+    name: provider-live support-triage (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "support-triage against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live support-triage cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-invoice-extraction:
+    name: provider-live invoice-extraction (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "invoice-extraction against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live invoice-extraction cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-research-report:
+    name: provider-live research-report (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "research-report against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live research-report cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-ops-agent:
+    name: provider-live ops-agent (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "ops-agent against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live ops-agent cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-pr-review:
+    name: provider-live pr-review (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "pr-review against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live pr-review cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-data-analyst:
+    name: provider-live data-analyst (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "data-analyst against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live data-analyst cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  provider-live-catalog-enrichment:
+    name: provider-live catalog-enrichment (needs the PROVIDER_API_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
+      - name: "catalog-enrichment against the live provider (skipped: PROVIDER_API_KEY unset)"
+        if: env.PROVIDER_API_KEY_SET == 'true'
+        env:
+          PROVIDER_API_KEY: ${{ secrets.PROVIDER_API_KEY }}
+        run: |
+          echo "provider-live catalog-enrichment cannot run: no example wires a live provider transport yet" >&2
+          echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
+          exit 1
+
+  # The three load legs and the Jev live leg. Each step-level guard skips the
+  # leg while its named engine variable is unset, so a missing engine is a
+  # blocked admission, never a pass. When a variable is set but the leg's
+  # process does not exist yet, the leg fails and names its unblock condition
+  # instead of reporting a pass it cannot evidence.
+  live-engine:
+    name: live engine legs (each skips until its engine variable is set)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      # Skips while LIVE_KAFKA_BROKER is unset: blocked admission, never a pass.
+      - name: "kafka-refunds under load (skipped: LIVE_KAFKA_BROKER unset)"
+        if: ${{ !cancelled() && vars.LIVE_KAFKA_BROKER != '' }}
+        env:
+          LIVE_KAFKA_BROKER: ${{ vars.LIVE_KAFKA_BROKER }}
+        run: |
+          echo "performance.live-kafka-refunds-under-load cannot run: no load leg drives the example against a reachable Kafka broker yet" >&2
+          echo "unblock: a reachable Kafka broker, the load leg driven under background load, and the broker version pinned in the evidence of the first admitted run" >&2
+          exit 1
+      # Skips while LIVE_TEMPORAL_ENDPOINT is unset: blocked admission, never a pass.
+      - name: "temporal-travel under load (skipped: LIVE_TEMPORAL_ENDPOINT unset)"
+        if: ${{ !cancelled() && vars.LIVE_TEMPORAL_ENDPOINT != '' }}
+        env:
+          LIVE_TEMPORAL_ENDPOINT: ${{ vars.LIVE_TEMPORAL_ENDPOINT }}
+        run: |
+          echo "performance.live-temporal-travel-under-load cannot run: no load leg drives the example against a reachable Temporal server yet" >&2
+          echo "unblock: a reachable Temporal server, the load leg driven under background load, and the server version pinned in the evidence of the first admitted run" >&2
+          exit 1
+      # Skips while LIVE_CAMUNDA_ENDPOINT is unset: blocked admission, never a pass.
+      - name: "camunda-invoice under load (skipped: LIVE_CAMUNDA_ENDPOINT unset)"
+        if: ${{ !cancelled() && vars.LIVE_CAMUNDA_ENDPOINT != '' }}
+        env:
+          LIVE_CAMUNDA_ENDPOINT: ${{ vars.LIVE_CAMUNDA_ENDPOINT }}
+        run: |
+          echo "performance.live-camunda-invoice-under-load cannot run: no load leg drives the example against a reachable Camunda/Zeebe broker yet" >&2
+          echo "unblock: a reachable Camunda/Zeebe broker, the load leg driven under background load, and the broker version pinned in the evidence of the first admitted run" >&2
+          exit 1
+      # Skips while JEV_ENDPOINT is unset: blocked admission, never a pass.
+      - name: "jev live leg (skipped: JEV_ENDPOINT unset)"
+        if: ${{ !cancelled() && vars.JEV_ENDPOINT != '' }}
+        env:
+          JEV_ENDPOINT: ${{ vars.JEV_ENDPOINT }}
+        run: |
+          echo "jev live leg cannot run: no official Jev API documentation or endpoint exists, so the live transport has nothing to drive" >&2
+          echo "unblock: official Jev API documentation and endpoint supplied, and the adapter transport implemented against them" >&2
+          exit 1
