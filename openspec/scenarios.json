@@ -976,8 +976,7 @@
   "engines.expression-cannot-reach-a-host-call": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "expression cannot reach a host call",
-    "deferred_to": "M4"
+    "title": "expression cannot reach a host call"
   },
   "engines.replay-is-step-re-execution": {
     "capability": "engines",
@@ -1041,14 +1040,12 @@
   "languages.expression-cannot-escape": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "expression cannot escape",
-    "deferred_to": "M4"
+    "title": "expression cannot escape"
   },
   "languages.expression-budget": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "expression budget",
-    "deferred_to": "M4"
+    "title": "expression budget"
   },
   "languages.language-admission": {
     "capability": "languages",

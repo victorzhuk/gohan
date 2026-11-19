@@ -52,7 +52,7 @@ An expression that exceeds `Steps` or `Duration` fails the step `Permanent`, not
 
 ### External pin
 
-`github.com/cel-expr/cel-go v0.33.2`. Re-verify against the module proxy at implementation admission and record the actual pin; no silent upgrade.
+`github.com/cel-expr/cel-go v0.33.2`. Re-verify against the module proxy at implementation admission and record the actual pin; no silent upgrade. Recorded at admission: the module is `cel.dev/cel-go v0.33.2` (repository `github.com/cel-expr/cel-go`); requiring the repository path fails because the published go.mod declares `cel.dev/cel-go`.
 
 ## Frozen contracts
 

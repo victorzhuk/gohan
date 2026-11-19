@@ -22,6 +22,7 @@ It declares exactly `Deterministic|StepLimit|TypeCheck`. `Deterministic` holds b
 ## Consequences
 
 - `Build` admits the default `ExprLang` without an adapter-specific exemption: the declared set is exactly the set the spec requires.
+- The pin recorded at implementation admission is the module `cel.dev/cel-go v0.33.2`, sourced from the repository `github.com/cel-expr/cel-go`. The module path is `cel.dev/cel-go`; a `require` of the repository path is rejected because the published go.mod declares the former.
 - An expression accepted at `Build` fits the cost limit the language charges at run time, because the estimate and the runtime accounting use the same AST-derived unit.
 - The estimate and the runtime unit must stay the same unit across upstream versions; the module pin is recorded and re-verified at implementation admission, and an upstream cost-accounting change moves the estimate.
 - The adapter claims no more than it enforces: `MemoryAccounting`, `Hermetic`, `Snapshot` and `Continuations` stay undeclared, so a byte budget is a build-time bound and the script tier remains later work.

@@ -5,6 +5,7 @@ use (
 	./adapter/adkgo
 	./adapter/agui
 	./adapter/anthropic
+	./adapter/cel
 	./adapter/docker
 	./adapter/e2b
 	./adapter/eino

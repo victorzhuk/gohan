@@ -17,6 +17,7 @@ type compileConfig struct {
 	stack    *gohan.Stack
 	lang     flowdef.ExprLang
 	env      flowdef.ExprEnv
+	budget   flowdef.ExprBudget
 	registry *executorRegistry
 }
 
@@ -36,6 +37,13 @@ func WithExprLang(l flowdef.ExprLang) CompileOption {
 // expressions resolve against.
 func WithExprEnv(env flowdef.ExprEnv) CompileOption {
 	return func(c *compileConfig) { c.env = env }
+}
+
+// WithExprBudget bounds the definition's expressions at compile and at
+// evaluation: the static cost must fit at compile, and evaluation honors
+// the steps and duration fields.
+func WithExprBudget(b flowdef.ExprBudget) CompileOption {
+	return func(c *compileConfig) { c.budget = b }
 }
 
 // withRegistry binds the executor registry the compiled definitions
@@ -65,11 +73,12 @@ func Compiler(opts ...CompileOption) gohan.DefinitionCompiler {
 		for _, opt := range opts {
 			opt(&c)
 		}
-		all := make([]CompileOption, 0, len(opts)+2)
+		all := make([]CompileOption, 0, len(opts)+3)
 		all = append(all, OnStack(s))
 		// Without an explicit language the compiled definition uses the
-		// language and environment Build admitted for this stack; an
-		// explicit WithExprLang option still wins.
+		// language, environment and budget Build admitted for this stack;
+		// an explicit option still wins.
+		all = append(all, WithExprBudget(s.ExprBudget()))
 		if c.lang == nil {
 			all = append(all, WithExprLang(s.ExprLang()), WithExprEnv(s.ExprEnv()))
 		}
@@ -108,6 +117,7 @@ func compileDef(def flowdef.Definition, opts []CompileOption) (gohan.Flow[flowde
 		stack:       c.stack,
 		lang:        c.lang,
 		env:         c.env,
+		budget:      c.budget,
 		registry:    registry,
 		recipes:     make(map[string]gohan.RecipeCall),
 		exprs:       make(map[string]flowdef.Program),
@@ -198,6 +208,13 @@ func (e *executor) compileExpr(stepID, src string, env flowdef.ExprEnv, into map
 	prog, err := e.lang.Compile(src, env)
 	if err != nil {
 		return fmt.Errorf("flow.compile: %q: step %q: compile expression: %w", e.def.Name, stepID, err)
+	}
+	cost := prog.Cost()
+	if e.budget.Steps > 0 && cost.Steps > e.budget.Steps {
+		return fmt.Errorf("flow.compile: %q: step %q: expression cost %d exceeds budget %d", e.def.Name, stepID, cost.Steps, e.budget.Steps)
+	}
+	if e.budget.Bytes > 0 && cost.Bytes > e.budget.Bytes {
+		return fmt.Errorf("flow.compile: %q: step %q: expression bytes %d exceed budget %d", e.def.Name, stepID, cost.Bytes, e.budget.Bytes)
 	}
 	into[src] = prog
 	return nil

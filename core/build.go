@@ -107,6 +107,7 @@ type Stack struct {
 	definitions        map[string]*resolvedDefinition
 	exprLang           flowdef.ExprLang
 	exprEnv            flowdef.ExprEnv
+	exprBudget         flowdef.ExprBudget
 	recovery           map[string]runtime.Runtime
 	manifest           ReleaseManifest
 	consolidator       func(ConsolidationWiring) MemoryConsolidator
@@ -134,6 +135,10 @@ func (s *Stack) ExprLang() flowdef.ExprLang { return s.exprLang }
 // ExprEnv returns the expression environment definition expressions
 // resolve against.
 func (s *Stack) ExprEnv() flowdef.ExprEnv { return s.exprEnv }
+
+// ExprBudget returns the budget definition expressions compile and
+// evaluate under.
+func (s *Stack) ExprBudget() flowdef.ExprBudget { return s.exprBudget }
 
 // cheapestProfile names the profile with the lowest uncached input and
 // output price. A tie keeps the first name in map order's tie-break: the
@@ -277,6 +282,7 @@ func Build(opts ...Option) (*Stack, error) {
 		latencyTimeouts:    cfg.latencyTimeouts,
 		exprLang:           cfg.exprLang,
 		exprEnv:            cfg.exprEnv,
+		exprBudget:         cfg.exprBudget,
 		sandboxHandles:     cfg.sandboxReg.Handles,
 		sandboxPolicy:      cfg.sandboxReg.Policy,
 	}

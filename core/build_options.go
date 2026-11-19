@@ -178,6 +178,7 @@ type config struct {
 	scriptLang         flowdef.Lang
 	exprLang           flowdef.ExprLang
 	exprEnv            flowdef.ExprEnv
+	exprBudget         flowdef.ExprBudget
 	schemas            map[string]json.RawMessage
 }
 

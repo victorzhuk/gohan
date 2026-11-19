@@ -25,6 +25,7 @@ type executor struct {
 	stack       *gohan.Stack
 	lang        flowdef.ExprLang
 	env         flowdef.ExprEnv
+	budget      flowdef.ExprBudget
 	registry    *executorRegistry
 	recipes     map[string]gohan.RecipeCall
 	exprs       map[string]flowdef.Program
@@ -405,7 +406,7 @@ func (e *executor) evalInput(ctx context.Context, src string, data flowdef.Data,
 	if !ok {
 		return nil, fmt.Errorf("flowdef: step %q: %s expression is not compiled", stepID, role)
 	}
-	v, err := prog.Eval(ctx, data, flowdef.ExprBudget{})
+	v, err := prog.Eval(ctx, data, e.budget)
 	if err != nil {
 		return nil, fmt.Errorf("flowdef: step %q: %s: %w", stepID, role, err)
 	}
@@ -424,7 +425,7 @@ func (e *executor) evalOutput(ctx context.Context, src string, data flowdef.Data
 		plus[k] = v
 	}
 	plus["result"] = res
-	v, err := prog.Eval(ctx, plus, flowdef.ExprBudget{})
+	v, err := prog.Eval(ctx, plus, e.budget)
 	if err != nil {
 		return nil, fmt.Errorf("flowdef: step %q: output: %w", stepID, err)
 	}

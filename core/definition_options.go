@@ -71,6 +71,16 @@ func WithExprEnv(env flowdef.ExprEnv) Option {
 	}
 }
 
+// WithExprBudget bounds definition expressions at compile and at
+// evaluation: the static cost must fit at Build, and compiled definitions
+// evaluate under the steps and duration fields.
+func WithExprBudget(b flowdef.ExprBudget) Option {
+	return func(c *config) error {
+		c.exprBudget = b
+		return nil
+	}
+}
+
 // WithSchemas registers the named schemas definition call steps resolve
 // their in and out contracts through.
 func WithSchemas(schemas map[string]json.RawMessage) Option {

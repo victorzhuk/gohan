@@ -169,7 +169,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
     agui/        AG-UI server transport (SSE, WebSocket)  M4 (`m4-agui-transport`)
     httpapi/     REST + SSE transport generated from api/gohan.yaml  M4 (`m4-httpapi`)  ogen
-    cel/         ExprLang (default)                       M4 (`m4-cel-expressions`)    cel-go
+    cel/         ExprLang (default)                       ON DISK     cel-go
     lispico/     definition front-end, restricted ExprLang  M4 (`m4-lispico-frontend`)  go-lispico
     e2b/         Sandbox                                           blocked (no E2B credential)
   examples/                                   ONE module depending on all adapters; each example is a runnable
