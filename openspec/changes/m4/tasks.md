@@ -15,7 +15,7 @@ Each child is an independently reviewed OpenSpec change in this directory with i
 - [x] 1.9 `m4-cel-expressions` — the CEL expression language with cost and type checking.
 - [x] 1.10 `m4-lispico-frontend` — the Lisp definition front-end and the restricted expression mode.
 - [ ] 1.11 `m4-jev-decider` — the decider contract and its blocked transport admission.
-- [ ] 1.12 `m4-example-processes` — the five catalog examples and the scheduled live workflow.
+- [x] 1.12 `m4-example-processes` — the five catalog examples and the scheduled live workflow. Archived at `openspec/changes/archive/2026-11-19-m4-example-processes`; the provider-live, load, Jev, `pool/day`, same-transaction and MCP legs stay unchecked there with their unblock conditions.
 - [ ] 1.13 `m4-spec-types-portcheck` — the port-method-set clause in `task spec:types`.
 
 ## 2. Frozen contracts for the children
@@ -35,10 +35,12 @@ Fixed in `design.md` before authoring. They do not change without a new decision
 - [ ] 3.1 Run `task spec:gate GATE=M4` across all modules.
   Acceptance: `missing_in_scope` equals the recorded blocked floor — the three `performance.live-*` legs, `subflows.child-events` and whatever the children record as blocked — and each blocked id carries a recorded admission state.
   - baseline: before implementation, `task spec:gate GATE=M4` reports `summary registered=820 subtests=2989 covered=771 missing=49 missing_in_scope=49 unregistered=0 failed_legs=0` and exits 1. The 49 are the 45 `deferred_to: M4` rows the children own plus the three `performance.live-*` legs and `subflows.child-events`. The command exits 1 on any nonzero in-scope count, so the closure target is the admitted floor, not zero.
-- [ ] 3.2 Verify every catalog example green offline.
+- [x] 3.2 Verify every catalog example green offline.
   Acceptance: `task examples:test` passes across all twelve catalog examples at `docs/design/scenarios.md:180-194`, including the five this milestone adds, with no example skipped.
-- [ ] 3.3 Verify the scheduled live workflow exists and its live legs are admitted as blocked.
+  - evidence: `task examples:test` reports twelve packages ok, and `task examples:run` exercises all twelve mains offline through the extended `DIRS` list.
+- [x] 3.3 Verify the scheduled live workflow exists and its live legs are admitted as blocked.
   Acceptance: `.github/workflows/live.yml` carries a `schedule:` trigger and `workflow_dispatch`, never a pull-request trigger, and every live leg that cannot run names its external prerequisite instead of claiming a pass.
+  - evidence: `.github/workflows/live.yml` triggers on `schedule` (cron `17 3 * * *`) and `workflow_dispatch` only; the nine provider-live steps guard on the mapped `PROVIDER_API_KEY_SET` flag, the four live-engine steps guard on `!cancelled() && vars.<ENGINE>`, and each prints its unblock condition and exits nonzero if enabled without a real leg.
 - [ ] 3.4 Reconcile the scenario registry drift.
   Acceptance: every row whose exact-id subtest passes has lost `deferred_to`, verified against `task spec:coverage` output rather than a remembered list; the three `performance.live-*` rows keep their M3 deferral and blocked admission, and `subflows.child-events` keeps its recorded blocked state.
 - [ ] 3.5 Run `task spec`, `task lint`, `task test` and `task api:check` on the merged tree.
