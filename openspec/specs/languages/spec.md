@@ -107,11 +107,6 @@ A `call` step that declares `approval: required` MUST force the gate to ask rega
 var ErrLangNotAdmitted = errors.New("gohan: language not admitted as an expression language")
 ```
 
-#### Scenario: same definition, two front-ends
-ID: `languages.same-definition-two-front-ends`
-- WHEN the same flow is written as YAML and as Lisp
-- THEN both parse to an identical canonical `flowdef.Definition` and the manifest hash is the same
-
 #### Scenario: unknown call rejected
 ID: `languages.unknown-call-rejected`
 - WHEN a definition calls flow `pricing.v2` that is not registered
@@ -162,3 +157,12 @@ ID: `languages.expression-budget`
 - THEN `Build` rejects it, and a `Bytes` budget is compared at `Build` because the adapter declares no `MemoryAccounting`
 - WHEN runtime evaluation exceeds `ExprBudget.Steps` or `ExprBudget.Duration`
 - THEN the step fails `Permanent`, not as a retryable error
+
+### Requirement: Lispico definition front-end and restricted expressions
+
+`adapter/lispico` SHALL parse Lisp s-expressions into the same canonical `flowdef.Definition` the JSON/YAML front-end produces, and SHALL declare `Deterministic|StepLimit`. Its `ExprLang` SHALL evaluate over a fail-closed empty-base dialect with no host bindings, and SHALL map `ExprBudget.Steps` and `ExprBudget.Bytes` onto evaluation resource limits.
+
+#### Scenario: same definition, two front-ends
+ID: `languages.same-definition-two-front-ends`
+- WHEN the same flow is written as YAML and as Lisp
+- THEN both parse to an identical canonical `flowdef.Definition` and the manifest hash is the same

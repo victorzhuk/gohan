@@ -13,7 +13,7 @@ Each child is an independently reviewed OpenSpec change in this directory with i
 - [ ] 1.7 `m4-httpapi` — `api/gohan.yaml`, the ogen server, the authenticator and the divergence check.
 - [ ] 1.8 `m4-flowdef-core` — `core/flowdef`, the JSON/YAML front-end, `std/flow.Compile` and Build admission.
 - [x] 1.9 `m4-cel-expressions` — the CEL expression language with cost and type checking.
-- [ ] 1.10 `m4-lispico-frontend` — the Lisp definition front-end and the restricted expression mode.
+- [x] 1.10 `m4-lispico-frontend` — the Lisp definition front-end and the restricted expression mode.
 - [ ] 1.11 `m4-jev-decider` — the decider contract and its blocked transport admission.
 - [ ] 1.12 `m4-example-processes` — the five catalog examples and the scheduled live workflow.
 - [ ] 1.13 `m4-spec-types-portcheck` — the port-method-set clause in `task spec:types`.
