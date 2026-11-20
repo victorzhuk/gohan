@@ -37,7 +37,7 @@ func tenantCtx(t *testing.T, tenant string) context.Context {
 }
 
 func TestResolveKeyFallback(t *testing.T) {
-	t.Run("model.tenant-key-preferred", func(t *testing.T) {
+	t.Run("tenant key preferred", func(t *testing.T) {
 		keys := &keySource{
 			id:    fixtureKeyID,
 			token: "platform" + "-token",
@@ -57,7 +57,7 @@ func TestResolveKeyFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("model.platform-fallback-on-missing-tenant-key", func(t *testing.T) {
+	t.Run("platform fallback on missing tenant key", func(t *testing.T) {
 		keys := &keySource{
 			id:    fixtureKeyID,
 			token: "platform" + "-token",
@@ -82,7 +82,7 @@ func TestResolveKeyFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("model.tenant-key-error-propagates", func(t *testing.T) {
+	t.Run("tenant key error propagates", func(t *testing.T) {
 		keys := &keySource{
 			id:    fixtureKeyID,
 			token: "platform" + "-token",

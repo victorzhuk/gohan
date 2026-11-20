@@ -54,7 +54,7 @@ func (k *recordingKeys) ProviderKey(_ context.Context, profile, tenant string) (
 }
 
 func TestRedirectCarriesNoCredential(t *testing.T) {
-	t.Run("model.default-client-refuses-redirect", func(t *testing.T) {
+	t.Run("default client refuses redirect", func(t *testing.T) {
 		var toTarget atomic.Int32
 		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			toTarget.Add(1)
@@ -101,7 +101,7 @@ func TestRedirectCarriesNoCredential(t *testing.T) {
 		}
 	})
 
-	t.Run("model.supplied-client-keeps-its-policy", func(t *testing.T) {
+	t.Run("supplied client keeps its policy", func(t *testing.T) {
 		tr := &captureTransport{
 			status: http.StatusFound,
 			header: http.Header{"Location": {"http://127.0.0.1:9/steal"}},
@@ -129,7 +129,7 @@ func TestRedirectCarriesNoCredential(t *testing.T) {
 }
 
 func TestKeySourceCredential(t *testing.T) {
-	t.Run("model.tenant-credential-used", func(t *testing.T) {
+	t.Run("tenant credential used", func(t *testing.T) {
 		tr := &captureTransport{}
 		okStream(tr)
 		keys := &recordingKeys{cred: types.ProviderCredential{ID: "tenant-key", Token: tenantSentinel("a")}}
@@ -153,7 +153,7 @@ func TestKeySourceCredential(t *testing.T) {
 		}
 	})
 
-	t.Run("model.no-credential-refused", func(t *testing.T) {
+	t.Run("no credential refused", func(t *testing.T) {
 		_, err := New(Config{
 			Endpoint: "http://stub/messages",
 			Profile:  probeProfile(),
@@ -165,7 +165,7 @@ func TestKeySourceCredential(t *testing.T) {
 }
 
 func TestResolveKeyFallback(t *testing.T) {
-	t.Run("model.platform-fallback-on-missing-tenant-key", func(t *testing.T) {
+	t.Run("platform fallback on missing tenant key", func(t *testing.T) {
 		tr := &captureTransport{}
 		okStream(tr)
 		keys := &recordingKeys{
@@ -195,7 +195,7 @@ func TestResolveKeyFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("model.tenant-key-error-propagates", func(t *testing.T) {
+	t.Run("tenant key error propagates", func(t *testing.T) {
 		tr := &captureTransport{}
 		keys := &recordingKeys{
 			cred: types.ProviderCredential{ID: "platform-key", Token: sentinelKey},
