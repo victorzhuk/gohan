@@ -29,6 +29,7 @@ var (
 	// stores
 	ErrSessionIndexRequired   = errors.New("gohan: session listing needs a SessionIndex")
 	ErrSchemaTooOld           = errors.New("gohan: postgres schema older than this release supports")
+	ErrSchemaTooNew           = errors.New("gohan: record version newer than the schema registry")
 	ErrPartitionMissing       = errors.New("gohan: no partition for this row's time")
 	ErrRunActive              = errors.New("gohan: session has an active run lease")
 	ErrRunNotActive           = errors.New("gohan: session has no active run")

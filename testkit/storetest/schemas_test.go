@@ -62,7 +62,11 @@ func (r *fakeRegistry) Upcast(shape string, from SchemaVersion, raw []byte) ([]b
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if from > r.current {
-		return nil, fmt.Errorf("fake: version %d newer than %d: %w", from, r.current, types.ErrCheckpointIncompatible)
+		refused := error(types.ErrSchemaTooNew)
+		if shape == "Checkpoint" {
+			refused = types.ErrCheckpointIncompatible
+		}
+		return nil, fmt.Errorf("fake: version %d newer than %d: %w", from, r.current, refused)
 	}
 	for v := from; v < r.current; v++ {
 		up, ok := r.up[shape][v]

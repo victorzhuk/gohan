@@ -56,7 +56,7 @@ func TestSchemaRegistry(t *testing.T) {
 
 	t.Run("record newer than the registry is refused", func(t *testing.T) {
 		r := NewSchemaRegistryFor(1)
-		if _, err := r.Upcast("Message", 2, []byte("a")); !errors.Is(err, ErrSchemaTooNew) {
+		if _, err := r.Upcast("Message", 2, []byte("a")); !errors.Is(err, types.ErrSchemaTooNew) {
 			t.Fatalf("Upcast from a newer version: got %v, want ErrSchemaTooNew", err)
 		}
 		if _, err := r.Upcast("Checkpoint", 2, []byte("a")); !errors.Is(err, types.ErrCheckpointIncompatible) {

@@ -195,11 +195,15 @@ func Schemas(t *testing.T, factory SchemasFactory) {
 		}
 	})
 
-	t.Run("newer_record_is_incompatible", func(t *testing.T) {
+	t.Run("newer_record_is_refused", func(t *testing.T) {
 		r := openRegistry(t, factory, schemaCurrent)
 		const shape = "SuiteNewerShape"
-		if _, err := r.Upcast(shape, schemaCurrent+1, []byte("{}")); !errors.Is(err, types.ErrCheckpointIncompatible) {
-			t.Fatalf("Upcast of a newer record: got %v, want ErrCheckpointIncompatible", err)
+		if _, err := r.Upcast(shape, schemaCurrent+1, []byte("{}")); !errors.Is(err, types.ErrSchemaTooNew) {
+			t.Fatalf("Upcast of a newer record: got %v, want ErrSchemaTooNew", err)
+		}
+		// A checkpoint keeps its own refusal class for a too-new shape.
+		if _, err := r.Upcast("Checkpoint", schemaCurrent+1, []byte("{}")); !errors.Is(err, types.ErrCheckpointIncompatible) {
+			t.Fatalf("Upcast of a newer Checkpoint: got %v, want ErrCheckpointIncompatible", err)
 		}
 	})
 

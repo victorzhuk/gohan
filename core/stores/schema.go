@@ -3,7 +3,6 @@ package stores
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -16,11 +15,6 @@ type SchemaVersion int
 
 // CurrentSchemaVersion is the shape version this release writes.
 const CurrentSchemaVersion SchemaVersion = 1
-
-// ErrSchemaTooNew reports a stored record whose shape version is newer
-// than the registry reads. Checkpoints keep types.ErrCheckpointIncompatible
-// as their refusal class.
-var ErrSchemaTooNew = errors.New("gohan: record version newer than the schema registry")
 
 // Upcaster converts one record from version N to N+1. It operates on the
 // serialized record and must be a pure function of its input. The signature
@@ -116,7 +110,7 @@ func (r *SchemaRegistry) Upcast(shape string, from SchemaVersion, raw []byte) ([
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if from > r.current {
-		refused := error(ErrSchemaTooNew)
+		refused := error(types.ErrSchemaTooNew)
 		if shape == "Checkpoint" {
 			refused = types.ErrCheckpointIncompatible
 		}
