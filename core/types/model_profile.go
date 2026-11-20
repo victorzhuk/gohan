@@ -138,6 +138,12 @@ var retiredModelCodes = []string{"model_not_found", "model_deprecated", "model_r
 // to ClassAuth, and 400 or anything unrecognised to ClassPermanent. Version
 // drift is not derivable from a status and code, so adapters construct
 // ClassVersionDrift directly.
+//
+// Deprecated: each provider adapter owns an unexported classifyProviderError
+// that maps its own wire codes onto types.ErrorClass, so one provider's
+// mapping cannot reclassify another's failures. Write the adapter-local
+// mapping for new adapters; this shared helper stays for compatibility and
+// no shipped adapter calls it.
 func ClassifyProviderError(status int, code string) ErrorClass {
 	code = strings.ToLower(code)
 	switch {

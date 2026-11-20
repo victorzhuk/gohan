@@ -392,7 +392,7 @@ func streamError(data []byte, yield func(types.ModelChunk, error) bool) bool {
 		})
 		return false
 	}
-	class := types.ClassifyProviderError(0, payload.Error.Type)
+	class := classifyProviderError(0, payload.Error.Type)
 	yield(types.ModelChunk{}, &types.ModelError{
 		Class:    class,
 		Provider: providerName,

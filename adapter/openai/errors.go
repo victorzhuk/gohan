@@ -45,13 +45,61 @@ func (p *Provider) mapResponseError(resp *http.Response) *types.ModelError {
 		retry = 0
 	}
 	return &types.ModelError{
-		Class:      types.ClassifyProviderError(resp.StatusCode, code),
+		Class:      classifyProviderError(resp.StatusCode, code),
 		Provider:   p.profile.Name,
 		Status:     resp.StatusCode,
 		Code:       code,
 		RetryAfter: retry,
 		Err:        fmt.Errorf("provider error: %s", message),
 	}
+}
+
+// classifyProviderError maps an OpenAI failure onto the adapter's error
+// classes locally: quota codes and 429 to ClassRateLimited, 5xx to
+// ClassTransient, context length to ClassContextOverflow, safety refusals to
+// ClassContentPolicy, retired or unknown models to ClassDeprecated, 401/403
+// to ClassAuth, and 400 or anything unrecognised to ClassPermanent. The
+// mapping lives in the adapter so OpenAI wire-code drift cannot reclassify
+// other providers, and vice versa; a code recognized here always wins over
+// the status mapping.
+func classifyProviderError(status int, code string) types.ErrorClass {
+	code = strings.ToLower(code)
+	switch {
+	case containsAny(quotaCodes, code):
+		return types.ClassRateLimited
+	case containsAny(contextOverflowCodes, code):
+		return types.ClassContextOverflow
+	case containsAny(contentPolicyCodes, code):
+		return types.ClassContentPolicy
+	case containsAny(retiredModelCodes, code):
+		return types.ClassDeprecated
+	case status == 429:
+		return types.ClassRateLimited
+	case status >= 500:
+		return types.ClassTransient
+	case status == 401 || status == 403:
+		return types.ClassAuth
+	default:
+		return types.ClassPermanent
+	}
+}
+
+// Code fragments this adapter's wire can carry; matched as substrings of the
+// lower-cased code, mirroring the table the shared helper shipped.
+var (
+	quotaCodes           = []string{"insufficient_quota", "quota_exceeded", "rate_limit_exceeded"}
+	contextOverflowCodes = []string{"context_length"}
+	contentPolicyCodes   = []string{"content_policy", "content_filter"}
+	retiredModelCodes    = []string{"model_not_found", "model_deprecated", "model_retired"}
+)
+
+func containsAny(list []string, code string) bool {
+	for _, want := range list {
+		if strings.Contains(code, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // retryAfter prefers Retry-After seconds, then the rate-limit reset headers.
