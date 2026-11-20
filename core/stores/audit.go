@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"strconv"
@@ -91,12 +92,15 @@ type auditRow struct {
 // MemoryAuditLog is the in-memory AuditLog reference implementation. The
 // store clock is authoritative for the persisted At instant; the per-session
 // hash chain and At are computed inside Append and no exported path lets a
-// caller set them.
+// caller set them. Test wiring: the production AuditLog is the postgres
+// adapter's, and this store keeps every record it accepts.
 type MemoryAuditLog struct {
 	mu       sync.Mutex
 	byTenant map[string][]auditRow
 	now      func() time.Time
 	schemas  *SchemaRegistry
+	// limit is the WithMemoryAuditCap bound; zero keeps no bound.
+	limit int
 }
 
 // MemoryAuditLogOption configures NewMemoryAuditLog.
@@ -112,6 +116,18 @@ func WithMemoryAuditClock(now func() time.Time) MemoryAuditLogOption {
 // through.
 func WithMemoryAuditSchemas(reg *SchemaRegistry) MemoryAuditLogOption {
 	return func(s *MemoryAuditLog) { s.schemas = reg }
+}
+
+// ErrAuditCapExceeded reports an append refused by WithMemoryAuditCap. The
+// chain is append-only and hash-sealed, so the store refuses the record
+// instead of silently truncating the trail.
+var ErrAuditCapExceeded = errors.New("gohan: audit record refused: memory audit cap reached")
+
+// WithMemoryAuditCap bounds each tenant's chain: an append past the cap is
+// refused with ErrAuditCapExceeded, never dropped or truncated. The cap
+// keeps a runaway test bounded; it is not a retention policy.
+func WithMemoryAuditCap(n int) MemoryAuditLogOption {
+	return func(s *MemoryAuditLog) { s.limit = n }
 }
 
 func NewMemoryAuditLog(opts ...MemoryAuditLogOption) *MemoryAuditLog {
@@ -139,6 +155,9 @@ func (s *MemoryAuditLog) Append(ctx context.Context, r AuditRecord) error {
 	rec := r
 	rec.At = s.now()
 	chain := s.byTenant[rec.Tenant]
+	if s.limit > 0 && len(chain) >= s.limit {
+		return fmt.Errorf("tenant %s: %w", rec.Tenant, ErrAuditCapExceeded)
+	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		if chain[i].rec.SessionID == rec.SessionID {
 			rec.PrevHash = chain[i].rec.Hash
@@ -186,6 +205,9 @@ func (s *MemoryAuditLog) AppendCompactionAudit(ctx context.Context, record Audit
 			}
 			return false, nil
 		}
+	}
+	if s.limit > 0 && len(s.byTenant[pending.Tenant]) >= s.limit {
+		return false, fmt.Errorf("tenant %s: %w", pending.Tenant, ErrAuditCapExceeded)
 	}
 	pending.At = s.now()
 	chain := s.byTenant[pending.Tenant]

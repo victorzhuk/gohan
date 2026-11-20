@@ -199,10 +199,16 @@ func recordEgressDenied(ctx context.Context, spec types.ToolSpec, denied types.E
 	}
 	run, _ := types.RunInfoFrom(ctx)
 	if audit, ok := AuditLogFrom(ctx); ok && audit != nil {
-		_ = audit.Append(ctx, stores.AuditRecord{
+		if err := audit.Append(ctx, stores.AuditRecord{
 			Kind: stores.AuditEgressDenied, Tool: spec.Name,
 			RunID: run.RunID, SessionID: run.SessionID, Host: host, Reason: denied.Reason,
-		})
+		}); err != nil {
+			// The audit record is the durable evidence of the refusal; the
+			// Warn carries the refusal facts only, never argument bytes.
+			recordDroppedWrite(ctx, nil,
+				fmt.Sprintf("egress denial audit: tool=%s host=%s reason=%s", spec.Name, host, denied.Reason),
+				run.RunID, run.SessionID, err)
+		}
 	}
 	if tel := types.TelemetryFrom(ctx); tel != nil {
 		tel.Count(ctx, "gohan.egress.requests", 1,

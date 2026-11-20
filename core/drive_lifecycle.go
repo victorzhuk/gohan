@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
+	"log/slog"
 	"sync"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -85,6 +87,23 @@ func lastFinishFrom(ctx context.Context) types.FinishReason {
 		return ""
 	}
 	return m.last()
+}
+
+// droppedWriteMetric counts durable writes the lifecycle discarded after a
+// failure the caller could not act on.
+const droppedWriteMetric = "gohan.writes.dropped"
+
+// recordDroppedWrite logs a discarded durable write and counts it. These
+// writes never fail a terminal transition; visibility is the only remedy,
+// so the run and session ids ride the log line.
+func recordDroppedWrite(ctx context.Context, tel types.Telemetry, op, runID, sessionID string, err error) {
+	if tel == nil {
+		tel = types.TelemetryFrom(ctx)
+	}
+	if tel != nil {
+		tel.Count(ctx, droppedWriteMetric, 1, types.String("op", op))
+	}
+	slog.WarnContext(ctx, "gohan: durable write dropped", "op", op, "run", runID, "session", sessionID, "err", err)
 }
 
 // Lifecycle carries the run-scoped handles DriveLifecycle needs to enforce
@@ -196,8 +215,11 @@ func DriveLifecycle(ctx context.Context, lc *Lifecycle, rt runtime.Runtime, r ru
 		st, err := rt.Start(ctx, r)
 		if err != nil {
 			// The conversation already holds the lease; the lifecycle
-			// owns the failed terminal transition for it.
-			_ = lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed)
+			// owns the failed terminal transition for it. A failed write
+			// joins the run error: the caller sees both failures.
+			if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
+				err = errors.Join(err, fmt.Errorf("failed terminal write: %w", ferr))
+			}
 			yield(nil, err)
 			return
 		}
@@ -291,13 +313,16 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 		if err != nil {
 			if he, ok := errors.AsType[*types.HandoffError](err); ok {
 				st = next
-				if herr := lc.handoffTerminal(sctx, st, he.Context); herr != nil {
-					lc.stopHeartbeat()
+				closed, herr := lc.handoffTerminal(sctx, st, he.Context)
+				lc.stopHeartbeat()
+				if herr != nil && !closed {
 					yield(nil, herr)
 					return
 				}
-				lc.stopHeartbeat()
-				yield(lc.done(st, nil, types.StopHandedOff), nil)
+				// The run closed with StopHandedOff; recorded step failures
+				// ride beside the Done so the consumer sees both the close
+				// and what degraded.
+				yield(lc.done(st, nil, types.StopHandedOff), herr)
 				return
 			}
 			if se, ok := errors.AsType[*types.SuspendError](err); ok {

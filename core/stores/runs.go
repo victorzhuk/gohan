@@ -32,6 +32,15 @@ func (e OperationExistsError) Is(target error) bool {
 	return target == types.ErrOperationExists
 }
 
+// ErrRunIDExists reports a Start whose RunID is already recorded on a
+// different session. Run ids are caller-minted; reusing one across
+// sessions would corrupt the by-operation and by-session aliases.
+var ErrRunIDExists = errors.New("gohan: run id already recorded")
+
+// ErrGenerationExhausted reports the lease generation counter at its last
+// value. No run is addressable here, so this is not a run-state refusal.
+var ErrGenerationExhausted = errors.New("gohan: lease generation space exhausted")
+
 // RunState is the lifecycle state of a run.
 type RunState int
 
@@ -88,6 +97,9 @@ type Lease struct {
 // mailbox (Signal, Drain) and the notice outbox (Notices, AckNotice) are
 // sibling concerns layered on the same store.
 type Runs interface {
+	// Start records a new run and mints its lease. RunID is caller-minted
+	// and stays unique per session: a Start whose RunID is already
+	// recorded on a different session is refused with ErrRunIDExists.
 	Start(ctx context.Context, r Run, ttl time.Duration) (Lease, error)
 	Heartbeat(ctx context.Context, l Lease) (Lease, error)
 	Suspend(ctx context.Context, l Lease, t types.ResumeToken) error
@@ -284,16 +296,17 @@ func (rec *runRecord) expiredAt(now time.Time) bool {
 
 func (s *MemoryRuns) nextGenerationLocked() (uint64, error) {
 	if s.generation == ^uint64(0) {
-		return 0, types.ErrRunNotActive
+		return 0, ErrGenerationExhausted
 	}
 	s.generation++
 	return s.generation, nil
 }
 
 // Start records a new run and mints its lease. It fails with
-// types.ErrRunActive while the session holds an unexpired lease and with
+// types.ErrRunActive while the session holds an unexpired lease, with
 // OperationExistsError when the operation id is already recorded for the
-// tenant.
+// tenant, and with ErrRunIDExists when the caller reuses a recorded run id
+// on a different session.
 func (s *MemoryRuns) Start(ctx context.Context, r Run, ttl time.Duration) (Lease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -306,6 +319,11 @@ func (s *MemoryRuns) Start(ctx context.Context, r Run, ttl time.Duration) (Lease
 		if runID, ok := s.byOp[opKey]; ok {
 			return Lease{}, OperationExistsError{RunID: runID}
 		}
+	}
+	if prev, exists := s.runs[r.RunID]; exists && prev.run.SessionID != r.SessionID {
+		// The same id restarting on its own session is a lease refresh; on
+		// another session it steals the by-operation and by-session aliases.
+		return Lease{}, fmt.Errorf("%w: run %s", ErrRunIDExists, r.RunID)
 	}
 	if owner, live := s.liveSessionOwnerLocked(r.SessionID, now); live {
 		return Lease{}, fmt.Errorf("%w: run %s", types.ErrRunActive, owner)
@@ -452,6 +470,9 @@ func (s *MemoryRuns) Resuming(ctx context.Context, runID string, ttl time.Durati
 func (s *MemoryRuns) Stale(ctx context.Context, staleAfter time.Duration, limit int) ([]Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if limit < 0 {
+		limit = 0
+	}
 	cutoff := s.now().Add(-staleAfter)
 	var stale []Run
 	for _, rec := range s.runs {

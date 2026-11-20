@@ -97,6 +97,13 @@ func (s *MemoryJournal) Reserve(ctx context.Context, k types.CallKey, tool strin
 	defer s.mu.Unlock()
 
 	now := s.now()
+	// Expired entries are unreachable through every read; sweeping them on
+	// the write path bounds the map for long-lived sessions.
+	for key, rec := range s.byKey {
+		if !now.Before(rec.expireAt) {
+			delete(s.byKey, key)
+		}
+	}
 	if rec, ok := s.byKey[k]; ok && now.Before(rec.expireAt) {
 		entry, err := s.decodeEntry(ctx, rec)
 		if err != nil {
@@ -215,14 +222,22 @@ func (s *MemoryJournal) ByFingerprint(ctx context.Context, sessionID string, fp 
 	return out, nil
 }
 
-// Unknown lists non-expired entries whose outcome is unknown.
+// Unknown lists non-expired entries whose outcome is still unsettled: a
+// Reserved entry whose execution errored never carries a result, and a
+// Completed entry may carry an Unknown result from an interrupted call.
+// Both stay visible to reconciliation; a settled outcome leaves the list.
 func (s *MemoryJournal) Unknown(ctx context.Context, sessionID string) ([]Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	var out []Entry
 	for _, rec := range s.byKey {
-		if rec.key.SessionID != sessionID || !now.Before(rec.expireAt) || rec.entry.Result.Outcome != types.Unknown {
+		if rec.key.SessionID != sessionID || !now.Before(rec.expireAt) {
+			continue
+		}
+		reserved := rec.entry.State == Reserved
+		uncertain := rec.entry.State == Completed && rec.entry.Result.Outcome == types.Unknown
+		if !reserved && !uncertain {
 			continue
 		}
 		e, err := s.decodeEntry(ctx, rec)

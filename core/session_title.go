@@ -116,7 +116,9 @@ func (c *conversation) generateTitle(ctx context.Context, sessionID string) {
 		return
 	}
 	if idx, ok := c.log.(stores.SessionIndex); ok {
-		_ = idx.UpdateSession(ctx, sessionID, stores.SessionPatch{Title: &title})
+		if err := idx.UpdateSession(ctx, sessionID, stores.SessionPatch{Title: &title}); err != nil {
+			recordDroppedWrite(ctx, c.telemetry, "title write", runID, sessionID, err)
+		}
 	}
 	c.finishTitleRun(ctx, lease, stores.Finished)
 }
@@ -127,6 +129,7 @@ func (c *conversation) generateTitle(ctx context.Context, sessionID string) {
 func (c *conversation) linkTitleSession(ctx context.Context, parentID string) {
 	childID := parentID + titleSessionSuffix
 	if _, err := c.log.Append(ctx, childID, 0); err != nil {
+		recordDroppedWrite(ctx, c.telemetry, "title session append", "", childID, err)
 		return
 	}
 	linker, ok := c.log.(interface {
@@ -135,7 +138,9 @@ func (c *conversation) linkTitleSession(ctx context.Context, parentID string) {
 	if !ok {
 		return
 	}
-	_ = linker.Link(ctx, parentID, childID, stores.SessionChild)
+	if err := linker.Link(ctx, parentID, childID, stores.SessionChild); err != nil {
+		recordDroppedWrite(ctx, c.telemetry, "title session link", "", childID, err)
+	}
 }
 
 // finishTitleRun closes the title run's row when the conversation drives a
@@ -144,7 +149,9 @@ func (c *conversation) finishTitleRun(ctx context.Context, lease stores.Lease, s
 	if c.runs == nil {
 		return
 	}
-	_ = c.runs.Finish(ctx, lease, state, nil, "")
+	if err := c.runs.Finish(ctx, lease, state, nil, ""); err != nil {
+		recordDroppedWrite(ctx, c.telemetry, "title run finish", lease.RunID, "", err)
+	}
 }
 
 // titleCall makes one governed model call over the profile the stack

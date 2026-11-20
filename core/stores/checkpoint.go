@@ -50,7 +50,11 @@ type WorkspaceRef = types.WorkspaceRef
 // Originator is a Principal by type, so it cannot carry the caller's
 // credential: the token stays in ctx and is re-issued on resume.
 type Checkpoint struct {
-	RunID          string
+	RunID string
+	// SchemaVersion is the one recorded exception to "domain types carry no
+	// schema metadata": the envelope raises it, PlanResume refuses a newer
+	// shape through it, and checkpointEqual compares it normalised (zero
+	// reads as the current version). Store-owned: the store stamps it.
 	SchemaVersion  SchemaVersion
 	SessionID      string
 	Flow           string

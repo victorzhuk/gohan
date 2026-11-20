@@ -3,6 +3,7 @@ package stores
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -15,6 +16,11 @@ type SchemaVersion int
 
 // CurrentSchemaVersion is the shape version this release writes.
 const CurrentSchemaVersion SchemaVersion = 1
+
+// ErrSchemaTooNew reports a stored record whose shape version is newer
+// than the registry reads. Checkpoints keep types.ErrCheckpointIncompatible
+// as their refusal class.
+var ErrSchemaTooNew = errors.New("gohan: record version newer than the schema registry")
 
 // Upcaster converts one record from version N to N+1. It operates on the
 // serialized record and must be a pure function of its input. The signature
@@ -110,7 +116,11 @@ func (r *SchemaRegistry) Upcast(shape string, from SchemaVersion, raw []byte) ([
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if from > r.current {
-		return nil, fmt.Errorf("gohan: %s at version %d is newer than %d: %w", shape, from, r.current, types.ErrCheckpointIncompatible)
+		refused := error(ErrSchemaTooNew)
+		if shape == "Checkpoint" {
+			refused = types.ErrCheckpointIncompatible
+		}
+		return nil, fmt.Errorf("gohan: %s at version %d is newer than %d: %w", shape, from, r.current, refused)
 	}
 	if _, ok := r.declared[shape]; !ok {
 		return nil, fmt.Errorf("gohan: %s has no registered version: %w", shape, types.ErrSchemaTooOld)
@@ -213,6 +223,12 @@ func DecodeRecord[T any](ctx context.Context, reg *SchemaRegistry, env RecordEnv
 	if err != nil {
 		return zero, fmt.Errorf("decode %s at version %d: %w", env.Shape, env.SchemaVersion, err)
 	}
+	var value T
+	if err := json.Unmarshal(decoded, &value); err != nil {
+		return zero, fmt.Errorf("decode %s at version %d: %w", env.Shape, env.SchemaVersion, err)
+	}
+	// The metric counts records that reached the current representation;
+	// a failed final decode never upcasted.
 	from := env.SchemaVersion
 	if from == 0 {
 		from = 1
@@ -223,10 +239,6 @@ func DecodeRecord[T any](ctx context.Context, reg *SchemaRegistry, env RecordEnv
 				types.Int("from", int64(from)),
 				types.Int("to", int64(reg.current)))
 		}
-	}
-	var value T
-	if err := json.Unmarshal(decoded, &value); err != nil {
-		return zero, fmt.Errorf("decode %s at version %d: %w", env.Shape, env.SchemaVersion, err)
 	}
 	return value, nil
 }

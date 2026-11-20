@@ -251,7 +251,12 @@ func (lc *Lifecycle) finishRun(ctx context.Context, st runtime.State, state stor
 		return err
 	}
 	if lc.workspaceLive() {
-		_ = lc.handles.Release(ctx, lc.sessionID, lc.sandboxOwner())
+		if err := lc.handles.Release(ctx, lc.sessionID, lc.sandboxOwner()); err != nil {
+			// The terminal write succeeded; the coordinator's cleanup
+			// record keeps the handle for the next sweep, so the release
+			// failure never fails the closed run.
+			recordDroppedWrite(ctx, lc.telemetry, "terminal workspace release", lc.lease.RunID, lc.sessionID, err)
+		}
 	}
 	return nil
 }

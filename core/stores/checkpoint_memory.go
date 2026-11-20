@@ -1,12 +1,12 @@
 package stores
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +22,7 @@ type RunInfoSource func(ctx context.Context) (types.RunInfo, bool)
 type checkpointRecord struct {
 	cp       Checkpoint
 	raw      []byte
+	runID    string
 	input    ResumeInput
 	consumed bool
 }
@@ -110,7 +111,47 @@ func cloneResumeInput(in ResumeInput) ResumeInput {
 }
 
 func checkpointEqual(a, b Checkpoint) bool {
-	return reflect.DeepEqual(a, b)
+	if a.RunID != b.RunID || a.SessionID != b.SessionID || a.Flow != b.Flow ||
+		a.Backend != b.Backend || a.BackendVersion != b.BackendVersion ||
+		a.Reason != b.Reason || a.WorkspaceGeneration != b.WorkspaceGeneration ||
+		a.Child != b.Child || a.Workspace != b.Workspace || a.Token != b.Token {
+		return false
+	}
+	if a.SchemaVersion != b.SchemaVersion {
+		// Envelope metadata: a spec-built checkpoint carries zero, a
+		// decoded one the stamped version; both name the current shape.
+		svA, svB := a.SchemaVersion, b.SchemaVersion
+		if svA == 0 {
+			svA = CurrentSchemaVersion
+		}
+		if svB == 0 {
+			svB = CurrentSchemaVersion
+		}
+		if svA != svB {
+			return false
+		}
+	}
+	if a.Originator.Subject != b.Originator.Subject || a.Originator.Tenant != b.Originator.Tenant ||
+		!scopesEqual(a.Originator.Scopes, b.Originator.Scopes) {
+		return false
+	}
+	if !bytes.Equal(a.Data, b.Data) {
+		return false
+	}
+	return a.ExpiresAt.Equal(b.ExpiresAt)
+}
+
+// scopesEqual compares scope slices element-wise; nil and empty are equal.
+func scopesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *MemoryCheckpoints) decode(ctx context.Context, rec *checkpointRecord) (Checkpoint, error) {
@@ -156,13 +197,25 @@ func (s *MemoryCheckpoints) Put(ctx context.Context, cp Checkpoint) (types.Resum
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.toks[t] = &checkpointRecord{cp: cp, raw: encoded}
+	// Expired tokens are dead to every reader and recovery discovery
+	// filters them; sweeping on Put bounds the maps without touching
+	// consumed records a crashed resume still needs.
+	now := s.now()
+	for tok, rec := range s.toks {
+		if !rec.cp.ExpiresAt.IsZero() && !now.Before(rec.cp.ExpiresAt) {
+			delete(s.toks, tok)
+			if s.byRun[rec.runID] == tok {
+				delete(s.byRun, rec.runID)
+			}
+		}
+	}
 	runID := cp.RunID
 	if runID == "" && s.runs != nil {
 		if ri, ok := s.runs(ctx); ok {
 			runID = ri.RunID
 		}
 	}
+	s.toks[t] = &checkpointRecord{cp: cp, raw: encoded, runID: runID}
 	if runID != "" {
 		s.byRun[runID] = t
 	}
@@ -317,6 +370,11 @@ func (s *MemoryCheckpoints) UpdatePending(ctx context.Context, t types.ResumeTok
 	candidate.Data = append(candidate.Data[:0], next.Data...)
 	if !checkpointEqual(candidate, next) {
 		return types.ErrVersionConflict
+	}
+	if candidate.SchemaVersion == 0 {
+		// Envelope metadata: stamp payload and envelope from the registry
+		// so they cannot disagree.
+		candidate.SchemaVersion = SchemaVersion(s.schemas.current)
 	}
 	payload, err := json.Marshal(candidate)
 	if err != nil {

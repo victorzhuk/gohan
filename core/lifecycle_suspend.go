@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -163,7 +164,12 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 	// schedule succeeded. A failed close keeps the durable snapshot and the
 	// coordinator's cleanup record, which the next sweep retries.
 	if lc.workspaceLive() {
-		_ = lc.handles.Release(ctx, lc.sessionID, lc.sandboxOwner())
+		if err := lc.handles.Release(ctx, lc.sessionID, lc.sandboxOwner()); err != nil {
+			// The suspension already persisted; the coordinator keeps the
+			// cleanup record and the next sweep retries, so the release
+			// failure never fails the Suspended event.
+			recordDroppedWrite(ctx, lc.telemetry, "suspend workspace release", lc.lease.RunID, lc.sessionID, err)
+		}
 	}
 	return types.Suspended{Token: token, Reason: reason, Payload: payload, WakeAt: wakeAt}, nil
 }
@@ -222,21 +228,28 @@ func (lc *Lifecycle) reconcileUnknown(ctx context.Context, st runtime.State) (ru
 // request is audited once, and the run closes with StopHandedOff and no
 // resume token. A bound callback owns the whole session-side transition
 // and fires exactly once; without one the lifecycle persists context,
-// control and audit directly through the optional session ports.
-func (lc *Lifecycle) handoffTerminal(ctx context.Context, st runtime.State, hctx types.HandoffContext) error {
+// control and audit directly through the optional session ports. A failed
+// step never abandons the close — the run would dangle until lease expiry
+// — so every step failure is recorded, finishRun always runs, and the
+// returned error carries the step failures beside the Done the caller
+// emits. The bool reports whether the run closed.
+func (lc *Lifecycle) handoffTerminal(ctx context.Context, st runtime.State, hctx types.HandoffContext) (bool, error) {
+	var stepErrs []error
 	switch {
 	case lc.handoff != nil:
 		if err := lc.handoff(ctx, hctx); err != nil {
-			return err
+			stepErrs = append(stepErrs, fmt.Errorf("handoff transition: %w", err))
 		}
 	case lc.sessions != nil:
-		if err := lc.sessions.UpdateSession(ctx, lc.sessionID, stores.SessionPatch{Handoff: &hctx}); err != nil {
-			return err
-		}
+		// Step order matches requestHandoff: control first, then the
+		// session context, then the audit record.
 		if cw, ok := lc.sessions.(SessionControlWriter); ok {
 			if err := cw.SetControl(ctx, lc.sessionID, stores.ControlHandoffRequested); err != nil {
-				return err
+				stepErrs = append(stepErrs, fmt.Errorf("set control: %w", err))
 			}
+		}
+		if err := lc.sessions.UpdateSession(ctx, lc.sessionID, stores.SessionPatch{Handoff: &hctx}); err != nil {
+			stepErrs = append(stepErrs, fmt.Errorf("persist handoff: %w", err))
 		}
 		if a, ok := decisionAuditFrom(ctx); ok {
 			if err := a.Append(ctx, stores.AuditRecord{
@@ -246,9 +259,12 @@ func (lc *Lifecycle) handoffTerminal(ctx context.Context, st runtime.State, hctx
 				Flow:      lc.flow,
 				Decision:  RequestHumanName,
 			}); err != nil {
-				return err
+				stepErrs = append(stepErrs, fmt.Errorf("audit handoff: %w", err))
 			}
 		}
 	}
-	return lc.finishRun(ctx, st, stores.Finished, nil, types.StopHandedOff)
+	if ferr := lc.finishRun(ctx, st, stores.Finished, nil, types.StopHandedOff); ferr != nil {
+		return false, errors.Join(append(stepErrs, fmt.Errorf("finish run: %w", ferr))...)
+	}
+	return true, errors.Join(stepErrs...)
 }
