@@ -1014,6 +1014,43 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			}
 			return st, nil, runtime.Continue, err
 		}
+		// The batch aborted mid-flight after the assistant message reached
+		// history: close the record with the settled results plus a
+		// not_executed result per call that never produced one, or the
+		// session ends with dangling tool_use blocks no provider will
+		// assemble.
+		settledByID := make(map[string]types.ToolResult, len(report.Results))
+		for _, br := range report.Results {
+			if br.Result.ID != "" {
+				settledByID[br.Call.ID] = br.Result
+			}
+		}
+		aborted := types.Message{ID: resultID(turn), Role: types.RoleUser}
+		for _, call := range calls {
+			if res, ok := settledByID[call.ID]; ok {
+				aborted.Blocks = append(aborted.Blocks, res)
+				continue
+			}
+			aborted.Blocks = append(aborted.Blocks, types.ToolResult{
+				ID:      call.ID,
+				Outcome: types.Failed,
+				Error:   &types.ToolError{Kind: types.Permanent, Message: runtime.NotExecutedPrefix + err.Error()},
+			})
+		}
+		*msgs = append(*msgs, aborted)
+		if h, ok := historyAppenderFrom(ctx); ok {
+			var v int64
+			var aerr error
+			if shape == ShapeBeforeBatch {
+				v, aerr = h.Append(ctx, st.HistoryVersion, aborted)
+			} else {
+				v, aerr = AppendStepEnd(ctx, h, st.HistoryVersion, asst, aborted)
+			}
+			if aerr != nil {
+				return st, nil, runtime.Continue, errors.Join(err, fmt.Errorf("append aborted batch results: %w", aerr))
+			}
+			st.HistoryVersion = v
+		}
 		return st, nil, runtime.Continue, err
 	}
 
@@ -1301,6 +1338,13 @@ func runApprovedAsk(ctx context.Context, env *turnEnv, call types.ToolUse) (type
 		exec = func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
 			return CallTool(ctx, env.c.tools, call.Name, call.Args)
 		}
+	}
+	if s, ok := chains.LimitsStateFrom(ctx); ok {
+		// The batch admitted this call when it first reserved its slots:
+		// replaying it consumes a prepaid slot so the settled ask never
+		// charges the tool total twice, mirroring the foreign admission
+		// replay. Without a ledger in the context the batch runs as before.
+		ctx = s.ReplayReservation(ctx, 1)
 	}
 	report, err := runtime.Batch{
 		Calls:  []types.ToolUse{call},
