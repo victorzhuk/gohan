@@ -1,5 +1,9 @@
 // Command adapterverify verifies release readiness of the adapter modules
-// from isolated copies. For every module it copies the directory out of the
+// from isolated copies. The release inventory must name every adapter
+// module: release-eligible modules run the full pipeline while pending and
+// blocked modules are listed as SKIP without verification, and -list prints
+// the inventory without verifying. For every release-eligible module it
+// copies the directory out of the
 // repository, refuses any replace directive and any root requirement other
 // than the module's expected published version of github.com/victorzhuk/gohan,
 // requires a clean go mod tidy
@@ -23,22 +27,88 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
 
 const rootModulePath = "github.com/victorzhuk/gohan"
 
-var defaultModules = []string{
-	"adapter/anthropic",
-	"adapter/adkgo",
-	"adapter/docker",
-	"adapter/eino",
-	"adapter/openai",
-	"adapter/otel",
-	"adapter/postgres",
-	"adapter/redis",
-	"adapter/httpapi",
+// httpapiPendingTag is the root release that ships httpapi's generated
+// server contracts; until the tag exists the module is listed pending
+// instead of failing the default run on an unpublished pin.
+const httpapiPendingTag = "v0.4.0"
+
+// moduleStatus records where an adapter module stands on the release path;
+// the zero value is release-eligible, meaning the module is verified in full
+// and any failure fails the run.
+type moduleStatus struct {
+	kind   statusKind
+	reason string
+}
+
+type statusKind int
+
+const (
+	statusEligible statusKind = iota
+	statusPending
+	statusBlocked
+)
+
+func (s moduleStatus) String() string {
+	switch s.kind {
+	case statusPending:
+		return "pending:" + s.reason
+	case statusBlocked:
+		return "blocked:" + s.reason
+	default:
+		return "eligible"
+	}
+}
+
+// moduleStatuses is the release inventory. Every adapter module must appear
+// exactly once: a module on disk without an entry here fails the run as
+// unknown, and a release-eligible module without witnesses fails the run.
+var moduleStatuses = map[string]moduleStatus{
+	"adkgo":       {},
+	"agui":        {},
+	"anthropic":   {},
+	"cel":         {},
+	"docker":      {},
+	"e2b":         {kind: statusBlocked, reason: "needs a live E2B cloud credential (E2B_API_KEY) and network transport"},
+	"eino":        {},
+	"httpapi":     {kind: statusPending, reason: "root " + httpapiPendingTag},
+	"jev":         {},
+	"langfuse":    {},
+	"lispico":     {},
+	"mcp":         {},
+	"openai":      {},
+	"openfeature": {},
+	"otel":        {},
+	"postgres":    {},
+	"redis":       {},
+}
+
+// effectiveStatuses resolves the inventory against the repository: httpapi
+// stops being pending once the root tag it waits for exists, so the flip is
+// derived from the repo instead of a hardcoded boolean.
+func effectiveStatuses(root string) map[string]moduleStatus {
+	statuses := make(map[string]moduleStatus, len(moduleStatuses))
+	for base, st := range moduleStatuses {
+		if base == "httpapi" && st.kind == statusPending && gitTagExists(root, httpapiPendingTag) {
+			st = moduleStatus{}
+		}
+		statuses[base] = st
+	}
+	return statuses
+}
+
+// gitTagExists reports whether the repository at root carries the given tag;
+// an unavailable git counts as absent so verification stays conservative.
+func gitTagExists(root, tag string) bool {
+	out, err := exec.Command("git", "-C", root, "tag", "--list", tag).Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 // requiredConformance maps a module directory base name to the conformance
@@ -68,23 +138,57 @@ var requiredConformance = map[string][]string{
 		"TestRedisPoolScenarios",
 	},
 	"httpapi": {"TestHTTPScenarios", "TestHealth"},
+	"agui": {
+		"TestScenarios",
+		"TestScenariosLive",
+		"TestScenariosState",
+		"TestScenariosTools",
+		"TestScenariosTree",
+		"TestTransportParity",
+		"TestRestartReplay",
+	},
+	"cel":      {"TestCELScenarios", "TestCapabilities"},
+	"jev":      {"TestJevDecider"},
+	"langfuse": {"TestLangfuse"},
+	"lispico":  {"TestScenarios", "TestCapabilities"},
+	"mcp": {
+		"TestLoopback",
+		"TestLoopbackApproval",
+		"TestMRTR",
+		"TestTasksServerLifecycle",
+		"TestServerStatelessResume",
+	},
+	"openfeature": {"TestFlagsBridge", "TestFrozenSnapshotStableDuringOutage"},
+}
+
+// expectedRoots pins, per adapter module, the published root version its
+// go.mod must require. Values mirror the require lines in the modules'
+// go.mod files; a pending module pins the version that will unblock it, so
+// the pin and the go.mod bump move together with the tag.
+var expectedRoots = map[string]string{
+	"adkgo":       "v0.2.0",
+	"agui":        "v0.3.0",
+	"anthropic":   "v0.2.0",
+	"cel":         "v0.2.0",
+	"docker":      "v0.2.0",
+	"e2b":         "v0.2.0",
+	"eino":        "v0.2.0",
+	"httpapi":     "v0.4.0",
+	"jev":         "v0.2.0",
+	"langfuse":    "v0.3.0",
+	"lispico":     "v0.2.0",
+	"mcp":         "v0.3.0",
+	"openai":      "v0.2.0",
+	"openfeature": "v0.3.0",
+	"otel":        "v0.3.0",
+	"postgres":    "v0.2.0",
+	"redis":       "v0.3.0",
 }
 
 // expectedRoot returns the published root version the adapter in dir must
-// pin. adapter/otel consumes the telemetry export contracts first published
-// in root v0.3.0; adapter/redis consumes the published record-envelope and
-// event-log contracts from the same release; adapter/httpapi pins the root
-// v0.4.0 release its generated server contracts ship in; every other adapter
-// pins the lowest verified root v0.2.0.
+// pin.
 func expectedRoot(dir string) string {
-	switch filepath.Base(dir) {
-	case "otel", "redis":
-		return "v0.3.0"
-	case "httpapi":
-		return "v0.4.0"
-	default:
-		return "v0.2.0"
-	}
+	return expectedRoots[filepath.Base(dir)]
 }
 
 func main() {
@@ -104,43 +208,206 @@ func (m *moduleList) Set(v string) error {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	return runIn(".", args, stdout, stderr)
+}
+
+// runIn verifies the release inventory rooted at root. The default subject
+// set is every adapter module the go.work use block and the adapter/
+// directory agree on; -mod narrows it. Pending and blocked modules are
+// listed as SKIP and never fail the run.
+func runIn(root string, args []string, stdout, stderr io.Writer) error {
 	var mods moduleList
 	set := flag.NewFlagSet("adapterverify", flag.ContinueOnError)
-	set.Var(&mods, "mod", "adapter module directory to verify (repeatable; defaults to all six)")
+	set.Var(&mods, "mod", "adapter module directory to verify (repeatable; defaults to all adapter modules)")
 	deadline := set.Duration("deadline", 20*time.Minute, "aggregate deadline for the whole verification run")
+	printList := set.Bool("list", false, "print one inventory line per module (module, status, witnesses) and exit without verifying")
 	if err := set.Parse(args); err != nil {
 		return err
 	}
-	list := []string(mods)
-	if len(list) == 0 {
-		list = defaultModules
+
+	statuses := effectiveStatuses(root)
+	subjects, err := resolveSubjects(root, statuses)
+	if err != nil {
+		return err
+	}
+	if err := checkWitnesses(subjects, statuses); err != nil {
+		return err
+	}
+	if named := []string(mods); len(named) > 0 {
+		picked := make([]string, 0, len(named))
+		for _, dir := range named {
+			clean := filepath.Clean(dir)
+			if filepath.Dir(clean) != "adapter" {
+				return fmt.Errorf("%s is not an adapter module directory of the form adapter/<module>", dir)
+			}
+			base := filepath.Base(clean)
+			if _, ok := statuses[base]; !ok {
+				return fmt.Errorf("unknown adapter module %s", dir)
+			}
+			if !slices.Contains(subjects, base) {
+				return fmt.Errorf("module %s has no directory under %s", dir, filepath.Join(root, "adapter"))
+			}
+			picked = append(picked, base)
+		}
+		sort.Strings(picked)
+		subjects = picked
+	}
+
+	width := 0
+	for _, base := range subjects {
+		if n := len("adapter/" + base); n > width {
+			width = n
+		}
+	}
+	if *printList {
+		for _, base := range subjects {
+			witnesses := "-"
+			if w := requiredConformance[base]; len(w) > 0 {
+				witnesses = strings.Join(w, ",")
+			}
+			if _, ferr := fmt.Fprintf(stdout, "%-*s  %s  %s\n", width, "adapter/"+base, statuses[base], witnesses); ferr != nil {
+				return ferr
+			}
+		}
+		return nil
 	}
 
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(*deadline))
 	defer cancel()
 
 	failed := false
-	width := 0
-	for _, dir := range list {
-		if len(dir) > width {
-			width = len(dir)
-		}
-	}
-	for _, dir := range list {
-		mod, err := verifyModule(ctx, dir, stdout, stderr)
-		if err != nil {
-			failed = true
-			if _, ferr := fmt.Fprintf(stdout, "%-*s FAIL %v\n", width, dir, err); ferr != nil {
+	for _, base := range subjects {
+		dir := filepath.Join(root, "adapter", base)
+		if statuses[base].kind != statusEligible {
+			if _, ferr := fmt.Fprintf(stdout, "%-*s SKIP (%s)\n", width, "adapter/"+base, statuses[base]); ferr != nil {
 				return ferr
 			}
 			continue
 		}
-		if _, ferr := fmt.Fprintf(stdout, "%-*s PASS (%s)\n", width, dir, mod); ferr != nil {
+		mod, err := verifyModule(ctx, dir, stdout, stderr)
+		if err != nil {
+			failed = true
+			if _, ferr := fmt.Fprintf(stdout, "%-*s FAIL %v\n", width, "adapter/"+base, err); ferr != nil {
+				return ferr
+			}
+			continue
+		}
+		if _, ferr := fmt.Fprintf(stdout, "%-*s PASS (%s)\n", width, "adapter/"+base, mod); ferr != nil {
 			return ferr
 		}
 	}
 	if failed {
 		return errors.New("release verification incomplete: one or more adapter modules failed verification")
+	}
+	return nil
+}
+
+// resolveSubjects reconciles the go.work use block with the adapter module
+// directories on disk and returns the sorted subject bases; the run refuses
+// to start while the two disagree or a module is missing from the inventory.
+func resolveSubjects(root string, statuses map[string]moduleStatus) ([]string, error) {
+	uses, err := goWorkAdapterUses(root)
+	if err != nil {
+		return nil, err
+	}
+	disk, err := diskAdapterModules(root)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(uses, disk) {
+		return nil, fmt.Errorf("go.work declares adapter modules %v but adapter/ holds %v; release verification refuses to run while the two disagree", uses, disk)
+	}
+	for _, base := range disk {
+		if _, ok := statuses[base]; !ok {
+			return nil, fmt.Errorf("adapter/%s is not in the release inventory; give it an explicit pending or blocked status, or witnesses, in moduleStatuses", base)
+		}
+	}
+	return disk, nil
+}
+
+// goWorkAdapterUses parses the go.work use block and returns the sorted
+// adapter/* module directory bases it declares; other uses are ignored.
+func goWorkAdapterUses(root string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(root, "go.work"))
+	if err != nil {
+		return nil, fmt.Errorf("read go.work: %w", err)
+	}
+	var adapters []string
+	inBlock := false
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		switch {
+		case inBlock && trimmed == ")":
+			inBlock = false
+		case strings.HasPrefix(trimmed, "use"):
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "use"))
+			if rest == "(" {
+				inBlock = true
+				continue
+			}
+			for _, u := range strings.Fields(rest) {
+				if base, ok := adapterUseBase(u); ok {
+					adapters = append(adapters, base)
+				}
+			}
+		case inBlock:
+			if base, ok := adapterUseBase(trimmed); ok {
+				adapters = append(adapters, base)
+			}
+		}
+	}
+	sort.Strings(adapters)
+	return adapters, nil
+}
+
+// adapterUseBase normalizes one use entry and reports whether it names a
+// direct adapter/* module directory.
+func adapterUseBase(use string) (string, bool) {
+	base, ok := strings.CutPrefix(strings.TrimPrefix(use, "./"), "adapter/")
+	if !ok || base == "" || strings.Contains(base, "/") {
+		return "", false
+	}
+	return base, true
+}
+
+// diskAdapterModules lists the sorted adapter/* directories that declare a
+// module with a go.mod.
+func diskAdapterModules(root string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "adapter"))
+	if err != nil {
+		return nil, fmt.Errorf("read adapter directory: %w", err)
+	}
+	var mods []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, "adapter", e.Name(), "go.mod")); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("stat adapter/%s: %w", e.Name(), err)
+		}
+		mods = append(mods, e.Name())
+	}
+	sort.Strings(mods)
+	return mods, nil
+}
+
+// checkWitnesses refuses a release-eligible module that declares no required
+// conformance witnesses: a missing requiredConformance entry used to yield
+// zero checks silently.
+func checkWitnesses(subjects []string, statuses map[string]moduleStatus) error {
+	for _, base := range subjects {
+		if statuses[base].kind != statusEligible {
+			continue
+		}
+		if len(requiredConformance[base]) == 0 {
+			return fmt.Errorf("adapter/%s is release-eligible but requiredConformance declares no witnesses; add the conformance entry points that must pass, or record an explicit pending or blocked status", base)
+		}
 	}
 	return nil
 }
