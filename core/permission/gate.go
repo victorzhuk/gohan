@@ -120,8 +120,11 @@ func WithControlWait(d time.Duration) Option {
 
 // WithGrantCheck installs the session-grant slot. The check runs after the
 // hard blocks and the taint policy, before the decider: a call the session
-// already granted passes without asking, while a Deny the decider returns
-// live still wins over the recorded grant.
+// already granted passes without asking. Only an explicit allow or an ask
+// is satisfied by the grant; a deny-class verdict (DenyVerdict,
+// TaintDenied) or a ControlWait the decider returns keeps winning over the
+// recorded grant, and an undecided verdict asks instead of allowing by
+// omission.
 func WithGrantCheck(check func(ctx context.Context, inv *ToolInvocation) bool) Option {
 	return func(g *gate) { g.grantCheck = check }
 }
@@ -245,7 +248,11 @@ func (g *gate) decideCall(ctx context.Context, inv *ToolInvocation) Decision {
 	switch v := g.decide(ctx, inv); {
 	case v == DenyVerdict:
 		return Decision{Verdict: v, Reason: "denied by policy"}
-	case v == Allow || granted:
+	case v == TaintDenied, v == ControlWait:
+		// A standing grant only satisfies an ask: a deny-class verdict or
+		// a live control wait keeps winning over the recorded grant.
+		return Decision{Verdict: v}
+	case granted && v == Ask:
 		return Decision{Verdict: Allow}
 	default:
 		return Decision{Verdict: v}
@@ -281,6 +288,12 @@ func (g *gate) decide(ctx context.Context, inv *ToolInvocation) Verdict {
 	}
 	endDecide(types.String(types.KeyRouterDecision, verdictName(d.Value)), types.Float(types.KeyRouterConfidence, d.Confidence))
 	if d.Confidence < g.minConfidence {
+		return Ask
+	}
+	// The zero Verdict is Allow, so an unset decision would pass as an
+	// allow wherever the confidence floor admits zero: an allow without
+	// expressed confidence is undecided and asks.
+	if d.Value == Allow && d.Confidence <= 0 {
 		return Ask
 	}
 	return d.Value

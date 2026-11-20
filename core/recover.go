@@ -670,8 +670,10 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 		// The consume that stranded the run is the decision the resume
 		// lease never delivered: without the ready mark the replayed ask
 		// suspends again instead of executing the call the approval paid
-		// for.
-		if cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove {
+		// for. Only a decided input releases the ask — the zero verdict is
+		// an approval, so an undecided wake must re-suspend instead of
+		// approving by omission.
+		if cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
 			if rerr := markAskReady(&st); rerr != nil {
 				return st, nil, in, fmt.Errorf("recover run: %w", rerr)
 			}

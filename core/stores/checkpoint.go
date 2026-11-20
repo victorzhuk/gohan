@@ -9,6 +9,15 @@ import (
 )
 
 // ApprovalVerdict records what an approver decided about a pending call.
+//
+// The zero value is VerdictApprove, so an undecided ResumeInput reads as
+// an approval: a transport that leaves the verdict unset, or a plain
+// continuation wake, carries VerdictApprove with no approver behind it.
+// Every consumer that releases an approval-gated call or records approval
+// receipts must therefore require a decided input — an approver,
+// arguments, delivery data or a non-empty reason — before trusting the
+// verdict. A future version may move the zero to an explicit undecided
+// member.
 type ApprovalVerdict int
 
 const (
