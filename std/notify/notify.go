@@ -3,6 +3,13 @@
 // idempotency key. A delivery that does not succeed stays pending and is
 // retried with exponential backoff bounded by a 72 hour budget, after
 // which the notice is dropped with a notice_dead audit record.
+//
+// A notice lane must bind its egress policy: WithEgressPolicy makes the
+// dispatcher build its delivery client from the policy with egress.Client.
+// A dispatcher cannot also carry an explicit client — the two could
+// disagree on which policy governs the lane — so New then fails every
+// Deliver and Run with ErrPolicyClientConflict until the composition is
+// fixed.
 package notify
 
 import (
@@ -17,6 +24,7 @@ import (
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/egress"
 	"github.com/victorzhuk/gohan/std/notify/webhook"
 )
 
@@ -42,12 +50,19 @@ const (
 	pollEvery  = time.Second
 )
 
+// ErrPolicyClientConflict reports a dispatcher carrying both a
+// WithEgressPolicy policy and an explicit client: the two could disagree
+// on which policy governs the notice lane.
+var ErrPolicyClientConflict = errors.New("gohan: notice dispatcher carries both an egress policy and an explicit client")
+
 // Dispatcher claims pending notices from the runs store and hands each to
 // the stack's Notifier, acknowledging only on success.
 type Dispatcher struct {
 	runs     stores.Runs
 	sink     types.Notifier
 	client   *http.Client
+	policy   *types.EgressPolicy
+	buildErr error
 	tel      types.Telemetry
 	logger   *slog.Logger
 	clock    func() time.Time
@@ -94,9 +109,20 @@ func WithClock(now func() time.Time) Option {
 	return func(d *Dispatcher) { d.clock = now }
 }
 
+// WithEgressPolicy binds the lane's delivery policy: the dispatcher builds
+// its client with egress.Client from it, so no unchecked client can enter
+// the notice lane. A dispatcher must not also carry an explicit client;
+// New refuses that composition with ErrPolicyClientConflict.
+func WithEgressPolicy(p types.EgressPolicy) Option {
+	return func(d *Dispatcher) { d.policy = &p }
+}
+
 // New builds the dispatcher over the runs outbox, the stack's sink and the
-// client the stack resolved from its EgressPolicy. The sender posts every
-// notice through that client.
+// client the stack resolved from its EgressPolicy; the sender posts every
+// notice through that client. A lane that binds WithEgressPolicy instead
+// gets a dispatcher-built egress client. New refuses to carry both a
+// policy and an explicit client: every Deliver and Run then fails with
+// ErrPolicyClientConflict until the composition is fixed.
 func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Option) *Dispatcher {
 	d := &Dispatcher{
 		runs:     runs,
@@ -109,6 +135,13 @@ func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Opt
 	for _, opt := range opts {
 		opt(d)
 	}
+	if d.policy != nil {
+		if client != nil {
+			d.buildErr = ErrPolicyClientConflict
+		} else {
+			d.client = egress.Client(*d.policy)
+		}
+	}
 	return d
 }
 
@@ -116,6 +149,9 @@ func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Opt
 // notice, acknowledge the ones that succeeded. The pass is what tests and
 // the host clock drive; Run wraps it in a loop.
 func (d *Dispatcher) Deliver(ctx context.Context) error {
+	if d.buildErr != nil {
+		return d.buildErr
+	}
 	if d.sink == nil || d.runs == nil {
 		return nil
 	}
@@ -140,6 +176,9 @@ func (d *Dispatcher) Deliver(ctx context.Context) error {
 
 // Run loops Deliver until ctx is cancelled.
 func (d *Dispatcher) Run(ctx context.Context) error {
+	if d.buildErr != nil {
+		return d.buildErr
+	}
 	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
 	for {

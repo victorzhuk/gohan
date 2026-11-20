@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"iter"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -18,11 +17,13 @@ import (
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/egress"
 )
 
 const (
-	runRecordTimeout = 2 * time.Second
-	runPollEvery     = 5 * time.Millisecond
+	runRecordTimeout    = 2 * time.Second
+	runPollEvery        = 5 * time.Millisecond
+	noticeResolveBudget = 2 * time.Second
 )
 
 type pumpTuple struct {
@@ -160,27 +161,40 @@ func (a *api) renderNoRun(w http.ResponseWriter, sessionID, flow, mode string, t
 	return nil
 }
 
+// noticeLanePolicy is the webhook override lane's egress policy: the
+// server fetches the endpoint itself, so the lane denies by resolved
+// address under DenyPrivate and carries no host allowlist a tenant could
+// widen.
+var noticeLanePolicy = types.EgressPolicy{
+	Schemes:       []string{"http", "https"},
+	PrivateRanges: types.DenyPrivate,
+	MaxRedirects:  0,
+}
+
 // noticeEndpointAllowed gates the webhook override: the server fetches the
-// endpoint itself, so an absolute http(s) URL is required and IP literals
-// that reach loopback, private, link-local, unspecified or cloud-metadata
-// addresses are refused.
-func noticeEndpointAllowed(notice string) bool {
+// endpoint itself, so an absolute http(s) URL is required and every
+// address the endpoint's host resolves to must pass the notice lane's
+// egress policy — loopback, private, CGNAT, link-local, unspecified and
+// multicast addresses are refused, not only IP literals. Resolution runs
+// under its own deadline, so a hostile resolver cannot pin the request.
+func noticeEndpointAllowed(ctx context.Context, notice string) error {
 	u, err := url.Parse(notice)
 	if err != nil {
-		return false
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return false
+		return fmt.Errorf("parse notice endpoint: %w", err)
 	}
 	host := u.Hostname()
-	if host == "" || host == "169.254.169.254" {
-		return false
+	if host == "" {
+		return errors.New("notice endpoint without a host")
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() &&
-			!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast()
+	if host == "169.254.169.254" {
+		return errors.New("notice endpoint reaches the cloud metadata address")
 	}
-	return true
+	ctx, cancel := context.WithTimeout(ctx, noticeResolveBudget)
+	defer cancel()
+	if err := egress.CheckURL(ctx, noticeLanePolicy, u); err != nil {
+		return fmt.Errorf("notice endpoint %s: %w", host, err)
+	}
+	return nil
 }
 
 // replayRun resolves an operation the request's idempotency key already
@@ -352,7 +366,7 @@ func (a *api) SendRun(ctx context.Context, req *gen.SendRunReq, params gen.SendR
 		if mode != "background" {
 			return types.ErrInputInvalid
 		}
-		if !noticeEndpointAllowed(wh) {
+		if err := noticeEndpointAllowed(ctx, wh); err != nil {
 			return types.ErrInputInvalid
 		}
 		notice = wh
