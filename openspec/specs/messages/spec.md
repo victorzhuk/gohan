@@ -53,6 +53,8 @@ type Block interface {
 // BlockBase is embedded by every block; Origin and Seq live here.
 type BlockBase struct {
 	Origin Origin
+	// Seq is adapter-owned. Stream and transport bridges that assign event
+	// sequence numbers write it. Core stamps Origin only.
 	Seq    int64
 }
 

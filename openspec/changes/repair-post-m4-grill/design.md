@@ -47,6 +47,15 @@ Root is at `v0.3.0`; `task api:check` reports rather than fails. Everything belo
 - The notice-lane policy binding could conflict with the generated ogen surface. Fallback: ship the hardened resolve-and-check gate alone and file the client wiring with the exact blocker.
 - `apicheck` comparing completed method sets can surface unrelated widening at first run. Only embed-caused widening is fixed here; other findings are reported.
 
+## Rejected on verification
+
+Two review findings do not survive contact with the code and are recorded here rather than fixed.
+
+1. `MemoryEventLog.compactionPubs` growth is not a leak: the field is documented as retained outside the ring on purpose, because ring overwrite and `Expire` must not lift a publication, and two scenarios pin that idempotency contract. Deleting entries with the ring would invert a deliberate guarantee, so retention stays and the bound is the number of accepted compaction publications.
+2. Checkpoint tokens are not deleted on consume. `PendingInput` after consumption and `ResumeReady` listing a consumed checkpoint are both pinned behaviours a crashed resume depends on, so the token map is bounded by a TTL sweep at insertion instead of deletion at consumption.
+
+A third finding — a construction-time panic in the skills source — was rejected before implementation: the code path does not exist.
+
 ## Verification
 
 Per slice: `task lint` and the touched module's short tests. Per wave: `task spec`, `task api:check`. Final: `task spec`, `task test`, `task api:check`, `task examples:test`.

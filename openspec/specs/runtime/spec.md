@@ -451,12 +451,12 @@ ID: `runtime.foreign-ctx-preserved`
 
 ### Requirement: Foreign cancellation stops the turn by effect
 
-Cancellation MUST behave by effect. A `ReadOnly` call is not shielded, so cancellation reaches the call, the call aborts, and no later component of that turn runs. After a non-`ReadOnly` call begins its committed execution, the shield settles the call, the journal completes its result, and cancellation stops the components after settlement. Cancellation MUST NOT discard a committed result before journal settlement, and a `ReadOnly` call MUST NOT gain a journal requirement it did not have.
+Cancellation MUST behave by effect. A `ReadOnly` call is not shielded, so cancellation reaches the call, the call aborts, and no later component of that turn runs. After a `SideEffect` call begins its committed execution, the shield settles the call, the journal completes its result, and cancellation stops the components after settlement. Cancellation MUST NOT discard a committed `SideEffect` result before journal settlement. An interrupted `Idempotent` call is not shielded. Its journal entry stays reserved, and resume reconciles it through the uncertainty path (`Verify`). Re-execution is safe by the effect taxonomy. A `ReadOnly` call MUST NOT gain a journal requirement it did not have.
 
 #### Scenario: cancellation stops the turn
 ID: `runtime.foreign-cancellation`
 - WHEN the caller's ctx is cancelled during a foreign turn
-- THEN an unshielded `ReadOnly` call aborts and no further component of that turn runs, while a committed non-`ReadOnly` call settles and journals its result before the run stops
+- THEN an unshielded `ReadOnly` call aborts and no further component of that turn runs, while a committed non-`ReadOnly` `SideEffect` call settles through the shield and journals its result before the run stops
 
 ### Requirement: Foreign recovery replays a completed call
 
