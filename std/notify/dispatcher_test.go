@@ -427,3 +427,33 @@ func TestGovernedEgress(t *testing.T) {
 		t.Fatalf("refusal retried %d times, dead %d; want none", f.tel.total(metricRetried), f.tel.total(metricDead))
 	}
 }
+
+// A huge Retry-After must never park a notice past its dead-letter
+// budget: the budget is judged on every pass, not only when an attempt is
+// due.
+func TestRetryAfterCannotParkPastBudget(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	seedFinish(t, f, "acme")
+	f.sink.fail = func(types.RunNotice) error {
+		return &types.ModelError{Class: types.ClassRateLimited, RetryAfter: 999999999 * time.Second}
+	}
+	d := New(f.runs, f.sink, nil, WithTelemetry(f.tel), WithClock(func() time.Time { return *f.dispNow }))
+	if err := d.Deliver(ctx); err != nil {
+		t.Fatalf("first Deliver() error = %v", err)
+	}
+	*f.storeNow = f.storeNow.Add(2 * stores.LeaseTTL)
+	*f.dispNow = f.dispNow.Add(DeadLetterAfter + time.Minute)
+	if err := d.Deliver(ctx); err != nil {
+		t.Fatalf("second Deliver() error = %v", err)
+	}
+	if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
+		t.Fatal("notice stayed pending past its dead-letter budget")
+	}
+	if f.tel.total(metricDead) != 1 {
+		t.Fatalf("dead count = %d, want 1", f.tel.total(metricDead))
+	}
+	if len(f.sink.notices()) != 0 {
+		t.Fatal("dead-lettered notice reached the sink")
+	}
+}

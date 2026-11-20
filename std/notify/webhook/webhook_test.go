@@ -130,3 +130,54 @@ func TestNotifyUnrouted(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnrouted", err)
 	}
 }
+
+func TestNewBoundsClient(t *testing.T) {
+	reg := func(string) (string, string, bool) { return "http://127.0.0.1/hook", "s", true }
+	plain := &http.Client{}
+	n := New(reg, plain)
+	if n.client == plain {
+		t.Fatal("client not copied")
+	}
+	if n.client.Timeout != sendTimeout {
+		t.Fatalf("Timeout = %v, want the %v backstop", n.client.Timeout, sendTimeout)
+	}
+	custom := &http.Client{Timeout: 5 * time.Second}
+	n2 := New(reg, custom)
+	if n2.client.Timeout != 5*time.Second {
+		t.Fatalf("Timeout = %v, want the caller's 5s preserved", n2.client.Timeout)
+	}
+}
+
+func TestNotifyRefusesNonHTTPScheme(t *testing.T) {
+	n := New(func(string) (string, string, bool) { return "ftp://example.test/hook", "s", true }, &http.Client{})
+	err := n.Notify(context.Background(), types.RunNotice{ID: "nt", Tenant: "acme"})
+	var merr *types.ModelError
+	if !errors.As(err, &merr) || merr.Class != types.ClassPermanent {
+		t.Fatalf("err = %v, want a permanent model error", err)
+	}
+}
+
+func TestNotifyNeverFollowsRedirects(t *testing.T) {
+	var followerHits int
+	follower := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		followerHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer follower.Close()
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, follower.URL, http.StatusFound)
+	}))
+	defer leader.Close()
+	// The injected client carries its own permissive redirect policy; the
+	// boundary must still refuse to follow.
+	follow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
+	n := New(func(string) (string, string, bool) { return leader.URL, "whsec_s", true }, follow)
+	err := n.Notify(context.Background(), types.RunNotice{ID: "nt", Tenant: "acme"})
+	var merr *types.ModelError
+	if !errors.As(err, &merr) || merr.Class != types.ClassPermanent {
+		t.Fatalf("err = %v, want the 302 surfaced as permanent", err)
+	}
+	if followerHits != 0 {
+		t.Fatalf("redirect was followed %d times, want 0", followerHits)
+	}
+}

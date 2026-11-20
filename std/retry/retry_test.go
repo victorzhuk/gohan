@@ -216,3 +216,44 @@ func consumeCtx(ctx context.Context, next types.ModelFunc) ([]types.ModelChunk, 
 	})
 	return chunks, err
 }
+
+// The first chunk reaches the consumer while the attempt is still running:
+// chunks stream, they are not held until the attempt ends.
+func TestFirstChunkStreamsBeforeAttemptEnds(t *testing.T) {
+	release := make(chan struct{})
+	model := func(_ context.Context, _ types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		return func(yield func(types.ModelChunk, error) bool) {
+			if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "early"}, nil) {
+				return
+			}
+			<-release
+			yield(types.ModelChunk{}, transientErr(0))
+		}
+	}
+	var got []types.ModelChunk
+	var err error
+	closed := false
+	next := Exponential(WithMaxRetries(2))(model)
+	next(context.Background(), types.ModelRequest{})(func(c types.ModelChunk, e error) bool {
+		if e != nil {
+			err = e
+			return false
+		}
+		if !closed {
+			closed = true
+			close(release)
+		}
+		got = append(got, c)
+		return true
+	})
+	if !closed {
+		t.Fatal("consumer never saw a chunk, the first chunk was buffered")
+	}
+	if len(got) != 1 || got[0].Delta != "early" {
+		t.Fatalf("chunks = %v, want the streamed first chunk", got)
+	}
+	me, _ := errors.AsType[*types.ModelError](err)
+	if me == nil || me.Class != types.ClassTransient {
+		t.Fatalf("err = %v, want the post-chunk failure surfaced, not retried", err)
+	}
+}

@@ -221,36 +221,54 @@ func (d *Dispatcher) settle(ctx context.Context, notice types.RunNotice) error {
 }
 
 // retry schedules the next attempt on the one backoff schedule; a rate
-// limit honors the endpoint's Retry-After instead. The 72 hour budget is
-// judged from the first failure: past it the notice is dropped with the
-// notice_dead audit record.
+// limit honors the endpoint's Retry-After instead, clamped to the
+// dead-letter deadline. The 72 hour budget is judged from the first
+// failure: past it the notice is dropped with the notice_dead audit
+// record.
 func (d *Dispatcher) retry(ctx context.Context, notice types.RunNotice, err error, now time.Time) error {
 	att := d.schedule[notice.ID]
 	if att == nil {
 		att = &attempt{first: now}
 	}
 	att.tries++
-	if now.Sub(att.first) >= DeadLetterAfter {
-		if audit, ok := gohan.AuditLogFrom(ctx); ok {
-			rec := stores.AuditRecord{
-				Kind:      stores.AuditNoticeDead,
-				Tenant:    notice.Tenant,
-				SessionID: notice.SessionID,
-				RunID:     notice.RunID,
-				Reason:    notice.ID,
-			}
-			if aerr := audit.Append(ctx, rec); aerr != nil {
-				d.logger.Error("notice dead-letter audit failed", "notice", notice.ID, "err", aerr)
-			}
-		}
-		d.count(ctx, metricDead, 1, types.String(types.KeyNoticeKind, notice.Kind.String()))
-		return d.settle(ctx, notice)
+	if d.expired(att, now) {
+		return d.dead(ctx, notice)
 	}
 	att.next = now.Add(d.delay(err, att.tries))
+	// The next attempt never parks past the dead-letter deadline: a huge
+	// Retry-After lands on the deadline, where the attempt happens and
+	// the budget judge drops the notice.
+	if deadline := att.first.Add(DeadLetterAfter); att.next.After(deadline) {
+		att.next = deadline
+	}
 	d.schedule[notice.ID] = att
 	d.count(ctx, metricRetried, 1, types.String(types.KeyNoticeKind, notice.Kind.String()))
 	d.logger.Warn("notice delivery failed", "notice", notice.ID, "tries", att.tries, "next", att.next.Sub(now), "err", err)
 	return nil
+}
+
+// expired reports whether the notice's retry budget is spent.
+func (d *Dispatcher) expired(att *attempt, now time.Time) bool {
+	return now.Sub(att.first) >= DeadLetterAfter
+}
+
+// dead drops an exhausted notice with the notice_dead audit record and
+// acknowledges it, ending its retry state.
+func (d *Dispatcher) dead(ctx context.Context, notice types.RunNotice) error {
+	if audit, ok := gohan.AuditLogFrom(ctx); ok {
+		rec := stores.AuditRecord{
+			Kind:      stores.AuditNoticeDead,
+			Tenant:    notice.Tenant,
+			SessionID: notice.SessionID,
+			RunID:     notice.RunID,
+			Reason:    notice.ID,
+		}
+		if aerr := audit.Append(ctx, rec); aerr != nil {
+			d.logger.Error("notice dead-letter audit failed", "notice", notice.ID, "err", aerr)
+		}
+	}
+	d.count(ctx, metricDead, 1, types.String(types.KeyNoticeKind, notice.Kind.String()))
+	return d.settle(ctx, notice)
 }
 
 // refuse records an egress refusal the policy issued before any

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -48,8 +49,15 @@ func WithClock(now func() time.Time) Option {
 	return func(n *Notifier) { n.now = now }
 }
 
+// sendTimeout bounds one webhook POST when the injected client carries no
+// timeout of its own: the dispatcher delivers serially, so one hung
+// endpoint must not park the whole notice lane.
+const sendTimeout = 30 * time.Second
+
 // New builds the notifier over the endpoint registry and the stack's
-// egress client.
+// egress client. The client is always copied: the boundary refuses
+// redirects even when the injected client carries its own redirect
+// policy, and a client without a Timeout gets sendTimeout.
 func New(endpoint Endpoint, client *http.Client, opts ...Option) *Notifier {
 	n := &Notifier{endpoint: endpoint, client: client, now: time.Now}
 	for _, opt := range opts {
@@ -58,11 +66,12 @@ func New(endpoint Endpoint, client *http.Client, opts ...Option) *Notifier {
 	// The signature covers the body, so a redirect would replay it to a
 	// host the tenant registry never resolved; the first response is the
 	// delivery verdict.
-	if n.client.CheckRedirect == nil {
-		c := *n.client
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		n.client = &c
+	c := *n.client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if c.Timeout == 0 {
+		c.Timeout = sendTimeout
 	}
+	n.client = &c
 	return n
 }
 
@@ -75,6 +84,14 @@ func (n *Notifier) Notify(ctx context.Context, notice types.RunNotice) error {
 	}
 	if notice.Endpoint != "" {
 		endpoint = notice.Endpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return &types.ModelError{Class: types.ClassPermanent, Err: errors.New("notice endpoint is not a valid URL")}
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return &types.ModelError{Class: types.ClassPermanent,
+			Err: fmt.Errorf("notice endpoint scheme %q is not allowed", u.Scheme)}
 	}
 	body, err := json.Marshal(notice)
 	if err != nil {

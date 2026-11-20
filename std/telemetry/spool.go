@@ -294,6 +294,10 @@ type spoolStream struct {
 	next int
 
 	pending []spoolRec
+
+	// fault, set only by fault-injection tests, fails every frame write
+	// while armed so the rollback path is reachable without a full disk.
+	fault func() error
 }
 
 type admittedRec struct {
@@ -317,6 +321,11 @@ type Spool struct {
 	corrupt  CorruptionReport
 	shutdown bool
 	erasure  *SubjectErasure
+
+	// failRemove, set only by fault-injection tests, fails every
+	// retired-segment unlink so the persist-before-unlink window is
+	// reachable.
+	failRemove func(name string) error
 }
 
 type SubjectErasure struct {
@@ -574,35 +583,45 @@ func (s *Spool) writeRecords(ctx context.Context, st *spoolStream, recs []types.
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	boundary := st.size
+	basePending := len(st.pending)
 	created := false
 	for i, body := range bodies {
 		framed := int64(spoolHeaderSize + len(body))
 		if st.f != nil && st.size > 0 && st.size+framed > s.cfg.SegmentBytes {
 			if err := st.roll(); err != nil {
-				return st.rollback(boundary, err)
+				return st.rollback(boundary, basePending, err)
 			}
+			// The new segment starts empty: a later rollback must never
+			// truncate it toward the old segment's size.
+			boundary = 0
 			created = true
 		}
 		if st.f == nil {
 			if err := st.openSegment(); err != nil {
-				return st.rollback(boundary, err)
+				return st.rollback(boundary, basePending, err)
 			}
+			boundary = 0
 			created = true
+		}
+		if st.fault != nil {
+			if err := st.fault(); err != nil {
+				return st.rollback(boundary, basePending, diskFullErr(st.name, err))
+			}
 		}
 		s.seq++
 		frame := spoolFrame(s.seq, body)
 		if _, err := st.f.Write(frame); err != nil {
-			return st.rollback(boundary, diskFullErr(st.name, err))
+			return st.rollback(boundary, basePending, diskFullErr(st.name, err))
 		}
 		st.size += framed
 		st.pending = append(st.pending, spoolRec{seq: s.seq, rec: recs[i], bytes: framed, at: time.Now()})
 	}
 	if err := st.f.Sync(); err != nil {
-		return st.rollback(boundary, diskFullErr(st.name, err))
+		return st.rollback(boundary, basePending, diskFullErr(st.name, err))
 	}
 	if created {
 		if err := syncDir(st.dir); err != nil {
-			return st.rollback(boundary, diskFullErr(st.name, err))
+			return st.rollback(boundary, basePending, diskFullErr(st.name, err))
 		}
 	}
 	s.pending += total
@@ -651,11 +670,16 @@ func (st *spoolStream) roll() error {
 	return st.openSegment()
 }
 
-// rollback truncates the stream back to boundary after a failed write,
-// counting the discarded frame as a repaired tail. The caller returns the
-// write error; the rollback error only overrides it if truncation failed.
-func (st *spoolStream) rollback(boundary int64, werr error) error {
-	if st.size == boundary {
+// rollback undoes a failed append: the pending list is trimmed to the
+// pre-call length and the current segment is truncated back to boundary,
+// which is always inside the segment a rollback sees — boundary resets to
+// the segment start after every roll. The caller returns the write error;
+// the rollback error only overrides it if the undo itself failed.
+func (st *spoolStream) rollback(boundary int64, pendingTo int, werr error) error {
+	if len(st.pending) > pendingTo {
+		st.pending = st.pending[:pendingTo]
+	}
+	if st.size == boundary || st.f == nil {
 		return werr
 	}
 	st.size = boundary
@@ -729,13 +753,20 @@ func (s *Spool) recoverStream(name string) (*spoolStream, int64, error) {
 		return nil, 0, fmt.Errorf("read stream dir: %w", err)
 	}
 	var segs []string
+	var tmps []string
 	for _, e := range entries {
-		if !e.Type().IsRegular() || (!strings.HasPrefix(e.Name(), "seg-") && !strings.HasPrefix(e.Name(), "tmpseg-")) {
+		if !e.Type().IsRegular() {
 			continue
 		}
-		segs = append(segs, e.Name())
+		switch {
+		case strings.HasPrefix(e.Name(), "seg-"):
+			segs = append(segs, e.Name())
+		case strings.HasPrefix(e.Name(), "tmpseg-"):
+			tmps = append(tmps, e.Name())
+		}
 	}
 	sort.Strings(segs)
+	sort.Strings(tmps)
 	st := &spoolStream{name: name, dir: dir, next: len(segs)}
 	var recs []spoolRec
 	for i, seg := range segs {
@@ -762,6 +793,43 @@ func (s *Spool) recoverStream(name string) (*spoolStream, int64, error) {
 		}
 		if maxSeq > s.seq {
 			s.seq = maxSeq
+		}
+	}
+	// tmpseg files are crashed-compaction leftovers. A torn-tail or clean
+	// tmpseg next to surviving seg files is redundant: compaction writes
+	// temp segments before unlinking the originals, so the originals hold
+	// every record the temp file does. Their records are recovered above;
+	// retiring the files keeps them from shadowing later compaction
+	// output. Without seg files the tmpsegs are the only copy and stay.
+	for i, tmp := range tmps {
+		path := filepath.Join(dir, tmp)
+		if err := os.Chmod(path, 0o600); err != nil {
+			return nil, 0, fmt.Errorf("open segment: %w", err)
+		}
+		at, serr := os.Stat(path)
+		if serr != nil {
+			return nil, 0, fmt.Errorf("stat segment: %w", serr)
+		}
+		_, maxSeq, repaired, segRecs, err := scanSegment(path, i == len(tmps)-1)
+		if repaired > 0 {
+			s.corrupt.RepairedTails++
+			s.corrupt.RepairedBytes += repaired
+			s.sc.diag.Report(context.Background(), types.ExportDiagnostic{Kind: DiagSpoolRepaired, Name: name, Dropped: repaired})
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, r := range segRecs {
+			r.at = at.ModTime()
+			recs = append(recs, r)
+		}
+		if maxSeq > s.seq {
+			s.seq = maxSeq
+		}
+		if len(segs) > 0 {
+			if err := os.Remove(path); err != nil {
+				return nil, 0, fmt.Errorf("retire compacted temp segment: %w", err)
+			}
 		}
 	}
 	slices.SortFunc(recs, func(a, b spoolRec) int { return cmp.Compare(a.seq, b.seq) })

@@ -113,12 +113,11 @@ func (s *Spool) workDest(dd *destDelivery) {
 }
 
 func (dd *destDelivery) head() (spoolRec, bool) {
-	dd.st.mu.Lock()
-	defer dd.st.mu.Unlock()
-	if len(dd.st.pending) == 0 {
+	batch := dd.st.headBatch(dd.acked, 1)
+	if len(batch) == 0 {
 		return spoolRec{}, false
 	}
-	return dd.st.pending[0], true
+	return batch[0], true
 }
 
 // headBatch copies up to n records starting at the first unacked record,
@@ -294,11 +293,13 @@ func (dd *destDelivery) persistCursor() error {
 	if err != nil {
 		return fmt.Errorf("gohan/telemetry: spool %s: marshal cursor: %w", dd.st.name, err)
 	}
-	tmp := filepath.Join(dd.st.dir, "cursor.json.tmp")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	tmpFile, err := os.CreateTemp(dd.st.dir, "cursor.json.*.tmp")
 	if err != nil {
 		return fmt.Errorf("gohan/telemetry: spool %s: write cursor: %w", dd.st.name, err)
 	}
+	tmp := tmpFile.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	f := tmpFile
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("gohan/telemetry: spool %s: write cursor: %w", dd.st.name, err)
@@ -379,7 +380,7 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 	}
 	var old []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), "seg-") {
+		if !e.IsDir() && (strings.HasPrefix(e.Name(), "seg-") || strings.HasPrefix(e.Name(), "tmpseg-")) {
 			old = append(old, e.Name())
 		}
 	}
@@ -442,6 +443,11 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 		}
 	}
 	for _, name := range old {
+		if s.failRemove != nil {
+			if ferr := s.failRemove(name); ferr != nil {
+				return fmt.Errorf("gohan/telemetry: spool %s: remove retired segment: %w", st.name, ferr)
+			}
+		}
 		if err := os.Remove(filepath.Join(st.dir, name)); err != nil {
 			return fmt.Errorf("gohan/telemetry: spool %s: remove retired segment: %w", st.name, err)
 		}
@@ -664,6 +670,17 @@ func (s *Spool) Shutdown(ctx context.Context) (types.UnresolvedWork, error) {
 	} else {
 		s.mu.Unlock()
 	}
+	// The workers stop before the final cursor persist: a pass that
+	// outlived its drain grace can still be inside deliverPass, and its
+	// trailing persistCursor must not race the shutdown write on one
+	// fixed temp file.
+	for _, dd := range s.dds {
+		dd.mu.Lock()
+		dd.stopped = true
+		dd.cond.Broadcast()
+		dd.mu.Unlock()
+		<-dd.done
+	}
 	if !already {
 		var stopErrs []error
 		for _, dd := range s.dds {
@@ -672,13 +689,6 @@ func (s *Spool) Shutdown(ctx context.Context) (types.UnresolvedWork, error) {
 			}
 		}
 		errs = append(errs, stopErrs...)
-	}
-	for _, dd := range s.dds {
-		dd.mu.Lock()
-		dd.stopped = true
-		dd.cond.Broadcast()
-		dd.mu.Unlock()
-		<-dd.done
 	}
 	s.closeCycle(ctx, true)
 	_ = syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)
@@ -733,6 +743,23 @@ func (s *Spool) Discard(ctx context.Context, dest string, ids ...types.RecordID)
 		st.mu.Unlock()
 		return 0, nil
 	}
+	acked := int64(0)
+	if dd != nil {
+		dd.mu.Lock()
+		acked = dd.acked
+		dd.mu.Unlock()
+	} else if a, ok := loadCursor(st.dir); ok {
+		acked = a
+	}
+	if maxSeq > uint64(acked) {
+		// The high-water is durable before any original segment is
+		// unlinked: a crash inside the compaction window must never
+		// reuse the removed sequence numbers.
+		if serr := persistSpoolState(s.dir, s.seq); serr != nil {
+			st.mu.Unlock()
+			return removed, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", st.name, serr)
+		}
+	}
 	err := s.compactStream(st, kept)
 	if err == nil {
 		st.pending = kept
@@ -750,19 +777,6 @@ func (s *Spool) Discard(ctx context.Context, dest string, ids ...types.RecordID)
 		dd.mu.Unlock()
 	}
 	s.pending -= bytes
-	acked := int64(0)
-	if dd != nil {
-		dd.mu.Lock()
-		acked = dd.acked
-		dd.mu.Unlock()
-	} else if a, ok := loadCursor(st.dir); ok {
-		acked = a
-	}
-	if maxSeq > uint64(acked) {
-		if serr := persistSpoolState(s.dir, s.seq); serr != nil {
-			return removed, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", st.name, serr)
-		}
-	}
 	return removed, nil
 }
 

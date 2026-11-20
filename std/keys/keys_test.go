@@ -220,3 +220,46 @@ func envlookup(env map[string]string) func(string) (string, bool) {
 		return v, ok
 	}
 }
+
+func TestEnvEscapeInjective(t *testing.T) {
+	env := map[string]string{
+		"GOHAN_GPT_FOO_2EBAR_KEY": "dot-token",
+		"GOHAN_GPT_FOO_5FBAR_KEY": "under-token",
+		"GOHAN_GPT_FOO_2DBAR_KEY": "dash-token",
+	}
+	src := EnvSource{Profiles: profile(types.TenantKey), Lookup: envlookup(env)}
+	for tenant, want := range map[string]string{
+		"foo.bar": "dot-token",
+		"foo_bar": "under-token",
+		"foo-bar": "dash-token",
+	} {
+		c, err := src.ProviderKey(principalCtx(t, tenant), "gpt", "")
+		if err != nil {
+			t.Fatalf("ProviderKey(%q) error = %v", tenant, err)
+		}
+		if c.Token != want {
+			t.Fatalf("ProviderKey(%q) token = %q, want its own %q", tenant, c.Token, want)
+		}
+	}
+}
+
+func TestEnvEscapeProfileWithDash(t *testing.T) {
+	src := EnvSource{
+		Profiles: map[string]types.ModelProfile{"gpt-x": {Name: "gpt-x", Keys: types.TenantKey}},
+		Lookup:   envlookup(map[string]string{"GOHAN_GPT_2DX_T1_KEY": "profile-token"}),
+	}
+	c, err := src.ProviderKey(principalCtx(t, "t1"), "gpt-x", "")
+	if err != nil {
+		t.Fatalf("ProviderKey() error = %v", err)
+	}
+	if c.Token != "profile-token" {
+		t.Fatalf("token = %q, want profile-token", c.Token)
+	}
+}
+
+func TestEnvEscapeWideRuneRefused(t *testing.T) {
+	src := EnvSource{Profiles: profile(types.TenantKey), Lookup: envlookup(nil)}
+	if _, err := src.ProviderKey(principalCtx(t, "t\u20AC"), "gpt", ""); !errors.Is(err, types.ErrNoProviderKey) {
+		t.Fatalf("err = %v, want ErrNoProviderKey for an unencodable tenant", err)
+	}
+}

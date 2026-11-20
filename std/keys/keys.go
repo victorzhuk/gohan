@@ -22,8 +22,13 @@ const platformTenant = ""
 
 // EnvSource resolves credentials from environment variables. The variable
 // for a tenant key is GOHAN_<PROFILE>_<TENANT>_KEY; the platform key is
-// GOHAN_<PROFILE>_KEY. Profile and tenant names are upper-cased with every
-// character outside [A-Z0-9] replaced by an underscore.
+// GOHAN_<PROFILE>_KEY. Names are upper-cased: letters and digits pass
+// through, every other character becomes an underscore plus its two-digit
+// hex code (a literal underscore becomes _5F), so foo.bar, foo_bar and
+// foo-bar name three distinct variables. A tenant whose name carries
+// anything but letters and digits therefore needs its variable renamed to
+// the escaped form; runes beyond the Latin-1 range cannot be encoded and
+// the tenant selects no key.
 type EnvSource struct {
 	// Lookup reads one environment variable. nil uses os.LookupEnv.
 	Lookup func(string) (string, bool)
@@ -78,31 +83,39 @@ func (s EnvSource) tenants(ctx context.Context, profile string) []string {
 }
 
 func envName(profile, tenant string) (string, bool) {
-	p := envSegment(profile)
-	if p == "" {
+	p, ok := envSegment(profile)
+	if !ok || p == "" {
 		return "", false
 	}
 	if tenant == platformTenant {
 		return "GOHAN_" + p + "_KEY", true
 	}
-	t := envSegment(tenant)
-	if t == "" {
+	t, ok := envSegment(tenant)
+	if !ok || t == "" {
 		return "", false
 	}
 	return "GOHAN_" + p + "_" + t + "_KEY", true
 }
 
-func envSegment(name string) string {
+// envSegment renders one name into an env-variable segment. Letters and
+// digits pass through upper-cased; every other rune with a code point up
+// to 0xFF becomes an underscore plus its two uppercase hex digits. A
+// wider rune refuses the name. The escape keeps the mapping injective:
+// foo.bar, foo_bar and foo-bar resolve three distinct variables, so one
+// tenant never selects another tenant's credential.
+func envSegment(name string) (string, bool) {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(name) {
 		switch {
 		case r >= 'A' && r <= 'Z' || r >= '0' && r <= '9':
 			b.WriteRune(r)
+		case r <= 0xFF:
+			fmt.Fprintf(&b, "_%02X", r)
 		default:
-			b.WriteByte('_')
+			return "", false
 		}
 	}
-	return b.String()
+	return b.String(), true
 }
 
 // MapSource resolves credentials from an in-memory table. Keys maps a

@@ -17,9 +17,12 @@ import (
 
 const spoolErasureFile = "erasure.json"
 
-// matchErasure reports whether the record carries a string value of the
-// subject attribute across resource identity attrs, span attrs and metric
-// dimensions. Matching is string equality on decoded Attr values only.
+// matchErasure reports whether the record carries the subject attribute
+// across resource identity attrs, span attrs and metric dimensions.
+// Scalar attribute values are normalized to their canonical string form
+// (the fmt.Sprint of string, bool and numeric kinds), so a rule value
+// matches the attribute whether it was admitted as a number or arrives
+// decoded from JSON as a float64. Non-scalar values never match.
 func matchErasure(rule SubjectErasure, rec types.ExportRecord) bool {
 	var vals map[string]bool
 	hit := func(attrs []types.Attr) bool {
@@ -27,16 +30,18 @@ func matchErasure(rule SubjectErasure, rec types.ExportRecord) bool {
 			if a.Key != rule.Attr {
 				continue
 			}
-			if s, ok := a.Value.(string); ok {
-				if vals == nil {
-					vals = make(map[string]bool, len(rule.Values))
-					for _, v := range rule.Values {
-						vals[v] = true
-					}
+			s, ok := scalarString(a.Value)
+			if !ok {
+				continue
+			}
+			if vals == nil {
+				vals = make(map[string]bool, len(rule.Values))
+				for _, v := range rule.Values {
+					vals[v] = true
 				}
-				if vals[s] {
-					return true
-				}
+			}
+			if vals[s] {
+				return true
 			}
 		}
 		return false
@@ -48,6 +53,21 @@ func matchErasure(rule SubjectErasure, rec types.ExportRecord) bool {
 		return true
 	}
 	return rec.Metric != nil && hit(rec.Metric.Dimensions)
+}
+
+// scalarString renders scalar attribute values the way JSON round-trips
+// them: strings verbatim, bools as their Go literal, every numeric kind
+// through fmt.Sprint, whose shortest form matches the encoding/json
+// float64 decoding of the same number.
+func scalarString(v any) (string, bool) {
+	switch v.(type) {
+	case string, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
+		return fmt.Sprint(v), true
+	}
+	return "", false
 }
 
 func writeErasureTombstone(dir string, rule SubjectErasure) error {
@@ -145,6 +165,26 @@ func (s *Spool) compactErasure(ctx context.Context, rule SubjectErasure) (Erasur
 			st.mu.Unlock()
 			continue
 		}
+		var acked int64
+		if dd := s.dds[name]; dd != nil {
+			dd.mu.Lock()
+			acked = dd.acked
+			dd.mu.Unlock()
+		} else if a, ok := loadCursor(st.dir); ok {
+			acked = a
+		}
+		if maxSeq > uint64(acked) {
+			// The high-water is durable before any original segment is
+			// unlinked: a crash inside the compaction window must never
+			// reuse the removed sequence numbers.
+			s.mu.Lock()
+			seq := s.seq
+			s.mu.Unlock()
+			if serr := persistSpoolState(s.dir, seq); serr != nil {
+				st.mu.Unlock()
+				return res, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", name, serr)
+			}
+		}
 		err := s.compactStream(st, kept)
 		if err == nil {
 			st.pending = kept
@@ -155,23 +195,9 @@ func (s *Spool) compactErasure(ctx context.Context, rule SubjectErasure) (Erasur
 		}
 		s.mu.Lock()
 		s.pending -= bytes
-		seq := s.seq
 		s.mu.Unlock()
 		res.Records += removed
 		res.Bytes += bytes
-		var acked int64
-		if dd := s.dds[name]; dd != nil {
-			dd.mu.Lock()
-			acked = dd.acked
-			dd.mu.Unlock()
-		} else if a, ok := loadCursor(st.dir); ok {
-			acked = a
-		}
-		if maxSeq > uint64(acked) {
-			if serr := persistSpoolState(s.dir, seq); serr != nil {
-				return res, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", name, serr)
-			}
-		}
 	}
 	return res, nil
 }

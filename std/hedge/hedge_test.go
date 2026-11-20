@@ -52,6 +52,35 @@ func collect(seq iter.Seq2[types.ModelChunk, error]) ([]types.ModelChunk, error)
 	return out, err
 }
 
+// Idle buckets sweep at the next spend: finished runs never accumulate.
+func TestBucketTTLSweep(t *testing.T) {
+	base := time.Unix(1_760_000_000, 0)
+	now := base
+	s := &step{
+		policy:  HedgePolicy{Budget: 1},
+		buckets: map[string]*bucket{},
+		now:     func() time.Time { return now },
+	}
+	ctx1 := types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"})
+	ctx2 := types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r2"})
+	if !s.spend(ctx1) {
+		t.Fatal("r1 first spend must fire on a full bucket")
+	}
+	now = base.Add(2 * bucketTTL)
+	if !s.spend(ctx2) {
+		t.Fatal("r2 spend must fire on a fresh full bucket")
+	}
+	if len(s.buckets) != 1 {
+		t.Fatalf("buckets = %d, want 1: the idle r1 bucket must have swept", len(s.buckets))
+	}
+	if _, ok := s.buckets["r2"]; !ok {
+		t.Fatal("the active r2 bucket must survive")
+	}
+	if !s.spend(ctx1) {
+		t.Fatal("a swept run gets a fresh full bucket")
+	}
+}
+
 func hedgeTargets(models ...types.Model) func() []types.Model {
 	return func() []types.Model { return models }
 }

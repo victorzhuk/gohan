@@ -85,7 +85,12 @@ func sinkFrom(ctx context.Context) *Sink {
 
 type bucket struct {
 	tokens float64
+	last   time.Time
 }
+
+// bucketTTL retires per-run buckets idle longer than this at the next
+// spend, so finished runs never accumulate in the map.
+const bucketTTL = time.Hour
 
 type step struct {
 	policy  HedgePolicy
@@ -96,6 +101,7 @@ type step struct {
 
 	mu      sync.Mutex
 	buckets map[string]*bucket
+	now     func() time.Time
 }
 
 // New returns the hedge step as model middleware. The step is inert when
@@ -104,7 +110,7 @@ func New(p HedgePolicy, opts ...Option) types.ModelMiddleware {
 	if p.Budget <= 0 && p.BudgetByTag == nil {
 		p.Budget = DefaultBudget
 	}
-	s := &step{policy: p, buckets: make(map[string]*bucket)}
+	s := &step{policy: p, buckets: make(map[string]*bucket), now: time.Now}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -191,11 +197,18 @@ func (s *step) spend(ctx context.Context) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	for id, b := range s.buckets {
+		if now.Sub(b.last) > bucketTTL {
+			delete(s.buckets, id)
+		}
+	}
 	b := s.buckets[info.RunID]
 	if b == nil {
-		b = &bucket{tokens: 1}
+		b = &bucket{tokens: 1, last: now}
 		s.buckets[info.RunID] = b
 	}
+	b.last = now
 	if rate <= 0 {
 		return false
 	}

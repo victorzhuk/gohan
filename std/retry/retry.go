@@ -1,6 +1,6 @@
 // Package retry retries transient model failures before the first chunk.
-// Once a chunk has been emitted a failure is never retried: it surfaces to
-// the router's fallback.
+// Chunks stream to the consumer as they arrive; once one has been emitted
+// a failure is never retried: it surfaces to the router's fallback.
 package retry
 
 import (
@@ -62,30 +62,26 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 			return func(yield func(types.ModelChunk, error) bool) {
 				for attempt := 0; ; attempt++ {
-					var buf []types.ModelChunk
-					var attemptErr error
+					var (
+						emitted    bool
+						attemptErr error
+					)
 					next(ctx, req)(func(c types.ModelChunk, err error) bool {
 						if err != nil {
 							attemptErr = err
 							return false
 						}
-						buf = append(buf, c)
-						return true
+						emitted = true
+						return yield(c, nil)
 					})
 					if attemptErr == nil {
-						for _, c := range buf {
-							if !yield(c, nil) {
-								return
-							}
-						}
 						return
 					}
-					if !retryableBeforeFirstChunk(attemptErr, len(buf)) || attempt >= p.maxRetries {
-						for _, c := range buf {
-							if !yield(c, nil) {
-								return
-							}
-						}
+					chunks := 0
+					if emitted {
+						chunks = 1
+					}
+					if !retryableBeforeFirstChunk(attemptErr, chunks) || attempt >= p.maxRetries {
 						yield(types.ModelChunk{}, attemptErr)
 						return
 					}

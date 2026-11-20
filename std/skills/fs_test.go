@@ -65,10 +65,7 @@ func TestFilesystemSource(t *testing.T) {
 		}
 		_, err = src.Resource(ctx, "refund", "references/leak.txt")
 		if err == nil {
-			t.Fatal("Resource through a file symlink succeeded, want escape error")
-		}
-		if !strings.Contains(err.Error(), "escapes") {
-			t.Errorf("symlinked-file error %q does not mention escapes", err)
+			t.Fatal("Resource through a file symlink succeeded, want refusal")
 		}
 
 		if err := os.MkdirAll(filepath.Join(dir, "elsewhere", "deep"), 0o755); err != nil {
@@ -82,11 +79,36 @@ func TestFilesystemSource(t *testing.T) {
 		}
 		_, err = src.Resource(ctx, "refund", "references/dir/deep/nested.txt")
 		if err == nil {
-			t.Fatal("Resource through a symlinked directory succeeded, want escape error")
+			t.Fatal("Resource through a symlinked directory succeeded, want refusal")
 		}
-		if !strings.Contains(err.Error(), "escapes") {
-			t.Errorf("symlinked-directory error %q does not mention escapes", err)
+
+		// A symlinked SKILL.md is refused, never read: its bytes cannot
+		// enter the catalog or the skill hash.
+		if err := os.WriteFile(filepath.Join(dir, "host.md"), []byte("name: refund\ndescription: smuggled"), 0o644); err != nil {
+			t.Fatalf("write host manifest: %v", err)
 		}
+		real := filepath.Join(dir, "refund", "SKILL.md")
+		data, rerr := os.ReadFile(real)
+		if rerr != nil {
+			t.Fatalf("read real manifest: %v", rerr)
+		}
+		if err := os.Rename(real, filepath.Join(dir, "refund", "SKILL.md.real")); err != nil {
+			t.Fatalf("stash real manifest: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "host.md"), real); err != nil {
+			t.Fatalf("symlink SKILL.md: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Remove(real)
+			_ = os.Rename(filepath.Join(dir, "refund", "SKILL.md.real"), real)
+		})
+		if _, err = src.Load(ctx, "refund"); err == nil {
+			t.Fatal("Load through a symlinked SKILL.md succeeded, want refusal")
+		}
+		if _, err = src.List(ctx); err == nil {
+			t.Fatal("List over a symlinked SKILL.md succeeded, want refusal")
+		}
+		_ = data
 	})
 
 	t.Run("hash-determinism", func(t *testing.T) {
