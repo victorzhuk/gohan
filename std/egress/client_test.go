@@ -610,3 +610,77 @@ func TestCheckURL(t *testing.T) {
 		t.Fatalf("dial count = %d, want zero: CheckURL never dispatches", dials)
 	}
 }
+
+// TestCheckURLGatePolicy pins the CheckURL-only gate semantics: an empty
+// Allow carries no host allow list, so every host is eligible and the
+// resolved-address rules decide, while Client keeps refusing hosts without
+// an allow list. Serial globals: no t.Parallel while resolveHost and
+// dialAddress are swapped.
+func TestCheckURLGatePolicy(t *testing.T) {
+	resetNetworkFuncs(t)
+	dials := 0
+	resolveHost = func(_ context.Context, name string) ([]net.IPAddr, error) {
+		switch name {
+		case "public.test":
+			return []net.IPAddr{{IP: net.ParseIP("203.0.113.9")}}, nil
+		case "cgnat.test":
+			return []net.IPAddr{{IP: net.ParseIP("100.64.0.1")}}, nil
+		}
+		return nil, &net.DNSError{Name: name, Err: "no such host", IsNotFound: true}
+	}
+	dialAddress = func(context.Context, string, string) (net.Conn, error) {
+		dials++
+		return nil, errors.New("unexpected dial")
+	}
+	gate := types.EgressPolicy{Schemes: []string{"http", "https"}, PrivateRanges: types.DenyPrivate}
+
+	t.Run("empty-allow-public-literal-passes", func(t *testing.T) {
+		if err := CheckURL(t.Context(), gate, mustURL(t, "https://203.0.113.30/")); err != nil {
+			t.Fatalf("CheckURL public literal: %v", err)
+		}
+	})
+	t.Run("empty-allow-resolved-public-host-passes", func(t *testing.T) {
+		if err := CheckURL(t.Context(), gate, mustURL(t, "http://public.test/")); err != nil {
+			t.Fatalf("CheckURL resolved public host: %v", err)
+		}
+	})
+	t.Run("empty-allow-resolved-cgnat-host-denied", func(t *testing.T) {
+		err := CheckURL(t.Context(), gate, mustURL(t, "http://cgnat.test/"))
+		assertDenied(t, err, "private range")
+	})
+	for _, tc := range []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"empty-allow-cgnat-literal-denied", "https://100.64.0.1/", "private range"},
+		{"empty-allow-rfc1918-literal-denied", "https://10.0.0.5/", "private range"},
+		{"empty-allow-loopback-literal-denied", "https://127.0.0.1/", "loopback"},
+		{"empty-allow-link-local-literal-denied", "https://169.254.169.254/", "link-local"},
+		{"empty-allow-unspecified-literal-denied", "https://0.0.0.0/", "private range"},
+		{"empty-allow-multicast-literal-denied", "https://224.0.0.1/", "link-local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckURL(t.Context(), gate, mustURL(t, tc.url))
+			assertDenied(t, err, tc.want)
+		})
+	}
+	t.Run("non-empty-allow-keeps-list", func(t *testing.T) {
+		p := gate
+		p.Allow = []string{"public.test"}
+		if err := CheckURL(t.Context(), p, mustURL(t, "http://public.test/")); err != nil {
+			t.Fatalf("CheckURL allowed host: %v", err)
+		}
+		err := CheckURL(t.Context(), p, mustURL(t, "http://203.0.113.30/"))
+		assertDenied(t, err, "host not allowed")
+	})
+	t.Run("client-empty-allow-still-refuses", func(t *testing.T) {
+		_, err := Client(gate).Get("https://203.0.113.30/")
+		assertDenied(t, err, "host not allowed")
+		_, err = Client(gate).Get("http://public.test/")
+		assertDenied(t, err, "host not allowed")
+	})
+	if dials != 0 {
+		t.Fatalf("dial count = %d, want zero", dials)
+	}
+}

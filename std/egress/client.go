@@ -88,9 +88,12 @@ func normalize(p types.EgressPolicy) types.EgressPolicy {
 
 // CheckURL reports whether u passes policy p: allowed scheme, host allow list
 // and every resolved address. A delivery boundary applies it before handing a
-// caller-supplied URL to an HTTP client.
+// caller-supplied URL to an HTTP client. A non-empty Allow keeps the Client
+// semantics: the host must match the list. An empty Allow means the gate
+// carries no allow list: every host is eligible and only the resolved-address
+// rules decide, while Client with an empty Allow still refuses every host.
 func CheckURL(ctx context.Context, p types.EgressPolicy, u *url.URL) error {
-	t := transport{policy: normalize(p)}
+	t := transport{policy: normalize(p), gate: true}
 	_, err := t.validatedIPs(ctx, u)
 	return err
 }
@@ -98,6 +101,10 @@ func CheckURL(ctx context.Context, p types.EgressPolicy, u *url.URL) error {
 type transport struct {
 	policy types.EgressPolicy
 	cfg    config
+	// gate marks a transport built by CheckURL: it checks a caller-supplied
+	// URL for a delivery boundary, not a client dispatch, so an empty Allow
+	// means "no allow list" instead of "refuse every host".
+	gate bool
 }
 
 // RoundTrip resolves and checks the host once, dials the checked address, and
@@ -236,10 +243,10 @@ func (t *transport) validateRedirect(ctx context.Context, u *url.URL) error {
 	if ip := net.ParseIP(host); ip != nil && types.DeniedAddress(ip, t.policy.PrivateRanges) {
 		return t.denied(ctx, u, addressReason(ip))
 	}
-	if !hostAllowed(host, u.Port(), t.policy.Allow) {
-		return t.denied(ctx, u, "host not allowed")
+	if (t.gate && len(t.policy.Allow) == 0) || hostAllowed(host, u.Port(), t.policy.Allow) {
+		return nil
 	}
-	return nil
+	return t.denied(ctx, u, "host not allowed")
 }
 
 func addressReason(ip net.IP) string {
