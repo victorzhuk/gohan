@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -248,7 +249,9 @@ func TestRunLimits(t *testing.T) {
 			ctx := chains.WithLimitsState(context.Background(), st)
 			l := types.RunLimits{MaxWallClock: time.Minute}
 			tmw := ToolLimits(l)
+			var toolCtx context.Context
 			slow := types.ToolFunc(func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+				toolCtx = ctx
 				time.Sleep(2 * time.Minute)
 				return types.ToolResult{}, context.DeadlineExceeded
 			})
@@ -256,6 +259,9 @@ func TestRunLimits(t *testing.T) {
 			var over *types.LimitExceededError
 			if !errors.As(err, &over) || over.Limit != "MaxWallClock" {
 				t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxWallClock}", err)
+			}
+			if toolCtx == nil || !errors.Is(toolCtx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("tool ctx = %v, want cancelled by the wall clock", toolCtx)
 			}
 		})
 	})
@@ -281,5 +287,200 @@ func TestRunLimits(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+	})
+}
+
+// TestRunLimitsSettlement pins the charge points of the shipped policy:
+// the usage a model invocation consumed is charged exactly once on every
+// exit — the stream's end, a model error, a consumer break, a caller
+// cancel — and a cache-marked request prices the served prefix at the
+// cached rate.
+func TestRunLimitsSettlement(t *testing.T) {
+	mark := func(hit bool, tokens int) types.ModelRequest {
+		return chains.Mark(types.ModelRequest{}, chains.Outcome{Hit: hit, Tokens: tokens})
+	}
+	stream := func(chunks ...types.ModelChunk) types.ModelFunc {
+		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				for _, c := range chunks {
+					if !yield(c, nil) {
+						return
+					}
+				}
+			}
+		}
+	}
+	expensive := stream(types.ModelChunk{Kind: types.DeltaText, Delta: "x", Usage: &types.Usage{InputTokens: 6}})
+
+	t.Run("a cache hit charges the served prefix at the cached rate", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		p := types.Pricing{Input: 1, CachedInput: 0.1, CacheWrite: 2}
+		mw := Limits(types.RunLimits{MaxCost: 100, MaxWallClock: time.Minute}, p)
+		if err := collect(mw(expensive)(ctx, mark(true, 4))); err != nil {
+			t.Fatalf("call: %v", err)
+		}
+		// 6 uncached input tokens at 1 coin plus 4 served tokens at 0.1;
+		// the same 10 tokens at the full input price would charge 10.
+		if got := st.Cost(); math.Abs(got-6.4) > 1e-9 {
+			t.Fatalf("cost = %v, want 6.4, the cached rate", got)
+		}
+	})
+
+	t.Run("a repopulating miss charges the written prefix at the write rate", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		p := types.Pricing{Input: 1, CachedInput: 0.1, CacheWrite: 2}
+		mw := Limits(types.RunLimits{MaxCost: 100, MaxWallClock: time.Minute}, p)
+		if err := collect(mw(expensive)(ctx, mark(false, 4))); err != nil {
+			t.Fatalf("call: %v", err)
+		}
+		if got := st.Cost(); math.Abs(got-14) > 1e-9 {
+			t.Fatalf("cost = %v, want 14, the cache-write rate", got)
+		}
+	})
+
+	t.Run("a model error charges the usage consumed before it once", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, testPricing)
+		next := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "a", Usage: &types.Usage{InputTokens: 2}}, nil)
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "b", Usage: &types.Usage{InputTokens: 3}}, nil)
+				yield(types.ModelChunk{}, errors.New("provider dropped"))
+			}
+		}
+		err := collect(mw(next)(ctx, types.ModelRequest{}))
+		if err == nil || err.Error() != "provider dropped" {
+			t.Fatalf("err = %v, want the provider error", err)
+		}
+		// Usage is cumulative per invocation: the last reported total is
+		// the consumed spend, charged once.
+		if got := st.Cost(); got != 3*testPricing.Input {
+			t.Fatalf("cost = %v, want %v, the consumed usage charged once", got, 3*testPricing.Input)
+		}
+	})
+
+	t.Run("a consumer break charges the usage consumed before it once", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, testPricing)
+		var breaks int
+		next := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "a", Usage: &types.Usage{InputTokens: 2}}, nil) {
+					return
+				}
+				if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "b", Usage: &types.Usage{InputTokens: 4}}, nil) {
+					breaks++
+					return
+				}
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "never"}, nil)
+			}
+		}
+		for chunk, err := range mw(next)(ctx, types.ModelRequest{}) {
+			if err != nil {
+				t.Fatalf("stream: %v", err)
+			}
+			if chunk.Delta == "b" {
+				break
+			}
+		}
+		if breaks != 1 {
+			t.Fatalf("the inner stream saw %d breaks, want 1", breaks)
+		}
+		if got := st.Cost(); got != 4*testPricing.Input {
+			t.Fatalf("cost = %v, want %v, the consumed chunks charged once", got, 4*testPricing.Input)
+		}
+	})
+
+	t.Run("a caller cancel reports the caller's error and still charges", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx, cancel := context.WithCancel(chains.WithLimitsState(context.Background(), st))
+		defer cancel()
+		mw := Limits(types.RunLimits{MaxWallClock: time.Hour}, testPricing)
+		next := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "a", Usage: &types.Usage{InputTokens: 1}}, nil) {
+					return
+				}
+				<-ctx.Done()
+				yield(types.ModelChunk{}, ctx.Err())
+			}
+		}
+		var err error
+		for chunk, cerr := range mw(next)(ctx, types.ModelRequest{}) {
+			if cerr != nil {
+				err = cerr
+				break
+			}
+			if chunk.Delta == "a" {
+				cancel()
+			}
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want the caller's context error", err)
+		}
+		var over *types.LimitExceededError
+		if errors.As(err, &over) && over.Limit == "MaxWallClock" {
+			t.Fatalf("err = %v, want no MaxWallClock mislabel on a caller cancel", err)
+		}
+		if got := st.Cost(); got != testPricing.Input {
+			t.Fatalf("cost = %v, want the consumed chunk charged once", got)
+		}
+	})
+
+	t.Run("a tree cost past MaxCost refuses the tool before it executes", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		st.Charge(types.Usage{InputTokens: 2}, types.Pricing{Input: 1})
+		var executed bool
+		tmw := ToolLimits(types.RunLimits{MaxCost: 1.0, MaxWallClock: time.Minute})
+		_, err := tmw(func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			executed = true
+			return types.ToolResult{}, nil
+		})(ctx, types.ToolUse{})
+		var over *types.LimitExceededError
+		if !errors.As(err, &over) || over.Limit != "MaxCost" {
+			t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxCost}", err)
+		}
+		if executed {
+			t.Fatal("the tool ran past the tree's MaxCost")
+		}
+	})
+
+	t.Run("fallback inside the step charges once per chunk and twice over two chunks", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxCost: 1.0, MaxWallClock: time.Minute}, testPricing)
+		// The fallback runs inside the limit step: endpoint A fails
+		// before the first chunk, endpoint B serves the message, and
+		// only B's chunk crosses the limit boundary.
+		attempts := 0
+		next := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				attempts += 2
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "x", Usage: &types.Usage{InputTokens: 1}}, nil)
+			}
+		}
+		if err := collect(mw(next)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("first chunk: %v", err)
+		}
+		if attempts != 2 {
+			t.Fatalf("attempts = %d, want two endpoints per message", attempts)
+		}
+		if got := st.Cost(); got != testPricing.Input {
+			t.Fatalf("cost = %v, want one charge of %v", got, testPricing.Input)
+		}
+		if err := collect(mw(next)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("second chunk: %v", err)
+		}
+		if attempts != 4 {
+			t.Fatalf("attempts = %d, want two endpoints per message", attempts)
+		}
+		if got := st.Cost(); got != 2*testPricing.Input {
+			t.Fatalf("cost = %v, want %v over two chunks", got, 2*testPricing.Input)
+		}
 	})
 }

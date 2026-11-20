@@ -11,6 +11,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 )
 
 //go:embed performance_baselines.json
@@ -32,9 +33,10 @@ func rawModelCall(_ context.Context, _ types.ModelRequest) iter.Seq2[types.Model
 
 // readOnlyToolChain is the minimal chain a read-only tool call runs under:
 // the limits step the driver installs and one pass-through guard step.
+// The step reads its ledger from the invocation context.
 func readOnlyToolChain(st *chains.LimitsState) chains.ToolChain {
 	return chains.ToolChain{
-		{Name: "limits", Kind: chains.KindLimit, Use: chains.ToolLimits(types.RunLimits{MaxToolCalls: math.MaxInt64, MaxWallClock: time.Hour}, st)},
+		{Name: "limits", Kind: chains.KindLimit, Use: limit.ToolLimits(types.RunLimits{MaxToolCalls: math.MaxInt64, MaxWallClock: time.Hour})},
 		{Name: "guard", Kind: chains.KindGuard, Use: nil},
 	}
 }
@@ -61,7 +63,7 @@ func composeModel(ch chains.ModelChain, next types.ModelFunc) types.ModelFunc {
 func modelChainForBench(st *chains.LimitsState) chains.ModelChain {
 	return chains.ModelChain{
 		{Name: "hooks", Kind: chains.KindHooks, Use: nil},
-		{Name: "limits", Kind: chains.KindLimit, Use: chains.Limits(types.RunLimits{MaxCost: 1e12, MaxWallClock: time.Hour}, types.Pricing{}, st)},
+		{Name: "limits", Kind: chains.KindLimit, Use: limit.Limits(types.RunLimits{MaxCost: 1e12, MaxWallClock: time.Hour}, types.Pricing{})},
 	}
 }
 
@@ -86,8 +88,9 @@ func BenchmarkToolCall_Raw(b *testing.B) {
 }
 
 func BenchmarkToolChain_ReadOnly(b *testing.B) {
-	ctx := context.Background()
-	ch := readOnlyToolChain(chains.NewLimitsState())
+	st := chains.NewLimitsState()
+	ctx := chains.WithLimitsState(context.Background(), st)
+	ch := readOnlyToolChain(st)
 	if err := chains.ValidateToolChain(ch); err != nil {
 		b.Fatal(err)
 	}
@@ -105,8 +108,9 @@ func BenchmarkToolChain_ReadOnly(b *testing.B) {
 }
 
 func BenchmarkModelChain(b *testing.B) {
-	ctx := context.Background()
-	ch := modelChainForBench(chains.NewLimitsState())
+	st := chains.NewLimitsState()
+	ctx := chains.WithLimitsState(context.Background(), st)
+	ch := modelChainForBench(st)
 	if err := chains.ValidateModelChain(ch); err != nil {
 		b.Fatal(err)
 	}
@@ -196,15 +200,16 @@ func TestChainPerformanceBudget(t *testing.T) {
 			_, _ = rawToolCall(ctx, types.ToolUse{})
 		})
 		st := chains.NewLimitsState()
+		ledgerCtx := chains.WithLimitsState(ctx, st)
 		ch := readOnlyToolChain(st)
 		chainAllocs := testing.AllocsPerRun(samples, func() {
-			_, _ = chains.RunToolChain(ctx, ch, rawToolCall)
+			_, _ = chains.RunToolChain(ledgerCtx, ch, rawToolCall)
 		})
 		mch := modelChainForBench(chains.NewLimitsState())
 		call := composeModel(mch, rawModelCall)
 		req := types.ModelRequest{}
 		modelAllocs := testing.AllocsPerRun(samples, func() {
-			for _, err := range call(ctx, req) {
+			for _, err := range call(ledgerCtx, req) {
 				_ = err
 			}
 		})

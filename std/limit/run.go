@@ -18,8 +18,12 @@ import (
 // once at the soft ratio and aborts on a hard cost overrun or an expired
 // wall clock. Passing MaxTurns only records the counter: the driver ends
 // the run at its effect boundary. Fallback and retry run inside the step,
-// so a chunk is charged once no matter how many endpoints it took to serve.
-// Without a ledger in the context the step forwards unchanged.
+// so a chunk is charged once no matter how many endpoints it took to
+// serve. The assembly cache's outcome mark folds into the usage before
+// the charge, so a served prefix prices at the cached rate. Every exit —
+// the stream's end, a model error, a consumer break — charges the usage
+// consumed so far, exactly once. Without a ledger in the context the step
+// forwards unchanged.
 func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 	return func(next types.ModelFunc) types.ModelFunc {
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
@@ -43,6 +47,7 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				var usage types.Usage
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
+						settleUsage(st, ctx, usage, req, p)
 						yield(chunk, cerr)
 						return
 					}
@@ -50,18 +55,21 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 						usage = *chunk.Usage
 					}
 					if !yield(chunk, nil) {
+						settleUsage(st, ctx, usage, req, p)
 						return
 					}
-					if callCtx.Err() != nil {
+					if callCtx.Err() != nil && ctx.Err() == nil {
+						settleUsage(st, ctx, usage, req, p)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()})
 						return
 					}
 				}
-				if callCtx.Err() != nil {
+				if callCtx.Err() != nil && ctx.Err() == nil {
+					settleUsage(st, ctx, usage, req, p)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()})
 					return
 				}
-				st.Charge(usage, p)
+				settleUsage(st, ctx, usage, req, p)
 				if err := st.AfterCharge(l); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
@@ -70,19 +78,34 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 	}
 }
 
+// settleUsage charges the usage one model invocation consumed and records
+// the run cost. The cache mark folds in first, so a served prefix prices
+// at the cached rate; RecordCost dedupes, so composing paths can call it
+// again without duplicating the metric.
+func settleUsage(st *chains.LimitsState, ctx context.Context, u types.Usage, req types.ModelRequest, p types.Pricing) {
+	st.Charge(chains.ApplyCacheUsage(u, req), p)
+	st.RecordCost(ctx)
+}
+
 // ToolLimits returns the tool-chain limit step over the run's ledger. It
-// charges each call against the tool total — consuming a reserved batch
-// slot when the call runs inside one — and bounds the call by the wall
-// clock the run has left, so a tool's context is cancelled when the run
-// overruns. It never refuses a call for the counter: ending the run on
-// MaxToolCalls belongs to the driver. Without a ledger in the context the
-// step forwards unchanged.
+// refuses a call once the tree's cost passed MaxCost, charges each call
+// against the tool total — consuming a reserved batch slot when the call
+// runs inside one — and bounds the call by the wall clock the run has
+// left, so a tool's context is cancelled when the run overruns. It never
+// refuses a call for a counter: ending the run on MaxTurns or MaxToolCalls
+// belongs to the driver. Without a ledger in the context the step forwards
+// unchanged.
 func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 	return func(next types.ToolFunc) types.ToolFunc {
 		return func(ctx context.Context, call types.ToolUse) (res types.ToolResult, err error) {
 			st, ok := chains.LimitsStateFrom(ctx)
 			if !ok {
 				return next(ctx, call)
+			}
+			if l.MaxCost > 0 {
+				if cost := st.TreeCost(); cost > l.MaxCost {
+					return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxCost", Value: cost}
+				}
 			}
 			if !st.ConsumeReservation(ctx) {
 				if _, err := st.ChargeToolCall(l, time.Now()); err != nil {

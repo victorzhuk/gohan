@@ -3,7 +3,6 @@ package chains
 import (
 	"context"
 	"fmt"
-	"iter"
 	"sync"
 	"time"
 
@@ -254,41 +253,6 @@ func (s *LimitsState) warn(w types.LimitWarning) {
 	s.warnings = append(s.warnings, w)
 }
 
-// preCall applies the checks that run before the wrapped call: the hard
-// cost overrun aborts before the next model call, and turns and wall
-// clock are charged or expired here. It returns the context deadline the
-// call must run under.
-func (s *LimitsState) preCall(l types.RunLimits, now time.Time) (time.Duration, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.start.IsZero() {
-		s.start = now
-	}
-	if l.MaxCost > 0 {
-		cost := s.cost
-		if s.tree != nil {
-			cost = s.tree.get()
-		}
-		if cost > l.MaxCost {
-			return 0, &types.LimitExceededError{Limit: "MaxCost", Value: cost}
-		}
-	}
-	if spend, over := s.sandboxSpend(l); over {
-		return 0, &types.LimitExceededError{Limit: "MaxSandboxSeconds", Value: spend}
-	}
-	if l.MaxTurns > 0 {
-		s.turns++
-		if s.turns > l.MaxTurns {
-			return 0, &types.LimitExceededError{Limit: "MaxTurns", Value: float64(s.turns)}
-		}
-	}
-	remaining := s.wallClockLimit(l) - now.Sub(s.start)
-	if remaining <= 0 {
-		return 0, &types.LimitExceededError{Limit: "MaxWallClock", Value: now.Sub(s.start).Seconds()}
-	}
-	return remaining, nil
-}
-
 // afterCharge applies the post-spend checks: the soft-ratio warning once,
 // then the hard cost abort.
 func (s *LimitsState) afterCharge(l types.RunLimits) error {
@@ -296,64 +260,13 @@ func (s *LimitsState) afterCharge(l types.RunLimits) error {
 		return nil
 	}
 	cost := s.TreeCost()
-	if cost >= l.MaxCost*l.SoftRatio {
+	if l.SoftRatio > 0 && cost >= l.MaxCost*l.SoftRatio {
 		s.warn(types.LimitWarning{Limit: "MaxCost", Ratio: cost / l.MaxCost})
 	}
 	if cost > l.MaxCost {
 		return &types.LimitExceededError{Limit: "MaxCost", Value: cost}
 	}
 	return nil
-}
-
-// Limits returns the model-chain limit step. It counts turns, charges the
-// message's usage at message end through the profile's pricing, warns
-// once at the soft ratio and aborts on a hard cost overrun or an expired
-// wall clock. Fallback and retry run inside it, so a chunk is charged
-// once no matter how many endpoints it took to serve.
-func Limits(l types.RunLimits, p types.Pricing, st *LimitsState) types.ModelMiddleware {
-	return func(next types.ModelFunc) types.ModelFunc {
-		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-			return func(yield func(types.ModelChunk, error) bool) {
-				if s, ok := LimitsStateFrom(ctx); ok {
-					st = s
-				}
-				remaining, err := st.preCall(l, time.Now())
-				if err != nil {
-					yield(types.ModelChunk{}, err)
-					return
-				}
-				callCtx, cancel := context.WithTimeout(ctx, remaining)
-				defer cancel()
-				var usage types.Usage
-				for chunk, cerr := range next(callCtx, req) {
-					if cerr != nil {
-						yield(chunk, cerr)
-						return
-					}
-					if chunk.Usage != nil {
-						usage = *chunk.Usage
-					}
-					if !yield(chunk, nil) {
-						return
-					}
-					if callCtx.Err() != nil {
-						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()})
-						return
-					}
-				}
-				if callCtx.Err() != nil {
-					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()})
-					return
-				}
-				usage = ApplyCacheUsage(usage, req)
-				st.charge(usage, p)
-				st.recordCost(ctx)
-				if err := st.afterCharge(l); err != nil {
-					yield(types.ModelChunk{}, err)
-				}
-			}
-		}
-	}
 }
 
 // ChargeSandboxSeconds adds one ExecResult's wall seconds to the run
@@ -394,56 +307,8 @@ func (s *LimitsState) sandboxSpend(l types.RunLimits) (float64, bool) {
 	return s.sandboxSeconds, s.sandboxSeconds > l.MaxSandboxSeconds
 }
 
-// preToolCall charges one tool call against MaxToolCalls and returns the
-// wall clock the call has left.
-func (s *LimitsState) preToolCall(l types.RunLimits, now time.Time) (time.Duration, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.start.IsZero() {
-		s.start = now
-	}
-	if l.MaxToolCalls > 0 {
-		s.toolUses++
-		if s.toolUses > l.MaxToolCalls {
-			return 0, &types.LimitExceededError{Limit: "MaxToolCalls", Value: float64(s.toolUses)}
-		}
-	}
-	if spend, over := s.sandboxSpend(l); over {
-		return 0, &types.LimitExceededError{Limit: "MaxSandboxSeconds", Value: spend}
-	}
-	remaining := s.wallClockLimit(l) - now.Sub(s.start)
-	if remaining <= 0 {
-		return 0, &types.LimitExceededError{Limit: "MaxWallClock", Value: now.Sub(s.start).Seconds()}
-	}
-	return remaining, nil
-}
-
-// ToolLimits returns the tool-chain limit step. It counts tool calls and
-// bounds each call by the wall clock the run has left, so a tool's
-// context is cancelled when the run overruns.
-func ToolLimits(l types.RunLimits, st *LimitsState) types.ToolMiddleware {
-	return func(next ToolFunc) ToolFunc {
-		return func(ctx context.Context, call types.ToolUse) (res types.ToolResult, err error) {
-			if s, ok := LimitsStateFrom(ctx); ok {
-				st = s
-			}
-			remaining, err := st.preToolCall(l, time.Now())
-			if err != nil {
-				return types.ToolResult{}, err
-			}
-			callCtx, cancel := context.WithTimeout(ctx, remaining)
-			defer cancel()
-			res, err = next(callCtx, call)
-			if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
-				return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()}
-			}
-			return res, err
-		}
-	}
-}
-
 // Charge prices one usage record and adds it to the run's cost, with the
-// same cache-write pricing rules as the model-chain limit step, and reports
+// cache-write pricing rules the limit steps charge under, and reports
 // the new total.
 func (s *LimitsState) Charge(u types.Usage, p types.Pricing) float64 {
 	return s.charge(u, p)

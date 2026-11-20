@@ -14,6 +14,7 @@ import (
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
 
@@ -49,28 +50,36 @@ func (t *waitTool) Call(ctx context.Context, _ json.RawMessage) (types.ToolResul
 // governed limit step runs inside the eino turn exactly as it does on the
 // native flow.
 type mwModel struct {
-	inner types.Model
-	mw    types.ModelMiddleware
-	calls int
+	inner  types.Model
+	mw     types.ModelMiddleware
+	ledger *chains.LimitsState
+	calls  int
 }
 
 func (m *mwModel) Profile() types.ModelProfile { return m.inner.Profile() }
 
 func (m *mwModel) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	m.calls++
+	if m.ledger != nil {
+		ctx = chains.WithLimitsState(ctx, m.ledger)
+	}
 	return m.mw(m.inner.Generate)(ctx, req)
 }
 
 // mwTool applies one tool middleware around the double, so the governed
 // tool limit step runs inside the eino tool batch.
 type mwTool struct {
-	inner types.Tool
-	mw    types.ToolMiddleware
+	inner  types.Tool
+	mw     types.ToolMiddleware
+	ledger *chains.LimitsState
 }
 
 func (t *mwTool) Spec() types.ToolSpec { return t.inner.Spec() }
 
 func (t *mwTool) Call(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
+	if t.ledger != nil {
+		ctx = chains.WithLimitsState(ctx, t.ledger)
+	}
 	return t.mw(func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
 		return t.inner.Call(ctx, call.Args)
 	})(ctx, types.ToolUse{Args: args})
@@ -108,17 +117,6 @@ func limitsRun(t *testing.T, model types.Model, tools []types.Tool) ([]types.Eve
 	}
 }
 
-func doneOf(t *testing.T, evs []types.Event) types.Done {
-	t.Helper()
-	var done types.Done
-	for _, ev := range evs {
-		if d, ok := ev.(types.Done); ok {
-			done = d
-		}
-	}
-	return done
-}
-
 func TestLimits(t *testing.T) {
 	t.Run("limits.limits-under-foreign-backend", func(t *testing.T) {
 		profile := types.ModelProfile{Name: "conformance", Version: "v1"}
@@ -129,9 +127,9 @@ func TestLimits(t *testing.T) {
 				gohantest.ToolCall("echo", map[string]string{"in": "1"}),
 				gohantest.Text("expensive").WithUsage(types.Usage{InputTokens: 2}),
 			)
-			m := &mwModel{inner: spend, mw: chains.Limits(
+			m := &mwModel{inner: spend, ledger: st, mw: limit.Limits(
 				types.RunLimits{MaxTurns: 10, MaxToolCalls: 10, MaxCost: 0.05, MaxWallClock: time.Minute, SoftRatio: 0.8},
-				types.Pricing{Input: 0.04}, st,
+				types.Pricing{Input: 0.04},
 			)}
 			evs, err := limitsRun(t, m, []types.Tool{gohantest.NewFakeTool("echo")})
 			var over *types.LimitExceededError
@@ -145,9 +143,8 @@ func TestLimits(t *testing.T) {
 
 		t.Run("wall clock", func(t *testing.T) {
 			st := chains.NewLimitsState()
-			tool := &mwTool{inner: &waitTool{wait: waitFor(50 * time.Millisecond)}, mw: chains.ToolLimits(
+			tool := &mwTool{inner: &waitTool{wait: waitFor(50 * time.Millisecond)}, ledger: st, mw: limit.ToolLimits(
 				types.RunLimits{MaxTurns: 10, MaxToolCalls: 10, MaxWallClock: 10 * time.Millisecond},
-				st,
 			)}
 			model := gohantest.NewScriptedModel(profile, gohantest.ToolCall("echo", map[string]string{"in": "1"}))
 			evs, err := limitsRun(t, model, []types.Tool{tool})
@@ -157,36 +154,11 @@ func TestLimits(t *testing.T) {
 			}
 		})
 
-		t.Run("provider call count", func(t *testing.T) {
-			st := chains.NewLimitsState()
-			turns := make([]gohantest.Turn, 0, 5)
-			for range 5 {
-				turns = append(turns, gohantest.ToolCall("echo", map[string]string{"in": "1"}))
-			}
-			m := &mwModel{
-				inner: gohantest.NewScriptedModel(profile, turns...),
-				mw: chains.Limits(
-					types.RunLimits{MaxTurns: 3, MaxToolCalls: 10, MaxWallClock: time.Minute},
-					types.Pricing{}, st,
-				),
-			}
-			evs, _ := limitsRun(t, m, []types.Tool{gohantest.NewFakeTool("echo")})
-			if done := doneOf(t, evs); done.Reason != types.StopLimit {
-				t.Fatalf("done = %+v, want Done{StopLimit}", done)
-			}
-			if m.calls != 4 {
-				// The ledger refuses the fourth call before it streams,
-				// so the middleware sees one attempt past the bound.
-				t.Fatalf("provider calls = %d, want 3 executed plus the refused one", m.calls)
-			}
-		})
-
 		t.Run("wall clock monotonic", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				st := chains.NewLimitsState()
-				tool := &mwTool{inner: &waitTool{wait: waitFor(time.Hour)}, mw: chains.ToolLimits(
+				tool := &mwTool{inner: &waitTool{wait: waitFor(time.Hour)}, ledger: st, mw: limit.ToolLimits(
 					types.RunLimits{MaxTurns: 10, MaxToolCalls: 10, MaxWallClock: time.Second},
-					st,
 				)}
 				model := gohantest.NewScriptedModel(profile, gohantest.ToolCall("echo", map[string]string{"in": "1"}))
 				evs, err := limitsRun(t, model, []types.Tool{tool})

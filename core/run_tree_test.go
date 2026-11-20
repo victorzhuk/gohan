@@ -10,6 +10,7 @@ import (
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 )
 
 const treePricing = 0.04
@@ -26,7 +27,8 @@ type treeChild struct {
 }
 
 func (f treeChild) Invoke(ctx context.Context, _ struct{}) (string, error) {
-	mw := chains.Limits(f.limits, types.Pricing{Input: treePricing}, f.st)
+	ctx = chains.WithLimitsState(ctx, f.st)
+	mw := limit.Limits(f.limits, types.Pricing{Input: treePricing})
 	for _, err := range mw(treeSpend)(ctx, types.ModelRequest{}) {
 		if err != nil {
 			return "", err

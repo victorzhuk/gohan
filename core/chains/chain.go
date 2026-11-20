@@ -62,7 +62,7 @@ type orderingRule struct {
 var orderingRules = []orderingRule{
 	{KindGate, KindJournal, "journal must run inside gate"},
 	{KindFallback, KindRetry, "retry must run inside fallback"},
-	{KindFallback, KindHedge, "hedge must run outside fallback"},
+	{KindHedge, KindFallback, "fallback must run inside hedge"},
 	{KindRouter, KindHedge, "hedge must run inside router"},
 	{KindBudget, KindHooks, "budget must run outside hooks"},
 }

@@ -3,6 +3,7 @@ package chains
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -98,6 +99,24 @@ func TestChain(t *testing.T) {
 		}
 		if err := ValidateToolChain(badHedge); err == nil {
 			t.Fatal("hedge outside router must not validate")
+		}
+		canonical := ToolChain{
+			{Name: "hedge", Kind: KindHedge},
+			{Name: "fallback", Kind: KindFallback},
+		}
+		if err := ValidateToolChain(canonical); err != nil {
+			t.Fatalf("hedge outside fallback must validate: %v", err)
+		}
+		inverted := ToolChain{
+			{Name: "fallback", Kind: KindFallback},
+			{Name: "hedge", Kind: KindHedge},
+		}
+		err := ValidateToolChain(inverted)
+		if err == nil {
+			t.Fatal("fallback outside hedge must not validate")
+		}
+		if !strings.Contains(err.Error(), "fallback must run inside hedge") {
+			t.Fatalf("err = %v, want the fallback-inside-hedge refusal", err)
 		}
 		badBudget := ToolChain{
 			{Name: "hooks", Kind: KindHooks},

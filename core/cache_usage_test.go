@@ -8,6 +8,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 )
 
 func TestCacheUsageReported(t *testing.T) {
@@ -24,8 +25,8 @@ func TestCacheUsageReported(t *testing.T) {
 
 	t.Run("cache.hit-usage", func(t *testing.T) {
 		st := chains.NewLimitsState()
-		mw := chains.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing, st)
-		for _, err := range mw(model)(context.Background(), mark(true)) {
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		for _, err := range mw(model)(chains.WithLimitsState(context.Background(), st), mark(true)) {
 			if err != nil {
 				t.Fatalf("model: %v", err)
 			}
@@ -37,8 +38,8 @@ func TestCacheUsageReported(t *testing.T) {
 
 	t.Run("cache.miss-write-usage", func(t *testing.T) {
 		st := chains.NewLimitsState()
-		mw := chains.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing, st)
-		for _, err := range mw(model)(context.Background(), mark(false)) {
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		for _, err := range mw(model)(chains.WithLimitsState(context.Background(), st), mark(false)) {
 			if err != nil {
 				t.Fatalf("model: %v", err)
 			}
@@ -50,8 +51,8 @@ func TestCacheUsageReported(t *testing.T) {
 
 	t.Run("unmarked request prices plain input only", func(t *testing.T) {
 		st := chains.NewLimitsState()
-		mw := chains.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing, st)
-		for _, err := range mw(model)(context.Background(), types.ModelRequest{}) {
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		for _, err := range mw(model)(chains.WithLimitsState(context.Background(), st), types.ModelRequest{}) {
 			if err != nil {
 				t.Fatalf("model: %v", err)
 			}
@@ -74,9 +75,9 @@ func TestCacheWriteSocialized(t *testing.T) {
 	}
 	run := func(t *testing.T, p types.Pricing) float64 {
 		st := chains.NewLimitsState()
-		mw := chains.Limits(types.RunLimits{MaxWallClock: time.Minute}, p, st)
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, p)
 		for _, hit := range []bool{false, true} {
-			for _, err := range mw(model)(context.Background(), mark(hit)) {
+			for _, err := range mw(model)(chains.WithLimitsState(context.Background(), st), mark(hit)) {
 				if err != nil {
 					t.Fatalf("model: %v", err)
 				}

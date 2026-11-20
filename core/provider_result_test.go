@@ -14,6 +14,7 @@ import (
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
 
@@ -231,13 +232,13 @@ func TestProviderToolUsage(t *testing.T) {
 		}
 		pricing := types.Pricing{ProviderCall: map[string]float64{"web_search": 0.5}}
 		st := chains.NewLimitsState()
-		mw := chains.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing, st)
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
 		model := func(_ context.Context, _ types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 			return func(yield func(types.ModelChunk, error) bool) {
 				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "x", Usage: &u}, nil)
 			}
 		}
-		for _, err := range mw(model)(context.Background(), types.ModelRequest{}) {
+		for _, err := range mw(model)(chains.WithLimitsState(context.Background(), st), types.ModelRequest{}) {
 			if err != nil {
 				t.Fatalf("limits: %v", err)
 			}
