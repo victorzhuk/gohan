@@ -47,10 +47,10 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | Path | Holds |
 |---|---|
 | `openspec/specs/<capability>/spec.md` | Normative contract and requirements per capability (below) |
-| `docs/adr/` | 190 architecture decision records, numbered 0001–0190 (D1–D89 from the monolith, 0090+ from later grill rounds) |
+| `docs/adr/` | 205 architecture decision records, numbered 0001–0205 (D1–D89 from the monolith, 0090+ from later grill rounds) |
 | `docs/design/types.md` | generated index of every normative type, function and sentinel error with its defining capability |
 | `docs/design/` | Architecture, module layout, Go baseline, compatibility policy (normative), adapter mappings, inference layer, reference scenarios, testing, evidence, risks |
-| `openspec/changes/` | Change proposals with task lists and design notes; the `m0`–`m2` changes are archived, current planning is the `m3` umbrella plus eight `m3-*` changes, and `m4` is proposal-only |
+| `openspec/changes/` | Change proposals with task lists and design notes; every milestone change through `m4` is archived under `openspec/changes/archive/` and no active change remains |
 | `AGENTS.md`, `openspec/project.md` | Entry point and conventions for implementing agents: reading order, rules, commands, definition of done |
 | `docs/archive/gohan-spec-v0.13.md` | The pre-split monolith, kept for history only |
 
@@ -98,7 +98,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
-Total: 764 scenarios in `openspec/scenarios.json` (counted 2026-11-14), each with a stable ID that is the name of the subtest covering it. `task spec:coverage` reports scenarios without tests and tests without scenarios.
+Total: 836 scenarios in `openspec/scenarios.json` (counted 2026-11-20), each with a stable ID that is the name of the subtest covering it. `task spec:coverage` reports scenarios without tests and tests without scenarios.
 
 Twenty-four registered IDs have no `openspec/specs/<capability>/spec.md` requirement block: the six fallbacks `context.compaction-fallback-oversized`, `context.compaction-fallback-required-nil-estimator`, `context.compaction-fallback-required-no-budget`, `context.compaction-measure-mismatch-failclosed`, `context.compaction-publication-survives-crash` and `context.compaction-stage-publishes`, and `stores.run-for-session-expired`, added by later changes without a spec edit; `smoke.send-through-each-constructor` (a constructor smoke check, never specified); `runtime.no-goroutine-leak` (the conformance leak check, bound to the runtime spec's leak requirement rather than to a `Scenario:` block); and `guards.guard-error-fails-closed`, `identity.anonymous-bypasses-no-authorization`, `permission.decider-error-asks`, `redaction.erasure-covers-notes`, `redaction.eval-export-redacted`, `redaction.failure-fails-closed`, `redaction.telemetry-capture-redacted`, `sandbox.admin-channel-isolated`, `sandbox.workload-posture-locked`, `taint.clear-tool-results-no-launder`, `taint.matches-post-redaction`, `taint.notes-readback-carries-origin`, `taint.window-truncated-reported`, `tools.egress-glob-no-exempt` and `tools.egress-literal-cgnat-allowed`, registered without a spec block. A row leaves the list when its block lands.
 
