@@ -49,18 +49,7 @@ func Client(p types.EgressPolicy, opts ...Option) *http.Client {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if len(p.Schemes) == 0 {
-		p.Schemes = []string{"https"}
-	}
-	if p.PrivateRanges != types.AllowPrivate {
-		p.PrivateRanges = types.DenyPrivate
-	}
-	if p.MaxRedirects <= 0 {
-		p.MaxRedirects = 3
-	}
-	if p.MaxBytes <= 0 {
-		p.MaxBytes = 8 << 20
-	}
+	p = normalize(p)
 	if p.Timeout > 0 {
 		c.timeout = p.Timeout
 	}
@@ -76,6 +65,34 @@ func Client(p types.EgressPolicy, opts ...Option) *http.Client {
 		return tr.validate(req.Context(), req.URL)
 	}
 	return client
+}
+
+// normalize applies the defaults every policy consumer shares: https as
+// the scheme floor, DenyPrivate unless explicitly allowed, and the
+// redirect and byte caps.
+func normalize(p types.EgressPolicy) types.EgressPolicy {
+	if len(p.Schemes) == 0 {
+		p.Schemes = []string{"https"}
+	}
+	if p.PrivateRanges != types.AllowPrivate {
+		p.PrivateRanges = types.DenyPrivate
+	}
+	if p.MaxRedirects <= 0 {
+		p.MaxRedirects = 3
+	}
+	if p.MaxBytes <= 0 {
+		p.MaxBytes = 8 << 20
+	}
+	return p
+}
+
+// CheckURL reports whether u passes policy p: allowed scheme, host allow list
+// and every resolved address. A delivery boundary applies it before handing a
+// caller-supplied URL to an HTTP client.
+func CheckURL(ctx context.Context, p types.EgressPolicy, u *url.URL) error {
+	t := transport{policy: normalize(p)}
+	_, err := t.validatedIPs(ctx, u)
+	return err
 }
 
 type transport struct {
@@ -216,7 +233,7 @@ func (t *transport) validateRedirect(ctx context.Context, u *url.URL) error {
 	if ip := net.ParseIP(host); ip != nil && literalAllowed(host, u.Port(), t.policy.Allow) {
 		return nil
 	}
-	if ip := net.ParseIP(host); ip != nil && deniedAddress(ip, t.policy.PrivateRanges) {
+	if ip := net.ParseIP(host); ip != nil && types.DeniedAddress(ip, t.policy.PrivateRanges) {
 		return t.denied(ctx, u, addressReason(ip))
 	}
 	if !hostAllowed(host, u.Port(), t.policy.Allow) {
@@ -257,7 +274,7 @@ func (t *transport) validatedIPs(ctx context.Context, u *url.URL) ([]net.IPAddr,
 		return nil, t.denied(ctx, u, "host not allowed")
 	}
 	for _, addr := range ips {
-		if deniedAddress(addr.IP, t.policy.PrivateRanges) {
+		if types.DeniedAddress(addr.IP, t.policy.PrivateRanges) {
 			if literalAllowed(host, u.Port(), t.policy.Allow) && net.ParseIP(host) != nil {
 				continue
 			}
@@ -277,24 +294,11 @@ func (t *transport) dialChecked(ctx context.Context, network, address string, u 
 		return nil, t.denied(ctx, u, "host not allowed")
 	}
 	for _, addr := range ips {
-		if deniedAddress(addr.IP, t.policy.PrivateRanges) {
+		if types.DeniedAddress(addr.IP, t.policy.PrivateRanges) {
 			return nil, t.denied(ctx, u, addressReason(addr.IP))
 		}
 	}
 	return dialAddress(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-}
-
-func deniedAddress(ip net.IP, ranges types.PrivateRanges) bool {
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return true
-	}
-	if ranges == types.AllowPrivate {
-		return false
-	}
-	if b := ip.To4(); b != nil && b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
-		return true
-	}
-	return ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
 func hostAllowed(host, port string, patterns []string) bool {

@@ -2,6 +2,7 @@ package types
 
 import (
 	"errors"
+	"net"
 	"strings"
 	"testing"
 )
@@ -44,4 +45,38 @@ func TestToolEgressContract(t *testing.T) {
 			t.Fatal("adding a public host must derive Exfil true")
 		}
 	})
+}
+
+func TestDeniedAddress(t *testing.T) {
+	cases := []struct {
+		ip   string
+		pr   PrivateRanges
+		deny bool
+	}{
+		{"100.63.255.255", DenyPrivate, false},
+		{"100.64.0.0", DenyPrivate, true},
+		{"100.64.0.1", DenyPrivate, true},
+		{"100.127.255.255", DenyPrivate, true},
+		{"100.128.0.0", DenyPrivate, false},
+		{"::ffff:100.64.0.1", DenyPrivate, true},
+		{"169.254.1.1", DenyPrivate, true},
+		{"169.254.1.1", AllowPrivate, true},
+		{"127.0.0.1", DenyPrivate, true},
+		{"127.0.0.1", AllowPrivate, false},
+		{"10.0.0.7", DenyPrivate, true},
+		{"10.0.0.7", AllowPrivate, false},
+		{"192.168.1.10", DenyPrivate, true},
+		{"192.168.1.10", AllowPrivate, false},
+		{"0.0.0.0", DenyPrivate, true},
+		{"224.0.0.1", DenyPrivate, true},
+		{"fe80::1", DenyPrivate, true},
+		{"::1", DenyPrivate, true},
+		{"8.8.8.8", DenyPrivate, false},
+		{"100.64.0.1", AllowPrivate, false},
+	}
+	for _, c := range cases {
+		if got := DeniedAddress(net.ParseIP(c.ip), c.pr); got != c.deny {
+			t.Errorf("DeniedAddress(%s, %d) = %v, want %v", c.ip, c.pr, got, c.deny)
+		}
+	}
 }

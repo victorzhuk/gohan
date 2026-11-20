@@ -103,7 +103,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 		// Deny-all needs no firewall: NetworkMode none with no anchor,
 		// no capabilities and no inherited startup surface.
 		if err := w.createWorkload(ctx, image, p, "none", ""); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("docker: create workload: %w", err)
 		}
 		if _, err := s.c.api.ContainerStart(ctx, w.containerID, client.ContainerStartOptions{}); err != nil {
 			_ = w.unwindGroup()
@@ -172,9 +172,10 @@ func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID
 		},
 	}
 	host := &container.HostConfig{
-		Resources: resources(p),
-		CapDrop:   []string{"ALL"},
-		CapAdd:    []string{capNetAdmin},
+		Resources:  resources(p),
+		StorageOpt: storageOpt(p),
+		CapDrop:    []string{"ALL"},
+		CapAdd:     []string{capNetAdmin},
 	}
 	netCfg := attachEgress(host, netName, s.fxNetIDs)
 	created, err := s.c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
@@ -188,8 +189,14 @@ func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID
 	return created, nil
 }
 
+// defaultPidsLimit caps the container's process count. SandboxPolicy
+// carries no pid knob, so every workload and anchor gets the constant
+// and a fork bomb stays contained instead of exhausting the daemon.
+const defaultPidsLimit = 512
+
 // resources maps the policy's CPU and Memory strings onto HostConfig
-// limits. Unset or unparsable values leave the limit off.
+// limits; unset or unparsable values leave the limit off. PidsLimit is
+// always set to the constant cap because the policy cannot express one.
 func resources(p types.SandboxPolicy) container.Resources {
 	var r container.Resources
 	if cpu, ok := parseCPU(p.CPU); ok {
@@ -198,7 +205,22 @@ func resources(p types.SandboxPolicy) container.Resources {
 	if mem, ok := parseBytes(p.Memory); ok {
 		r.Memory = mem
 	}
+	pids := int64(defaultPidsLimit)
+	r.PidsLimit = &pids
 	return r
+}
+
+// storageOpt maps the policy's Disk string onto the daemon's
+// per-container storage option, sharing parseBytes and the
+// unparsable-means-off rule with resources. A daemon or storage driver
+// that cannot honour the option fails the container create and so fails
+// Open; there is no silent unbounded fallback.
+func storageOpt(p types.SandboxPolicy) map[string]string {
+	size, ok := parseBytes(p.Disk)
+	if !ok {
+		return nil
+	}
+	return map[string]string{"size": strconv.FormatInt(size, 10)}
 }
 
 func parseCPU(s string) (int64, bool) {

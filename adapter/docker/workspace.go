@@ -93,6 +93,7 @@ func (w *workspace) createWorkload(ctx context.Context, image string, p types.Sa
 	}
 	host := &container.HostConfig{
 		Resources:   resources(p),
+		StorageOpt:  storageOpt(p),
 		NetworkMode: mode,
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges"},
@@ -130,6 +131,15 @@ func (w *workspace) unwindGroup() error {
 // execTokenEnv tags each exec's environment so the process group can be
 // found and killed on expiry inside the container.
 const execTokenEnv = "GOHAN_EXEC_TOKEN"
+
+// execPollMin starts the exec-inspection poll and execPollMaxWait caps
+// it: the wait doubles between the two so a long exec does not hammer
+// the daemon with fixed-interval inspections, while cancellation ends
+// the wait immediately.
+const (
+	execPollMin     = 50 * time.Millisecond
+	execPollMaxWait = 500 * time.Millisecond
+)
 
 func (w *workspace) envList() []string {
 	w.mu.Lock()
@@ -240,6 +250,7 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 	timedOut := false
 	var finished bool
 	var exitCode int
+	wait := execPollMin
 	for {
 		insp, err := w.api.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
 		if err != nil {
@@ -271,7 +282,11 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 			timedOut = true
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		wait = min(wait*2, execPollMaxWait)
 	}
 	if timedOut {
 		exitCode = -1

@@ -128,9 +128,10 @@ var privateCIDRs = []string{
 // container's own resolver, so the chain permits the addresses the
 // container itself dial. Wildcard entries resolve to nothing and so
 // permit nothing at the network layer; the deny stays default. Resolved
-// private addresses are dropped under DenyPrivate, matching std/egress.
+// addresses the shared types.DeniedAddress refuses are dropped under
+// DenyPrivate, matching std/egress.
 func (w *workspace) resolveAllowInside(ctx context.Context) []string {
-	var ips []string
+	var resolved []net.IP
 	for _, pattern := range w.policy.Egress.Allow {
 		host := pattern
 		if i := strings.LastIndex(pattern, ":"); i >= 0 {
@@ -150,31 +151,28 @@ func (w *workspace) resolveAllowInside(ctx context.Context) []string {
 			if len(fields) == 0 || !strings.HasPrefix(fields[0], "Address") {
 				continue
 			}
-			ip := net.ParseIP(fields[len(fields)-1])
-			if ip == nil || ip.To4() == nil {
-				// The OUTPUT filter chain is IPv4; IPv6 dials fall to
-				// the deny and stay unpermitted.
-				continue
+			if ip := net.ParseIP(fields[len(fields)-1]); ip != nil {
+				resolved = append(resolved, ip)
 			}
-			if deniedAddress(ip, w.policy.Egress.PrivateRanges) {
-				continue
-			}
-			ips = append(ips, ip.String())
 		}
 	}
-	return ips
+	return permittedAllowIPs(resolved, w.policy.Egress.PrivateRanges)
 }
 
-// deniedAddress mirrors std/egress deniedAddress so the network layer
-// and the HTTP client layer apply the same private-range and hop rules.
-func deniedAddress(ip net.IP, ranges types.PrivateRanges) bool {
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return true
+// permittedAllowIPs filters the addresses the allowlist resolved to the
+// ones the chain may accept: the OUTPUT filter chain is IPv4, so IPv6
+// answers fall to the default deny, and types.DeniedAddress drops the
+// ranges std/egress refuses, so a hostname resolving into CGNAT or
+// private space never earns an ACCEPT rule.
+func permittedAllowIPs(ips []net.IP, ranges types.PrivateRanges) []string {
+	var out []string
+	for _, ip := range ips {
+		if ip.To4() == nil || types.DeniedAddress(ip, ranges) {
+			continue
+		}
+		out = append(out, ip.String())
 	}
-	if ranges == types.AllowPrivate {
-		return false
-	}
-	return ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast()
+	return out
 }
 
 // dialFailureMarkers are the stderr signatures of a connect refused at

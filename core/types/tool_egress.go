@@ -3,6 +3,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -37,6 +38,24 @@ func DeriveExfil(spec ToolSpec) bool {
 		}
 	}
 	return false
+}
+
+// DeniedAddress reports whether ip falls in a range the connection policy
+// denies: link-local always, and under DenyPrivate also the CGNAT range
+// 100.64.0.0/10 plus private, loopback, unspecified and multicast space.
+// AllowPrivate clears every restriction except link-local. std/egress and
+// the sandbox adapters apply it so every layer enforces the same ranges.
+func DeniedAddress(ip net.IP, ranges PrivateRanges) bool {
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	if ranges == AllowPrivate {
+		return false
+	}
+	if b := ip.To4(); b != nil && b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+		return true
+	}
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
 // privateEntry reports whether an Allow entry stays inside the private

@@ -549,3 +549,64 @@ func assertDenied(t *testing.T, err error, reason string) {
 		t.Fatalf("reason = %q, want %q", denied.Reason, reason)
 	}
 }
+
+func mustURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatalf("parse %q: %v", s, err)
+	}
+	return u
+}
+
+// TestCheckURL pins the caller-supplied URL check delivery boundaries
+// apply before handing a URL to an HTTP client: the policy normalizes
+// exactly like Client, resolution rides the same seam, and no dial
+// ever happens.
+func TestCheckURL(t *testing.T) {
+	resetNetworkFuncs(t)
+	dials := 0
+	resolveHost = func(_ context.Context, name string) ([]net.IPAddr, error) {
+		switch name {
+		case "cgnat.test":
+			return []net.IPAddr{{IP: net.ParseIP("100.64.0.1")}}, nil
+		case "public.test":
+			return []net.IPAddr{{IP: net.ParseIP("203.0.113.9")}}, nil
+		}
+		return nil, &net.DNSError{Name: name, Err: "no such host", IsNotFound: true}
+	}
+	dialAddress = func(context.Context, string, string) (net.Conn, error) {
+		dials++
+		return nil, errors.New("unexpected dial")
+	}
+
+	t.Run("cgnat-hostname-denied", func(t *testing.T) {
+		err := CheckURL(t.Context(), policy("cgnat.test"), mustURL(t, "http://cgnat.test/"))
+		assertDenied(t, err, "private range")
+	})
+	t.Run("resolved-public-host-passes", func(t *testing.T) {
+		if err := CheckURL(t.Context(), policy("public.test"), mustURL(t, "http://public.test/")); err != nil {
+			t.Fatalf("CheckURL public host: %v", err)
+		}
+	})
+	t.Run("allowed-literal-passes", func(t *testing.T) {
+		if err := CheckURL(t.Context(), policy("203.0.113.30"), mustURL(t, "http://203.0.113.30/")); err != nil {
+			t.Fatalf("CheckURL literal: %v", err)
+		}
+	})
+	t.Run("default-policy-denies-plain-http", func(t *testing.T) {
+		err := CheckURL(t.Context(), types.EgressPolicy{Allow: []string{"public.test"}}, mustURL(t, "http://public.test/"))
+		assertDenied(t, err, "scheme not allowed")
+	})
+	t.Run("host-outside-allow-list-denied", func(t *testing.T) {
+		err := CheckURL(t.Context(), policy("public.test"), mustURL(t, "http://outside.test/"))
+		assertDenied(t, err, "host not allowed")
+	})
+	t.Run("unresolvable-host-denied", func(t *testing.T) {
+		err := CheckURL(t.Context(), policy("missing.test"), mustURL(t, "http://missing.test/"))
+		assertDenied(t, err, "host not allowed")
+	})
+	if dials != 0 {
+		t.Fatalf("dial count = %d, want zero: CheckURL never dispatches", dials)
+	}
+}

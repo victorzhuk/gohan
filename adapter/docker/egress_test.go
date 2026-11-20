@@ -2,14 +2,16 @@ package docker
 
 import (
 	"context"
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
-	"github.com/moby/moby/client"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -336,10 +338,70 @@ func TestEgressDenyAddressRules(t *testing.T) {
 		{"127.0.0.1", types.DenyPrivate, true},
 		{"8.8.8.8", types.DenyPrivate, false},
 		{"127.0.0.1", types.AllowPrivate, false},
+		{"100.63.255.255", types.DenyPrivate, false},
+		{"100.64.0.1", types.DenyPrivate, true},
+		{"100.127.255.255", types.DenyPrivate, true},
+		{"100.128.0.0", types.DenyPrivate, false},
+		{"::ffff:100.64.0.1", types.DenyPrivate, true},
+		{"100.64.0.1", types.AllowPrivate, false},
 	}
 	for _, c := range cases {
-		if got := deniedAddress(mustIP(t, c.ip), c.pr); got != c.deny {
-			t.Errorf("deniedAddress(%s, %d) = %v, want %v", c.ip, c.pr, got, c.deny)
+		if got := types.DeniedAddress(mustIP(t, c.ip), c.pr); got != c.deny {
+			t.Errorf("types.DeniedAddress(%s, %d) = %v, want %v", c.ip, c.pr, got, c.deny)
 		}
+	}
+}
+
+// TestPermittedAllowIPs pins the allowlist derivation the network layer
+// applies before an ACCEPT rule is cut: a hostname resolving into CGNAT
+// or private space earns no rule, a public answer does. The live
+// hostname-to-CGNAT resolution itself needs a container resolver, so
+// this is the focused no-network derivation check.
+func TestPermittedAllowIPs(t *testing.T) {
+	cases := []struct {
+		name string
+		ips  []string
+		pr   types.PrivateRanges
+		want []string
+	}{
+		{"cgnat-dropped", []string{"203.0.113.9", "100.64.0.1"}, types.DenyPrivate, []string{"203.0.113.9"}},
+		{"cgnat-boundaries", []string{"100.63.255.255", "100.64.0.0", "100.127.255.255", "100.128.0.0"}, types.DenyPrivate, []string{"100.63.255.255", "100.128.0.0"}},
+		{"link-local-dropped-under-allow-private", []string{"169.254.1.1", "203.0.113.9"}, types.AllowPrivate, []string{"203.0.113.9"}},
+		{"ipv6-falls-to-deny", []string{"fd00::1", "203.0.113.9"}, types.DenyPrivate, []string{"203.0.113.9"}},
+		{"allow-private-keeps-cgnat", []string{"100.64.0.1"}, types.AllowPrivate, []string{"100.64.0.1"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var ips []net.IP
+			for _, s := range c.ips {
+				ips = append(ips, mustIP(t, s))
+			}
+			got := permittedAllowIPs(ips, c.pr)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("permittedAllowIPs = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestEgressRulesPermitListedIPs checks the rule builder cuts ACCEPT
+// rules only from the permitted address list and keeps the counted deny
+// as the fallthrough.
+func TestEgressRulesPermitListedIPs(t *testing.T) {
+	w := &workspace{
+		policy: types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}}},
+		egressAllowIPs: permittedAllowIPs([]net.IP{
+			mustIP(t, "203.0.113.9"), mustIP(t, "100.64.0.1"),
+		}, types.DenyPrivate),
+	}
+	rules := strings.Join(w.egressRules(), "\n")
+	if !strings.Contains(rules, "-d 203.0.113.9 -j ACCEPT") {
+		t.Fatal("permitted allowlist address has no ACCEPT rule")
+	}
+	if strings.Contains(rules, "100.64.0.1") {
+		t.Fatal("CGNAT-resolved address earned an ACCEPT rule")
+	}
+	if !strings.Contains(rules, "-A "+egressDenyChain+" -j DROP") {
+		t.Fatal("counted deny missing")
 	}
 }
