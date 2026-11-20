@@ -101,7 +101,7 @@ func (c *ProviderCompact) compact(ctx context.Context, h stores.History, p types
 		}
 		return nil, fmt.Errorf("send compact request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("profile %q: compact primitive status %d", p.Name, resp.StatusCode)
 	}

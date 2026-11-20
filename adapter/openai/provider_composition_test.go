@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/adapter/openai"
-	"github.com/victorzhuk/gohan/core"
+	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )

@@ -22,10 +22,12 @@ type captureTransport struct {
 	header   http.Header
 	body     []byte
 	requests int
+	headers  []http.Header
 }
 
 func (c *captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.requests++
+	c.headers = append(c.headers, r.Header.Clone())
 	var body map[string]any
 	raw, _ := io.ReadAll(r.Body)
 	_ = json.Unmarshal(raw, &body)

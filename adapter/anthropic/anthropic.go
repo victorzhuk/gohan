@@ -8,6 +8,7 @@ package anthropic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"strconv"
@@ -28,19 +29,26 @@ const defaultEndpoint = "https://api.anthropic.com/v1/messages"
 // Config pins one Anthropic endpoint and its credential.
 type Config struct {
 	Endpoint string
-	APIKey   string
+	// APIKey pins one static credential for every tenant.
+	//
+	// Deprecated: use KeySource; a static key cannot express the per-tenant
+	// credential modes the model port mandates.
+	APIKey string
 	// KeyID names the credential in usage records and telemetry. It must
 	// never carry the credential itself.
 	KeyID   string
 	Profile types.ModelProfile
-	Client  *http.Client
+	// KeySource resolves the credential per call from the principal in ctx.
+	KeySource types.ProviderKeySource
+	Client    *http.Client
 }
 
 // Model is a types.Model over the Anthropic Messages API. One value serves
 // every run; per-request state lives only in the call.
 type Model struct {
-	cfg Config
-	hc  *http.Client
+	cfg  Config
+	hc   *http.Client
+	keys types.ProviderKeySource
 }
 
 // New validates the profile and returns the adapter.
@@ -51,13 +59,103 @@ func New(cfg Config) (*Model, error) {
 	if cfg.Profile.Version == "" {
 		return nil, errors.New("anthropic: profile version is required")
 	}
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = defaultEndpoint
+	keys, err := credentialSource(cfg)
+	if err != nil {
+		return nil, err
 	}
+	return &Model{cfg: cfg, hc: servedClient(cfg), keys: keys}, nil
+}
+
+// credentialSource picks the key source: an explicit KeySource wins, the
+// deprecated static APIKey seeds one, and no credential refuses construction
+// instead of serving unauthenticated calls.
+func credentialSource(cfg Config) (types.ProviderKeySource, error) {
+	if cfg.KeySource != nil {
+		return cfg.KeySource, nil
+	}
+	if cfg.APIKey != "" {
+		return staticKey{id: cfg.KeyID, token: cfg.APIKey}, nil
+	}
+	return nil, fmt.Errorf("anthropic: no credential configured: %w", types.ErrNoProviderKey)
+}
+
+// defaultSendTimeout bounds one provider call on a client the caller did
+// not configure.
+const defaultSendTimeout = 2 * time.Minute
+
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// servedClient returns the client the adapter serves calls on. The
+// credential travels in the request header, so a redirect would replay it
+// to a target the configuration never chose; the first response is the
+// verdict. A caller-supplied client keeps its own timeout.
+func servedClient(cfg Config) *http.Client {
 	if cfg.Client == nil {
-		cfg.Client = http.DefaultClient
+		return &http.Client{Timeout: defaultSendTimeout, CheckRedirect: noRedirects}
 	}
-	return &Model{cfg: cfg, hc: cfg.Client}, nil
+	if cfg.Client.CheckRedirect != nil {
+		return cfg.Client
+	}
+	c := *cfg.Client
+	c.CheckRedirect = noRedirects
+	return &c
+}
+
+// staticKey serves the deprecated single-key configuration: it ignores the
+// tenant and reports a missing credential when no token is configured.
+type staticKey struct {
+	id    string
+	token string
+}
+
+func (s staticKey) ProviderKey(_ context.Context, _, _ string) (types.ProviderCredential, error) {
+	if s.token == "" {
+		return types.ProviderCredential{}, types.ErrNoProviderKey
+	}
+	return types.ProviderCredential{ID: s.id, Token: s.token}, nil
+}
+
+// resolveKey resolves the credential for one call: under TenantOrPlatformKey
+// the tenant credential wins, and only a missing tenant key falls back to
+// the platform credential.
+func resolveKey(ctx context.Context, keys types.ProviderKeySource, profile types.ModelProfile) (types.ProviderCredential, error) {
+	tenant := ""
+	if principal, ok := types.PrincipalFrom(ctx); ok {
+		tenant = principal.Tenant
+	}
+	switch profile.Keys {
+	case types.PlatformKey:
+		tenant = ""
+	case types.TenantOrPlatformKey:
+		if tenant == "" {
+			break
+		}
+		cred, err := keys.ProviderKey(ctx, profile.Name, tenant)
+		if err == nil {
+			return validated(ctx, keys, profile.Name, cred)
+		}
+		if !errors.Is(err, types.ErrNoProviderKey) {
+			return types.ProviderCredential{}, fmt.Errorf("resolve provider key: %w", err)
+		}
+		tenant = ""
+	default:
+	}
+	cred, err := keys.ProviderKey(ctx, profile.Name, tenant)
+	if err != nil {
+		return types.ProviderCredential{}, fmt.Errorf("resolve provider key: %w", err)
+	}
+	return validated(ctx, keys, profile.Name, cred)
+}
+
+// validated runs the source's validator when it provides one; an auth
+// failure fails the call, it never falls through to another key.
+func validated(ctx context.Context, keys types.ProviderKeySource, profile string, cred types.ProviderCredential) (types.ProviderCredential, error) {
+	if v, ok := keys.(types.ProviderKeyValidator); ok {
+		if err := v.Validate(ctx, profile, cred); err != nil {
+			return types.ProviderCredential{}, fmt.Errorf("validate provider key: %w", err)
+		}
+	}
+	return cred, nil
 }
 
 // Profile returns the validated profile.
@@ -81,7 +179,7 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 			yield(types.ModelChunk{}, err)
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			yield(types.ModelChunk{}, mapError(resp.StatusCode, resp.Header, resp.Body))
 			return
@@ -103,13 +201,17 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, error) {
 	if endpoint == defaultEndpoint && m.cfg.Profile.Endpoint != "" {
 		endpoint = m.cfg.Profile.Endpoint
 	}
+	cred, err := resolveKey(ctx, m.keys, m.cfg.Profile)
+	if err != nil {
+		return nil, &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(body)))
 	if err != nil {
 		return nil, &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("anthropic-version", anthropicVersion)
-	req.Header.Set("x-api-key", m.cfg.APIKey)
+	req.Header.Set("x-api-key", cred.Token)
 	resp, err := m.hc.Do(req)
 	if err != nil {
 		class := types.ClassTransient

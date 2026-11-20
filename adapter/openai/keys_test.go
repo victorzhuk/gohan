@@ -17,6 +17,7 @@ type keySource struct {
 	id       string
 	token    string
 	byTenant map[string]types.ProviderCredential
+	errs     map[string]error
 	calls    []keyCall
 }
 
@@ -32,6 +33,9 @@ func tenantToken(part string) string {
 
 func (k *keySource) ProviderKey(ctx context.Context, profile, tenant string) (types.ProviderCredential, error) {
 	k.calls = append(k.calls, keyCall{profile: profile, tenant: tenant})
+	if err, ok := k.errs[tenant]; ok {
+		return types.ProviderCredential{}, err
+	}
 	if cred, ok := k.byTenant[tenant]; ok {
 		return cred, nil
 	}

@@ -4,6 +4,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -171,7 +172,7 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 			})
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode/100 != 2 {
 			yield(types.ModelChunk{}, p.mapResponseError(resp))
 			return
@@ -192,6 +193,9 @@ func governedExtraKey(extra map[string]any) (string, bool) {
 	return "", false
 }
 
+// resolveKey resolves the credential for one call: under TenantOrPlatformKey
+// the tenant credential wins, and only a missing tenant key falls back to
+// the platform credential.
 func (p *Provider) resolveKey(ctx context.Context) (types.ProviderCredential, error) {
 	tenant := ""
 	if principal, ok := types.PrincipalFrom(ctx); ok {
@@ -208,7 +212,10 @@ func (p *Provider) resolveKey(ctx context.Context) (types.ProviderCredential, er
 		if err == nil {
 			return p.validated(ctx, cred)
 		}
-		fallthrough
+		if !errors.Is(err, types.ErrNoProviderKey) {
+			return types.ProviderCredential{}, fmt.Errorf("resolve provider key: %w", err)
+		}
+		tenant = ""
 	default:
 	}
 	cred, err := p.keys.ProviderKey(ctx, p.profile.Name, tenant)

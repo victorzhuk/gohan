@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/victorzhuk/gohan/core"
+	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/tokens"
 )

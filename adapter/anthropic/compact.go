@@ -18,8 +18,9 @@ import (
 // endpoint and credential seam the Model uses; core never imports this
 // package, so the caller binds it through ContextPolicy.Compactor.
 type ProviderCompact struct {
-	cfg Config
-	hc  *http.Client
+	cfg  Config
+	hc   *http.Client
+	keys types.ProviderKeySource
 }
 
 // NewProviderCompact validates the profile the compactor folds for.
@@ -27,13 +28,14 @@ func NewProviderCompact(cfg Config) (*ProviderCompact, error) {
 	if cfg.Profile.Name == "" {
 		return nil, errors.New("anthropic: profile name is required")
 	}
+	keys, err := credentialSource(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.Endpoint == "" {
 		cfg.Endpoint = defaultEndpoint
 	}
-	if cfg.Client == nil {
-		cfg.Client = http.DefaultClient
-	}
-	return &ProviderCompact{cfg: cfg, hc: cfg.Client}, nil
+	return &ProviderCompact{cfg: cfg, hc: servedClient(cfg), keys: keys}, nil
 }
 
 // ServedModes declares the Caps.Compaction modes the compactor serves: the
@@ -82,13 +84,17 @@ func (c *ProviderCompact) compact(ctx context.Context, h stores.History, p types
 	if err != nil {
 		return "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
 	}
+	cred, err := resolveKey(ctx, c.keys, p)
+	if err != nil {
+		return "", &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, compactEndpoint(c.cfg.Endpoint), strings.NewReader(string(body)))
 	if err != nil {
 		return "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("anthropic-version", anthropicVersion)
-	req.Header.Set("x-api-key", c.cfg.APIKey)
+	req.Header.Set("x-api-key", cred.Token)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		if ctxErr := context.Cause(ctx); ctxErr != nil {
@@ -96,7 +102,7 @@ func (c *ProviderCompact) compact(ctx context.Context, h stores.History, p types
 		}
 		return "", &types.ModelError{Class: types.ClassTransient, Provider: providerName, Err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return "", &types.ModelError{
 			Class:    types.ClassPermanent,

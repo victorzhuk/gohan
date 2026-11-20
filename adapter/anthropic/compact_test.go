@@ -82,7 +82,7 @@ func TestProviderCompact(t *testing.T) {
 
 	t.Run("refuses-unserved-mode", func(t *testing.T) {
 		for _, mode := range []types.CompactionMode{types.CompactionNone, types.CompactionOpaqueCap} {
-			cfg := Config{Endpoint: "https://api.test/v1/messages", Profile: profile(mode), Client: &http.Client{Transport: &compactRT{status: 200}}}
+			cfg := Config{Endpoint: "https://api.test/v1/messages", APIKey: "k", Profile: profile(mode), Client: &http.Client{Transport: &compactRT{status: 200}}}
 			c, err := NewProviderCompact(cfg)
 			if err != nil {
 				t.Fatalf("constructor: %v", err)
@@ -98,7 +98,7 @@ func TestProviderCompact(t *testing.T) {
 	})
 
 	t.Run("primitive-error-is-an-error", func(t *testing.T) {
-		cfg := Config{Endpoint: "https://api.test/v1/messages", Profile: profile(types.CompactionTextCap), Client: &http.Client{Transport: &compactRT{status: 500}}}
+		cfg := Config{Endpoint: "https://api.test/v1/messages", APIKey: "k", Profile: profile(types.CompactionTextCap), Client: &http.Client{Transport: &compactRT{status: 500}}}
 		c, err := NewProviderCompact(cfg)
 		if err != nil {
 			t.Fatalf("constructor: %v", err)
