@@ -151,3 +151,34 @@ func TestStreamBuffer(t *testing.T) {
 		})
 	})
 }
+
+func TestStreamBufferFullCount(t *testing.T) {
+	t.Run("reads zero before any overflow", func(t *testing.T) {
+		b := NewStreamBuffer(2)
+		done := make(chan struct{})
+		defer close(done)
+		for i := range 2 {
+			if !b.send(pulled{chunk: types.ModelChunk{Kind: types.DeltaText, Delta: fmt.Sprintf("c%d", i)}}, done) {
+				t.Fatalf("send %d: want buffered", i)
+			}
+		}
+		if got := b.FullCount(); got != 0 {
+			t.Fatalf("%s = %d, want 0 before any overflow", MetricStreamBufferFull, got)
+		}
+	})
+
+	t.Run("counts blocked sends", func(t *testing.T) {
+		b := NewStreamBuffer(1)
+		done := make(chan struct{})
+		close(done)
+		if !b.send(pulled{chunk: types.ModelChunk{Kind: types.DeltaText, Delta: "c0"}}, done) {
+			t.Fatal("send 0: want buffered")
+		}
+		if b.send(pulled{chunk: types.ModelChunk{Kind: types.DeltaText, Delta: "c1"}}, done) {
+			t.Fatal("send 1 on a full buffer with done closed: want false")
+		}
+		if got := b.FullCount(); got != 1 {
+			t.Fatalf("%s = %d, want 1 after the blocked send", MetricStreamBufferFull, got)
+		}
+	})
+}

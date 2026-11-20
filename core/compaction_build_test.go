@@ -58,7 +58,7 @@ func (buildEstimator) Estimate(types.ModelRequest, types.Caps) int { return 1 }
 type buildGuard struct{}
 
 func (buildGuard) Decide(_ context.Context, _ guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
-	return types.Decision[guards.GuardVerdict]{Value: guards.GuardVerdict{Action: guards.Pass}}, nil
+	return types.Decision[guards.GuardVerdict]{Value: guards.GuardVerdict{Action: guards.Pass}, Confidence: 1}, nil
 }
 
 // noCompactionLog hides the optional compaction seam of the wrapped log, so

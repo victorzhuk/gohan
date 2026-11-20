@@ -12,6 +12,10 @@ import (
 	"github.com/victorzhuk/gohan/std/guard"
 )
 
+// newContextGuard is the guard memory writes consult. It is a variable
+// so tests can inject verdicts at this boundary.
+var newContextGuard guards.Guard = guard.NewContextGuard()
+
 // AllowUntrustedMemory opts a flow's memory writes out of the untrusted-turn
 // denial the context guard applies.
 func AllowUntrustedMemory() Option {
@@ -89,7 +93,7 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 	for _, o := range opts {
 		o(&cfg)
 	}
-	g := guard.NewContextGuard()
+	g := newContextGuard
 	write, err := gohan.NewTool("memory_write",
 		"Store one durable memory entry for the current subject",
 		func(ctx context.Context, args memoryWriteArgs) (types.ToolResult, error) {
@@ -106,6 +110,10 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 			})
 			if err != nil {
 				return types.ToolResult{}, fmt.Errorf("memory_write: guard: %w", guards.BlockedFromError(types.StageContext, err))
+			}
+			if guards.Undecided(d) {
+				countWriteDenied(ctx, ri.Principal.Tenant)
+				return deniedWrite("memory_write denied: undecided guard verdict"), nil
 			}
 			if d.Value.Action == guards.Block || (!cfg.allowUntrusted && untrustedWindow(window)) {
 				countWriteDenied(ctx, ri.Principal.Tenant)

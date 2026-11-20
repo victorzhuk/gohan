@@ -338,6 +338,10 @@ func runCompactionStage(ctx context.Context, st *runtime.State, env *turnEnv, re
 		}
 		return compactWithFallback(ctx, st, env)
 	}
+	if guards.Undecided(d) {
+		d.Value.Action = guards.Block
+		d.Value.Reason = "undecided guard verdict"
+	}
 	summary := comp.Summary
 	if d.Value.Action == guards.Rewrite {
 		summary = d.Value.Blocks

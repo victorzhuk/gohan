@@ -21,6 +21,10 @@ import (
 	"github.com/victorzhuk/gohan/std/outputs"
 )
 
+// newInjectionGuard is the tool-result guard for skill bodies. It is a
+// variable so tests can inject verdicts at this boundary.
+var newInjectionGuard guards.Guard = guard.NewInjectionGuard()
+
 // SkillMeta is one catalog entry: identity, prompt-safe description,
 // required-tool declaration, trust and the content hash a release
 // manifest pins.
@@ -217,13 +221,17 @@ func (s *set) loadSkill(ctx context.Context, a loadSkillArgs) (types.ToolResult,
 	}
 	origin := types.Origin{Kind: types.OriginTool, Name: "skill/" + a.Name}
 	body := types.Text{BlockBase: types.BlockBase{Origin: origin}, Text: skill.Body}
-	d, err := gohan.ConsultGuard(ctx, guard.NewInjectionGuard(), guards.GuardInput{
+	d, err := gohan.ConsultGuard(ctx, newInjectionGuard, guards.GuardInput{
 		Stage:  types.StageToolResult,
 		Blocks: []types.Block{body},
 		Origin: origin,
 	})
 	if err != nil {
 		return types.ToolResult{}, err
+	}
+	if guards.Undecided(d) {
+		d.Value.Action = guards.Block
+		d.Value.Reason = "undecided guard verdict"
 	}
 	var blocks []types.Block
 	switch d.Value.Action {

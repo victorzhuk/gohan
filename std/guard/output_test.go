@@ -279,3 +279,58 @@ func TestWindowedRedactionOutput(t *testing.T) {
 		}
 	})
 }
+
+type fixedDecisionGuard struct {
+	d types.Decision[guards.GuardVerdict]
+}
+
+func (g fixedDecisionGuard) Decide(context.Context, guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
+	return g.d, nil
+}
+
+func TestReleaseVerdictConfidence(t *testing.T) {
+	blocks := []types.Block{types.Text{Text: "answer"}}
+
+	t.Run("undecided verdict blocks", func(t *testing.T) {
+		cases := map[string]types.Decision[guards.GuardVerdict]{
+			"zero decision":           {},
+			"pass without confidence": {Value: guards.GuardVerdict{Action: guards.Pass}},
+		}
+		for name, d := range cases {
+			t.Run(name, func(t *testing.T) {
+				got, err := release(context.Background(), fixedDecisionGuard{d}, blocks, fallbackMessage)
+				if got != nil {
+					t.Fatalf("release = %v, want nil", got)
+				}
+				var gbe *types.GuardBlockedError
+				if !errors.As(err, &gbe) {
+					t.Fatalf("err = %v, want *types.GuardBlockedError", err)
+				}
+				if gbe.Stage != types.StageOutput {
+					t.Fatalf("stage = %v, want StageOutput", gbe.Stage)
+				}
+				if gbe.Reason != "undecided guard verdict" {
+					t.Fatalf("reason = %q, want undecided guard verdict", gbe.Reason)
+				}
+				if len(gbe.Fallback.Blocks) != 1 {
+					t.Fatalf("fallback = %+v, want the fallback message", gbe.Fallback)
+				}
+			})
+		}
+	})
+
+	t.Run("decided pass releases", func(t *testing.T) {
+		got, err := release(context.Background(), fixedDecisionGuard{
+			d: types.Decision[guards.GuardVerdict]{
+				Value:      guards.GuardVerdict{Action: guards.Pass},
+				Confidence: 1,
+			},
+		}, blocks, fallbackMessage)
+		if err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		if !slices.Equal(got, blocks) {
+			t.Fatalf("release = %+v, want the input blocks", got)
+		}
+	})
+}

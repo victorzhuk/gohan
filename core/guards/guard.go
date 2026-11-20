@@ -14,7 +14,10 @@ import (
 type GuardAction int
 
 const (
-	// Pass lets the content through unchanged.
+	// Pass lets the content through unchanged. It is the enum's zero
+	// value, so a verdict nobody decided reads as Pass: consumers must
+	// route Undecided decisions to their stage's block path, and a
+	// decider that means Pass reports it with Confidence 1.
 	Pass GuardAction = iota
 	// Rewrite replaces the content and continues.
 	Rewrite
@@ -28,6 +31,15 @@ type GuardVerdict struct {
 	// Blocks carries the rewritten content when Action is Rewrite.
 	Blocks []types.Block
 	Reason string
+}
+
+// Undecided reports a decision nobody made: the zero-value verdict (Pass
+// without Blocks) at zero confidence. Guards report Confidence 1, so an
+// absent confidence marks a lost verdict. Sites that turn a verdict into
+// "content passes" treat Undecided as a Block at their stage; a
+// deliberate Pass keeps its confidence.
+func Undecided(d types.Decision[GuardVerdict]) bool {
+	return d.Confidence <= 0 && d.Value.Action == Pass && len(d.Value.Blocks) == 0
 }
 
 // GuardInput is the state a guard decides on.

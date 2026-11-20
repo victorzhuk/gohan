@@ -237,6 +237,10 @@ func release(ctx context.Context, inner guards.Guard, blocks []types.Block, fall
 		}
 		return nil, gbe
 	}
+	if guards.Undecided(d) {
+		d.Value.Action = guards.Block
+		d.Value.Reason = "undecided guard verdict"
+	}
 	switch d.Value.Action {
 	case guards.Block:
 		gbe := &types.GuardBlockedError{Stage: types.StageOutput, Reason: d.Value.Reason}

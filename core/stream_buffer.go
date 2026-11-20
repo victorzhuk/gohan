@@ -41,6 +41,7 @@ func (b *StreamBuffer) send(p pulled, done <-chan struct{}) bool {
 		return true
 	default:
 	}
+	b.full.Add(1)
 	if b.onFull != nil {
 		b.onFull()
 	}

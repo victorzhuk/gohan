@@ -14,6 +14,10 @@ import (
 	guard "github.com/victorzhuk/gohan/std/guard"
 )
 
+// newInjectionGuard is the tool-result guard for retrieved content. It
+// is a variable so tests can inject verdicts at this boundary.
+var newInjectionGuard guards.Guard = guard.NewInjectionGuard()
+
 // retrievalProvider hands the retrieval result to the answer call as turn
 // context, so assembly places it ahead of the new input.
 type retrievalProvider struct {
@@ -73,13 +77,17 @@ func RAG[In, Out any](s *gohan.Stack, retriever types.Tool, answer gohan.Flow[[]
 		if res.Error != nil {
 			return zero, fmt.Errorf("flow.rag: retriever failed: %s", res.Error.Message)
 		}
-		d, err := gohan.ConsultGuard(ctx, guard.NewInjectionGuard(), guards.GuardInput{
+		d, err := gohan.ConsultGuard(ctx, newInjectionGuard, guards.GuardInput{
 			Stage:  types.StageToolResult,
 			Blocks: res.Content,
 			Origin: types.Origin{Kind: types.OriginTool, Name: spec.Name},
 		})
 		if err != nil {
 			return zero, err
+		}
+		if guards.Undecided(d) {
+			d.Value.Action = guards.Block
+			d.Value.Reason = "undecided guard verdict"
 		}
 		var blocks []types.Block
 		switch d.Value.Action {

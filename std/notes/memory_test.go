@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/victorzhuk/gohan/core/guards"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -213,3 +214,81 @@ func (t *countingTel) Count(_ context.Context, name string, n int64, _ ...types.
 }
 
 func (t *countingTel) Record(context.Context, string, float64, ...types.Attr) {}
+
+type fixedVerdictGuard struct {
+	d types.Decision[guards.GuardVerdict]
+}
+
+func (g fixedVerdictGuard) Decide(context.Context, guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
+	return g.d, nil
+}
+
+func withVerdictGuard(d types.Decision[guards.GuardVerdict]) func() {
+	old := newContextGuard
+	newContextGuard = fixedVerdictGuard{d}
+	return func() { newContextGuard = old }
+}
+
+func TestMemoryVerdictConfidence(t *testing.T) {
+	t.Run("undecided verdict denies the write", func(t *testing.T) {
+		cases := map[string]types.Decision[guards.GuardVerdict]{
+			"zero decision":           {},
+			"pass without confidence": {Value: guards.GuardVerdict{Action: guards.Pass}},
+		}
+		for name, d := range cases {
+			t.Run(name, func(t *testing.T) {
+				restore := withVerdictGuard(d)
+				defer restore()
+				write, read, err := Memory(stores.NewMemoryNotes(), stores.MemoryPolicy{})
+				if err != nil {
+					t.Fatalf("Memory: %v", err)
+				}
+				sink := &countingTel{}
+				ctx := types.WithTelemetry(runCtx("t1", "u1"), sink)
+				res, err := write.Call(ctx, json.RawMessage(`{"id":"pref","value":{"theme":"dark"}}`))
+				if err != nil {
+					t.Fatalf("write: %v", err)
+				}
+				if res.Outcome != types.Failed || res.Error == nil || res.Error.Kind != types.Permanent {
+					t.Fatalf("result = %#v, want Failed(Permanent)", res)
+				}
+				if !strings.Contains(res.Error.Message, "undecided guard verdict") {
+					t.Fatalf("denial = %q, want the undecided reason", res.Error.Message)
+				}
+				if sink.counts["gohan.memory.write_denied"] != 1 {
+					t.Fatalf("write_denied = %d, want 1", sink.counts["gohan.memory.write_denied"])
+				}
+				res, err = read.Call(runCtx("t1", "u1"), json.RawMessage(`{}`))
+				if err != nil {
+					t.Fatalf("read: %v", err)
+				}
+				if out := res.Content[0].(types.Text).Text; out != "[]" {
+					t.Fatalf("read = %s, want no entry", out)
+				}
+			})
+		}
+	})
+
+	t.Run("decided pass writes", func(t *testing.T) {
+		restore := withVerdictGuard(types.Decision[guards.GuardVerdict]{
+			Value:      guards.GuardVerdict{Action: guards.Pass},
+			Confidence: 1,
+		})
+		defer restore()
+		write, read, err := Memory(stores.NewMemoryNotes(), stores.MemoryPolicy{})
+		if err != nil {
+			t.Fatalf("Memory: %v", err)
+		}
+		ctx := runCtx("t1", "u1")
+		if _, err := write.Call(ctx, json.RawMessage(`{"id":"pref","value":{"theme":"dark"}}`)); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		res, err := read.Call(ctx, json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if out := res.Content[0].(types.Text).Text; !strings.Contains(out, `"theme":"dark"`) {
+			t.Fatalf("read = %s, want the stored value", out)
+		}
+	})
+}

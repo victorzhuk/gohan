@@ -53,3 +53,25 @@ func TestGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestUndecided(t *testing.T) {
+	tests := []struct {
+		name string
+		d    types.Decision[GuardVerdict]
+		want bool
+	}{
+		{"zero decision", types.Decision[GuardVerdict]{}, true},
+		{"pass without confidence", types.Decision[GuardVerdict]{Value: GuardVerdict{Action: Pass}}, true},
+		{"decided pass", types.Decision[GuardVerdict]{Value: GuardVerdict{Action: Pass}, Confidence: 1}, false},
+		{"pass with partial confidence", types.Decision[GuardVerdict]{Value: GuardVerdict{Action: Pass}, Confidence: 0.5}, false},
+		{"rewrite without confidence", types.Decision[GuardVerdict]{Value: GuardVerdict{Action: Rewrite}}, false},
+		{"block without confidence", types.Decision[GuardVerdict]{Value: GuardVerdict{Action: Block, Reason: "denied"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Undecided(tt.d); got != tt.want {
+				t.Fatalf("Undecided(%+v) = %v, want %v", tt.d, got, tt.want)
+			}
+		})
+	}
+}

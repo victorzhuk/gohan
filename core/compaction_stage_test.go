@@ -38,7 +38,7 @@ type stageGuard struct {
 
 func (g *stageGuard) Decide(_ context.Context, _ guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
 	g.seen++
-	return types.Decision[guards.GuardVerdict]{Value: guards.GuardVerdict{Action: g.action, Blocks: g.blocks, Reason: "stage-test"}}, nil
+	return types.Decision[guards.GuardVerdict]{Value: guards.GuardVerdict{Action: g.action, Blocks: g.blocks, Reason: "stage-test"}, Confidence: 1}, nil
 }
 
 // shrinkProjection drops the first n messages, so the fallback shrinks the
@@ -411,4 +411,42 @@ func TestCompactionStage(t *testing.T) {
 			t.Fatalf("event payloads %d: want 1", n)
 		}
 	})
+}
+
+// zeroVerdictGuard returns the zero-value decision no decider produced.
+type zeroVerdictGuard struct{ seen int }
+
+func (g *zeroVerdictGuard) Decide(_ context.Context, _ guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
+	g.seen++
+	return types.Decision[guards.GuardVerdict]{}, nil
+}
+
+func TestCompactionStageUndecidedVerdict(t *testing.T) {
+	ctx := stageContext(context.Background())
+	msgs := stageTexts(8)
+	g := &zeroVerdictGuard{}
+	cfg, sessions, _, _ := stageConfig(t, ctx, msgs, stageCompactor{}, g, shrinkProjection{drop: 6}, func(_ context.Context, req types.ModelRequest) (int, error) {
+		return blockCount(req), nil
+	})
+	var evs []types.Event
+	if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
+		driveTurns(types.WithSink(ctx, sinkInto(&evs)), cfg, y)
+	}); err != nil {
+		t.Fatalf("drive: %v", err)
+	}
+	if _, err := sessions.Load(ctx, "s1"); !errors.Is(err, stores.ErrSessionNotFound) {
+		t.Fatalf("load err %v: want the session absent, an undecided verdict persists nothing", err)
+	}
+	if g.seen != 1 {
+		t.Fatalf("guard consultations %d: want 1", g.seen)
+	}
+	var reason string
+	for _, ev := range evs {
+		if gb, ok := ev.(types.GuardBlocked); ok && gb.Stage == types.StageContext {
+			reason = gb.Reason
+		}
+	}
+	if reason != "undecided guard verdict" {
+		t.Fatalf("block reason %q: want undecided guard verdict", reason)
+	}
 }
