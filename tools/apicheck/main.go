@@ -414,11 +414,11 @@ func loadPackages(dir, modMode string) (map[string]map[string]*symbol, error) {
 
 // dumpPortSets prints one tab-separated line per exported named interface of
 // the tree rooted at dir: import path, type name and the sorted explicit
-// method names. Embedded interfaces contribute no member, matching
-// interfaceShape, so this render and the api:check comparison shape agree by
-// construction. The generator joins on this output, so it stays a pure
+// method names. The generator joins on this output, so it stays a pure
 // printer: no exceptions, no comparison, and load errors fail the run rather
-// than printing a partial dump.
+// than printing a partial dump. The api:check comparison covers the
+// completed method set including embedded interfaces, which is a superset
+// of this explicit-method listing.
 func dumpPortSets(dir string) error {
 	// parseUnits skips dot-prefixed entries, and the walk root itself is
 	// named "." when dir is relative, so load "." only in absolute form.
@@ -875,24 +875,24 @@ func structShape(st *types.Struct, q types.Qualifier) (string, map[string]string
 	return "struct{" + strings.Join(parts, ";") + "}", fields
 }
 
-// interfaceShape renders the explicitly declared methods sorted by name and
-// the matching canonical identity sequence; embedded interfaces contribute
-// no textual member, matching their structural satisfaction by implementers.
+// interfaceShape renders the completed method set sorted by name and the
+// matching canonical identity sequence. The completed set resolves embedded
+// interfaces recursively, so a method added anywhere in the embed chain is
+// reported as an addition to the embedding interface, and a method that
+// only moves between an interface and its embeds keeps the set identical
+// and stays compatible. Identities compare package-qualified signatures, so
+// equal method shapes from different packages never collide.
 func interfaceShape(it *types.Interface, q types.Qualifier) (string, string) {
-	parts := make([]string, 0, it.NumExplicitMethods())
-	ids := make([]string, 0, it.NumExplicitMethods())
-	for i := range it.NumExplicitMethods() {
-		m := it.ExplicitMethod(i)
+	parts := make([]string, 0, it.NumMethods())
+	ids := make([]string, 0, it.NumMethods())
+	for i := range it.NumMethods() {
+		m := it.Method(i)
 		sig, ok := m.Type().(*types.Signature)
 		if !ok {
 			continue
 		}
 		parts = append(parts, m.Name()+" "+signatureString(sig, q))
-		id := signatureIdentity(sig, "")
-		if recv := sig.Recv(); recv != nil {
-			id = signatureIdentity(sig, canonicalType(recv.Type()))
-		}
-		ids = append(ids, m.Name()+" "+id)
+		ids = append(ids, m.Name()+" "+signatureIdentity(sig, ""))
 	}
 	sort.Strings(parts)
 	sort.Strings(ids)
