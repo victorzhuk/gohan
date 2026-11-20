@@ -32,11 +32,16 @@ func WithRunInfo(src stores.RunInfoSource) RunOption {
 	return func(s *Runs) { s.info = src }
 }
 
-// NewRuns builds the runs store on db.
+// NewRuns builds the runs store on db. Without WithRunInfo the store
+// resolves the run info from ctx, so an unwired store can never stamp
+// every run row, operation id and notice with an empty tenant.
 func NewRuns(db *DB, opts ...RunOption) *Runs {
 	s := &Runs{db: db, reg: stores.NewSchemaRegistry(), notic: &noticeOutbox{db: db}}
 	for _, o := range opts {
 		o(s)
+	}
+	if s.info == nil {
+		s.info = types.RunInfoFrom
 	}
 	return s
 }
@@ -538,8 +543,8 @@ func (s *Runs) Stale(ctx context.Context, staleAfter time.Duration, limit int) (
 	}
 	cutoff := now.Add(-staleAfter)
 	rows, err := s.db.pool.Query(ctx,
-		`SELECT `+runColumns+` FROM run_record WHERE state IN (0, 2) AND heartbeat_at <= $1 ORDER BY heartbeat_at LIMIT $2`,
-		cutoff, limit)
+		`SELECT `+runColumns+` FROM run_record WHERE state IN ($1, $2) AND heartbeat_at <= $3 ORDER BY heartbeat_at LIMIT $4`,
+		stores.Running, stores.Resuming, cutoff, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list stale runs: %w", err)
 	}

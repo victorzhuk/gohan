@@ -25,9 +25,9 @@ func Build(ctx context.Context, dsn string, tags types.CostTags, opts ...Option)
 	}
 	return &Stores{
 		Sessions:    NewSessionLog(db),
-		Runs:        NewRuns(db),
+		Runs:        NewRuns(db, WithRunInfo(types.RunInfoFrom)),
 		Events:      NewEventLog(db),
-		Checkpoints: NewCheckpoints(db),
+		Checkpoints: NewCheckpoints(db, WithCheckpointRunInfo(types.RunInfoFrom)),
 		Journal:     NewJournal(db),
 		Outputs:     NewOutputs(db),
 		Notes:       NewNotes(db),

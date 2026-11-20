@@ -32,11 +32,17 @@ func WithCheckpointRunInfo(src stores.RunInfoSource) CheckpointOption {
 	return func(s *Checkpoints) { s.runs = src }
 }
 
-// NewCheckpoints builds the checkpoint store on db.
+// NewCheckpoints builds the checkpoint store on db. Without
+// WithCheckpointRunInfo the store resolves the run info from ctx, so a
+// checkpoint without an explicit RunID keeps its owning run instead of
+// being written against an empty run_id.
 func NewCheckpoints(db *DB, opts ...CheckpointOption) *Checkpoints {
 	s := &Checkpoints{db: db, reg: stores.NewSchemaRegistry()}
 	for _, o := range opts {
 		o(s)
+	}
+	if s.runs == nil {
+		s.runs = types.RunInfoFrom
 	}
 	return s
 }
