@@ -118,10 +118,10 @@ func (j *fakeJournal) Reserve(_ context.Context, k types.CallKey, _ string, fp s
 	j.seq = append(j.seq, "reserve:"+k.CallID)
 	j.inOpen++
 	if e, ok := j.ended[k]; ok {
-		return e, true, nil
+		return e, false, nil
 	}
 	j.fps[k] = fp
-	return stores.Entry{Args: append(json.RawMessage(nil), args...)}, false, nil
+	return stores.Entry{Args: append(json.RawMessage(nil), args...)}, true, nil
 }
 
 // ByFingerprint answers the replay lookup: it returns every completed

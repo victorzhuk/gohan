@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"github.com/victorzhuk/gohan/core/stores"
@@ -37,6 +38,9 @@ type SchedulerConfig struct {
 // order after the read-only group, each journaled reserve → call →
 // complete. One call's failure never cancels another: every call produces
 // a result, and the first execution error is returned after the batch.
+// A panicking call is contained at the batch boundary and renders as a
+// Failed(Permanent) result; an execution error leaves the call's journal
+// entry reserved for Verify to reconcile on resume.
 // Results come back in call order, never completion order.
 func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg SchedulerConfig) ([]types.ToolResult, error) {
 	if cfg.Shield != nil {
@@ -46,7 +50,7 @@ func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg Sch
 	if !cfg.Parallel {
 		var batchErr error
 		for i, call := range calls {
-			res, err := execOne(ctx, call, exec, cfg)
+			res, err := execCall(ctx, call, exec, cfg)
 			results[i] = res
 			if err != nil && batchErr == nil {
 				batchErr = err
@@ -77,7 +81,7 @@ func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg Sch
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := execOne(ctx, calls[i], exec, cfg)
+			res, err := execCall(ctx, calls[i], exec, cfg)
 			results[i] = res
 			if err != nil {
 				once.Do(func() { batchErr = err })
@@ -86,7 +90,7 @@ func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg Sch
 	}
 	wg.Wait()
 	for _, i := range sequential {
-		res, err := execOne(ctx, calls[i], exec, cfg)
+		res, err := execCall(ctx, calls[i], exec, cfg)
 		results[i] = res
 		if err != nil && batchErr == nil {
 			batchErr = err
@@ -95,8 +99,32 @@ func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg Sch
 	return results, batchErr
 }
 
+// execCall runs one call and contains a panic at the batch boundary: a
+// panicking tool becomes a Failed(Permanent) result whose cause names the
+// tool and the panic value, and the entry the journal reserve holds stays
+// for Verify to reconcile.
+func execCall(ctx context.Context, call types.ToolUse, exec ToolFunc, cfg SchedulerConfig) (res types.ToolResult, err error) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		res = types.ToolResult{
+			ID:      call.ID,
+			Outcome: types.Failed,
+			Error:   &types.ToolError{Kind: types.Permanent, Message: fmt.Sprintf("tool %s panicked: %v", call.Name, r)},
+		}
+		err = &types.StepError{Step: call.Name, Err: fmt.Errorf("panic: %v", r)}
+	}()
+	return execOne(ctx, call, exec, cfg)
+}
+
 // execOne runs one call, replaying a recorded journal entry instead of
-// executing when the journal already holds one for the call's key.
+// executing when the journal already holds a completed one for the call's
+// key. A reserved entry — a call whose earlier attempt never settled —
+// re-executes on the same pinned key. An execution error leaves the
+// reservation open; nothing records a result the call never settled, so
+// Verify reconciles it through the journal's unknown set on resume.
 func execOne(ctx context.Context, call types.ToolUse, exec ToolFunc, cfg SchedulerConfig) (types.ToolResult, error) {
 	effect := types.ReadOnly
 	if cfg.EffectOf != nil {
@@ -106,16 +134,22 @@ func execOne(ctx context.Context, call types.ToolUse, exec ToolFunc, cfg Schedul
 		return exec(ctx, call)
 	}
 	key := cfg.Key(call)
-	entry, replayed, err := cfg.Journal.Reserve(ctx, key, call.Name, cfg.Fingerprint(call), json.RawMessage(call.Args))
+	entry, created, err := cfg.Journal.Reserve(ctx, key, call.Name, cfg.Fingerprint(call), json.RawMessage(call.Args))
 	if err != nil {
 		return types.ToolResult{}, err
 	}
-	if replayed {
+	if !created && entry.State == stores.Completed {
 		return entry.Result, nil
 	}
 	res, err := exec(ctx, call)
-	if cerr := cfg.Journal.Complete(ctx, key, res); err == nil {
-		err = cerr
+	if err != nil {
+		// The outcome is unknown: a reserved entry stays reserved and a
+		// fresh one stays fresh, so Verify reconciles it through the
+		// journal's unknown set on resume.
+		return res, err
 	}
-	return res, err
+	if cerr := cfg.Journal.Complete(ctx, key, res); cerr != nil {
+		return res, cerr
+	}
+	return res, nil
 }
