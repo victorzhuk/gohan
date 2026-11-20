@@ -2,38 +2,32 @@
   "flow.route-selects-subflow": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
-    "title": "route selects subflow",
-    "deferred_to": "M4"
+    "title": "route selects subflow"
   },
   "flow.pipeline-sequential-composition": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
-    "title": "pipeline composes sequentially",
-    "deferred_to": "M4"
+    "title": "pipeline composes sequentially"
   },
   "flow.rag-retrieval-guarded": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
-    "title": "retrieval is guarded",
-    "deferred_to": "M4"
+    "title": "retrieval is guarded"
   },
   "flow.judge-decider-score": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
-    "title": "judge returns a score",
-    "deferred_to": "M4"
+    "title": "judge returns a score"
   },
   "flow.refine-iteration-cap": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
-    "title": "refinement has an iteration cap",
-    "deferred_to": "M4"
+    "title": "refinement has an iteration cap"
   },
   "flow.quarantine-origins": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
-    "title": "quarantine retains origins",
-    "deferred_to": "M4"
+    "title": "quarantine retains origins"
   },
   "flow.plain-invoke": {
     "capability": "flow",
@@ -48,8 +42,7 @@
   "flow.backend-swap": {
     "capability": "flow",
     "origin": "R1",
-    "title": "backend swap",
-    "deferred_to": "M2"
+    "title": "backend swap"
   },
   "messages.order-preserved": {
     "capability": "messages",
@@ -319,92 +312,77 @@
   "cache.refused-on-conversation": {
     "capability": "cache",
     "origin": "R5s",
-    "title": "refused on conversation",
-    "deferred_to": "M1"
+    "title": "refused on conversation"
   },
   "cache.key-includes-manifest": {
     "capability": "cache",
     "origin": "R5s",
-    "title": "key includes manifest",
-    "deferred_to": "M1"
+    "title": "key includes manifest"
   },
   "cache.never-cache-failures": {
     "capability": "cache",
     "origin": "R5s",
-    "title": "never cache failures",
-    "deferred_to": "M1"
+    "title": "never cache failures"
   },
   "cache.prefix-hit": {
     "capability": "cache",
     "origin": "m1-exact-match-cache",
-    "title": "identical prefix hits",
-    "deferred_to": "M1"
+    "title": "identical prefix hits"
   },
   "cache.prefix-miss-repopulates": {
     "capability": "cache",
     "origin": "m1-exact-match-cache",
-    "title": "repopulating miss writes the prefix",
-    "deferred_to": "M1"
+    "title": "repopulating miss writes the prefix"
   },
   "cache.scope-isolation": {
     "capability": "cache",
     "origin": "m1-exact-match-cache",
-    "title": "scope is never crossed",
-    "deferred_to": "M1"
+    "title": "scope is never crossed"
   },
   "cache.hit-usage": {
     "capability": "cache",
     "origin": "m1-exact-match-cache",
-    "title": "hit reports cached input",
-    "deferred_to": "M1"
+    "title": "hit reports cached input"
   },
   "cache.miss-write-usage": {
     "capability": "cache",
     "origin": "m1-exact-match-cache",
-    "title": "repopulating miss reports cache write",
-    "deferred_to": "M1"
+    "title": "repopulating miss reports cache write"
   },
   "cache.hit-miss-metrics": {
     "capability": "cache",
     "origin": "m1-exact-match-cache",
-    "title": "hit and miss counted",
-    "deferred_to": "M1"
+    "title": "hit and miss counted"
   },
   "redaction.pseudonym-stable-within-session": {
     "capability": "redaction",
     "origin": "R5x",
-    "title": "pseudonym stable within session",
-    "deferred_to": "M1"
+    "title": "pseudonym stable within session"
   },
   "redaction.stores-never-see-raw-entities": {
     "capability": "redaction",
     "origin": "R5x",
-    "title": "stores never see raw entities",
-    "deferred_to": "M1"
+    "title": "stores never see raw entities"
   },
   "redaction.streaming-rehydration": {
     "capability": "redaction",
     "origin": "R5x",
-    "title": "streaming rehydration",
-    "deferred_to": "M1"
+    "title": "streaming rehydration"
   },
   "redaction.hallucinated-token-dropped": {
     "capability": "redaction",
     "origin": "R5x",
-    "title": "hallucinated token dropped",
-    "deferred_to": "M1"
+    "title": "hallucinated token dropped"
   },
   "redaction.erasure": {
     "capability": "redaction",
     "origin": "R5x",
-    "title": "erasure",
-    "deferred_to": "M1"
+    "title": "erasure"
   },
   "redaction.residency-enforced-at-build": {
     "capability": "redaction",
     "origin": "R5x",
-    "title": "residency enforced at build",
-    "deferred_to": "M1"
+    "title": "residency enforced at build"
   },
   "guards.input-injection-blocked": {
     "capability": "guards",
@@ -429,8 +407,7 @@
   "guards.redaction": {
     "capability": "guards",
     "origin": "R7",
-    "title": "redaction",
-    "deferred_to": "M1"
+    "title": "redaction"
   },
   "guards.notes-poisoning-blocked": {
     "capability": "guards",
@@ -445,8 +422,7 @@
   "guards.origin-survives-conversion": {
     "capability": "guards",
     "origin": "R5e",
-    "title": "origin survives conversion",
-    "deferred_to": "M2"
+    "title": "origin survives conversion"
   },
   "guards.origin-not-caller-settable": {
     "capability": "guards",
@@ -551,8 +527,7 @@
   "stores.same-transaction-journal": {
     "capability": "stores",
     "origin": "R5",
-    "title": "same-transaction journal",
-    "deferred_to": "M1"
+    "title": "same-transaction journal"
   },
   "stores.late-commit": {
     "capability": "stores",
@@ -627,74 +602,62 @@
   "stores.shared-pool-across-services": {
     "capability": "stores",
     "origin": "R5n",
-    "title": "shared pool across services",
-    "deferred_to": "M3"
+    "title": "shared pool across services"
   },
   "stores.batch-yields-to-interactive": {
     "capability": "stores",
     "origin": "R5n",
-    "title": "batch yields to interactive",
-    "deferred_to": "M3"
+    "title": "batch yields to interactive"
   },
   "stores.daily-pool-budget": {
     "capability": "stores",
     "origin": "R5n",
-    "title": "daily pool budget",
-    "deferred_to": "M3"
+    "title": "daily pool budget"
   },
   "stores.redis-limiter-store-clock": {
     "capability": "stores",
     "origin": "m3-redis-stores",
-    "title": "limiter decided on store clock",
-    "deferred_to": "M3"
+    "title": "limiter decided on store clock"
   },
   "stores.redis-admission-class-share": {
     "capability": "stores",
     "origin": "m3-redis-stores",
-    "title": "admission class share",
-    "deferred_to": "M3"
+    "title": "admission class share"
   },
   "stores.redis-pool-budget-window-reset": {
     "capability": "stores",
     "origin": "m3-redis-stores",
-    "title": "pool budget window reset",
-    "deferred_to": "M3"
+    "title": "pool budget window reset"
   },
   "stores.redis-eventlog-shared-reattach": {
     "capability": "stores",
     "origin": "m3-redis-stores",
-    "title": "shared eventlog reattach",
-    "deferred_to": "M3"
+    "title": "shared eventlog reattach"
   },
   "stores.redis-eventlog-compaction-idempotent": {
     "capability": "stores",
     "origin": "m3-redis-stores",
-    "title": "eventlog compaction idempotent",
-    "deferred_to": "M3"
+    "title": "eventlog compaction idempotent"
   },
   "stores.redis-conformance-parity": {
     "capability": "stores",
     "origin": "m3-redis-stores",
-    "title": "conformance parity",
-    "deferred_to": "M3"
+    "title": "conformance parity"
   },
   "stores.retention-by-partition": {
     "capability": "stores",
     "origin": "R5u",
-    "title": "retention by partition",
-    "deferred_to": "M3"
+    "title": "retention by partition"
   },
   "stores.transaction-across-model-call": {
     "capability": "stores",
     "origin": "R5u",
-    "title": "transaction across model call",
-    "deferred_to": "M3"
+    "title": "transaction across model call"
   },
   "stores.bloat-bound": {
     "capability": "stores",
     "origin": "R5u",
-    "title": "bloat bound",
-    "deferred_to": "M3"
+    "title": "bloat bound"
   },
   "recovery.pod-dies-mid-turn": {
     "capability": "recovery",
@@ -729,8 +692,7 @@
   "limits.limits-under-foreign-backend": {
     "capability": "limits",
     "origin": "R5c",
-    "title": "limits under foreign backend",
-    "deferred_to": "M2"
+    "title": "limits under foreign backend"
   },
   "runtime.plain-answer": {
     "capability": "runtime",
@@ -770,12 +732,10 @@
   "runtime.governed-components-in-eino-graph": {
     "capability": "runtime",
     "origin": "R13",
-    "title": "governed components in eino graph",
-    "deferred_to": "M2"
+    "title": "governed components in eino graph"
   },
   "runtime.message-round-trip": {
     "capability": "runtime",
-    "deferred_to": "M2",
     "origin": "R13",
     "title": "message round trip (cross-backend: eino AgenticMessage and adk-go genai.Content)"
   },
@@ -807,8 +767,7 @@
   "telemetry.same-tree-on-all-backends": {
     "capability": "telemetry",
     "origin": "R12",
-    "title": "same tree on all backends",
-    "deferred_to": "M3"
+    "title": "same tree on all backends"
   },
   "telemetry.ttft-and-tpot": {
     "capability": "telemetry",
@@ -828,14 +787,12 @@
   "telemetry.langfuse-preset": {
     "capability": "telemetry",
     "origin": "R5r",
-    "title": "Langfuse preset",
-    "deferred_to": "M4"
+    "title": "Langfuse preset"
   },
   "telemetry.prompt-source-outage": {
     "capability": "telemetry",
     "origin": "R5r",
-    "title": "prompt source outage",
-    "deferred_to": "M4"
+    "title": "prompt source outage"
   },
   "telemetry.replay-strictness": {
     "capability": "telemetry",
@@ -880,98 +837,82 @@
   "structured-output.cap-negotiation": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "resolver honours the cap",
-    "deferred_to": "M3"
+    "title": "resolver honours the cap"
   },
   "structured-output.dynamic-schema-without-cap": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "dynamic schema without the cap fails permanently",
-    "deferred_to": "M3"
+    "title": "dynamic schema without the cap fails permanently"
   },
   "structured-output.openai-strict-response-format": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "openai strict response format",
-    "deferred_to": "M3"
+    "title": "openai strict response format"
   },
   "structured-output.unrepresentable-mechanism": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "unrepresentable mechanism fails permanently",
-    "deferred_to": "M3"
+    "title": "unrepresentable mechanism fails permanently"
   },
   "structured-output.tool-schema-fallback": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "tool schema fallback validates",
-    "deferred_to": "M3"
+    "title": "tool schema fallback validates"
   },
   "structured-output.unrepresentable-schema": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "unrepresentable schema rejected at build",
-    "deferred_to": "M3"
+    "title": "unrepresentable schema rejected at build"
   },
   "structured-output.bounds-stay-validation": {
     "capability": "structured-output",
     "origin": "m3-constrained-output",
-    "title": "bounds stay a validation failure",
-    "deferred_to": "M3"
+    "title": "bounds stay a validation failure"
   },
   "engines.redelivery-returns-the-same-result": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "redelivery returns the same result",
-    "deferred_to": "M0.5"
+    "title": "redelivery returns the same result"
   },
   "engines.duplicate-workers": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "duplicate workers",
-    "deferred_to": "M0.5"
+    "title": "duplicate workers"
   },
   "engines.crash-after-consume": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "crash after consume",
-    "deferred_to": "M0.5"
+    "title": "crash after consume"
   },
   "engines.suspended-runs-are-not-reclaimed": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "suspended runs are not reclaimed",
-    "deferred_to": "M0.5"
+    "title": "suspended runs are not reclaimed"
   },
   "engines.revoked-authority-on-resume": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "revoked authority on resume",
-    "deferred_to": "M0.5"
+    "title": "revoked authority on resume"
   },
   "engines.frozen-flag-on-replay": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "frozen flag on replay",
-    "deferred_to": "M0.5"
+    "title": "frozen flag on replay"
   },
   "engines.live-deny-beats-approval": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "live deny beats approval",
-    "deferred_to": "M0.5"
+    "title": "live deny beats approval"
   },
   "engines.stale-control-state": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "stale control state",
-    "deferred_to": "M0.5"
+    "title": "stale control state"
   },
   "engines.definition-pinned-across-deploy": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "definition pinned across deploy",
-    "deferred_to": "M4"
+    "title": "definition pinned across deploy"
   },
   "engines.expression-cannot-reach-a-host-call": {
     "capability": "engines",
@@ -981,8 +922,7 @@
   "engines.replay-is-step-re-execution": {
     "capability": "engines",
     "origin": "R5v",
-    "title": "replay is step re-execution",
-    "deferred_to": "M0.5"
+    "title": "replay is step re-execution"
   },
   "engines.adkgo-runtime-conformance": {
     "capability": "engines",
@@ -1022,20 +962,17 @@
   "languages.same-definition-two-front-ends": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "same definition, two front-ends",
-    "deferred_to": "M4"
+    "title": "same definition, two front-ends"
   },
   "languages.unknown-call-rejected": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "unknown call rejected",
-    "deferred_to": "M4"
+    "title": "unknown call rejected"
   },
   "languages.schema-mismatch-rejected": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "schema mismatch rejected",
-    "deferred_to": "M4"
+    "title": "schema mismatch rejected"
   },
   "languages.expression-cannot-escape": {
     "capability": "languages",
@@ -1050,62 +987,52 @@
   "languages.language-admission": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "language admission",
-    "deferred_to": "M4"
+    "title": "language admission"
   },
   "languages.unbounded-loop-rejected": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "unbounded loop rejected",
-    "deferred_to": "M4"
+    "title": "unbounded loop rejected"
   },
   "languages.approval-on-a-definition-step": {
     "capability": "languages",
     "origin": "R5w",
-    "title": "approval on a definition step",
-    "deferred_to": "M4"
+    "title": "approval on a definition step"
   },
   "lifecycle.sunset-inside-notice-window": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "sunset inside notice window",
-    "deferred_to": "M1"
+    "title": "sunset inside notice window"
   },
   "lifecycle.deprecated-never-silent": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "deprecated never silent",
-    "deferred_to": "M1"
+    "title": "deprecated never silent"
   },
   "lifecycle.successor-params-validated": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "successor params validated",
-    "deferred_to": "M1"
+    "title": "successor params validated"
   },
   "lifecycle.upcast-on-read": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "upcast on read",
-    "deferred_to": "M1"
+    "title": "upcast on read"
   },
   "lifecycle.historical-fixtures": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "historical fixtures",
-    "deferred_to": "M1"
+    "title": "historical fixtures"
   },
   "lifecycle.cost-tags-forwarded": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "cost tags forwarded",
-    "deferred_to": "M1"
+    "title": "cost tags forwarded"
   },
   "lifecycle.cache-write-socialized": {
     "capability": "lifecycle",
     "origin": "R5y",
-    "title": "cache write socialized",
-    "deferred_to": "M1"
+    "title": "cache write socialized"
   },
   "performance.chain-overhead-within-budget": {
     "capability": "performance",
@@ -1125,20 +1052,17 @@
   "performance.disconnect-storm-exactly-once": {
     "capability": "performance",
     "origin": "m3-s3-loadtest",
-    "title": "disconnect storm exactly once",
-    "deferred_to": "M3"
+    "title": "disconnect storm exactly once"
   },
   "performance.disconnect-storm-recovery": {
     "capability": "performance",
     "origin": "m3-s3-loadtest",
-    "title": "disconnect storm recovery",
-    "deferred_to": "M3"
+    "title": "disconnect storm recovery"
   },
   "performance.noisy-neighbor-isolation": {
     "capability": "performance",
     "origin": "m3-s3-loadtest",
-    "title": "noisy neighbor isolation",
-    "deferred_to": "M3"
+    "title": "noisy neighbor isolation"
   },
   "performance.live-kafka-refunds-under-load": {
     "capability": "performance",
@@ -1161,56 +1085,47 @@
   "context.summarize-prompt-from-promptset": {
     "capability": "context",
     "origin": "m4-flow-recipes",
-    "title": "summarize uses PromptSet compaction prompt",
-    "deferred_to": "M4"
+    "title": "summarize uses PromptSet compaction prompt"
   },
   "context.summarize-policy-source": {
     "capability": "context",
     "origin": "m4-flow-recipes",
-    "title": "summarize policy follows profile",
-    "deferred_to": "M4"
+    "title": "summarize policy follows profile"
   },
   "context.projection-does-not-write": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "session log untouched",
-    "deferred_to": "M2"
+    "title": "session log untouched"
   },
   "context.projection-deterministic": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "deterministic projection",
-    "deferred_to": "M2"
+    "title": "deterministic projection"
   },
   "context.keep-last-n": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "keep last N",
-    "deferred_to": "M2"
+    "title": "keep last N"
   },
   "context.notes-excluded": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "notes never cleared",
-    "deferred_to": "M2"
+    "title": "notes never cleared"
   },
   "context.clear-at-least": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "batched clearing",
-    "deferred_to": "M2"
+    "title": "batched clearing"
   },
   "context.compaction-persisted": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "compaction appended",
-    "deferred_to": "M2"
+    "title": "compaction appended"
   },
   "context.replay-after-compaction": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "replay after compaction",
-    "deferred_to": "M2"
+    "title": "replay after compaction"
   },
   "context.research-report-compaction": {
     "capability": "context",
@@ -1222,32 +1137,27 @@
   "context.pending-call-survives": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "pending call survives",
-    "deferred_to": "M2"
+    "title": "pending call survives"
   },
   "context.summary-guarded": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "summary is guarded",
-    "deferred_to": "M2"
+    "title": "summary is guarded"
   },
   "context.opaque-bound-to-model": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "opaque compaction bound to model",
-    "deferred_to": "M2"
+    "title": "opaque compaction bound to model"
   },
   "context.opaque-fallback-rejected": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "opaque under cross-provider fallback rejected",
-    "deferred_to": "M2"
+    "title": "opaque under cross-provider fallback rejected"
   },
   "context.compaction-audited": {
     "capability": "context",
     "origin": "ADR-0090",
-    "title": "compaction audited",
-    "deferred_to": "M2"
+    "title": "compaction audited"
   },
   "build.opaque-compaction-fallback": {
     "capability": "build",
@@ -1282,56 +1192,47 @@
   "subflows.nested-approval": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "approval inside child",
-    "deferred_to": "M3"
+    "title": "approval inside child"
   },
   "subflows.nested-resume": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "resume routes to child",
-    "deferred_to": "M3"
+    "title": "resume routes to child"
   },
   "subflows.nested-tokens-single-use": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "both tokens single-use",
-    "deferred_to": "M3"
+    "title": "both tokens single-use"
   },
   "subflows.max-depth": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "depth limit",
-    "deferred_to": "M3"
+    "title": "depth limit"
   },
   "subflows.max-parallel-children": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "parallel children",
-    "deferred_to": "M3"
+    "title": "parallel children"
   },
   "subflows.child-wall-clock": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "child wall clock",
-    "deferred_to": "M3"
+    "title": "child wall clock"
   },
   "subflows.fixed-cost-share": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "fixed cost share",
-    "deferred_to": "M3"
+    "title": "fixed cost share"
   },
   "subflows.fail-fast": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "fail fast",
-    "deferred_to": "M3"
+    "title": "fail fast"
   },
   "subflows.collect-partials": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "collect partials",
-    "deferred_to": "M3"
+    "title": "collect partials"
   },
   "subflows.cancel-propagates": {
     "capability": "subflows",
@@ -1347,74 +1248,62 @@
   "subflows.suspension-depth-two-chain": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "depth-two suspension chains to root",
-    "deferred_to": "M3"
+    "title": "depth-two suspension chains to root"
   },
   "subflows.resume-consumes-chain": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "resume consumes one token per level",
-    "deferred_to": "M3"
+    "title": "resume consumes one token per level"
   },
   "subflows.inner-token-consumed-by-chain": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "inner token after chain consumed",
-    "deferred_to": "M3"
+    "title": "inner token after chain consumed"
   },
   "subflows.nested-depth-allowance": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "nested depth allowance shrinks",
-    "deferred_to": "M3"
+    "title": "nested depth allowance shrinks"
   },
   "subflows.nested-cost-inheritance": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "nested cost inherits tree remaining",
-    "deferred_to": "M3"
+    "title": "nested cost inherits tree remaining"
   },
   "subflows.nested-wall-clock-inheritance": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "nested wall clock inherits remaining",
-    "deferred_to": "M3"
+    "title": "nested wall clock inherits remaining"
   },
   "subflows.fanout-results-keyed": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "results keyed to inputs",
-    "deferred_to": "M3"
+    "title": "results keyed to inputs"
   },
   "subflows.fanout-cost-attribution": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "per-child cost attribution",
-    "deferred_to": "M3"
+    "title": "per-child cost attribution"
   },
   "subflows.fanout-per-wave-cap": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "per-wave concurrency",
-    "deferred_to": "M3"
+    "title": "per-wave concurrency"
   },
   "subflows.fanout-partial-positions": {
     "capability": "subflows",
     "origin": "ADR-0182",
-    "title": "partial error names positions",
-    "deferred_to": "M3"
+    "title": "partial error names positions"
   },
   "stores.run-cost-optional": {
     "capability": "stores",
     "origin": "ADR-0182",
-    "title": "run cost recorded when the store supports it",
-    "deferred_to": "M3"
+    "title": "run cost recorded when the store supports it"
   },
   "interop.awaiting-input-roundtrip": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "structured input round-trip",
-    "deferred_to": "M3"
+    "title": "structured input round-trip"
   },
   "interop.awaiting-input-invalid": {
     "capability": "interop",
@@ -1424,176 +1313,147 @@
   "interop.annotations-never-raise": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "annotations never raise",
-    "deferred_to": "M3"
+    "title": "annotations never raise"
   },
   "interop.mrtr-confirmation": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "input_required as suspension",
-    "deferred_to": "M3"
+    "title": "input_required as suspension"
   },
   "interop.mrtr-replay": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "replay with inputResponses",
-    "deferred_to": "M3"
+    "title": "replay with inputResponses"
   },
   "interop.task-handle": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "task handle",
-    "deferred_to": "M3"
+    "title": "task handle"
   },
   "interop.catalog-ttl": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "catalog ttl",
-    "deferred_to": "M3"
+    "title": "catalog ttl"
   },
   "interop.server-input-required": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "approval as input_required",
-    "deferred_to": "M3"
+    "title": "approval as input_required"
   },
   "interop.server-stateless-resume": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "stateless retry resumes",
-    "deferred_to": "M3"
+    "title": "stateless retry resumes"
   },
   "interop.server-long-task": {
     "capability": "interop",
     "origin": "ADR-0092",
-    "title": "long flow as task",
-    "deferred_to": "M3"
+    "title": "long flow as task"
   },
   "interop.client-deferred-registration": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "deferred registration",
-    "deferred_to": "M3"
+    "title": "deferred registration"
   },
   "interop.client-guarding-intact": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "guarding intact",
-    "deferred_to": "M3"
+    "title": "guarding intact"
   },
   "interop.client-description-drift": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "description drift",
-    "deferred_to": "M3"
+    "title": "description drift"
   },
   "interop.client-awaiting-input-schema": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "awaiting input schema",
-    "deferred_to": "M3"
+    "title": "awaiting input schema"
   },
   "interop.server-suspension-token-error": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "suspension token error",
-    "deferred_to": "M3"
+    "title": "suspension token error"
   },
   "interop.server-awaiting-input-token": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "awaiting input token",
-    "deferred_to": "M3"
+    "title": "awaiting input token"
   },
   "interop.server-suspensions-never-protocol-errors": {
     "capability": "interop",
     "origin": "ADR-0183",
-    "title": "suspensions never protocol errors",
-    "deferred_to": "M3"
+    "title": "suspensions never protocol errors"
   },
   "sandbox.effect-derived": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "effect derived",
-    "deferred_to": "M2"
+    "title": "effect derived"
   },
   "sandbox.egress-denied": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "deny-all egress",
-    "deferred_to": "M2"
+    "title": "deny-all egress"
   },
   "sandbox.egress-allowlisted": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "allowlisted egress",
-    "deferred_to": "M2"
+    "title": "allowlisted egress"
   },
   "sandbox.secret-injected": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "secret injected not visible",
-    "deferred_to": "M2"
+    "title": "secret injected not visible"
   },
   "sandbox.secret-leak-redacted": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "leak redacted",
-    "deferred_to": "M2"
+    "title": "leak redacted"
   },
   "sandbox.per-session-persists": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "per-session persistence",
-    "deferred_to": "M2"
+    "title": "per-session persistence"
   },
   "sandbox.snapshot-on-suspend": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "snapshot on suspension",
-    "deferred_to": "M2"
+    "title": "snapshot on suspension"
   },
   "sandbox.resume-restores": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "resume on another pod",
-    "deferred_to": "M2"
+    "title": "resume on another pod"
   },
   "sandbox.replay-no-reexec": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "replay does not re-execute",
-    "deferred_to": "M2"
+    "title": "replay does not re-execute"
   },
   "sandbox.per-call-closes": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "per-call closes",
-    "deferred_to": "M2"
+    "title": "per-call closes"
   },
   "sandbox.seconds-budget": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "sandbox seconds budget",
-    "deferred_to": "M2"
+    "title": "sandbox seconds budget"
   },
   "sandbox.exec-timeout": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "exec timeout",
-    "deferred_to": "M2"
+    "title": "exec timeout"
   },
   "sandbox.output-to-store": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "large output to store",
-    "deferred_to": "M2"
+    "title": "large output to store"
   },
   "sandbox.host-exec-warning": {
     "capability": "sandbox",
     "origin": "ADR-0093",
-    "title": "host exec warning",
-    "deferred_to": "M2"
+    "title": "host exec warning"
   },
   "skills.catalog-prefix-stable": {
     "capability": "skills",
@@ -1678,62 +1538,52 @@
   "agui.message-id-stable": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "message id stable",
-    "deferred_to": "M4"
+    "title": "message id stable"
   },
   "agui.reasoning-gated": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "reasoning gated",
-    "deferred_to": "M4"
+    "title": "reasoning gated"
   },
   "agui.state-patch": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "state patch",
-    "deferred_to": "M4"
+    "title": "state patch"
   },
   "agui.client-state-guarded": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "client state guarded",
-    "deferred_to": "M4"
+    "title": "client state guarded"
   },
   "agui.interrupt-roundtrip": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "interrupt round-trip",
-    "deferred_to": "M4"
+    "title": "interrupt round-trip"
   },
   "agui.frontend-tool": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "frontend tool",
-    "deferred_to": "M4"
+    "title": "frontend tool"
   },
   "agui.frontend-tool-effect": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "frontend tool effect capped",
-    "deferred_to": "M4"
+    "title": "frontend tool effect capped"
   },
   "agui.subagent-events": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "subagent attribution",
-    "deferred_to": "M4"
+    "title": "subagent attribution"
   },
   "agui.reconnect-last-event-id": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "reconnect",
-    "deferred_to": "M4"
+    "title": "reconnect"
   },
   "agui.consumed-token": {
     "capability": "agui",
     "origin": "ADR-0095",
-    "title": "consumed token",
-    "deferred_to": "M4"
+    "title": "consumed token"
   },
   "release.shadow-suppressed": {
     "capability": "release",
@@ -1823,122 +1673,102 @@
   "release.shadow-traffic-replay": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "recorded traffic replayed",
-    "deferred_to": "M3"
+    "title": "recorded traffic replayed"
   },
   "release.shadow-scripted-suite": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "scripted suite accepted",
-    "deferred_to": "M3"
+    "title": "scripted suite accepted"
   },
   "release.shadow-no-caller-serving": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "candidate cannot serve",
-    "deferred_to": "M3"
+    "title": "candidate cannot serve"
   },
   "release.check-manifest-driven": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "checks enumerated from manifest",
-    "deferred_to": "M3"
+    "title": "checks enumerated from manifest"
   },
   "release.check-dependency-evidence": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "dependency evidence required",
-    "deferred_to": "M3"
+    "title": "dependency evidence required"
   },
   "release.check-compat-evidence": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "compatibility evidence required",
-    "deferred_to": "M3"
+    "title": "compatibility evidence required"
   },
   "release.check-fail-closed": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "checks fail closed",
-    "deferred_to": "M3"
+    "title": "checks fail closed"
   },
   "release.decision-durable": {
     "capability": "release",
     "origin": "ADR-0184",
-    "title": "decision survives replay",
-    "deferred_to": "M3"
+    "title": "decision survives replay"
   },
   "taint.substring-match": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "verbatim substring taints",
-    "deferred_to": "M1"
+    "title": "verbatim substring taints"
   },
   "taint.short-untainted": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "short values untainted",
-    "deferred_to": "M1"
+    "title": "short values untainted"
   },
   "taint.user-untainted": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "user text untainted",
-    "deferred_to": "M1"
+    "title": "user text untainted"
   },
   "taint.window-since-user-turn": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "taint window",
-    "deferred_to": "M1"
+    "title": "taint window"
   },
   "taint.exfil-denied": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "tainted to exfil denied",
-    "deferred_to": "M1"
+    "title": "tainted to exfil denied"
   },
   "taint.side-effect-asks": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "tainted to side effect asks",
-    "deferred_to": "M1"
+    "title": "tainted to side effect asks"
   },
   "taint.read-only-allowed": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "read-only allowed",
-    "deferred_to": "M1"
+    "title": "read-only allowed"
   },
   "taint.gate-order": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "policy ordering",
-    "deferred_to": "M1"
+    "title": "policy ordering"
   },
   "taint.trifecta-fails-build": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "trifecta without policy fails",
-    "deferred_to": "M1"
+    "title": "trifecta without policy fails"
   },
   "taint.trifecta-with-policy": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "trifecta with policy builds",
-    "deferred_to": "M1"
+    "title": "trifecta with policy builds"
   },
   "taint.no-exfil": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "no exfil no trifecta",
-    "deferred_to": "M1"
+    "title": "no exfil no trifecta"
   },
   "taint.quarantine-carries-origin": {
     "capability": "taint",
     "origin": "ADR-0097",
-    "title": "quarantine output tainted",
-    "deferred_to": "M1"
+    "title": "quarantine output tainted"
   },
   "taint.subflow-carries-origin": {
     "capability": "taint",
@@ -1988,56 +1818,47 @@
   "decider.jev-schema-validated": {
     "capability": "decider",
     "origin": "m4-jev-decider",
-    "title": "schema-validated Jev decision",
-    "deferred_to": "M4"
+    "title": "schema-validated Jev decision"
   },
   "decider.jev-failure-closed": {
     "capability": "decider",
     "origin": "m4-jev-decider",
-    "title": "Jev failure closes",
-    "deferred_to": "M4"
+    "title": "Jev failure closes"
   },
   "flags.frozen-snapshot": {
     "capability": "flags",
     "origin": "ADR-0100",
-    "title": "frozen snapshot",
-    "deferred_to": "M1"
+    "title": "frozen snapshot"
   },
   "flags.from-default-suspends": {
     "capability": "flags",
     "origin": "ADR-0100",
-    "title": "default is not fresh",
-    "deferred_to": "M1"
+    "title": "default is not fresh"
   },
   "flags.stale-then-deny": {
     "capability": "flags",
     "origin": "ADR-0100",
-    "title": "stale then denied",
-    "deferred_to": "M1"
+    "title": "stale then denied"
   },
   "flags.never-widen": {
     "capability": "flags",
     "origin": "ADR-0100",
-    "title": "flags never widen",
-    "deferred_to": "M1"
+    "title": "flags never widen"
   },
   "flags.replay-asserts-snapshot": {
     "capability": "flags",
     "origin": "ADR-0100",
-    "title": "replay asserts snapshot",
-    "deferred_to": "M1"
+    "title": "replay asserts snapshot"
   },
   "flags.openfeature-freshness": {
     "capability": "flags",
     "origin": "m4-openfeature-flags",
-    "title": "provider freshness follows evaluation details",
-    "deferred_to": "M4"
+    "title": "provider freshness follows evaluation details"
   },
   "flags.openfeature-default-suspends": {
     "capability": "flags",
     "origin": "m4-openfeature-flags",
-    "title": "SDK fallback suspends live control",
-    "deferred_to": "M4"
+    "title": "SDK fallback suspends live control"
   },
   "working-state.notes-survive-compaction": {
     "capability": "working-state",
@@ -2152,14 +1973,12 @@
   "model.status-to-class": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "status maps to class",
-    "deferred_to": "M1"
+    "title": "status maps to class"
   },
   "model.retry-after-parsed": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "retry-after parsed",
-    "deferred_to": "M1"
+    "title": "retry-after parsed"
   },
   "model.undeclared-fidelity": {
     "capability": "model",
@@ -2169,44 +1988,37 @@
   "model.cache-explicit-breakpoints": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "explicit cache breakpoints",
-    "deferred_to": "M1"
+    "title": "explicit cache breakpoints"
   },
   "model.schema-never-ignored": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "schema never ignored",
-    "deferred_to": "M1"
+    "title": "schema never ignored"
   },
   "model.usage-estimated": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "usage estimated when absent",
-    "deferred_to": "M1"
+    "title": "usage estimated when absent"
   },
   "model.cost-tags-forwarded-as-metadata": {
     "capability": "model",
     "origin": "ADR-0159",
-    "title": "cost tags forwarded as request metadata",
-    "deferred_to": "M1"
+    "title": "cost tags forwarded as request metadata"
   },
   "model.provider-no-metadata-channel": {
     "capability": "model",
     "origin": "ADR-0159",
-    "title": "provider without a metadata channel",
-    "deferred_to": "M1"
+    "title": "provider without a metadata channel"
   },
   "model.extra-collision": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "extra cannot override governed fields",
-    "deferred_to": "M1"
+    "title": "extra cannot override governed fields"
   },
   "model.raw-round-trip": {
     "capability": "model",
     "origin": "ADR-0105",
-    "title": "raw round-trip",
-    "deferred_to": "M1"
+    "title": "raw round-trip"
   },
   "tools.schema-from-tags": {
     "capability": "tools",
@@ -2301,26 +2113,22 @@
   "identity.values-survive-shield": {
     "capability": "identity",
     "origin": "R35",
-    "title": "values survive the cancel shield",
-    "deferred_to": "M1"
+    "title": "values survive the cancel shield"
   },
   "identity.detached-reissues-credential": {
     "capability": "identity",
     "origin": "R35",
-    "title": "detached run re-issues credential",
-    "deferred_to": "M1"
+    "title": "detached run re-issues credential"
   },
   "identity.credential-not-in-sandbox": {
     "capability": "identity",
     "origin": "R35",
-    "title": "credential not in sandbox",
-    "deferred_to": "M2"
+    "title": "credential not in sandbox"
   },
   "identity.idempotency-key-transport-only": {
     "capability": "identity",
     "origin": "R35",
-    "title": "idempotency key set by transport only",
-    "deferred_to": "M1"
+    "title": "idempotency key set by transport only"
   },
   "runtime.shutdown-rejects-new": {
     "capability": "runtime",
@@ -2390,44 +2198,37 @@
   "tools.provider-tool-registered": {
     "capability": "tools",
     "origin": "R38",
-    "title": "provider tool registered",
-    "deferred_to": "M1"
+    "title": "provider tool registered"
   },
   "tools.provider-tool-gate-before-call": {
     "capability": "tools",
     "origin": "R38",
-    "title": "gate decides before the call",
-    "deferred_to": "M1"
+    "title": "gate decides before the call"
   },
   "tools.provider-approval-as-suspension": {
     "capability": "tools",
     "origin": "R38",
-    "title": "provider approval as suspension",
-    "deferred_to": "M1"
+    "title": "provider approval as suspension"
   },
   "tools.provider-result-origin": {
     "capability": "tools",
     "origin": "R38",
-    "title": "provider result carries origin",
-    "deferred_to": "M1"
+    "title": "provider result carries origin"
   },
   "model.provider-tool-usage": {
     "capability": "model",
     "origin": "R38",
-    "title": "provider tool usage",
-    "deferred_to": "M1"
+    "title": "provider tool usage"
   },
   "taint.provider-tool-post-hoc": {
     "capability": "taint",
     "origin": "R38",
-    "title": "provider tool post hoc",
-    "deferred_to": "M1"
+    "title": "provider tool post hoc"
   },
   "limits.provider-calls-count": {
     "capability": "limits",
     "origin": "R38",
-    "title": "provider calls count",
-    "deferred_to": "M1"
+    "title": "provider calls count"
   },
   "build.provider-tool-unsupported": {
     "capability": "build",
@@ -2437,50 +2238,42 @@
   "working-state.subject-memory-isolated": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "subject memory isolated",
-    "deferred_to": "M1"
+    "title": "subject memory isolated"
   },
   "working-state.memory-write-untrusted-denied": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "untrusted turn cannot write memory",
-    "deferred_to": "M1"
+    "title": "untrusted turn cannot write memory"
   },
   "working-state.memory-write-schema": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "memory value must match schema",
-    "deferred_to": "M1"
+    "title": "memory value must match schema"
   },
   "working-state.memory-read-carries-origin": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "recalled memory carries origin",
-    "deferred_to": "M1"
+    "title": "recalled memory carries origin"
   },
   "working-state.memory-consolidate-at-done": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "consolidation at done",
-    "deferred_to": "M1"
+    "title": "consolidation at done"
   },
   "working-state.memory-forget": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "forget",
-    "deferred_to": "M1"
+    "title": "forget"
   },
   "working-state.memory-ttl-eviction": {
     "capability": "working-state",
     "origin": "R39",
-    "title": "ttl eviction",
-    "deferred_to": "M1"
+    "title": "ttl eviction"
   },
   "redaction.erase-removes-memory": {
     "capability": "redaction",
     "origin": "R39",
-    "title": "erasure removes memory",
-    "deferred_to": "M1"
+    "title": "erasure removes memory"
   },
   "runtime.batch-gate-first": {
     "capability": "runtime",
@@ -2565,8 +2358,7 @@
   "agui.regenerate-maps-to-fork": {
     "capability": "agui",
     "origin": "R41",
-    "title": "regenerate maps to fork",
-    "deferred_to": "M4"
+    "title": "regenerate maps to fork"
   },
   "streams.heartbeat-independent-of-consumer": {
     "capability": "streams",
@@ -2621,20 +2413,17 @@
   "context.calibration-from-usage": {
     "capability": "context",
     "origin": "R44",
-    "title": "calibration from usage",
-    "deferred_to": "M2"
+    "title": "calibration from usage"
   },
   "context.calibration-persisted-for-replay": {
     "capability": "context",
     "origin": "R44",
-    "title": "calibration persisted for replay",
-    "deferred_to": "M2"
+    "title": "calibration persisted for replay"
   },
   "context.overflow-compacts-and-retries-once": {
     "capability": "context",
     "origin": "R44",
-    "title": "overflow compacts and retries once",
-    "deferred_to": "M2"
+    "title": "overflow compacts and retries once"
   },
   "messages.blob-stored-by-ref": {
     "capability": "messages",
@@ -2649,8 +2438,7 @@
   "messages.blob-provider-id-reused": {
     "capability": "messages",
     "origin": "R45",
-    "title": "provider id reused",
-    "deferred_to": "M1"
+    "title": "provider id reused"
   },
   "messages.url-only-from-user": {
     "capability": "messages",
@@ -2670,8 +2458,7 @@
   "redaction.erase-removes-blobs": {
     "capability": "redaction",
     "origin": "R45",
-    "title": "erasure removes blobs",
-    "deferred_to": "M1"
+    "title": "erasure removes blobs"
   },
   "guards.blob-guard-input": {
     "capability": "guards",
@@ -2711,8 +2498,7 @@
   "agui.tool-call-args-per-delta": {
     "capability": "agui",
     "origin": "R46",
-    "title": "tool call args per delta",
-    "deferred_to": "M4"
+    "title": "tool call args per delta"
   },
   "permission.self-approval-refused-high-risk": {
     "capability": "permission",
@@ -2777,14 +2563,12 @@
   "interop.namespace-required-for-second-set": {
     "capability": "interop",
     "origin": "R48",
-    "title": "namespace required for a second set",
-    "deferred_to": "M3"
+    "title": "namespace required for a second set"
   },
   "interop.namespace-in-manifest": {
     "capability": "interop",
     "origin": "R48",
-    "title": "namespace in manifest",
-    "deferred_to": "M3"
+    "title": "namespace in manifest"
   },
   "flow.feedback-owner-checked": {
     "capability": "flow",
@@ -2814,14 +2598,12 @@
   "telemetry.feedback-metric-labels": {
     "capability": "telemetry",
     "origin": "R49",
-    "title": "feedback metric labels",
-    "deferred_to": "M1"
+    "title": "feedback metric labels"
   },
   "release.import-from-feedback": {
     "capability": "release",
     "origin": "R49",
-    "title": "import from feedback",
-    "deferred_to": "M4"
+    "title": "import from feedback"
   },
   "stores.sessions-listed-by-owner": {
     "capability": "stores",
@@ -2851,14 +2633,12 @@
   "flow.title-generated-after-first-done": {
     "capability": "flow",
     "origin": "R50",
-    "title": "title generated after first done",
-    "deferred_to": "M1"
+    "title": "title generated after first done"
   },
   "flow.title-locked-by-rename": {
     "capability": "flow",
     "origin": "R50",
-    "title": "title locked by rename",
-    "deferred_to": "M1"
+    "title": "title locked by rename"
   },
   "identity.sessions-owner-checked": {
     "capability": "identity",
@@ -2958,182 +2738,152 @@
   "stores.pg-cascade-in-one-transaction": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "cascade in one transaction",
-    "deferred_to": "M2"
+    "title": "cascade in one transaction"
   },
   "stores.pg-journal-concurrent-reserve": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "journal concurrent reserve",
-    "deferred_to": "M2"
+    "title": "journal concurrent reserve"
   },
   "stores.pg-notice-claim-exclusive": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "notice claim exclusive",
-    "deferred_to": "M2"
+    "title": "notice claim exclusive"
   },
   "stores.pg-operation-id-cross-session-race": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "operation id cross session race",
-    "deferred_to": "M2"
+    "title": "operation id cross session race"
   },
   "stores.pg-output-last-claim-deletes-ref": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "output last claim deletes ref",
-    "deferred_to": "M2"
+    "title": "output last claim deletes ref"
   },
   "stores.pg-output-legacy-claims-preserved": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "output legacy claims preserved",
-    "deferred_to": "M2"
+    "title": "output legacy claims preserved"
   },
   "stores.pg-output-put-erase-race": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "output put erase race",
-    "deferred_to": "M2"
+    "title": "output put erase race"
   },
   "stores.pg-output-shared-ref-survives-erase": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "output shared ref survives erase",
-    "deferred_to": "M2"
+    "title": "output shared ref survives erase"
   },
   "stores.pg-run-for-session-active": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "run for session active",
-    "deferred_to": "M2"
+    "title": "run for session active"
   },
   "stores.pg-run-for-session-ineligible": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "run for session ineligible",
-    "deferred_to": "M2"
+    "title": "run for session ineligible"
   },
   "stores.pg-run-for-session-none": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "run for session none",
-    "deferred_to": "M2"
+    "title": "run for session none"
   },
   "stores.pg-sessions-cursor-expiration": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions cursor expiration",
-    "deferred_to": "M2"
+    "title": "sessions cursor expiration"
   },
   "stores.pg-sessions-cursor-invalid": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions cursor invalid",
-    "deferred_to": "M2"
+    "title": "sessions cursor invalid"
   },
   "stores.pg-sessions-cursor-membership": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions cursor membership",
-    "deferred_to": "M2"
+    "title": "sessions cursor membership"
   },
   "stores.pg-sessions-cursor-owner-scope": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions cursor owner scope",
-    "deferred_to": "M2"
+    "title": "sessions cursor owner scope"
   },
   "stores.pg-sessions-cursor-pruned": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions cursor pruned",
-    "deferred_to": "M2"
+    "title": "sessions cursor pruned"
   },
   "stores.pg-sessions-cursor-stable": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions cursor stable",
-    "deferred_to": "M2"
+    "title": "sessions cursor stable"
   },
   "stores.pg-sessions-order-and-filters": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions order and filters",
-    "deferred_to": "M2"
+    "title": "sessions order and filters"
   },
   "stores.pg-sessions-snapshot-complete": {
     "capability": "stores",
     "origin": "repair-postgres-store-contracts",
-    "title": "sessions snapshot complete",
-    "deferred_to": "M2"
+    "title": "sessions snapshot complete"
   },
   "stores.pg-schema-owned": {
     "capability": "stores",
     "origin": "R51",
-    "title": "schema owned by the adapter",
-    "deferred_to": "M3"
+    "title": "schema owned by the adapter"
   },
   "stores.pg-migrate-serialised": {
     "capability": "stores",
     "origin": "R51",
-    "title": "migrate serialised",
-    "deferred_to": "M3"
+    "title": "migrate serialised"
   },
   "stores.pg-migration-down-up-down": {
     "capability": "stores",
     "origin": "m2-postgres-migration-cycle-contract",
-    "title": "migration down-up-down",
-    "deferred_to": "M2"
+    "title": "migration down-up-down"
   },
   "stores.pg-schema-too-old": {
     "capability": "stores",
     "origin": "R51",
-    "title": "schema too old",
-    "deferred_to": "M3"
+    "title": "schema too old"
   },
   "stores.pg-schema-ahead-warns": {
     "capability": "stores",
     "origin": "R51",
-    "title": "schema ahead warns",
-    "deferred_to": "M3"
+    "title": "schema ahead warns"
   },
   "stores.pg-partitions-ahead": {
     "capability": "stores",
     "origin": "R51",
-    "title": "partitions created ahead",
-    "deferred_to": "M3"
+    "title": "partitions created ahead"
   },
   "stores.pg-maintain-idempotent": {
     "capability": "stores",
     "origin": "ADR-0179",
-    "title": "maintain is idempotent and concurrent-safe",
-    "deferred_to": "M3"
+    "title": "maintain is idempotent and concurrent-safe"
   },
   "stores.pg-migrate-command": {
     "capability": "stores",
     "origin": "ADR-0179",
-    "title": "migrate command drives one path",
-    "deferred_to": "M3"
+    "title": "migrate command drives one path"
   },
   "stores.pg-expand-contract-skew": {
     "capability": "stores",
     "origin": "ADR-0179",
-    "title": "expand before contract across versions",
-    "deferred_to": "M3"
+    "title": "expand before contract across versions"
   },
   "stores.pg-hot-runs-reaping": {
     "capability": "stores",
     "origin": "ADR-0179",
-    "title": "hot runs table stays small",
-    "deferred_to": "M3"
+    "title": "hot runs table stays small"
   },
   "stores.pg-fresh-equals-upgraded": {
     "capability": "stores",
     "origin": "R51",
-    "title": "fresh equals upgraded",
-    "deferred_to": "M3"
+    "title": "fresh equals upgraded"
   },
   "stores.pg-auto-migrate-refused-in-prod": {
     "capability": "stores",
@@ -3173,8 +2923,7 @@
   "agui.run-error-code": {
     "capability": "agui",
     "origin": "R52",
-    "title": "run error carries code",
-    "deferred_to": "M4"
+    "title": "run error carries code"
   },
   "flow.takeover-pauses-agent": {
     "capability": "flow",
@@ -3194,14 +2943,12 @@
   "flow.request-human-ends-run": {
     "capability": "flow",
     "origin": "R53",
-    "title": "request human ends the run",
-    "deferred_to": "M1"
+    "title": "request human ends the run"
   },
   "flow.handback-fences-operator-turns": {
     "capability": "flow",
     "origin": "R53",
-    "title": "hand-back fences operator turns",
-    "deferred_to": "M1"
+    "title": "hand-back fences operator turns"
   },
   "permission.takeover-requires-scope": {
     "capability": "permission",
@@ -3216,44 +2963,37 @@
   "release.import-skips-operator-turns": {
     "capability": "release",
     "origin": "R53",
-    "title": "import skips operator turns",
-    "deferred_to": "M4"
+    "title": "import skips operator turns"
   },
   "chains.hedge-fires-on-ttft": {
     "capability": "chains",
     "origin": "R54",
-    "title": "hedge fires on late first chunk",
-    "deferred_to": "M1"
+    "title": "hedge fires on late first chunk"
   },
   "chains.hedge-loser-cancelled-and-charged": {
     "capability": "chains",
     "origin": "R54",
-    "title": "hedge loser cancelled and charged",
-    "deferred_to": "M1"
+    "title": "hedge loser cancelled and charged"
   },
   "chains.hedge-budget-cap": {
     "capability": "chains",
     "origin": "R54",
-    "title": "hedge budget cap",
-    "deferred_to": "M1"
+    "title": "hedge budget cap"
   },
   "chains.hedge-refused-with-provider-tools": {
     "capability": "chains",
     "origin": "R54",
-    "title": "hedge refused with provider tools",
-    "deferred_to": "M1"
+    "title": "hedge refused with provider tools"
   },
   "chains.hedge-never-same-endpoint": {
     "capability": "chains",
     "origin": "R54",
-    "title": "hedge never same endpoint",
-    "deferred_to": "M1"
+    "title": "hedge never same endpoint"
   },
   "chains.hedge-single-journal-step": {
     "capability": "chains",
     "origin": "R54",
-    "title": "hedge single journal step",
-    "deferred_to": "M1"
+    "title": "hedge single journal step"
   },
   "tools.egress-policy-required": {
     "capability": "tools",
@@ -3263,38 +3003,32 @@
   "tools.egress-metadata-blocked": {
     "capability": "tools",
     "origin": "R55",
-    "title": "metadata endpoint blocked",
-    "deferred_to": "M1"
+    "title": "metadata endpoint blocked"
   },
   "tools.egress-redirect-revalidated": {
     "capability": "tools",
     "origin": "R55",
-    "title": "redirect re-validated",
-    "deferred_to": "M1"
+    "title": "redirect re-validated"
   },
   "tools.egress-rebinding-safe": {
     "capability": "tools",
     "origin": "R55",
-    "title": "rebinding safe",
-    "deferred_to": "M1"
+    "title": "rebinding safe"
   },
   "tools.egress-size-limit": {
     "capability": "tools",
     "origin": "R55",
-    "title": "size limit",
-    "deferred_to": "M1"
+    "title": "size limit"
   },
   "tools.egress-audited": {
     "capability": "tools",
     "origin": "R55",
-    "title": "egress audited",
-    "deferred_to": "M1"
+    "title": "egress audited"
   },
   "sandbox.egress-shares-policy-type": {
     "capability": "sandbox",
     "origin": "R55",
-    "title": "egress shares the policy type",
-    "deferred_to": "M2"
+    "title": "egress shares the policy type"
   },
   "build.exfil-derived-from-egress": {
     "capability": "build",
@@ -3319,14 +3053,12 @@
   "model.isolation-per-key": {
     "capability": "model",
     "origin": "R56",
-    "title": "isolation per key",
-    "deferred_to": "M1"
+    "title": "isolation per key"
   },
   "model.key-never-in-telemetry": {
     "capability": "model",
     "origin": "R56",
-    "title": "key never in telemetry",
-    "deferred_to": "M1"
+    "title": "key never in telemetry"
   },
   "model.key-validated-at-build": {
     "capability": "model",
@@ -3376,8 +3108,7 @@
   "agui.input-on-live-run-steers": {
     "capability": "agui",
     "origin": "R57",
-    "title": "input on live run steers",
-    "deferred_to": "M4"
+    "title": "input on live run steers"
   },
   "stores.retention-purge-by-tier": {
     "capability": "stores",
@@ -3427,56 +3158,47 @@
   "streams.notice-retry-and-dead-letter": {
     "capability": "streams",
     "origin": "R59",
-    "title": "notice retried then dead-lettered",
-    "deferred_to": "M1"
+    "title": "notice retried then dead-lettered"
   },
   "streams.webhook-standard-signed": {
     "capability": "streams",
     "origin": "R59",
-    "title": "webhook signed per Standard Webhooks",
-    "deferred_to": "M1"
+    "title": "webhook signed per Standard Webhooks"
   },
   "suspension.approval-notice-delivered": {
     "capability": "suspension",
     "origin": "R59",
-    "title": "approval notice delivered",
-    "deferred_to": "M1"
+    "title": "approval notice delivered"
   },
   "identity.notice-endpoint-per-tenant": {
     "capability": "identity",
     "origin": "R59",
-    "title": "notice endpoint per tenant",
-    "deferred_to": "M1"
+    "title": "notice endpoint per tenant"
   },
   "interop.http-openapi-matches-handlers": {
     "capability": "interop",
     "origin": "R60",
-    "title": "OpenAPI matches handlers",
-    "deferred_to": "M4"
+    "title": "OpenAPI matches handlers"
   },
   "interop.http-send-stream-reattach": {
     "capability": "interop",
     "origin": "R60",
-    "title": "stream and reattach",
-    "deferred_to": "M4"
+    "title": "stream and reattach"
   },
   "interop.http-multitask-header": {
     "capability": "interop",
     "origin": "R60",
-    "title": "multitask header",
-    "deferred_to": "M4"
+    "title": "multitask header"
   },
   "interop.http-problem-json": {
     "capability": "interop",
     "origin": "R60",
-    "title": "problem json",
-    "deferred_to": "M4"
+    "title": "problem json"
   },
   "identity.http-authenticator-required": {
     "capability": "identity",
     "origin": "R60",
-    "title": "HTTP authenticator required",
-    "deferred_to": "M4"
+    "title": "HTTP authenticator required"
   },
   "runtime.readyz-false-on-schema-skew": {
     "capability": "runtime",
@@ -3491,32 +3213,27 @@
   "routing.static-order": {
     "capability": "routing",
     "origin": "m1-route-latency-class",
-    "title": "static routing preserves declaration order",
-    "deferred_to": "M1"
+    "title": "static routing preserves declaration order"
   },
   "routing.latency-class-order": {
     "capability": "routing",
     "origin": "m1-route-latency-class",
-    "title": "selected latency class precedes other endpoints",
-    "deferred_to": "M1"
+    "title": "selected latency class precedes other endpoints"
   },
   "routing.latency-class-no-match": {
     "capability": "routing",
     "origin": "m1-route-latency-class",
-    "title": "unmatched latency class preserves declaration order",
-    "deferred_to": "M1"
+    "title": "unmatched latency class preserves declaration order"
   },
   "routing.latency-class-breaker-order": {
     "capability": "routing",
     "origin": "m1-route-latency-class",
-    "title": "latency-class routing preserves breaker eligibility",
-    "deferred_to": "M1"
+    "title": "latency-class routing preserves breaker eligibility"
   },
   "routing.latency-class-fallback": {
     "capability": "routing",
     "origin": "m1-route-latency-class",
-    "title": "latency-class fallback retains other classes",
-    "deferred_to": "M1"
+    "title": "latency-class fallback retains other classes"
   },
   "permission.foreign-grant-reused": {
     "capability": "permission",
@@ -4093,26 +3810,22 @@
   "model.anthropic-cache-markers-order": {
     "capability": "model",
     "origin": "m1-anthropic-provider",
-    "title": "cache control markers mapped in order",
-    "deferred_to": "M1"
+    "title": "cache control markers mapped in order"
   },
   "model.anthropic-stop-reason-mapped": {
     "capability": "model",
     "origin": "m1-anthropic-provider",
-    "title": "stop reason mapped to finish reason",
-    "deferred_to": "M1"
+    "title": "stop reason mapped to finish reason"
   },
   "model.anthropic-forced-tool-schema": {
     "capability": "model",
     "origin": "m1-anthropic-provider",
-    "title": "response schema honoured through forced tool",
-    "deferred_to": "M1"
+    "title": "response schema honoured through forced tool"
   },
   "model.anthropic-reasoning-signature": {
     "capability": "model",
     "origin": "m1-anthropic-provider",
-    "title": "reasoning signature round-trips",
-    "deferred_to": "M1"
+    "title": "reasoning signature round-trips"
   },
   "permission.ordinary-approval-call-bound": {
     "capability": "permission",
@@ -4187,14 +3900,12 @@
   "runtime.conformance-eino": {
     "capability": "runtime",
     "origin": "R2",
-    "title": "conformance suite passes for the eino runtime",
-    "deferred_to": "M2"
+    "title": "conformance suite passes for the eino runtime"
   },
   "runtime.conformance-adkgo": {
     "capability": "runtime",
     "origin": "R2",
-    "title": "conformance suite passes for the adk-go runtime",
-    "deferred_to": "M3"
+    "title": "conformance suite passes for the adk-go runtime"
   },
   "sandbox.firewall-authority-isolated": {
     "capability": "sandbox",
@@ -4244,8 +3955,7 @@
   "stores.postgres-ownership-database-time": {
     "capability": "stores",
     "origin": "repair-runtime-safety-contracts",
-    "title": "independent adapter instances have skewed process clocks",
-    "deferred_to": "M1"
+    "title": "independent adapter instances have skewed process clocks"
   },
   "stores.checkpoint-lifetime-independent": {
     "capability": "stores",
@@ -4320,20 +4030,17 @@
   "stores.reclaim-oldest-first-exclusive": {
     "capability": "stores",
     "origin": "repair-runtime-safety-contracts",
-    "title": "the oldest expired run is reclaimed first",
-    "deferred_to": "M1"
+    "title": "the oldest expired run is reclaimed first"
   },
   "stores.start-refused-reclaimed-lease": {
     "capability": "stores",
     "origin": "repair-runtime-safety-contracts",
-    "title": "start is refused against a reclaimed live lease",
-    "deferred_to": "M1"
+    "title": "start is refused against a reclaimed live lease"
   },
   "stores.resume-older-owner-blocks-start": {
     "capability": "stores",
     "origin": "repair-runtime-safety-contracts",
-    "title": "a resumed older owner blocks a later start",
-    "deferred_to": "M1"
+    "title": "a resumed older owner blocks a later start"
   },
   "stores.resume-ready-reentrant-run-port": {
     "capability": "stores",
