@@ -179,17 +179,6 @@ func hasAnyToolResult(msgs []types.Message) bool {
 	return false
 }
 
-func hasToolResult(msgs []types.Message, id string) bool {
-	for _, m := range msgs {
-		for _, b := range m.Blocks {
-			if r, ok := b.(types.ToolResult); ok && r.ID == id {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // submitCall is the opening turn's sole call: the provider batch path.
 func submitCall() types.ToolUse {
 	return types.ToolUse{

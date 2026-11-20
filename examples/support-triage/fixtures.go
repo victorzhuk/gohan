@@ -459,7 +459,7 @@ func (c jevEndpointClient) Decide(ctx context.Context, req jev.Request) (int, []
 	if err != nil {
 		return 0, nil, fmt.Errorf("jev transport: %w", err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, err = io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
 		return res.StatusCode, nil, fmt.Errorf("jev response: %w", err)

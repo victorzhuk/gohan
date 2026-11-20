@@ -98,7 +98,7 @@ func demo(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	fmt.Fprintln(w, out.Text)
+	_, _ = fmt.Fprintln(w, out.Text)
 
 	resumeCtx := types.WithPrincipal(ctx, approverPrincipal())
 	for ev, err := range inc.conv.Resume(resumeCtx, out.Token, gohan.Approve()) {
@@ -106,23 +106,23 @@ func demo(ctx context.Context, w io.Writer) error {
 			return fmt.Errorf("resume: %w", err)
 		}
 		if d, ok := ev.(types.TextDelta); ok {
-			fmt.Fprint(w, d.Delta)
+			_, _ = fmt.Fprint(w, d.Delta)
 		}
 	}
-	fmt.Fprintln(w)
-	fmt.Fprintf(w, "restart executed %d time after approval\n", inc.restarts())
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintf(w, "restart executed %d time after approval\n", inc.restarts())
 
 	trail, err := stores.Reconstruct(sendCtx, inc.audit, inc.sessions, sessionID)
 	if err != nil {
 		return fmt.Errorf("reconstruct: %w", err)
 	}
-	fmt.Fprintf(w, "trail for %s, owner %s/%s:\n", trail.SessionID, trail.Owner.Tenant, trail.Owner.Subject)
+	_, _ = fmt.Fprintf(w, "trail for %s, owner %s/%s:\n", trail.SessionID, trail.Owner.Tenant, trail.Owner.Subject)
 	for _, r := range trail.Records {
 		word := r.Rec.Decision
 		if r.Rec.Kind == stores.AuditApproval {
 			word = r.Rec.Verdict + " by " + r.Rec.Approver
 		}
-		fmt.Fprintf(w, "  #%d %s %s %s\n", r.Seq, r.Rec.Kind, r.Rec.Tool, word)
+		_, _ = fmt.Fprintf(w, "  #%d %s %s %s\n", r.Seq, r.Rec.Kind, r.Rec.Tool, word)
 	}
 	return nil
 }
