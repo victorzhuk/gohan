@@ -25,6 +25,10 @@ var (
 	// ErrUnsupportedInputRequests reports a result that carries anything
 	// but exactly one elicitation request.
 	ErrUnsupportedInputRequests = errors.New("mcp: unsupported input requests")
+
+	// ErrMalformedElicitation reports a resume whose delivered input does
+	// not decode into elicitation content.
+	ErrMalformedElicitation = errors.New("mcp: malformed elicitation input")
 )
 
 // WithCheckpoints is REQUIRED: the store that mints and consumes the
@@ -143,7 +147,11 @@ func (t *importedTool) ResumeChild(ctx context.Context, token types.ResumeToken,
 	}
 	var resp mcp.InputResponseMap
 	if pc.RequestID != "" {
-		resp = mcp.InputResponseMap{pc.RequestID: inputResponse(in)}
+		ir, ierr := inputResponse(in)
+		if ierr != nil {
+			return nil, ierr
+		}
+		resp = mcp.InputResponseMap{pc.RequestID: ir}
 	}
 	return t.mapResume(ctx, args, func() (*mcp.CallToolResult, error) {
 		return t.session.CallTool(ctx, &mcp.CallToolParams{
@@ -218,17 +226,21 @@ func peekCheckpoint(ctx context.Context, cps stores.Checkpoints, token types.Res
 }
 
 // inputResponse maps the resume decision onto one elicitation response.
-func inputResponse(in stores.ResumeInput) *mcp.ElicitResult {
+// Delivered data must decode into a content object; anything else fails
+// the resume instead of replaying an empty acceptance.
+func inputResponse(in stores.ResumeInput) (*mcp.ElicitResult, error) {
 	switch in.Verdict {
 	case stores.VerdictReject:
-		return &mcp.ElicitResult{Action: "decline", Content: map[string]any{"reason": in.Reason}}
+		return &mcp.ElicitResult{Action: "decline", Content: map[string]any{"reason": in.Reason}}, nil
 	default:
 		if len(in.Data) > 0 {
 			var content map[string]any
-			_ = json.Unmarshal(in.Data, &content)
-			return &mcp.ElicitResult{Action: "accept", Content: content}
+			if err := json.Unmarshal(in.Data, &content); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrMalformedElicitation, err)
+			}
+			return &mcp.ElicitResult{Action: "accept", Content: content}, nil
 		}
-		return &mcp.ElicitResult{Action: "accept"}
+		return &mcp.ElicitResult{Action: "accept"}, nil
 	}
 }
 

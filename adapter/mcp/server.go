@@ -1,10 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -175,16 +177,33 @@ func (ph *principalHandler) tasksLauncher() *taskLauncherImpl {
 	return ph.launcher
 }
 
+// maxBodyBytes bounds a JSON-RPC request body: tool inputs are small
+// documents, so an oversized request is refused before the MCP transport
+// reads it.
+const maxBodyBytes = 1 << 20
+
 func (ph *principalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, err := ph.cfg.principal(r)
 	if err != nil {
 		writeJSONRPCError(w, r, err)
 		return
 	}
+	if r.Method == http.MethodPost && r.Body != nil {
+		raw, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if rerr != nil {
+			writeJSONRPCStatus(w, r, http.StatusRequestEntityTooLarge, fmt.Errorf("mcp: request body exceeds %d bytes", maxBodyBytes))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+	}
 	ph.inner.ServeHTTP(w, r.WithContext(types.WithPrincipal(r.Context(), p)))
 }
 
 func writeJSONRPCError(w http.ResponseWriter, r *http.Request, err error) {
+	writeJSONRPCStatus(w, r, http.StatusUnauthorized, err)
+}
+
+func writeJSONRPCStatus(w http.ResponseWriter, r *http.Request, status int, err error) {
 	var id json.RawMessage
 	var body struct {
 		ID json.RawMessage `json:"id"`
@@ -205,7 +224,7 @@ func writeJSONRPCError(w http.ResponseWriter, r *http.Request, err error) {
 		"error":   map[string]any{"code": -32000, "message": err.Error()},
 	})
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
+	w.WriteHeader(status)
 	_, _ = w.Write(resp)
 }
 

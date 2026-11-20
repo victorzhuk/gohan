@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -15,6 +16,10 @@ import (
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
+
+// taskCloseBudget bounds the durable writes that close a task row out
+// after its execution function returned.
+const taskCloseBudget = 10 * time.Second
 
 // taskLauncherImpl backs durable task rows on the run and event stores.
 // One instance per handler; no process-global state.
@@ -120,31 +125,42 @@ func (l *taskLauncherImpl) start(ctx context.Context, tool string, fn func(conte
 
 // closeOut records the run outcome: a suspension keeps the row working
 // with a Suspended event, anything else appends the terminal event and
-// finishes the run.
+// finishes the run. The lease is dropped on every path, so a repeated
+// close-out never appends a second event set. Close-out errors cannot
+// reach a caller, so each dropped write is logged with the run id.
 func (l *taskLauncherImpl) closeOut(err error, runID, flow string) {
 	l.mu.Lock()
 	lease, ok := l.leases[runID]
+	delete(l.leases, runID)
 	l.mu.Unlock()
 	if !ok {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), taskCloseBudget)
+	defer cancel()
 	var se *types.SuspendError
 	if errors.As(err, &se) {
-		_ = l.events.Append(context.Background(), runID, stores.Event{
+		if aerr := l.events.Append(ctx, runID, stores.Event{
 			Payload: types.Suspended{Token: se.Token, Reason: se.Reason, Payload: se.Payload, WakeAt: se.WakeAt},
 			Meta:    taskEventMeta(runID, flow),
-		})
+		}); aerr != nil {
+			slog.Warn("mcp: task suspension event not recorded", "run", runID, "err", aerr)
+		}
 		return
 	}
 	state, reason := stores.Finished, types.StopCompleted
 	if err != nil {
 		state, reason = stores.Failed, types.StopFailed
 	}
-	_ = l.events.Append(context.Background(), runID, stores.Event{
+	if aerr := l.events.Append(ctx, runID, stores.Event{
 		Payload: types.Done{Reason: reason},
 		Meta:    taskEventMeta(runID, flow),
-	})
-	_ = l.runs.Finish(context.Background(), lease, state, nil, "")
+	}); aerr != nil {
+		slog.Warn("mcp: task terminal event not recorded", "run", runID, "err", aerr)
+	}
+	if ferr := l.runs.Finish(ctx, lease, state, nil, ""); ferr != nil {
+		slog.Warn("mcp: task run not finished", "run", runID, "state", TaskStatus(state), "err", ferr)
+	}
 }
 
 // Updates streams a task's events ordered by the store-assigned Seq.

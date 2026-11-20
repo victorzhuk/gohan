@@ -123,6 +123,32 @@ func TestYamlmini(t *testing.T) {
 			wantLine:  2,
 			wantError: "unsupported yaml",
 		},
+		{
+			name:      "inline list trailing junk",
+			src:       "required_tools: [a, b] junk\n",
+			wantLine:  1,
+			wantError: "text after inline list",
+		},
+		{
+			name:      "inline list nested brackets",
+			src:       "required_tools: [a, [b]]\n",
+			wantLine:  1,
+			wantError: "nested brackets not supported",
+		},
+		{
+			name: "one space indent block list",
+			src:  "required_tools:\n - create_refund\n - search\n",
+			want: []Entry{
+				{Key: "required_tools", List: []string{"create_refund", "search"}, IsList: true, Line: 1},
+			},
+		},
+		{
+			name: "three space indent block list",
+			src:  "required_tools:\n   - create_refund\n   - search\n",
+			want: []Entry{
+				{Key: "required_tools", List: []string{"create_refund", "search"}, IsList: true, Line: 1},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

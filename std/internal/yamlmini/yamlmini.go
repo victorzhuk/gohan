@@ -56,7 +56,7 @@ func Parse(src []byte) ([]Entry, error) {
 		if j > 0 {
 			switch mode {
 			case modePending:
-				if isItemLine(trimmed) && j >= 2 {
+				if isItemLine(trimmed) && j >= 1 {
 					mode = modeList
 					itemIndent = j
 					entries[cur].IsList = true
@@ -125,12 +125,21 @@ func hasMarker(s string) bool {
 		strings.HasPrefix(s, "|") || strings.HasPrefix(s, ">")
 }
 
+// parseInline reads one ` [a, b] ` list. The closing bracket must end the
+// value and the items must be plain scalars: trailing bytes and nested
+// brackets would silently reshape the list, so both are refused.
 func parseInline(value string, line int) ([]string, error) {
 	end := strings.IndexByte(value, ']')
 	if end < 0 {
 		return nil, errAt(line, "unterminated inline list")
 	}
-	inner := strings.Trim(value[1:end], " ")
+	inner := value[1:end]
+	if strings.ContainsAny(inner, "[]") {
+		return nil, errAt(line, "nested brackets not supported")
+	}
+	if tail := strings.Trim(value[end+1:], " \t"); tail != "" {
+		return nil, errAt(line, "text after inline list")
+	}
 	if inner == "" {
 		return []string{}, nil
 	}

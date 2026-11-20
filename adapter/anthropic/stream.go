@@ -384,7 +384,14 @@ func streamError(data []byte, yield func(types.ModelChunk, error) bool) bool {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.Unmarshal(data, &payload)
+	if err := json.Unmarshal(data, &payload); err != nil {
+		yield(types.ModelChunk{}, &types.ModelError{
+			Class:    types.ClassPermanent,
+			Provider: providerName,
+			Err:      fmt.Errorf("malformed error frame: %w: %s", err, frameSnippet(data)),
+		})
+		return false
+	}
 	class := types.ClassifyProviderError(0, payload.Error.Type)
 	yield(types.ModelChunk{}, &types.ModelError{
 		Class:    class,
@@ -393,6 +400,16 @@ func streamError(data []byte, yield func(types.ModelChunk, error) bool) bool {
 		Err:      errors.New(payload.Error.Message),
 	})
 	return false
+}
+
+// frameSnippet bounds the raw provider bytes quoted in an error to 256
+// bytes, so a malformed frame never carries the whole response body.
+func frameSnippet(data []byte) string {
+	const frameCap = 256
+	if len(data) > frameCap {
+		return string(data[:frameCap])
+	}
+	return string(data)
 }
 
 func finishReason(stop string) types.FinishReason {

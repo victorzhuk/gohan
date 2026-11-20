@@ -1,6 +1,7 @@
 package yamlmini
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -109,6 +110,11 @@ d: 'sq # too'
 				"c": "keep # inside",
 				"d": "sq # too",
 			},
+		},
+		{
+			name: "apostrophe in plain scalar",
+			src:  "note: don't # note\n",
+			want: map[string]any{"note": "don't"},
 		},
 		{
 			name: "empty document",
@@ -249,5 +255,30 @@ func TestDecodeNestedParseRejects(t *testing.T) {
 	want := map[string]any{"spec": map[string]any{"replicas": int64(3)}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Decode() = %+v, want %+v", got, want)
+	}
+}
+
+func TestDecodeDepthCap(t *testing.T) {
+	nested := func(depth int) []byte {
+		var b strings.Builder
+		for i := range depth {
+			b.WriteString(strings.Repeat("  ", i))
+			fmt.Fprintf(&b, "key%d:\n", i)
+		}
+		b.WriteString(strings.Repeat("  ", depth))
+		b.WriteString("leaf: 1\n")
+		return []byte(b.String())
+	}
+	// depth keys open depth+1 container levels: the root block plus one
+	// block per key value, so 63 keys sit at the 64-level cap.
+	if _, err := Decode(nested(63)); err != nil {
+		t.Fatalf("Decode(63 deep) error = %v, want success", err)
+	}
+	_, err := Decode(nested(64))
+	if !errors.Is(err, ErrDepthExceeded) {
+		t.Fatalf("Decode(65 deep) error = %v, want ErrDepthExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "line ") {
+		t.Errorf("error = %q, want a line named", err.Error())
 	}
 }

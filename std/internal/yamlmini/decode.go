@@ -1,6 +1,7 @@
 package yamlmini
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -38,7 +39,15 @@ type line struct {
 type decoder struct {
 	lines []line
 	pos   int
+	depth int
 }
+
+// maxDepth bounds mapping and sequence nesting, so a pathological document
+// fails with a line-named error instead of recursing unboundedly.
+const maxDepth = 64
+
+// ErrDepthExceeded reports a document nesting deeper than maxDepth.
+var ErrDepthExceeded = errors.New("nesting depth exceeds 64")
 
 var (
 	mapKeyRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
@@ -88,6 +97,11 @@ func splitLines(src []byte) ([]line, error) {
 }
 
 func (d *decoder) parseBlock(indent int) (any, error) {
+	if d.depth >= maxDepth {
+		return nil, fmt.Errorf("yamlmini: line %d: %w", d.lines[d.pos].no, ErrDepthExceeded)
+	}
+	d.depth++
+	defer func() { d.depth-- }()
 	if isItemLine(d.lines[d.pos].text) {
 		return d.parseSeq(indent)
 	}
@@ -292,25 +306,62 @@ func parseScalar(s string, no int) (any, error) {
 	return s, nil
 }
 
+// stripComment cuts a trailing comment: a `#` preceded by a space or tab,
+// outside any quoted scalar. A quote opens a quoted scalar only at the
+// start of the value, so `don't # note` keeps the apostrophe and drops
+// the comment.
 func stripComment(s string) string {
-	var inSingle, inDouble bool
-	for i := range len(s) {
-		switch s[i] {
-		case '\'':
-			if !inDouble {
-				inSingle = !inSingle
-			}
-		case '"':
-			if !inSingle {
-				inDouble = !inDouble
-			}
-		case '#':
-			if !inSingle && !inDouble && i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
-				return s[:i]
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t') {
+		start++
+	}
+	if start >= len(s) {
+		return s
+	}
+	if q := s[start]; q == '\'' || q == '"' {
+		if end := closeQuote(s, start, q); end >= 0 {
+			if cut := plainCutIndex(s, end+1); cut >= 0 {
+				return s[:cut]
 			}
 		}
+		return s
+	}
+	if cut := plainCutIndex(s, 1); cut >= 0 {
+		return s[:cut]
 	}
 	return s
+}
+
+// plainCutIndex returns the index of the first comment `#` at or after
+// from: a `#` preceded by a space or tab. -1 when the tail holds none.
+func plainCutIndex(s string, from int) int {
+	for i := from; i < len(s); i++ {
+		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
+			return i
+		}
+	}
+	return -1
+}
+
+// closeQuote returns the index of the closing quote of the scalar opening
+// at start. ” escapes a quote inside single quotes, \x escapes inside
+// double quotes; -1 when the scalar never closes.
+func closeQuote(s string, start int, q byte) int {
+	for i := start + 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if q == '"' {
+				i++
+			}
+		case q:
+			if q == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+				i++
+				continue
+			}
+			return i
+		}
+	}
+	return -1
 }
 
 func colonOutsideQuotes(s string) int {

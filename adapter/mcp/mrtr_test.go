@@ -330,6 +330,30 @@ func TestMRTRRisks(t *testing.T) {
 		}
 	})
 
+	t.Run("MalformedElicitationData", func(t *testing.T) {
+		f := &scriptFixture{tools: []*scriptTool{{name: "ask", fn: func(p *mcp.CallToolParamsRaw) (*mcp.CallToolResult, error) {
+			if len(p.InputResponses) == 0 {
+				res := mrtrInputRequired(map[string]any{"type": "boolean"})
+				res.RequestState = "st-3"
+				return res, nil
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+		}}}}
+		tool, seam := mrtrSet(t, f)
+		_, err := tool.Call(mrtrCtx(), json.RawMessage(`{}`))
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) {
+			t.Fatalf("Call: want SuspendError, got %v", err)
+		}
+		out, err := seam.ResumeChild(mrtrCtx(), susp.Token, stores.ResumeInput{Verdict: stores.VerdictApprove, Data: json.RawMessage(`true`)})
+		if !errors.Is(err, ErrMalformedElicitation) {
+			t.Fatalf("ResumeChild: want ErrMalformedElicitation, got %v", err)
+		}
+		if out != nil {
+			t.Errorf("returned bytes %s on a malformed elicitation", out)
+		}
+	})
+
 	t.Run("ClientRequiresCheckpoints", func(t *testing.T) {
 		ts := httptest.NewServer(http.NotFoundHandler())
 		defer ts.Close()
