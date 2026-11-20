@@ -484,8 +484,8 @@ func TestEgressProxyPinning(t *testing.T) {
 		if !errors.As(err, &refused) {
 			t.Fatalf("redirect loop error = %T (%v), want types.EgressDenied with the existing reason", err, err)
 		}
-		if !strings.Contains(refused.Reason, "scheme not allowed") {
-			t.Fatalf("redirect loop reason = %q, want the retained MaxRedirects reason %q", refused.Reason, "scheme not allowed")
+		if !strings.Contains(refused.Reason, "redirect limit exceeded") {
+			t.Fatalf("redirect loop reason = %q, want the MaxRedirects reason %q", refused.Reason, "redirect limit exceeded")
 		}
 	})
 

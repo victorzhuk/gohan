@@ -3,7 +3,6 @@ package gohan
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -208,13 +207,7 @@ func (c *conversation) waitForStop(ctx context.Context, sessionID string) {
 	if !ok {
 		return
 	}
-	deadline := time.Now().Add(stores.LeaseTTL)
-	for h.SessionLeaseActive(ctx, sessionID) {
-		if !time.Now().Before(deadline) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitLeaseDrop(ctx, h, sessionID)
 }
 
 // SessionController is the operator control surface of a conversation.

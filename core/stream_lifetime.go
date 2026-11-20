@@ -124,8 +124,8 @@ func (c *conversation) lifecycleOptions(sessionID string, lease stores.Lease, or
 	if hasOriginator {
 		opts = append(opts, WithLifecycleOriginator(originator))
 	}
-	if h := c.stack.sandboxHandles; h != nil {
-		opts = append(opts, WithLifecycleSandboxHandles(h))
+	if c.stack != nil && c.stack.sandboxHandles != nil {
+		opts = append(opts, WithLifecycleSandboxHandles(c.stack.sandboxHandles))
 	}
 	return c.verifyOptions(opts)
 }

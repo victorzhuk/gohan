@@ -421,7 +421,8 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		// instead of sitting Resuming behind a live lease.
 		prepFail := func(err error) {
 			c.dropRun(cp.RunID)
-			if ferr := c.runs.Finish(credCtx, lease, stores.Failed, nil, ""); ferr != nil {
+			lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
+			if ferr := lc.finishRun(credCtx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
 				err = fmt.Errorf("release resumed lease: %w", errors.Join(err, ferr))
 			}
 			yield(nil, err)

@@ -50,10 +50,11 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			return
 		}
 		lease, serr := c.runs.Start(ctx, stores.Run{
-			SessionID:      sessionID,
+			SessionID:      c.shadowSession(sessionID, runID),
 			RunID:          runID,
 			Flow:           c.spec,
 			OperationID:    key,
+			Mode:           c.runMode(),
 			NoticeEndpoint: c.noticeEndpoint,
 		}, stores.LeaseTTL)
 		if serr != nil {

@@ -272,7 +272,11 @@ func NewConversation(stack *Stack, spec string, rt runtime.Runtime, opts ...Conv
 		return nil, errDetachedNoLog
 	}
 	if c.detached && (stack == nil || stack.Notifier() == nil) {
-		stack.logger.Warn("detached flow has no notifier; notices stay in the runs outbox until a dispatcher delivers them", "flow", spec)
+		logger := slog.Default()
+		if stack != nil {
+			logger = stack.logger
+		}
+		logger.Warn("detached flow has no notifier; notices stay in the runs outbox until a dispatcher delivers them", "flow", spec)
 	}
 	if c.stallAction == StallDetach && c.events == nil {
 		return nil, errDetachedNoLog
@@ -575,14 +579,33 @@ func (c *conversation) Cancel(ctx context.Context, sessionID string) error {
 	if run.Mode == types.Shadow {
 		return nil
 	}
+	waitLeaseDrop(ctx, h, sessionID)
+	return nil
+}
+
+// waitLeaseDrop polls the session lease until the store releases it, the
+// lease TTL elapses or ctx ends. The poll backs off from 1 ms to 50 ms, so
+// a still-leased session costs bounded store traffic instead of a 1 ms
+// spin, and a cancelled caller stops waiting immediately.
+func waitLeaseDrop(ctx context.Context, h stores.SessionLeaseHolder, sessionID string) {
 	deadline := time.Now().Add(stores.LeaseTTL)
+	delay := time.Millisecond
 	for h.SessionLeaseActive(ctx, sessionID) {
 		if !time.Now().Before(deadline) {
-			return nil
+			return
 		}
-		time.Sleep(time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if delay < 50*time.Millisecond {
+			delay *= 2
+			if delay > 50*time.Millisecond {
+				delay = 50 * time.Millisecond
+			}
+		}
 	}
-	return nil
 }
 
 // ActiveRun reports the id of the run the session currently drives. The
@@ -592,6 +615,9 @@ func (c *conversation) Cancel(ctx context.Context, sessionID string) error {
 // Resuming with a live lease; a stale local entry, a suspended run and a
 // terminal run all report types.ErrRunNotActive without an id.
 func (c *conversation) ActiveRun(ctx context.Context, sessionID string) (string, error) {
+	if err := requirePrincipal(ctx, c.allowAnonymous); err != nil {
+		return "", err
+	}
 	if err := c.checkSteerOwner(ctx, sessionID); err != nil {
 		return "", err
 	}
@@ -621,7 +647,7 @@ func (c *conversation) ActiveRun(ctx context.Context, sessionID string) (string,
 func (c *conversation) runActive(ctx context.Context, sessionID, runID string) bool {
 	if f, ok := c.runs.(SessionRunFinder); ok {
 		r, err := f.RunForSession(ctx, sessionID)
-		return err == nil && r.RunID == runID
+		return err == nil && r.RunID == runID && stores.RunActive(r, time.Now())
 	}
 	b, ok := c.runs.(interface {
 		ByID(context.Context, string) (stores.Run, error)

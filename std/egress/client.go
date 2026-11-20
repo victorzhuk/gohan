@@ -57,14 +57,27 @@ func Client(p types.EgressPolicy, opts ...Option) *http.Client {
 	client := &http.Client{Transport: tr}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) > p.MaxRedirects {
-			return tr.denied(req.Context(), req.URL, "scheme not allowed")
+			return tr.denied(req.Context(), req.URL, "redirect limit exceeded")
 		}
-		if len(via) > 0 && !strings.EqualFold(via[len(via)-1].URL.Hostname(), req.URL.Hostname()) {
-			req.Header.Del("Authorization")
+		if len(via) > 0 {
+			prev := via[len(via)-1].URL
+			if !sameOriginEndpoint(prev, req.URL) {
+				req.Header.Del("Authorization")
+			}
+			if !strings.EqualFold(prev.Hostname(), req.URL.Hostname()) {
+				req.Header.Del("Cookie")
+			}
 		}
 		return tr.validate(req.Context(), req.URL)
 	}
 	return client
+}
+
+// sameOriginEndpoint reports whether two URLs share scheme and host:port.
+// Credentials never cross an endpoint change, so an https to http
+// downgrade on the same host counts as a change.
+func sameOriginEndpoint(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // normalize applies the defaults every policy consumer shares: https as
