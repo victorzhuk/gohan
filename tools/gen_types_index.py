@@ -162,23 +162,42 @@ if not pkg_map_path.exists():
 pkg_of = json.loads(pkg_map_path.read_text())
 ports_declared, port_parse = declared_ports(root)
 dumped = parse_port_dump(load_port_dump(root, dump_path))
+# Shipped exported interfaces no normative spec block declares still belong
+# in the table: compatibility.md records them as optional ports. Handles and
+# internal-only interfaces stay out, as on the declared side.
+shipped_only = {}
+for name, cands in dumped.items():
+    if name in HANDLES or name in ports_declared:
+        continue
+    ipath, methods = pick_candidate(cands, '')
+    if '/internal/' in ipath + '/':
+        continue
+    shipped_only[name] = (ipath, methods)
 drift_rows = []
 out += ['## Port method sets', '',
-        'Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, so a port declared only there has no row.', '',
+        'Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. The table covers the union of the declared ports and the shipped interfaces. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. A shipped interface that no normative spec block declares gets a row with capability `-` and status `not declared`; like `not shipped`, that is informational and does not fail the run, because `docs/design/compatibility.md` records these optional interfaces. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, as are interfaces in `internal/` packages, so a port declared only in an illustrative block has no row.', '',
         '| Port | Capability | Spec methods | Shipped methods | Status |', '|---|---|---|---|---|']
-for name in sorted(ports_declared):
-    info = ports_declared[name]
-    spec_methods = info['methods']
-    spec_set = set(spec_methods)
-    cands = dumped.get(name)
-    if not cands:
-        ipath, shipped, status = '', [], 'not shipped'
+for name in sorted(ports_declared.keys() | shipped_only.keys()):
+    if name in ports_declared:
+        info = ports_declared[name]
+        spec_methods = info['methods']
+        spec_set = set(spec_methods)
+        cands = dumped.get(name)
+        if not cands:
+            ipath, shipped, status = '', [], 'not shipped'
+        else:
+            ipath, shipped = pick_candidate(cands, pkg_of.get(info['capability'], ''))
+            status = 'match' if set(shipped) == spec_set else 'drift'
+        spec_cell = ', '.join(f'`{m}`' for m in spec_methods) or '-'
+        capability = info['capability']
     else:
-        ipath, shipped = pick_candidate(cands, pkg_of.get(info['capability'], ''))
-        status = 'match' if set(shipped) == spec_set else 'drift'
-    spec_cell = ', '.join(f'`{m}`' for m in spec_methods) or '-'
+        ipath, shipped = shipped_only[name]
+        spec_methods = []
+        spec_cell = '-'
+        capability = '-'
+        status = 'not declared'
     shipped_cell = ', '.join(f'`{m}`' for m in shipped) or '-'
-    out.append(f'| `{name}` | `{info["capability"]}` | {spec_cell} | {shipped_cell} | {status} |')
+    out.append(f'| `{name}` | `{capability}` | {spec_cell} | {shipped_cell} | {status} |')
     if status == 'drift':
         drift_rows.append((name, info, ipath, spec_methods, shipped))
 out.append('')

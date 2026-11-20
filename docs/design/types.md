@@ -836,62 +836,139 @@ Kind per `docs/design/compatibility.md`: a *port* is implemented by users or ada
 
 ## Port method sets
 
-Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, so a port declared only there has no row.
+Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. The table covers the union of the declared ports and the shipped interfaces. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. A shipped interface that no normative spec block declares gets a row with capability `-` and status `not declared`; like `not shipped`, that is informational and does not fail the run, because `docs/design/compatibility.md` records these optional interfaces. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, as are interfaces in `internal/` packages, so a port declared only in an illustrative block has no row.
 
 | Port | Capability | Spec methods | Shipped methods | Status |
 |---|---|---|---|---|
+| `ApprovalExpirer` | `-` | - | `Expire` | not declared |
+| `ApprovalPolicySource` | `-` | - | `ApprovalPolicy` | not declared |
 | `Assembler` | `assembly` | `Assemble` | - | not shipped |
 | `AuditLog` | `stores` | `Append`, `Read`, `Purge` | `Append`, `Purge`, `Read` | match |
+| `AuditStore` | `-` | - | `Append`, `Purge`, `Read` | not declared |
 | `BlobUploader` | `model` | `Upload` | `Upload` | match |
 | `Block` | `messages` | `isBlock`, `BlockOrigin` | `BlockOrigin`, `isBlock` | match |
+| `CallerTransport` | `-` | - | `Serve` | not declared |
+| `CheckpointEraser` | `-` | - | `EraseSessions` | not declared |
 | `CheckpointResumer` | `stores` | `Peek`, `ConsumeIf`, `UpdatePending` | `ConsumeIf`, `Peek`, `UpdatePending` | match |
+| `CheckpointResumerStore` | `-` | - | `ConsumeIf`, `Peek`, `UpdatePending` | not declared |
 | `CheckpointRuns` | `stores` | `SuspensionToken`, `ResumingCheckpoint` | `ResumingCheckpoint`, `SuspensionToken` | match |
+| `CheckpointStore` | `-` | - | `Consume`, `PendingInput`, `Put` | not declared |
 | `Checkpoints` | `stores` | `Put`, `Consume`, `PendingInput` | `Consume`, `PendingInput`, `Put` | match |
 | `CompactionAuditAppender` | `stores` | `AppendCompactionAudit` | `AppendCompactionAudit` | match |
 | `CompactionEventAppender` | `stores` | `AppendCompactionEvent` | `AppendCompactionEvent` | match |
 | `CompactionFallback` | `stores` | `ValidateCompactionFallback` | `ValidateCompactionFallback` | match |
 | `Compactor` | `context` | `Compact` | `Compact` | match |
 | `ContextProvider` | `assembly` | `Slot`, `Provide` | `Provide`, `Slot` | match |
+| `Counter` | `-` | - | `Add` | not declared |
 | `CredentialSource` | `identity` | `Credentials` | `Credentials` | match |
 | `Decider` | `decider` | `Decide` | `Decide` | match |
+| `DefinitionParser` | `-` | - | `Parse` | not declared |
+| `Detector` | `-` | - | `Detect` | not declared |
 | `Diagnostics` | `telemetry` | `Report` | `Report` | match |
+| `Evaluator` | `-` | - | `Dimension`, `Evaluate`, `Version` | not declared |
+| `Event` | `-` | - | `isEvent` | not declared |
+| `EventEraser` | `-` | - | `EraseRuns` | not declared |
 | `EventLog` | `streams` | `Append`, `Read`, `Expire` | `Append`, `Expire`, `Read` | match |
+| `EventLogStore` | `-` | - | `Append`, `Expire`, `Read` | not declared |
 | `ExportDestination` | `telemetry` | `Name`, `Capabilities`, `Export` | `Capabilities`, `Export`, `Name` | match |
+| `ExprLang` | `-` | - | `Compile` | not declared |
+| `Factory` | `-` | - | `Probe`, `Recorder`, `Sandbox` | not declared |
 | `FeedbackStore` | `stores` | `PutFeedback`, `Feedback` | `Feedback`, `PutFeedback` | match |
+| `FinishReasonRecorder` | `-` | - | `FinishWithReason` | not declared |
+| `Flags` | `-` | - | `Bool`, `Int`, `String` | not declared |
+| `FlowAsTool` | `-` | - | `Invoke` | not declared |
 | `GaugeTelemetry` | `telemetry` | `Gauge` | `Gauge` | match |
+| `GrantStore` | `-` | - | `Find`, `Put` | not declared |
+| `Harness` | `-` | - | `Observed`, `Run` | not declared |
+| `HistoryAppender` | `-` | - | `Append` | not declared |
+| `IdentityFieldExcluder` | `-` | - | `Match` | not declared |
 | `Journal` | `stores` | `Reserve`, `Complete`, `ByFingerprint`, `Unknown` | `ByFingerprint`, `Complete`, `Reserve`, `Unknown` | match |
+| `JournalStore` | `-` | - | `ByFingerprint`, `Complete`, `Reserve` | not declared |
+| `KeySource` | `-` | - | `Key` | not declared |
+| `Lang` | `-` | - | `Capabilities`, `Name` | not declared |
+| `MemoryConsolidator` | `-` | - | `Run` | not declared |
+| `MemoryEraser` | `-` | - | `EraseSubject` | not declared |
 | `MemoryStore` | `working-state` | `Entries`, `Put`, `Forget` | `Entries`, `Forget`, `Put` | match |
+| `MetaStream` | `-` | - | `AttachStream` | not declared |
 | `Model` | `model` | `Profile`, `Generate` | `Generate`, `Profile` | match |
+| `ModelCompleter` | `-` | - | `CompleteModel` | not declared |
+| `NetworkFixtureProvider` | `-` | - | `NetworkFixture` | not declared |
 | `NotesStore` | `working-state` | `Read`, `Write` | `Read`, `Write` | match |
+| `NoticeEndpointRecorder` | `-` | - | `FinishWithEndpoint`, `SuspendWithEndpoint` | not declared |
 | `Notifier` | `streams` | `Notify` | `Notify` | match |
+| `OutputEraser` | `-` | - | `EraseSubject` | not declared |
+| `OutputGuard` | `-` | - | `Guard`, `Name` | not declared |
 | `OutputStore` | `working-state` | `Put`, `Get` | `Get`, `Put` | match |
 | `PreemptedLister` | `stores` | `Preempted` | `Preempted` | match |
+| `Probe` | `-` | - | `Dial`, `Echo`, `Sleep` | not declared |
+| `Program` | `-` | - | `Cost`, `Eval` | not declared |
 | `Projection` | `context` | `Project` | `Project` | match |
 | `PromptSource` | `telemetry` | `Prompt` | `Prompt` | match |
 | `ProviderKeySource` | `model` | `ProviderKey` | `ProviderKey` | match |
 | `ProviderKeyValidator` | `model` | `Validate` | `Validate` | match |
+| `RawRecords` | `-` | - | `GetRaw`, `PutRaw` | not declared |
 | `RecordSink` | `telemetry` | `Ingest`, `Flush`, `Shutdown` | `Flush`, `Ingest`, `Shutdown` | match |
+| `Recorder` | `-` | - | `Denied`, `Kinds`, `Reset` | not declared |
+| `RecoveryStore` | `-` | - | `Consume`, `Finish`, `Preempted`, `Put`, `ResumeReady`, `Resuming`, `Start`, `Suspend`, `SuspendWithReason` | not declared |
+| `RedactionMapEraser` | `-` | - | `Delete` | not declared |
+| `RedactionMaps` | `-` | - | `Get`, `Put` | not declared |
+| `Redactor` | `-` | - | `Redact`, `Rehydrate` | not declared |
+| `RegionProvider` | `-` | - | `Region` | not declared |
 | `ResumeReadyLister` | `stores` | `ResumeReady` | `ResumeReady` | match |
+| `RetentionAging` | `-` | - | `Kept` | not declared |
 | `RetentionSource` | `stores` | `Retention` | `Retention` | match |
+| `RunCheckpointStore` | `-` | - | `ResumingCheckpoint`, `SuspensionToken` | not declared |
+| `RunClock` | `-` | - | `Advance` | not declared |
 | `RunCostRecorder` | `stores` | `RecordCost` | `RecordCost` | match |
+| `RunEraser` | `-` | - | `EraseSessions` | not declared |
+| `RunEvaluator` | `-` | - | `Evaluate` | not declared |
+| `RunStore` | `-` | - | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | not declared |
 | `Runs` | `stores` | `Start`, `Heartbeat`, `Suspend`, `Resuming`, `Finish`, `ByOperation`, `Stale`, `Reclaim`, `Signal`, `Drain`, `Notices`, `AckNotice` | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | match |
+| `Runtime` | `-` | - | `Granularity`, `Name` | not declared |
 | `Sandbox` | `sandbox` | `Open` | `Open` | match |
 | `SandboxHandles` | `sandbox` | `Acquire`, `Publish`, `Release`, `Sweep` | `Acquire`, `Publish`, `Release`, `Sweep` | match |
+| `SandboxResources` | `-` | - | `CloseByRef`, `Enumerate` | not declared |
+| `SchemaRegistry` | `-` | - | `Declare`, `Register`, `Unregistered`, `Upcast` | not declared |
+| `SecretResolver` | `-` | - | `Resolve` | not declared |
+| `SerializedRecordStore` | `-` | - | `SeedRecord`, `StoredRecord` | not declared |
+| `SessionBlobs` | `-` | - | `BlobProviderID`, `SetBlobProviderID` | not declared |
 | `SessionCompactionAppender` | `stores` | `AppendCompaction` | `AppendCompaction` | match |
+| `SessionControlReader` | `-` | - | `Control` | not declared |
+| `SessionControlWriter` | `-` | - | `SetControl` | not declared |
+| `SessionController` | `-` | - | `HandBack`, `OperatorSend`, `TakeOver` | not declared |
+| `SessionDependent` | `-` | - | `CopySessionDependents`, `DeleteSessionDependents` | not declared |
+| `SessionEraser` | `-` | - | `EraseSessions` | not declared |
+| `SessionForker` | `-` | - | `Fork` | not declared |
 | `SessionIndex` | `stores` | `Sessions`, `UpdateSession` | `Sessions`, `UpdateSession` | match |
+| `SessionLeaseHolder` | `-` | - | `SessionLeaseActive` | not declared |
 | `SessionLog` | `stores` | `Load`, `Append`, `Purge`, `Delete` | `Append`, `Delete`, `Load`, `Purge` | match |
+| `SessionLogStore` | `-` | - | `Append`, `Delete`, `Load`, `Purge` | not declared |
+| `SessionMetaReader` | `-` | - | `Meta` | not declared |
+| `SessionOwnerReader` | `-` | - | `Owner` | not declared |
+| `SessionRetentionLister` | `-` | - | `RetentionSessions` | not declared |
 | `SessionRunFinder` | `stores` | `RunForSession` | `RunForSession` | match |
+| `SessionStateMeta` | `-` | - | `SetSharedStateMeta`, `SharedStateMeta` | not declared |
+| `SessionWorkspaceCleanup` | `-` | - | `AbortWorkspaceCleanup`, `ClaimWorkspaceCleanup`, `CleanupCandidates`, `CompleteWorkspaceCleanup`, `RecordWorkspaceCleanup`, `ValidateWorkspaceAcquire` | not declared |
 | `SessionWorkspaceMeta` | `stores` | `WorkspaceMeta`, `SetWorkspaceMeta`, `ImportWorkspaceMeta` | `ImportWorkspaceMeta`, `SetWorkspaceMeta`, `WorkspaceMeta` | match |
 | `SessionWorkspaceOwnerGuard` | `stores` | `WithWorkspaceOwner` | `WithWorkspaceOwner` | match |
 | `Sink` | `runtime` | `Emit` | `Emit` | match |
+| `SkillSet` | `-` | - | `RequiredTools`, `SkillHashes` | not declared |
 | `SkillSource` | `skills` | `List`, `Load`, `Resource` | `List`, `Load`, `Resource` | match |
+| `Stepper` | `-` | - | `Start`, `Step` | not declared |
 | `SummarizePolicySource` | `context` | `SummarizePolicy` | `SummarizePolicy` | match |
+| `SuspendReasonRecorder` | `-` | - | `SuspendWithReason` | not declared |
 | `Telemetry` | `telemetry` | `StartSpan`, `Count`, `Record` | `Count`, `Record`, `StartSpan` | match |
 | `TelemetryLifecycle` | `telemetry` | `Flush`, `Shutdown` | `Flush`, `Shutdown` | match |
 | `TokenCounter` | `model` | `Count` | `Count` | match |
 | `TokenEstimator` | `model` | `Estimate` | `Estimate` | match |
+| `Tool` | `-` | - | `Call`, `Spec` | not declared |
+| `ToolSet` | `-` | - | `Tool` | not declared |
+| `Value` | `-` | - | - | not declared |
+| `Verifier` | `-` | - | `Reconcile` | not declared |
 | `Waker` | `suspension` | `Schedule` | `Schedule` | match |
 | `Workspace` | `sandbox` | `Exec`, `Put`, `Get`, `SetEnv`, `Snapshot`, `Close` | `Close`, `Exec`, `Get`, `Put`, `SetEnv`, `Snapshot` | match |
+| `WorkspaceLister` | `-` | - | `List` | not declared |
+| `WorkspaceResource` | `-` | - | `ResourceRef` | not declared |
 
 ## Duplicate definitions
 
