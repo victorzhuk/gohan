@@ -34,11 +34,63 @@ Root is at `v0.3.0`; `task api:check` reports rather than fails. Everything belo
 
 6. **One private-range matcher.** `core/types` owns the address test used by `std/egress` and `adapter/docker`; the sandbox spec's "same private-range rules" becomes true by construction rather than by two similar functions.
 
-7. **Cache entries are written when the run settles clean.** The store has no delete, so a poisoned entry is permanent. Pending keys are recorded during lookup misses and purged on `Uncertain`, guard-block, refusal and `max_tokens` transitions.
+7. **Cache entries are written when the run settles clean.** The store has no delete, so a poisoned entry is permanent. Pending keys are recorded during lookup misses and published only through `CommitPrefixCache`; `DropPrefixCache` discards them on `Uncertain`, guard-block, refusal and `max_tokens` finishes. No in-repo composition wires `WithCacheStore` today, so the settlement calls are the host's contract on an exported API: a host that wires the store must commit on a clean settle and drop otherwise, and the pending registry caps at 256 runs so an unwired host degrades to misses rather than growth.
 
 8. **Core-budget moves keep behavior identical.** Each moved default is threaded through the existing construction seam (`Preset.Options()`, `std.Defaults()`, `Build`); no resolved value changes. A moved surface that would change a handle or port shape becomes its own change.
 
 9. **A gate and a client read the same policy differently, on purpose.** `egress.CheckURL` carries no allow list when its policy has none: a delivery boundary denies by resolved address. The HTTP client keeps default-deny for an empty list. The distinction is one private flag, documented on both sides.
+
+10. **Titling becomes a stack seam.** Core keeps the child lifecycle, gating, dedupe and persistence; `std` owns the instruction, the recipe and the cheapest-profile rule, bound once per stack through `WithTitleHook`. A bare `Build(WithModels(...))` therefore stops installing automatic titling — a recorded `*Breaking*` change with the migration named (compose `std.Defaults()`, a preset, or the hook). The automatic path keeps its text-only request shape; the public `Title` recipe keeps its constrained-schema shape, so one implementation serves two request modes rather than two generators.
+
+11. **The handoff tool gains a std constructor and keeps its core one.** `std/flow.NewRequestHumanTool` becomes canonical; `core.NewRequestHumanTool` stays for two v0 minors as a frozen legacy implementation with its literals in an internal compatibility leaf. Core keeps the reserved name, `HandoffError` and the terminal transition. No break today.
+
+12. **Provider classification moves into each adapter.** `types.ClassifyProviderError` is deprecated and no longer called by shipped adapters; each adapter owns an unexported classifier over the same `types.ErrorClass` outcome contract. A previously recognized response must not change class as a side effect.
+
+13. **The tool default table is one immutable baseline in `internal/tooldefaults`.** A Build-only seam cannot preserve the pinned standalone contract (`NewTool` reports and enforces its defaults before any stack exists), and moving the table into `std` would force either a behaviour change or a generated compatibility copy. The narrow exception: one immutable table plus one output-cap literal in a neutral internal leaf, `std.DefaultToolDefaults` as the public policy and preset wiring, no global registration, no port change. Recorded as an approved exception to the core-budget rule, not a new convention.
+
+14. **The examples depguard rule is recorded, not landed.** The host config guard cannot verify a `golangci-lint` config edit in the tool process, so `examples/.golangci.yml` stays unchanged and the boundary is convention. The settled deny-only rule, to be landed from a host shell:
+
+    ```yaml
+    depguard:
+      rules:
+        # desc: an example is a consumer; test helpers are shared only through examples/testinfra.
+        examples-no-internal-or-cross-example:
+          files:
+            - "$all"
+          deny:
+            - pkg: "github.com/victorzhuk/gohan/internal"
+              desc: an example never imports an internal package
+            - pkg: "github.com/victorzhuk/gohan/examples/camunda-invoice"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/catalog-enrichment"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/data-analyst"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/excursions"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/invoice-extraction"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/kafka-refunds"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/ops-agent"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/pr-review"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/quickstart"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/research-report"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/support-triage"
+              desc: examples never import another example
+            - pkg: "github.com/victorzhuk/gohan/examples/temporal-travel"
+              desc: examples never import another example
+    ```
+
+    Landing step: place the rule under `linters.settings` beside `forbidigo`, enable `depguard` in `linters.enable`, then run `bin/golangci-lint run -c examples/.golangci.yml ./examples/...`. `examples/testinfra` stays allowed because `quickstart` and `excursions` import it for shared test helpers.
+
+15. **Redaction leaves identifiers intact.** A content-addressed ref is a hex digest, and a digit run inside it is not a phone. The detector skips a candidate only when it sits in a maximal hexadecimal run of at least 24 characters — a `<gohan:kind:hex>` body or the shortest digest identity — so `ref4155552671` is still redacted as a phone while a 64-hex ref survives byte-identical. Two regressions pin both edges. Adjacency to a single hex byte was the first shape and is rejected: one content-controlled prefix byte would hide a number.
+
+16. **A scripted fixture answers the detached title run.** The title child run is detached by contract and lands after the first `Done`, so a fixture that shares one strictly ordered model tape can have a turn stolen mid-send. Each example's scripted model returns a fixed title for a `title`-tagged request without touching the primary cursor; the title contract, the shipped demo behaviour and the expected costs stay unchanged.
 
 ## Risks and mitigations
 

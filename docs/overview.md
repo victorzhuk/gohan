@@ -50,7 +50,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `docs/adr/` | 205 architecture decision records, numbered 0001–0205 (D1–D89 from the monolith, 0090+ from later grill rounds) |
 | `docs/design/types.md` | generated index of every normative type, function and sentinel error with its defining capability |
 | `docs/design/` | Architecture, module layout, Go baseline, compatibility policy (normative), adapter mappings, inference layer, reference scenarios, testing, evidence, risks |
-| `openspec/changes/` | Change proposals with task lists and design notes; every milestone change through `m4` is archived under `openspec/changes/archive/` and no active change remains |
+| `openspec/changes/` | Change proposals with task lists and design notes; every milestone change through `m4` and the post-M4 repair change are archived under `openspec/changes/archive/`, and no active change remains |
 | `AGENTS.md`, `openspec/project.md` | Entry point and conventions for implementing agents: reading order, rules, commands, definition of done |
 | `docs/archive/gohan-spec-v0.13.md` | The pre-split monolith, kept for history only |
 
@@ -58,43 +58,45 @@ The design target is evolution without rewrites: a service starts as a small, cl
 
 | Capability | Title | Scenarios |
 |---|---|---|
-| `flow` | Flow and Conversation | 31 |
+| `flow` | Flow and Conversation | 37 |
 | `messages` | Messages and blocks | 15 |
 | `suspension` | Suspension and resume | 7 |
 | `identity` | Identity, approval and run trees | 29 |
 | `model` | Model and profiles | 43 |
 | `tools` | Tools | 60 |
-| `decider` | Decider | 4 |
+| `decider` | Decider | 6 |
 | `chains` | Chains, prompts and Explain | 17 |
 | `cache` | Cache contract | 9 |
-| `flags` | Feature flags | 5 |
+| `flags` | Feature flags | 7 |
 | `redaction` | Redaction, erasure and residency | 13 |
 | `guards` | Guards and provenance | 11 |
 | `permission` | Permission gate and approvals | 25 |
 | `assembly` | Context assembly | 3 |
-| `context` | Context management: projections and compaction | 45 |
-| `subflows` | Sub-flows: isolation, effects, nested suspension, limits | 16 |
-| `interop` | MCP client and server (2026-07-28), `AwaitingInput` | 16 |
+| `context` | Context management: projections and compaction | 47 |
+| `subflows` | Sub-flows: isolation, effects, nested suspension, limits | 26 |
+| `interop` | MCP client and server (2026-07-28), `AwaitingInput` | 23 |
 | `sandbox` | Sandboxed execution: port, policy, workspace lifecycle | 57 |
-| `skills` | Skills: SKILL.md progressive disclosure under tool controls | 12 |
+| `skills` | Skills: SKILL.md progressive disclosure under tool controls | 16 |
 | `agui` | Client transport (AG-UI): message ids, reasoning deltas, shared state | 14 |
-| `release` | Release safety: shadow runs, release identity, evals | 19 |
+| `release` | Release safety: shadow runs, release identity, evals | 27 |
 | `taint` | Information-flow control: taint, trifecta check, quarantine | 18 |
 | `build` | Strategies and Build | 8 |
-| `stores` | Store ports | 101 |
+| `stores` | Store ports | 112 |
 | `recovery` | Crash recovery | 14 |
 | `limits` | Run limits and uncertainty | 7 |
 | `runtime` | Runtimes and stepper | 57 |
 | `streams` | Events, cancellation and streams | 29 |
 | `working-state` | Durable working state | 15 |
 | `telemetry` | Telemetry and prompt sources | 20 |
-| `structured-output` | Structured output | 9 |
-| `engines` | External engines, dedup and run states | 11 |
+| `structured-output` | Structured output | 16 |
+| `engines` | External engines, dedup and run states | 18 |
 | `languages` | Embedded languages and definitions | 8 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
 | `routing` | Endpoint-ordering policies of the router | 5 |
-| `performance` | Harness performance budgets | 3 |
+| `performance` | Harness performance budgets | 9 |
 | `smoke` | No spec dir: send through each constructor | 1 |
+
+Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 

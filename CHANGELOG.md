@@ -4,6 +4,15 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ## [Unreleased]
 
+### Breaking
+
+- `core/chains.Limits` and `core/chains.ToolLimits` are removed. The canon is `std/limit.Limits` and `std/limit.ToolLimits`, which presets already emitted; the ledger travels on the context (`chains.WithLimitsState`). The deleted pair refused counters, folded cache usage differently and nil-panicked without a ledger.
+- A bare `gohan.Build` no longer installs automatic session titling, and `Stack.TitleProfile` no longer implies a generator. Compose `std.Defaults()`, a preset, or `WithTitleHook` to keep titles; `WithTitleProfile` still selects a profile. Core keeps the child lifecycle and the title is unchanged for preset-composed stacks.
+- `anthropic.Config` gains `KeySource`; `APIKey` stays as a deprecated single-key source and a missing credential now fails construction instead of sending an unauthenticated request. The default client refuses redirects and carries a timeout.
+- `types.ClassifyProviderError` is deprecated: each adapter owns its wire-code mapping, and no shipped adapter calls the shared helper.
+- `core.NewRequestHumanTool` is deprecated in favour of `std/flow.NewRequestHumanTool`; the core entry point stays for two v0 minors with identical behaviour.
+- The assembly prefix cache publishes on a clean settle: a host that wires `WithCacheStore` calls `StablePrefix.CommitPrefixCache` when the run settles and `DropPrefixCache` on an uncertain, blocked, refused or truncated finish. `cache.Key` now refuses an absent principal or an empty scoped subject instead of sharing one key.
+
 ### Added
 
 - The five remaining catalog examples ship under `examples/`: `support-triage` proves idempotent consumption through journal fingerprints with confidence escalation and approval expiry under at-least-once delivery; `invoice-extraction` proves constrained and validate/repair structured output with read-back verification, the memory journal reserve/complete/replay contract and the `AwaitingBatch` suspension; its same-transaction join stays blocked until Postgres is reachable; `ops-agent` proves governed host commands beside untrusted deferred tools with per-principal scopes and audit reconstruction; `pr-review` proves a read-only review flow under `Strict` replay with a rubric judge and tolerance-band eval gates; `catalog-enrichment` proves `AwaitingBatch` suspension and batch admission under run limits with a frozen rollout flag and a live kill switch. Each example runs offline from fixtures and a scripted model through `task examples:test`, and `task examples:run` gains the five directories. `.github/workflows/live.yml` adds the scheduled live workflow with a daily cron and a manual dispatch and no pull-request or push trigger; its provider-live and live-engine legs stay blocked admissions that skip cleanly until a provider credential, a reachable engine endpoint or an official Jev API exists, and no live leg is recorded as passing.
@@ -35,6 +44,13 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 - A `StageToolResult` guard block now steers the run: `*types.GuardBlockedError` is a control error, so the conversation emits `GuardBlocked` and `Done(guard_blocked)` instead of demoting the block to an unexecuted tool error.
 - A nested sub-flow derives its wall clock from the calling flow's inherited budget, and a resumed level is enforced under its recorded budget, so a depth-2 child can no longer outlive the budget its parent holds.
+- `postgres.Build` wires the run-info source into the runs and checkpoint stores, so a tenant is never stamped empty and the operation-id index cannot alias another tenant's run.
+- An approval verdict must come from a decided resume input; a bare continuation on an approval checkpoint suspends again instead of releasing the call, and a standing grant no longer widens a decider's deny-class verdict.
+- A failed tool call no longer journals a success: the entry stays reserved for `Verify`. Tool panics become permanent failures instead of ending the process, and settled results plus `not_executed` results close an aborted batch.
+- A settled approval ask replays its prepaid slot instead of charging the run again, so the admitted total matches the calls actually made.
+- The spool rollback no longer zero-extends a freshly rolled segment, recovery retires orphan compaction files and repairs a torn tail, and state is persisted before compaction unlinks originals.
+- Taint matches a secret embedded in a longer payload, overlapping redaction spans are fully covered, and a partially buffered retry no longer hides a first chunk.
+- The default entity detector no longer rewrites a digit run inside a hexadecimal token, so redaction leaves a content-addressed output ref intact and the store pages it under the ref the tool result reported.
 
 ## [0.3.0] - 2026-11-15
 

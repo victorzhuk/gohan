@@ -113,11 +113,12 @@ With an event log configured, recovered execution records its redacted event tai
 
 | Module | Runtime | Flow backends | Model | Tool | Decider |
 |---|---|---|---|---|---|
-| core `runtime/native` | ✓ | agent | – | – | – |
+| `core/runtime` (native) | ✓ | agent | – | – | – |
 | `adapter/openai` (incl. vLLM, OpenAI-compatible gateways) | – | – | ✓ | – | ✓ (LLM + schema) |
 | `adapter/anthropic` | – | – | ✓ | – | ✓ |
 | `adapter/eino` | ✓ | agent, graph | ✓ ↔ | ✓ ↔ | – |
 | `adapter/adkgo` | ✓ | agent, workflow | ✓ ↔ | ✓ ↔ | – |
+| `adapter/mcp` | – | exposes flows as MCP tools | – | imports MCP server tools | – |
 | `adapter/jev` | – | – | – | – | ✓ |
 | `testkit/gohantest` | – | – | scripted, record/replay | fakes | fixed |
 
@@ -137,8 +138,9 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
                                               aliases for the vocabulary below. Zero default middleware,
                                               zero prompt text.
     types/       package types                value types and ports, including portable telemetry export records and lifecycle
-    stores/ chains/ guards/ permission/ suspension/ streams/   ports, enums and their packages
+    stores/ chains/ guards/ permission/       ports, enums and their packages
     runtime/     package runtime              Stepper, Runtime, State, Status, native runtime
+                                              suspension and event vocabulary lives in types/; stream handling lives in core/
     flowdef/     package flowdef              definition model (M4); Lang/ExprLang ports
   std/           package std                  Interactive(), Agentic(), Batch() presets; ToolChain(), ModelChain();
                                               DefaultPrompts; explain HTTP handler
@@ -161,24 +163,24 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     openai/      Model + Decider (OpenAI, vLLM, OpenAI-compatible gateways)   ON DISK
     otel/        telemetry: borrowed providers or owned export pipeline        ON DISK
     postgres/    SessionLog, Checkpoints, Journal, Runs, AuditLog, OutputStore; CompleteTx   ON DISK  pgx, sqlc, goose
-    adkgo/       runtime, workflow flows, Model/Tool bridges      M3          google.golang.org/adk
-    mcp/         client + server (2026-07-28)                      M3          official go-sdk
-    redis/       Limiter with quota pools + admission control, EventLog       M3     go-redis
+    adkgo/       runtime, workflow flows, Model/Tool bridges      ON DISK     google.golang.org/adk
+    mcp/         client + server (2026-07-28)                    ON DISK     official go-sdk
+    redis/       Limiter with quota pools + admission control, EventLog       ON DISK     go-redis
     jev/         Decider                                  ON DISK     blocked live transport (no official Jev API)
     langfuse/    PromptSource, SkillSource, RecordSink, datasets  ON DISK   OTLP
     openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
-    agui/        AG-UI server transport (SSE, WebSocket)  M4 (`m4-agui-transport`)
-    httpapi/     REST + SSE transport generated from api/gohan.yaml  M4 (`m4-httpapi`)  ogen
+    agui/        AG-UI server transport (SSE, WebSocket)  ON DISK
+    httpapi/     REST + SSE transport generated from api/gohan.yaml  ON DISK  ogen; release pending root v0.4.0
     cel/         ExprLang (default)                       ON DISK     cel-go
-    lispico/     definition front-end, restricted ExprLang  M4 (`m4-lispico-frontend`)  go-lispico
-    e2b/         Sandbox                                           blocked (no E2B credential)
+    lispico/     definition front-end, restricted ExprLang  ON DISK  go-lispico
+    e2b/         Sandbox                                  ON DISK  live verification blocked
   examples/                                   ONE module depending on all adapters; each example is a runnable
-                                              service with fixtures, cassettes, acceptance tests, depguard config
+                                              service with fixtures, cassettes and acceptance tests
     quickstart/  excursions/  kafka-refunds/  temporal-travel/  camunda-invoice/
   docs/
 ```
 
-`ON DISK` marks a module that exists in this repository today; a bare milestone mark marks one the milestone table in `docs/overview.md` §12 schedules and the tree does not hold yet. `adapter/e2b` is blocked: no E2B credential, API URL or sandbox domain exists in the repository or the environment, so `m2-e2b-sandbox` is 0/28 with every live task blocked. `adapter/jev` is on disk and buildable, its live transport is blocked because no official Jev API documentation, endpoint or client exists, and both of its registered scenarios are proven offline from cassette-shaped fixtures.
+All listed adapter modules exist on disk. Release-eligible modules have conformance witnesses in `tools/adapterverify`; this does not imply that a release verification run has passed. `adapter/e2b` has a blocked live admission pending an E2B credential and network transport. `adapter/jev` has offline fixture coverage; its live transport remains blocked pending official API documentation and an endpoint. The three live-load legs require Kafka, Temporal and Camunda/Zeebe infrastructure. Provider-live example legs also carry blocked admissions pending credentials. `adapter/httpapi` is pending root `v0.4.0`: its current `go.mod` requires `v0.3.0`, while its generated server contracts require the later release.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 
@@ -197,7 +199,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- Published root identity is `v0.2.0`; the six adapters require it. Adapter first-publication identity is `v0.1.0`, with `adapter/otel` next at `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts.
+- The latest root tag is `v0.3.0`. Adapter tags use the module-directory prefix; `adapter/otel/v0.1.0` is present.
 - `task adapters:verify` checks isolated copies with `GOWORK=off`, verifies the published dependency contract, builds and runs full conformance with required passing test events. CI's `release-verify` job invokes it and needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. The task creates no tag or publication; workspace replacements cannot satisfy its verdict.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.
@@ -208,7 +210,7 @@ Rules:
 2. Core and std are one module and version together: a std preset can never compile against the wrong core, and the ordering constraints std relies on ship in the same release. After M2 the core API changes only additively.
 3. Adapters are separate modules: bumping, pinning or archiving one never touches core or other adapters. No gohan feature may depend on a capability only one adapter has; S1–S3 must pass on core + std + provider adapters alone.
 4. Directory `core/`, package clause `package gohan`: explicit folder, idiomatic call sites (`gohan.Flow`, `gohan.Build`).
-5. Services import adapters only from their infrastructure/wiring packages. `examples/` ships a `depguard` rule that enforces this; teams copy it.
+5. Services import adapters only from their infrastructure/wiring packages. The examples lint leg is expected to carry a `depguard` rule that enforces this; teams can copy it.
 6. `Explain` is a library call. There is no external CLI: a service exposes it as its own `explain` subcommand and/or mounts `std.ExplainHandler` on a debug port.
 
 Tooling: Go 1.27 (see §6.0), `go.work`, Taskfile, golangci-lint (incl. depguard) and govulncheck via `task security:scan`, which scans every workspace module reported by `go list -m`, testcontainers, `-race` everywhere.
