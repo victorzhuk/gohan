@@ -145,6 +145,14 @@ type scriptedModel struct {
 func (m *scriptedModel) Profile() types.ModelProfile { return m.profile }
 
 func (m *scriptedModel) Generate(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	// The detached title child run reuses this model: it gets a fixed
+	// answer that leaves the scripted primary turns and the recorded
+	// requests untouched.
+	if req.Metadata.CostTags.Feature == "title" {
+		return func(yield func(types.ModelChunk, error) bool) {
+			yield(types.ModelChunk{Kind: types.DeltaText, Delta: `"Invoice INV-2026-0042 Booked"`}, nil)
+		}
+	}
 	m.requests = append(m.requests, req)
 	if m.suspendAt > 0 && len(m.requests) == m.suspendAt {
 		return func(yield func(types.ModelChunk, error) bool) {

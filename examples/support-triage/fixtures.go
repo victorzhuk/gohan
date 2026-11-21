@@ -184,7 +184,14 @@ func (m *scriptedTurns) Profile() types.ModelProfile {
 	return types.ModelProfile{Name: "scripted", ContextWindow: 2000}
 }
 
-func (m *scriptedTurns) Generate(_ context.Context, _ types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+func (m *scriptedTurns) Generate(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	// The detached title child run reuses this model: it gets a fixed
+	// answer that leaves the scripted primary turns untouched.
+	if req.Metadata.CostTags.Feature == "title" {
+		return func(yield func(types.ModelChunk, error) bool) {
+			yield(types.ModelChunk{Kind: types.DeltaText, Delta: `"Duplicate Charge Refund"`}, nil)
+		}
+	}
 	return func(yield func(types.ModelChunk, error) bool) {
 		if m.i >= len(m.turns) {
 			yield(types.ModelChunk{}, errors.New("gohantest: no scripted turns left"))
