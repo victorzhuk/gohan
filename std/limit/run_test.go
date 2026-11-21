@@ -243,7 +243,7 @@ func TestRunLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("a tool cut by the wall clock reports MaxWallClock", func(t *testing.T) {
+	t.Run("limits.wall-clock", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			st := chains.NewLimitsState()
 			ctx := chains.WithLimitsState(context.Background(), st)
