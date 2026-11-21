@@ -73,20 +73,7 @@ func (w *workspace) Exec(ctx context.Context, req types.ExecRequest) (types.Exec
 
 	frames := make(chan execFrame, 1)
 	done := make(chan struct{})
-	go func() {
-		defer close(frames)
-		for {
-			ev, err := stream.next()
-			select {
-			case frames <- execFrame{ev: ev, err: err}:
-			case <-done:
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	go stream.drain(frames, done)
 	stopReader := func() {
 		close(done)
 		stream.close()
@@ -205,6 +192,35 @@ func execDeadlineErr(expired bool, eff time.Duration, ctx context.Context) (type
 		return types.ExecResult{}, fmt.Errorf("gohan/e2b: exec: timeout after %s: no exit event", eff)
 	}
 	return types.ExecResult{}, errors.New("gohan/e2b: exec: stream ended without an exit event")
+}
+
+// drain forwards process events to the exec loop until the stream ends.
+// A transport panic becomes a frame error the exec loop reports; the
+// process survives and the channel closes exactly once.
+func (s *execStream) drain(frames chan<- execFrame, done <-chan struct{}) {
+	defer close(frames)
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		err := fmt.Errorf("gohan/e2b: exec: stream reader panic: %v", rec)
+		select {
+		case frames <- execFrame{err: err}:
+		case <-done:
+		}
+	}()
+	for {
+		ev, err := s.next()
+		select {
+		case frames <- execFrame{ev: ev, err: err}:
+		case <-done:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (w *workspace) sendStdin(ctx context.Context, stdin []byte, tag string) error {

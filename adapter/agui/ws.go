@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 
@@ -16,6 +17,10 @@ import (
 
 // maxRunInputBytes caps one RunAgentInput frame at the POST /run body limit.
 const maxRunInputBytes = 1 << 20
+
+// errRunBusy marks a steer that needs a fresh run while the connection
+// already pumps one; it renders as the gohan.run_active problem.
+var errRunBusy = fmt.Errorf("agui: another run is already live on this connection: %w", types.ErrRunActive)
 
 // ServeWebSocket serves one AG-UI run over WebSocket. The first text frame
 // carries the RunAgentInput; the run's mapped events follow as text frames,
@@ -43,12 +48,16 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	runs := newRunTracker(ctx)
+	defer runs.close()
+
 	var sendMu sync.Mutex
 	send := func(evs ...any) error {
 		sendMu.Lock()
 		defer sendMu.Unlock()
-		return wsWrite(c, ctx, evs...)
+		return wsWrite(c, runs.ctx, evs...)
 	}
+	runs.render = func(err error) { _ = send(runErrorFrom(err)) }
 	// pump maps one event through the stream's mapper, stamps fork
 	// metadata and writes the frames; it reports the terminal marker.
 	pump := func(st *stream, inputThreadID string, e stores.Event) (bool, error) {
@@ -60,14 +69,31 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 			case RunFinished, RunError:
 				terminal = true
 			}
-			if err := wsWrite(c, ctx, s.withThreadMeta(ev, st, inputThreadID)); err != nil {
+			if err := wsWrite(c, runs.ctx, s.withThreadMeta(ev, st, inputThreadID)); err != nil {
 				return false, err
 			}
 		}
 		return terminal, nil
 	}
+	// deliver drains one run's events into wire frames until the stream
+	// errors or reaches its terminal marker.
+	deliver := func(st *stream, inputThreadID string) {
+		for e, err := range st.events {
+			if err != nil {
+				_ = send(runErrorFrom(err))
+				return
+			}
+			terminal, err := pump(st, inputThreadID, e)
+			if err != nil || terminal {
+				return
+			}
+		}
+		for _, ev := range st.mapper.Close() {
+			_ = send(s.withThreadMeta(ev, st, inputThreadID))
+		}
+	}
 
-	st, err := s.open(ctx, in)
+	st, err := s.open(runs.ctx, in)
 	if err != nil {
 		_ = send(runErrorFrom(err))
 		_ = c.Close(websocket.StatusNormalClosure, "")
@@ -91,22 +117,10 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = send(s.withThreadMeta(ev, st, in.ThreadID))
 	}
 
-	go func() {
+	runs.pump(func(_ context.Context) {
 		defer func() { _ = c.Close(websocket.StatusNormalClosure, "") }()
-		for e, err := range st.events {
-			if err != nil {
-				_ = send(runErrorFrom(err))
-				return
-			}
-			terminal, err := pump(st, in.ThreadID, e)
-			if err != nil || terminal {
-				return
-			}
-		}
-		for _, ev := range st.mapper.Close() {
-			_ = send(s.withThreadMeta(ev, st, in.ThreadID))
-		}
-	}()
+		deliver(st, in.ThreadID)
+	})
 
 	for {
 		typ, data, err := c.Read(ctx)
@@ -128,8 +142,8 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 			_ = send(runErrorFrom(err))
 			continue
 		}
-		go func() {
-			fresh, err := s.open(ctx, next)
+		if !runs.spawn(func(pctx context.Context) {
+			fresh, err := s.open(pctx, next)
 			if err != nil {
 				_ = send(runErrorFrom(err))
 				return
@@ -144,26 +158,16 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
-			if err := send(fresh.mapper.Begin(s.snapshotFor(ctx, fresh.threadID))...); err != nil {
+			if err := send(fresh.mapper.Begin(s.snapshotFor(pctx, fresh.threadID))...); err != nil {
 				return
 			}
 			for _, ev := range fresh.initial {
 				_ = send(s.withThreadMeta(ev, fresh, next.ThreadID))
 			}
-			for e, err := range fresh.events {
-				if err != nil {
-					_ = send(runErrorFrom(err))
-					return
-				}
-				terminal, err := pump(fresh, next.ThreadID, e)
-				if err != nil || terminal {
-					return
-				}
-			}
-			for _, ev := range fresh.mapper.Close() {
-				_ = send(s.withThreadMeta(ev, fresh, next.ThreadID))
-			}
-		}()
+			deliver(fresh, next.ThreadID)
+		}) {
+			_ = send(runErrorFrom(errRunBusy))
+		}
 	}
 }
 
@@ -179,4 +183,81 @@ func wsWrite(c *websocket.Conn, ctx context.Context, evs ...any) error {
 		}
 	}
 	return nil
+}
+
+// runTracker owns the run pumps of one websocket connection. The pumps
+// write on a connection context cancelled at close, every pump is joined
+// before the handler returns, and a pump panic is rendered as a RUN_ERROR
+// event instead of crashing the process. At most one spawned run is live:
+// spawn reports false while one runs, and the caller renders errRunBusy.
+type runTracker struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	render func(error)
+
+	mu   sync.Mutex
+	busy bool
+}
+
+func newRunTracker(ctx context.Context) *runTracker {
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	return &runTracker{ctx: runCtx, cancel: cancel}
+}
+
+// pump drives one run delivery on the connection context. A panic in the
+// delivery is logged once and rendered as a RUN_ERROR event; the
+// connection survives.
+func (t *runTracker) pump(run func(ctx context.Context)) {
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		defer func() {
+			rec := recover()
+			if rec == nil {
+				return
+			}
+			slog.Default().Warn("agui: run pump panic", "err", rec)
+			t.render(fmt.Errorf("agui: run pump panic: %v", rec))
+		}()
+		run(t.ctx)
+	}()
+}
+
+// spawn starts the run body unless a spawned run is already live. It
+// reports false when the caller must render a busy error instead.
+func (t *runTracker) spawn(run func(ctx context.Context)) bool {
+	t.mu.Lock()
+	if t.busy {
+		t.mu.Unlock()
+		return false
+	}
+	t.busy = true
+	t.mu.Unlock()
+	t.pump(func(ctx context.Context) {
+		defer func() {
+			t.mu.Lock()
+			t.busy = false
+			t.mu.Unlock()
+		}()
+		run(ctx)
+	})
+	return true
+}
+
+// liveSpawned reports how many spawned runs are live.
+func (t *runTracker) liveSpawned() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.busy {
+		return 1
+	}
+	return 0
+}
+
+// close cancels the connection context and joins every pump goroutine.
+func (t *runTracker) close() {
+	t.cancel()
+	t.wg.Wait()
 }
