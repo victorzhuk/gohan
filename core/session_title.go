@@ -2,58 +2,79 @@ package gohan
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-// titleCostFeature is the cost tag the title child run carries.
+// titleCostFeature is the cost tag the title child run carries. The bound
+// generator repeats it on the request metadata it sends, so the run row and
+// the model request agree on the feature.
 const titleCostFeature = "title"
 
 // titleSessionSuffix names the child session the title run records. Session
 // ids may not carry a slash, so the suffix stands in for one.
 const titleSessionSuffix = "#title"
 
-// titleInstruction is the one model-facing sentence the trigger adds
-// ahead of the conversation blocks.
-const titleInstruction = "Write a title for this conversation in at most six words. Answer with a JSON string."
+// TitleFunc generates one session title over the flattened conversation
+// blocks. It owns the model-facing request; core only times the call inside
+// the title child run.
+type TitleFunc func(ctx context.Context, blocks []types.Block) (string, error)
+
+// TitleHook resolves the title profile and binds the generator at Build:
+// requested is the explicit WithTitleProfile choice (empty when unset) and
+// profiles is the borrowed, read-only set of configured profiles. It returns
+// the profile the title runs on together with the bound generator, stored
+// separately on the stack, or ("", nil) when no profile applies. An explicit
+// name wins even when the profile set does not know it, so an unknown choice
+// never fails Build. Without a hook no title child run starts.
+type TitleHook func(stack *Stack, requested string, profiles map[string]types.ModelProfile) (profile string, generate TitleFunc)
 
 // maybeTitle starts the title child run after the first Done of a
-// session's first primary run. The eligibility checks run in the caller's
-// context; the generation runs detached, so it never delays the primary
-// Done.
+// session's first primary run. The claim and eligibility checks run in the
+// caller's context; the generation runs detached, so it never delays the
+// primary Done.
 func (c *conversation) maybeTitle(ctx context.Context, sessionID string) {
-	if c.titleProfile == "" || c.recipeModel == nil {
+	if c.titleGenerate == nil {
+		return
+	}
+	if !c.claimTitle(sessionID) {
 		return
 	}
 	pending, err := c.titlePending(ctx, sessionID)
 	if err != nil || !pending {
+		c.releaseTitle(sessionID)
 		return
 	}
-	c.markTitled(sessionID)
 	go c.generateTitle(context.WithoutCancel(ctx), sessionID)
 }
 
-func (c *conversation) markTitled(sessionID string) {
+// claimTitle atomically claims this process's one title attempt for the
+// session: a separate pending check and mark could both win.
+func (c *conversation) claimTitle(sessionID string) bool {
 	c.titleMu.Lock()
 	defer c.titleMu.Unlock()
+	if c.titled[sessionID] {
+		return false
+	}
 	if c.titled == nil {
 		c.titled = map[string]bool{}
 	}
 	c.titled[sessionID] = true
+	return true
+}
+
+// releaseTitle gives back a claim whose eligibility check refused it, so a
+// later run of the same session can still title it.
+func (c *conversation) releaseTitle(sessionID string) {
+	c.titleMu.Lock()
+	defer c.titleMu.Unlock()
+	delete(c.titled, sessionID)
 }
 
 // titlePending reports whether the session is a primary still awaiting its
 // first title: no title, not locked, and never generated here.
 func (c *conversation) titlePending(ctx context.Context, sessionID string) (bool, error) {
-	c.titleMu.Lock()
-	done := c.titled[sessionID]
-	c.titleMu.Unlock()
-	if done {
-		return false, nil
-	}
 	idx, ok := c.log.(stores.SessionIndex)
 	if !ok {
 		return false, nil
@@ -110,7 +131,7 @@ func (c *conversation) generateTitle(ctx context.Context, sessionID string) {
 		c.finishTitleRun(ctx, lease, stores.Finished)
 		return
 	}
-	title, err := c.titleCall(ctx, blocks)
+	title, err := c.titleGenerate(ctx, blocks)
 	if err != nil || title == "" {
 		c.finishTitleRun(ctx, lease, stores.Failed)
 		return
@@ -154,53 +175,11 @@ func (c *conversation) finishTitleRun(ctx context.Context, lease stores.Lease, s
 	}
 }
 
-// titleCall makes one governed model call over the profile the stack
-// resolved for titles and decodes the JSON-string answer.
-func (c *conversation) titleCall(ctx context.Context, blocks []types.Block) (string, error) {
-	rc, err := c.recipeModel(c.titleProfile)
-	if err != nil {
-		return "", err
-	}
-	req := types.ModelRequest{
-		Messages: []types.Message{{
-			Role: types.RoleUser,
-			Blocks: append([]types.Block{types.Text{
-				BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginSystem}},
-				Text:      titleInstruction,
-			}}, blocks...),
-		}},
-		Metadata: types.RequestMetadata{CostTags: types.CostTags{Feature: titleCostFeature}},
-	}
-	var text strings.Builder
-	for chunk, cerr := range rc.Call(ctx, req) {
-		if cerr != nil {
-			return "", cerr
-		}
-		if chunk.Kind == types.DeltaText {
-			text.WriteString(chunk.Delta)
-		}
-	}
-	var title string
-	if err := json.Unmarshal([]byte(strings.TrimSpace(text.String())), &title); err != nil {
-		return "", err
-	}
-	return clipTitle(title), nil
-}
-
-// titleInput flattens the conversation into the blocks the recipe reads.
+// titleInput flattens the conversation into the blocks the generator reads.
 func titleInput(msgs []types.Message) []types.Block {
 	var out []types.Block
 	for _, m := range msgs {
 		out = append(out, m.Blocks...)
 	}
 	return out
-}
-
-// clipTitle enforces the six-word ceiling the recipe promises.
-func clipTitle(s string) string {
-	words := strings.Fields(s)
-	if len(words) <= 6 {
-		return strings.TrimSpace(s)
-	}
-	return strings.Join(words[:6], " ")
 }

@@ -119,13 +119,15 @@ type Stack struct {
 	variantFlag        string
 	shadow             bool
 	titleProfile       string
+	titleGenerate      TitleFunc
 	controlWait        time.Duration
 	streamBuffer       int
 	latencyTimeouts    map[types.LatencyClass][3]time.Duration
 }
 
-// TitleProfile returns the profile the title recipe runs on: the option's
-// choice, or the cheapest configured profile when unset.
+// TitleProfile returns the profile the title recipe runs on: the installed
+// hook's choice, or the explicit WithTitleProfile option when no hook is
+// installed. Without either, no title run starts and this is empty.
 func (s *Stack) TitleProfile() string { return s.titleProfile }
 
 // ExprLang returns the admitted expression language definition
@@ -139,21 +141,6 @@ func (s *Stack) ExprEnv() flowdef.ExprEnv { return s.exprEnv }
 // ExprBudget returns the budget definition expressions compile and
 // evaluate under.
 func (s *Stack) ExprBudget() flowdef.ExprBudget { return s.exprBudget }
-
-// cheapestProfile names the profile with the lowest uncached input and
-// output price. A tie keeps the first name in map order's tie-break: the
-// lexicographically smaller name.
-func cheapestProfile(profiles map[string]types.ModelProfile) string {
-	best := ""
-	var bestCost float64
-	for name, p := range profiles {
-		cost := p.Pricing.Input + p.Pricing.Output
-		if best == "" || cost < bestCost || (cost == bestCost && name < best) {
-			best, bestCost = name, cost
-		}
-	}
-	return best
-}
 
 // Secrets returns the resolver named sandbox secret values resolve from.
 func (s *Stack) Secrets() types.SecretResolver { return s.secrets }
@@ -237,9 +224,6 @@ func Build(opts ...Option) (*Stack, error) {
 		return nil, err
 	}
 	titleProfile := cfg.titleProfile
-	if titleProfile == "" {
-		titleProfile = cheapestProfile(profiles)
-	}
 	s := &Stack{
 		logger:             cfg.logger,
 		telemetry:          cfg.telemetry,
@@ -298,6 +282,16 @@ func Build(opts ...Option) (*Stack, error) {
 	s.foreign = make(map[string]func() runtime.Runtime, len(cfg.foreign))
 	if err := s.resolveForeign(cfg.foreign, profiles, cfg.redactor, cfg.redactionPolicy); err != nil {
 		return nil, err
+	}
+	// The hook runs once the stack carries the resolved models, middleware,
+	// prompts and timeouts, and before definitions admit: the std hook
+	// binds its generator over those and the returned profile feeds the
+	// definition fallback. Profile and bound function are stored
+	// separately; the hook's answer is authoritative for both.
+	if cfg.titleHook != nil {
+		profile, generate := cfg.titleHook(s, cfg.titleProfile, profiles)
+		s.titleProfile = profile
+		s.titleGenerate = generate
 	}
 	if err := s.admitDefinitions(&cfg, profiles); err != nil {
 		return nil, err

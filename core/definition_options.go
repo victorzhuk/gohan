@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/runtime"
@@ -309,12 +307,17 @@ func (s *Stack) registerDefinitionFlows(cfg *config, profiles map[string]types.M
 		}
 		if profile == "" {
 			profile = s.titleProfile
+		}
+		if profile == "" {
+			// Compatibility exception: a definition with no explicit
+			// profile keeps the implicit cheapest-profile selection even
+			// when no hook is installed and titling is disabled, so a
+			// bare build does not silently change a definition's
+			// execution model. The title rule itself lives in
+			// std/flow.TitleProfile.
+			profile = cheapestProfile(profiles)
 			if profile == "" {
-				names := slices.Sorted(maps.Keys(profiles))
-				if len(names) == 0 {
-					return fmt.Errorf("definition %q: no model profile is configured", a.def.Name)
-				}
-				profile = names[0]
+				return fmt.Errorf("definition %q: no model profile is configured", a.def.Name)
 			}
 		}
 		resolved := s.definitions[a.def.Name]
@@ -336,6 +339,22 @@ func (s *Stack) registerDefinitionFlows(cfg *config, profiles map[string]types.M
 		})
 	}
 	return s.resolveForeign(specs, profiles, cfg.redactor, cfg.redactionPolicy)
+}
+
+// cheapestProfile names the profile with the lowest uncached input and
+// output price, ties going to the lexicographically smaller name. It
+// survives only as the definition fallback's compatibility exception above;
+// the title rule itself lives in std/flow.TitleProfile.
+func cheapestProfile(profiles map[string]types.ModelProfile) string {
+	best := ""
+	var bestCost float64
+	for name, p := range profiles {
+		cost := p.Pricing.Input + p.Pricing.Output
+		if best == "" || cost < bestCost || (cost == bestCost && name < best) {
+			best, bestCost = name, cost
+		}
+	}
+	return best
 }
 
 // definitionEndpoints walks every admitted version of one definition and

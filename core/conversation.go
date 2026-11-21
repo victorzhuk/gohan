@@ -110,15 +110,19 @@ type conversation struct {
 	allowAnonymous bool
 	tenant         types.Tenant
 	titleProfile   string
-	recipeModel    func(profile string) (RecipeCall, error)
-	titleMu        sync.Mutex
-	titled         map[string]bool
-	flags          types.Flags
-	frozen         map[string]any
-	releaseID      string
-	variant        string
-	variantFlag    string
-	shadow         bool
+	// recipeModel is the conversation-level injection seam existing tests
+	// use to resolve a recipe call directly; generation itself runs
+	// through titleGenerate, which only a build-time hook binds.
+	recipeModel   func(profile string) (RecipeCall, error)
+	titleGenerate TitleFunc
+	titleMu       sync.Mutex
+	titled        map[string]bool
+	flags         types.Flags
+	frozen        map[string]any
+	releaseID     string
+	variant       string
+	variantFlag   string
+	shadow        bool
 
 	mu      sync.Mutex
 	live    map[string]string
@@ -135,6 +139,7 @@ func (c *conversation) bindStack(stack *Stack) {
 	c.stack = stack
 	c.tenant = stack.Tenant()
 	c.titleProfile = stack.titleProfile
+	c.titleGenerate = stack.titleGenerate
 	c.flags = stack.flags
 	c.frozen = stack.frozen
 	c.releaseID = stack.releaseID
@@ -250,6 +255,7 @@ func NewConversation(stack *Stack, spec string, rt runtime.Runtime, opts ...Conv
 		c.allowAnonymous = stack.allowAnonymous
 		c.telemetry = stack.telemetry
 		c.titleProfile = stack.titleProfile
+		c.titleGenerate = stack.titleGenerate
 		c.recipeModel = stack.RecipeModel
 		c.flags = stack.flags
 		c.frozen = stack.frozen

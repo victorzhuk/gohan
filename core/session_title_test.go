@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,15 +39,12 @@ func sessionMeta(t *testing.T, log *stores.MemorySessionLog, sid string) stores.
 	return stores.SessionMeta{}
 }
 
-func titleModel(calls *int) func(string) (RecipeCall, error) {
-	return func(string) (RecipeCall, error) {
-		*calls++
-		n := *calls
-		return RecipeCall{Call: func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-			return func(yield func(types.ModelChunk, error) bool) {
-				yield(types.ModelChunk{Kind: types.DeltaText, Delta: fmt.Sprintf("%q", fmt.Sprintf("Title %d", n))}, nil)
-			}
-		}}, nil
+// titleGen is the conversation-level TitleFunc injection the tests use: it
+// answers "Title N" per call.
+func titleGen(calls *atomic.Int32) TitleFunc {
+	return func(context.Context, []types.Block) (string, error) {
+		n := calls.Add(1)
+		return fmt.Sprintf("Title %d", n), nil
 	}
 }
 
@@ -67,9 +66,9 @@ func titleRun(t *testing.T, log *stores.MemorySessionLog, conv *conversation, si
 func TestSessionTitleOnce(t *testing.T) {
 	t.Run("flow.title-generated-after-first-done", func(t *testing.T) {
 		log := titleLog()
-		conv := &conversation{log: log, titleProfile: "cheap"}
-		var calls int
-		conv.recipeModel = titleModel(&calls)
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		conv.titleGenerate = titleGen(&calls)
 		ctx := principalCtx(context.Background())
 		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
 			t.Fatalf("append: %v", err)
@@ -84,8 +83,8 @@ func TestSessionTitleOnce(t *testing.T) {
 		}
 		conv.maybeTitle(ctx, "s1")
 		time.Sleep(20 * time.Millisecond)
-		if calls != 1 {
-			t.Fatalf("title model called %d times, want the one run", calls)
+		if calls.Load() != 1 {
+			t.Fatalf("title generator called %d times, want the one run", calls.Load())
 		}
 		if got := sessionMeta(t, log, "s1").Title; got != "Title 1" {
 			t.Fatalf("title = %q, want the first title kept", got)
@@ -94,9 +93,9 @@ func TestSessionTitleOnce(t *testing.T) {
 
 	t.Run("flow.title-locked-by-rename", func(t *testing.T) {
 		log := titleLog()
-		conv := &conversation{log: log, titleProfile: "cheap"}
-		var calls int
-		conv.recipeModel = titleModel(&calls)
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		conv.titleGenerate = titleGen(&calls)
 		ctx := principalCtx(context.Background())
 		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
 			t.Fatalf("append: %v", err)
@@ -110,20 +109,75 @@ func TestSessionTitleOnce(t *testing.T) {
 		}
 		conv.maybeTitle(ctx, "s1")
 		time.Sleep(20 * time.Millisecond)
-		if calls != 0 {
-			t.Fatalf("title model called %d times after a rename, want 0", calls)
+		if calls.Load() != 0 {
+			t.Fatalf("title generator called %d times after a rename, want 0", calls.Load())
 		}
 		if got := sessionMeta(t, log, "s1").Title; got != renamed {
 			t.Fatalf("title = %q, want the user's rename", got)
+		}
+	})
+
+	t.Run("claim-is-atomic-under-concurrent-triggers", func(t *testing.T) {
+		log := titleLog()
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		release := make(chan struct{})
+		conv.titleGenerate = func(context.Context, []types.Block) (string, error) {
+			calls.Add(1)
+			<-release
+			return "Slow Title", nil
+		}
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				conv.maybeTitle(ctx, "s1")
+			}()
+		}
+		wg.Wait()
+		close(release)
+		titleRun(t, log, conv, "s1", "Slow Title")
+		if calls.Load() != 1 {
+			t.Fatalf("title generator called %d times, want one claim to win", calls.Load())
+		}
+	})
+
+	t.Run("missing-hook-starts-no-child-run", func(t *testing.T) {
+		log := titleLog()
+		conv := &conversation{log: log}
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		conv.maybeTitle(ctx, "s1")
+		time.Sleep(20 * time.Millisecond)
+		owner, err := log.Owner(ctx, "s1")
+		if err != nil {
+			t.Fatalf("owner: %v", err)
+		}
+		kids, _, err := log.Sessions(ctx, owner, stores.SessionQuery{Kinds: []stores.SessionKind{stores.SessionChild}})
+		if err != nil {
+			t.Fatalf("sessions: %v", err)
+		}
+		if len(kids) != 0 {
+			t.Fatalf("child sessions = %v, want none without a hook", kids)
+		}
+		if got := sessionMeta(t, log, "s1").Title; got != "" {
+			t.Fatalf("title = %q, want none without a hook", got)
 		}
 	})
 }
 
 func TestSessionTitleFork(t *testing.T) {
 	log := titleLog()
-	conv := &conversation{log: log, titleProfile: "cheap"}
-	var calls int
-	conv.recipeModel = titleModel(&calls)
+	conv := &conversation{log: log}
+	var calls atomic.Int32
+	conv.titleGenerate = titleGen(&calls)
 	ctx := principalCtx(context.Background())
 	if _, err := log.Append(ctx, "parent", 0, userMsg("hello there")); err != nil {
 		t.Fatalf("append: %v", err)
@@ -157,8 +211,8 @@ func TestSessionTitleFork(t *testing.T) {
 	}
 	conv.maybeTitle(ctx, child)
 	time.Sleep(20 * time.Millisecond)
-	if calls != 0 {
-		t.Fatalf("title model called %d times for a fork, want 0", calls)
+	if calls.Load() != 0 {
+		t.Fatalf("title generator called %d times for a fork, want 0", calls.Load())
 	}
 	if got := sessionMeta(t, log, child).Title; got != want {
 		t.Fatalf("fork title = %q, want %q kept", got, want)
@@ -175,6 +229,36 @@ func (m *titleProfileModel) Generate(context.Context, types.ModelRequest) iter.S
 	return nil
 }
 
+// cheapestTestRule mirrors the profile rule the std hook owns: an explicit
+// name wins, otherwise the lowest input+output price with ties going to the
+// lexicographically smaller name.
+func cheapestTestRule(profiles map[string]types.ModelProfile, requested string) string {
+	if requested != "" {
+		return requested
+	}
+	best := ""
+	var bestCost float64
+	for name, p := range profiles {
+		cost := p.Pricing.Input + p.Pricing.Output
+		if best == "" || cost < bestCost || (cost == bestCost && name < best) {
+			best, bestCost = name, cost
+		}
+	}
+	return best
+}
+
+func testTitleHook() TitleHook {
+	return func(_ *Stack, requested string, profiles map[string]types.ModelProfile) (string, TitleFunc) {
+		profile := cheapestTestRule(profiles, requested)
+		if profile == "" {
+			return "", nil
+		}
+		return profile, TitleFunc(func(context.Context, []types.Block) (string, error) {
+			return "Hooked", nil
+		})
+	}
+}
+
 func TestTitleProfileOption(t *testing.T) {
 	big := &titleProfileModel{profile: types.ModelProfile{Name: "big", Pricing: types.Pricing{Input: 2}}}
 	small := &titleProfileModel{profile: types.ModelProfile{Name: "small", Pricing: types.Pricing{Input: 1}}}
@@ -182,8 +266,11 @@ func TestTitleProfileOption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if got := stack.TitleProfile(); got != "small" {
-		t.Fatalf("default title profile = %q, want the cheapest profile small", got)
+	if got := stack.TitleProfile(); got != "" {
+		t.Fatalf("bare build title profile = %q, want empty without a hook", got)
+	}
+	if stack.titleGenerate != nil {
+		t.Fatal("bare build bound a title generator, want none without a hook")
 	}
 	stack, err = Build(WithModels(big, small), WithTitleProfile("big"))
 	if err != nil {
@@ -192,6 +279,47 @@ func TestTitleProfileOption(t *testing.T) {
 	if got := stack.TitleProfile(); got != "big" {
 		t.Fatalf("explicit title profile = %q, want big", got)
 	}
+}
+
+func TestTitleHookBinding(t *testing.T) {
+	big := &titleProfileModel{profile: types.ModelProfile{Name: "big", Pricing: types.Pricing{Input: 2}}}
+	small := &titleProfileModel{profile: types.ModelProfile{Name: "small", Pricing: types.Pricing{Input: 1}}}
+
+	t.Run("hook-resolves-profile-and-binds-generator", func(t *testing.T) {
+		stack, err := Build(WithModels(big, small), WithTitleHook(testTitleHook()))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if got := stack.TitleProfile(); got != "small" {
+			t.Fatalf("hook title profile = %q, want the cheapest profile small", got)
+		}
+		if stack.titleGenerate == nil {
+			t.Fatal("hook left no bound generator on the stack")
+		}
+	})
+
+	t.Run("explicit-unknown-profile-still-builds", func(t *testing.T) {
+		stack, err := Build(WithModels(big), WithTitleProfile("absent"), WithTitleHook(testTitleHook()))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if got := stack.TitleProfile(); got != "absent" {
+			t.Fatalf("title profile = %q, want the explicit name to win", got)
+		}
+	})
+
+	t.Run("no-candidates-and-no-explicit-profile-binds-nothing", func(t *testing.T) {
+		stack, err := Build(WithTitleHook(testTitleHook()))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if got := stack.TitleProfile(); got != "" {
+			t.Fatalf("title profile = %q, want empty", got)
+		}
+		if stack.titleGenerate != nil {
+			t.Fatal("hook bound a generator without any profile, want none")
+		}
+	})
 }
 
 func TestRequestHumanTool(t *testing.T) {

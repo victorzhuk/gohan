@@ -17,6 +17,7 @@ type PromptSet struct {
 	ReadBackHint          string
 	OutputRefHint         string
 	RepairInstruction     string
+	TitleInstruction      string
 	NotesPreamble         string
 	OperatorTurn          string
 	Compaction            string

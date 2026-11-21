@@ -6,6 +6,7 @@ import (
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/flow"
 	"github.com/victorzhuk/gohan/std/limit"
 )
 
@@ -19,6 +20,7 @@ var DefaultPrompts = chains.PromptSet{
 	ReadBackHint:        "The stored value was read back after the write; treat it as authoritative.",
 	OutputRefHint:       "The tool output exceeded the inline limit and is stored under the given reference; fetch it with read_output.",
 	RepairInstruction:   "The previous answer failed validation. Repair it against the reported problems and answer again.",
+	TitleInstruction:    flow.DefaultTitleInstruction,
 	NotesPreamble:       "Working notes carried over from earlier turns:",
 	OperatorTurn:        "An operator asks you to:",
 	Compaction:          "Summarize the covered conversation so far. Keep decisions, facts and open tasks; drop small talk. Add no new information.",
@@ -101,26 +103,30 @@ func (p Preset) LimitsMiddleware() (types.ModelMiddleware, bool) {
 
 // Defaults returns the recommended policy values of this package as Build
 // options: the sunset notice window, the gate control wait, the stream
-// buffer depth and the latency timeout table. A later option of the same
-// name overrides each.
+// buffer depth, the latency timeout table, the default prompt set and the
+// title hook that binds the automatic session title. A later option of the
+// same name overrides each: a later WithPrompts replaces the complete set,
+// and a later WithTitleHook replaces the hook.
 func Defaults() []gohan.Option {
 	return []gohan.Option{
 		gohan.WithSunsetNoticeWindow(SunsetNoticeWindow),
 		gohan.WithControlWait(ControlWait),
 		gohan.WithStreamBuffer(StreamBuffer),
 		gohan.WithLatencyTimeouts(LatencyTimeouts),
+		gohan.WithPrompts(DefaultPrompts),
+		gohan.WithTitleHook(flow.TitleHook),
 	}
 }
 
 // Options presents the preset as driver Build options, per the build
-// spec's "std presets are Options too". It carries the recommended policy
-// defaults of this package: the sunset notice window, the gate control
-// wait, the stream buffer depth and the latency timeout table; a later
-// option of the same name overrides each. The prompt set crosses as
-// WithPrompts, so a later WithPrompts replaces the complete set, and the
-// limit step as model middleware; the tool-chain steps cross as chain
-// data a service composes itself. Options never constructs a Build
-// itself; the caller composes it.
+// spec's "std presets are Options too". It layers on Defaults, so it
+// carries the sunset notice window, the gate control wait, the stream
+// buffer depth, the latency timeout table, the default prompt set and the
+// title hook; a later option of the same name overrides each. The preset's
+// prompt set crosses as WithPrompts, so a later WithPrompts replaces the
+// complete set, and the limit step as model middleware; the tool-chain
+// steps cross as chain data a service composes itself. Options never
+// constructs a Build itself; the caller composes it.
 func (p Preset) Options() []gohan.Option {
 	opts := append(Defaults(), gohan.WithPrompts(p.Prompts))
 	if mw, ok := p.LimitsMiddleware(); ok {

@@ -172,6 +172,7 @@ type config struct {
 	sunsetWindow       time.Duration
 	sunsetWarnOnly     bool
 	titleProfile       string
+	titleHook          TitleHook
 	sandboxReg         SandboxRegistration
 	definitions        []DefinitionSource
 	definitionCompiler DefinitionCompiler
@@ -440,11 +441,26 @@ func MaxParallelTools(n int) Option {
 	}
 }
 
-// WithTitleProfile names the profile the title recipe runs on. An unset
-// option resolves to the cheapest configured profile at Build.
+// WithTitleProfile names the profile the title recipe runs on. The value is
+// handed to the installed TitleHook as its requested choice, so an explicit
+// name wins there even when the profile set does not know it. Without a
+// hook no title child run starts; the option then only names the profile a
+// definition without an explicit one resolves to.
 func WithTitleProfile(profile string) Option {
 	return func(c *config) error {
 		c.titleProfile = profile
+		return nil
+	}
+}
+
+// WithTitleHook installs the hook that resolves the title profile and binds
+// the title generator at Build. Core owns the child run around the call:
+// the gating, dedupe, run id and lease, session link, cost tag, history
+// load, UpdateSession and finish state. The hook owns the profile choice
+// and the model-facing request. Without it, no title child run starts.
+func WithTitleHook(h TitleHook) Option {
+	return func(c *config) error {
+		c.titleHook = h
 		return nil
 	}
 }

@@ -299,10 +299,10 @@ func TestPresetOptions(t *testing.T) {
 			t.Fatalf("WithoutLimits still returned a middleware %v", mw)
 		}
 		opts := p.Options()
-		// The four policy defaults cross with every preset; only the
+		// The six Defaults options cross with every preset; only the
 		// limits middleware drops.
-		if len(opts) != 5 {
-			t.Fatalf("WithoutLimits yields %d options, want the policy defaults plus WithPrompts", len(opts))
+		if len(opts) != 7 {
+			t.Fatalf("WithoutLimits yields %d options, want the six Defaults plus WithPrompts", len(opts))
 		}
 	})
 }

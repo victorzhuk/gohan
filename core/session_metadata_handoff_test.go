@@ -155,25 +155,20 @@ func TestSessionMetadataHandoff(t *testing.T) {
 	t.Run("flow.title-generated-after-first-done", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := handoffSetup(t, &titleRT{})
-			f.conv.titleProfile = "cheap"
 			var doneSeen atomic.Bool
 			var mu sync.Mutex
 			var titleInfo types.RunInfo
 			var doneBeforeCall bool
-			f.conv.recipeModel = func(string) (RecipeCall, error) {
-				return RecipeCall{Call: func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-					info, ok := types.RunInfoFrom(ctx)
-					if !ok {
-						t.Errorf("title model call outside a run, want the governed child run")
-					}
-					mu.Lock()
-					titleInfo = info
-					doneBeforeCall = doneSeen.Load()
-					mu.Unlock()
-					return func(yield func(types.ModelChunk, error) bool) {
-						yield(types.ModelChunk{Kind: types.DeltaText, Delta: `"Quarterly Refund Questions"`}, nil)
-					}
-				}}, nil
+			f.conv.titleGenerate = func(ctx context.Context, _ []types.Block) (string, error) {
+				info, ok := types.RunInfoFrom(ctx)
+				if !ok {
+					t.Errorf("title model call outside a run, want the governed child run")
+				}
+				mu.Lock()
+				titleInfo = info
+				doneBeforeCall = doneSeen.Load()
+				mu.Unlock()
+				return "Quarterly Refund Questions", nil
 			}
 			ctx := principalCtx(context.Background())
 			seedSession(t, f, "sess-t")
@@ -235,11 +230,10 @@ func TestSessionMetadataHandoff(t *testing.T) {
 	t.Run("flow.title-locked-by-rename", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := handoffSetup(t, &titleRT{})
-			f.conv.titleProfile = "cheap"
 			calls := 0
-			f.conv.recipeModel = func(string) (RecipeCall, error) {
+			f.conv.titleGenerate = func(context.Context, []types.Block) (string, error) {
 				calls++
-				return RecipeCall{}, errConversationRuns
+				return "", errConversationRuns
 			}
 			ctx := principalCtx(context.Background())
 			seedSession(t, f, "sess-t")
