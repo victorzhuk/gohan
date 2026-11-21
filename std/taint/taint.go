@@ -71,11 +71,7 @@ func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Teleme
 	var taints []types.ArgTaint
 	for path, value := range argStrings(args) {
 		for _, s := range segments {
-			if len(value) < policy.MinMatch {
-				if value != s.text {
-					continue
-				}
-			} else if !strings.Contains(s.text, value) {
+			if !secretOccurs(s.text, value, policy.MinMatch) {
 				continue
 			}
 			taints = append(taints, types.ArgTaint{Arg: path, Origins: []types.Origin{s.origin}, Match: value})
@@ -101,6 +97,24 @@ func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Teleme
 		}
 	}
 	return action, taints
+}
+
+// secretOccurs reports whether value occurs in text whole or through any
+// MinMatch-byte window, so a secret embedded in a longer argument taints
+// when only a MinMatch-byte fragment of it appears verbatim in the segment.
+func secretOccurs(text, value string, min int) bool {
+	if len(value) < min {
+		return value == text
+	}
+	if strings.Contains(text, value) {
+		return true
+	}
+	for i := 0; i+min <= len(value); i++ {
+		if strings.Contains(text, value[i:i+min]) {
+			return true
+		}
+	}
+	return false
 }
 
 func afterLastUser(blocks []types.Block) []types.Block {

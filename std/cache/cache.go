@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 
 	jsonv2 "encoding/json/v2"
@@ -53,13 +54,28 @@ type Input struct {
 
 const absent = "\x00absent"
 
+// ErrMissingIdentity reports a key request that carries no usable
+// principal: no principal in ctx, an empty tenant, or, under ScopeUser, an
+// empty subject. Refusing keeps principal-less callers from collapsing
+// onto one shared key.
+var ErrMissingIdentity = errors.New("cache tenant or principal missing")
+
 // Key builds the contract key: tenant, principal scope class, manifest
 // hash (prompts, chains, toolset, model Version), resolved prompt version
-// and the normalized request. The rendering is length-framed per component
+// and the normalized request. It refuses requests without an identity (see
+// ErrMissingIdentity), so an entry is never keyed across tenants or scope
+// classes. The rendering is length-framed per component
 // and the result is a SHA-256 hex string, so equal inputs hash equal keys
 // in every process. Run attribution (RequestMetadata) is excluded from the
 // normalized request: cost tags attribute a run, they are not content.
 func Key(ctx context.Context, req Input) (string, error) {
+	p, ok := types.PrincipalFrom(ctx)
+	if !ok || p.Tenant == "" {
+		return "", ErrMissingIdentity
+	}
+	if req.Scope == ScopeUser && p.Subject == "" {
+		return "", ErrMissingIdentity
+	}
 	h := sha256.New()
 	seg := func(label, val string) {
 		if val == "" {
@@ -68,12 +84,7 @@ func Key(ctx context.Context, req Input) (string, error) {
 		_, _ = fmt.Fprintf(h, "%s\x1f%d\x1f%s\x1e", label, len(val), val)
 	}
 
-	p, ok := types.PrincipalFrom(ctx)
-	if !ok {
-		seg("tenant", absent+"principal")
-	} else {
-		seg("tenant", p.Tenant)
-	}
+	seg("tenant", p.Tenant)
 	seg("scope", string(req.Scope))
 	if req.Scope == ScopeUser {
 		seg("subject", p.Subject)

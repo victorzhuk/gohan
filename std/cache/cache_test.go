@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -89,11 +90,26 @@ func TestKey(t *testing.T) {
 		}
 	})
 
-	t.Run("absent principal is explicit", func(t *testing.T) {
-		anon := key(t, context.Background(), input())
-		emptyTenant := key(t, principal("", "u1"), input())
-		if anon == emptyTenant {
-			t.Fatal("no principal collided with an empty-tenant principal")
+	t.Run("absent principal is refused", func(t *testing.T) {
+		if _, err := Key(context.Background(), input()); !errors.Is(err, ErrMissingIdentity) {
+			t.Fatalf("error = %v, want ErrMissingIdentity without a principal", err)
+		}
+	})
+
+	t.Run("empty tenant is refused", func(t *testing.T) {
+		if _, err := Key(principal("", "u1"), input()); !errors.Is(err, ErrMissingIdentity) {
+			t.Fatalf("error = %v, want ErrMissingIdentity with an empty tenant", err)
+		}
+	})
+
+	t.Run("per-user scope requires the subject", func(t *testing.T) {
+		perUser := input()
+		perUser.Scope = ScopeUser
+		if _, err := Key(principal("t1", ""), perUser); !errors.Is(err, ErrMissingIdentity) {
+			t.Fatalf("error = %v, want ErrMissingIdentity without a scoped subject", err)
+		}
+		if _, err := Key(principal("t1", "u1"), perUser); err != nil {
+			t.Fatalf("Key: %v", err)
 		}
 	})
 

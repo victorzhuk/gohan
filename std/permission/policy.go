@@ -6,6 +6,7 @@ package permission
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/types"
@@ -61,6 +62,7 @@ type Evaluator struct {
 	tier       types.RiskTier
 	owner      string
 	originator string
+	mu         sync.Mutex
 	approved   map[string]bool
 }
 
@@ -81,6 +83,8 @@ func NewEvaluator(policy permission.ApprovalPolicy, tier types.RiskTier, owner, 
 // nor, outside the high tier, the session ownership, and for the high tier
 // when the approver is the originator or already counted toward the quorum.
 func (e *Evaluator) Approve(approver types.Principal) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if err := e.check(approver); err != nil {
 		return err
 	}
@@ -90,6 +94,8 @@ func (e *Evaluator) Approve(approver types.Principal) error {
 
 // Satisfied reports whether the quorum of distinct approvers is met.
 func (e *Evaluator) Satisfied() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	q := e.policy.Quorum
 	if q < 1 {
 		q = 1

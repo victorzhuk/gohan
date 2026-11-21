@@ -101,45 +101,130 @@ func (r *Redactor) Redact(ctx context.Context, blocks []types.Block, policy type
 		}
 		spans = append(spans, detected...)
 	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].Block != spans[j].Block {
-			return spans[i].Block > spans[j].Block
-		}
-		return spans[i].Start > spans[j].Start
-	})
+	edits, err := mergeSpans(spans, blocks)
+	if err != nil {
+		return nil, types.RedactionMap{}, err
+	}
 	entries := make(map[string]types.Entity)
 	out := append([]types.Block(nil), blocks...)
-	lastBlock, lastStart := -1, int(^uint(0)>>1)
-	for _, span := range spans {
-		if span.Block < 0 || span.Block >= len(out) || span.Start < 0 || span.End <= span.Start {
-			return nil, types.RedactionMap{}, errors.New("invalid redaction span")
-		}
-		text, ok := out[span.Block].(types.Text)
-		original, originalOK := blocks[span.Block].(types.Text)
-		if !ok || !originalOK || span.End > len(original.Text) {
+	for block, merged := range edits {
+		original, ok := blocks[block].(types.Text)
+		if !ok {
 			return nil, types.RedactionMap{}, errors.New("redaction span is outside text block")
 		}
-		if span.Block == lastBlock && span.End > lastStart {
-			continue
+		redacted, err := redactBlock(original, merged, policy, key, info.SessionID, entries)
+		if err != nil {
+			return nil, types.RedactionMap{}, err
 		}
-		lastBlock, lastStart = span.Block, span.Start
-		if containsKind(policy.Preserve, span.Kind) {
-			continue
-		}
-		value := original.Text[span.Start:span.End]
-		canonicalValue := canonical(span.Kind, value)
-		token := tokenFor(key, info.SessionID, span.Kind, canonicalValue)
-		entity := types.Entity{Kind: span.Kind, Value: value}
-		if old, exists := entries[token]; exists && (old.Kind != entity.Kind || canonical(old.Kind, old.Value) != canonicalValue) {
-			return nil, types.RedactionMap{}, ErrTokenCollision
-		}
-		if _, exists := entries[token]; !exists {
-			entries[token] = entity
-		}
-		text.Text = text.Text[:span.Start] + token + text.Text[span.End:]
-		out[span.Block] = text
+		out[block] = redacted
 	}
 	return out, types.RedactionMap{Tenant: tenant, Session: info.SessionID, Entries: entries}, nil
+}
+
+// blockSpan is one union redaction over a block's original coordinates; the
+// contributors are every entity span the union covers.
+type blockSpan struct {
+	start, end   int
+	contributors []types.Span
+}
+
+// mergeSpans validates the spans against the original blocks and folds each
+// block's overlapping spans into union redactions, so a partially
+// overlapping span leaves no plaintext behind and every covered entity
+// reaches the map.
+func mergeSpans(spans []types.Span, blocks []types.Block) (map[int][]blockSpan, error) {
+	sorted := append([]types.Span(nil), spans...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Block != sorted[j].Block {
+			return sorted[i].Block < sorted[j].Block
+		}
+		if sorted[i].Start != sorted[j].Start {
+			return sorted[i].Start < sorted[j].Start
+		}
+		return sorted[i].End < sorted[j].End
+	})
+	edits := make(map[int][]blockSpan)
+	var cur *blockSpan
+	for _, span := range sorted {
+		if span.Block < 0 || span.Block >= len(blocks) || span.Start < 0 || span.End <= span.Start {
+			return nil, errors.New("invalid redaction span")
+		}
+		original, ok := blocks[span.Block].(types.Text)
+		if !ok || span.End > len(original.Text) {
+			return nil, errors.New("redaction span is outside text block")
+		}
+		if cur != nil && cur.start <= span.Start && span.Block == cur.contributors[0].Block && span.Start < cur.end {
+			if span.End > cur.end {
+				cur.end = span.End
+			}
+			cur.contributors = append(cur.contributors, span)
+			continue
+		}
+		edits[span.Block] = append(edits[span.Block], blockSpan{
+			start:        span.Start,
+			end:          span.End,
+			contributors: []types.Span{span},
+		})
+		cur = &edits[span.Block][len(edits[span.Block])-1]
+	}
+	return edits, nil
+}
+
+func redactBlock(original types.Text, merged []blockSpan, policy types.RedactionPolicy, key []byte, session string, entries map[string]types.Entity) (types.Text, error) {
+	var b strings.Builder
+	pos := 0
+	for _, m := range merged {
+		b.WriteString(original.Text[pos:m.start])
+		token, preserved, err := unionToken(original.Text, m, policy, key, session, entries)
+		if err != nil {
+			return types.Text{}, err
+		}
+		if preserved {
+			b.WriteString(original.Text[m.start:m.end])
+		} else {
+			b.WriteString(token)
+		}
+		pos = m.end
+	}
+	b.WriteString(original.Text[pos:])
+	return types.Text{BlockBase: original.BlockBase, Text: b.String()}, nil
+}
+
+// unionToken folds the contributors into one replacement token: the first
+// non-preserved entity's token. A union whose every entity is preserved
+// stays plaintext and maps nothing. A redacted union maps every
+// contributor, so rehydration accounts for each covered value; equal tokens
+// with different canonical values still collide.
+func unionToken(original string, m blockSpan, policy types.RedactionPolicy, key []byte, session string, entries map[string]types.Entity) (string, bool, error) {
+	local := make(map[string]string, len(m.contributors))
+	var token string
+	for _, span := range m.contributors {
+		value := original[span.Start:span.End]
+		canonicalValue := canonical(span.Kind, value)
+		cur := tokenFor(key, session, span.Kind, canonicalValue)
+		if prior, exists := local[cur]; exists && prior != canonicalValue {
+			return "", false, ErrTokenCollision
+		}
+		local[cur] = canonicalValue
+		if old, exists := entries[cur]; exists && (old.Kind != span.Kind || canonical(old.Kind, old.Value) != canonicalValue) {
+			return "", false, ErrTokenCollision
+		}
+		if token == "" && !containsKind(policy.Preserve, span.Kind) {
+			token = cur
+		}
+	}
+	if token == "" {
+		return "", true, nil
+	}
+	for _, span := range m.contributors {
+		value := original[span.Start:span.End]
+		canonicalValue := canonical(span.Kind, value)
+		cur := tokenFor(key, session, span.Kind, canonicalValue)
+		if _, exists := entries[cur]; !exists {
+			entries[cur] = types.Entity{Kind: span.Kind, Value: value}
+		}
+	}
+	return token, false, nil
 }
 
 func (r *Redactor) Rehydrate(ctx context.Context, blocks []types.Block, m types.RedactionMap) ([]types.Block, error) {

@@ -33,12 +33,15 @@ type AssembleInput = types.AssembleInput
 // store the caller supplied: the pointer memo below stays the filter-free
 // fast path, and a memo miss falls through to cache.Key. A hit returns the
 // stored prefix without serving the freshly built one; a repopulating miss
-// writes the built prefix. The zero value carries no store and only
-// memoizes.
+// records the built prefix as the run's pending write, which publishes only
+// through CommitPrefixCache at the run's clean settle, so an Uncertain run,
+// a guard block, a refusal or a max_tokens finish never leaves an entry.
+// The zero value carries no store and only memoizes.
 type StablePrefix struct {
 	store        *cache.Store
 	scope        cache.Scope
 	operatorTurn string
+	pending      *prefixPending
 }
 
 // PrefixOption adjusts a StablePrefix at construction.
@@ -61,6 +64,7 @@ func WithCacheStore(s *cache.Store, scope cache.Scope) PrefixOption {
 			scope = cache.ScopeShared
 		}
 		p.scope = scope
+		p.pending = &prefixPending{runs: make(map[string]map[string]types.ModelRequest)}
 	}
 }
 
@@ -206,8 +210,8 @@ func (p StablePrefix) Assemble(ctx context.Context, in AssembleInput) (types.Mod
 		storePrefix(in, stored)
 		return p.serve(ctx, in, stored, true), nil
 	}
-	if err := p.write(ctx, in, req); err != nil {
-		return types.ModelRequest{}, err
+	if key, ok := p.cacheKey(ctx, in, req); ok {
+		p.pending.record(prefixRunKey(in.Run), key, req)
 	}
 	storePrefix(in, req)
 	return p.serve(ctx, in, req, false), nil
@@ -222,35 +226,111 @@ func (p StablePrefix) serve(ctx context.Context, in AssembleInput, req types.Mod
 	return chains.Mark(req, o)
 }
 
-// lookup builds the contract key over the freshly built request and
-// consults the store. The tenant and the principal come from the run info,
-// not the caller's context, so a lookup never depends on context wiring.
-func (p StablePrefix) lookup(ctx context.Context, in AssembleInput, req types.ModelRequest) (types.ModelRequest, bool) {
+// cacheKey builds the contract key over the freshly built request. ok ==
+// false means the request cannot be content-addressed: the miss stands and
+// the run carries the freshly built request unmarked.
+func (p StablePrefix) cacheKey(ctx context.Context, in AssembleInput, req types.ModelRequest) (string, bool) {
 	key, err := cache.Key(p.keyCtx(ctx, in), cache.Input{
-		Scope:    p.scope,
-		Manifest: manifestOf(in),
-		Request:  req,
+		Scope:         p.scope,
+		Manifest:      manifestOf(in),
+		PromptVersion: in.Run.PromptVersion,
+		Request:       req,
 	})
 	if err != nil {
+		return "", false
+	}
+	return key, true
+}
+
+// lookup consults the store under the contract key. The tenant and the
+// principal come from the run info, not the caller's context, so a lookup
+// never depends on context wiring.
+func (p StablePrefix) lookup(ctx context.Context, in AssembleInput, req types.ModelRequest) (types.ModelRequest, bool) {
+	key, ok := p.cacheKey(ctx, in, req)
+	if !ok {
 		return types.ModelRequest{}, false
 	}
 	return p.store.Get(key)
 }
 
-// write stores the built prefix under the contract key. A key error means
-// the request cannot be content-addressed; the miss stands and the run
-// carries the freshly built request unmarked.
-func (p StablePrefix) write(ctx context.Context, in AssembleInput, req types.ModelRequest) error {
-	key, err := cache.Key(p.keyCtx(ctx, in), cache.Input{
-		Scope:    p.scope,
-		Manifest: manifestOf(in),
-		Request:  req,
-	})
-	if err != nil {
-		return nil
+// prefixPending holds the entries a run recorded on assembly misses until
+// the run settles. Publication happens only through commit, so a run that
+// ends in a failure shape never leaves an entry behind; a run that never
+// settles is dropped by the registry cap and simply misses later.
+type prefixPending struct {
+	mu   sync.Mutex
+	runs map[string]map[string]types.ModelRequest
+}
+
+// pendingRunLimit bounds the registry: past it the whole map resets.
+// Dropping is always safe — it turns would-be writes into misses, never
+// into stale hits.
+const pendingRunLimit = 256
+
+func (p *prefixPending) record(run, key string, req types.ModelRequest) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, live := p.runs[run]; !live && len(p.runs) >= pendingRunLimit {
+		p.runs = make(map[string]map[string]types.ModelRequest)
 	}
-	p.store.Put(key, req)
-	return nil
+	entries, ok := p.runs[run]
+	if !ok {
+		entries = make(map[string]types.ModelRequest)
+		p.runs[run] = entries
+	}
+	entries[key] = req
+}
+
+func (p *prefixPending) commit(run string, store *cache.Store) {
+	p.mu.Lock()
+	entries, ok := p.runs[run]
+	delete(p.runs, run)
+	p.mu.Unlock()
+	if !ok {
+		return
+	}
+	for key, req := range entries {
+		store.Put(key, req)
+	}
+}
+
+func (p *prefixPending) drop(run string) {
+	p.mu.Lock()
+	delete(p.runs, run)
+	p.mu.Unlock()
+}
+
+// prefixRunKey is the run identity pending entries settle under: the run
+// id, falling back to the session for callers that never mint one.
+func prefixRunKey(ri types.RunInfo) string {
+	if ri.RunID != "" {
+		return ri.RunID
+	}
+	return ri.SessionID
+}
+
+// CommitPrefixCache publishes every entry the run recorded on assembly
+// misses. It is the clean-settle seam: wire it into the terminal cache-write
+// hook, which the driver consults only after the never-cache gate passed —
+// a clean completion, nothing uncertain, a cacheable finish. A run ended in
+// any other shape drops its entries instead.
+func (p StablePrefix) CommitPrefixCache(ctx context.Context) {
+	if p.pending == nil || p.store == nil {
+		return
+	}
+	ri, _ := types.RunInfoFrom(ctx)
+	p.pending.commit(prefixRunKey(ri), p.store)
+}
+
+// DropPrefixCache discards the run's pending entries. Call it when a run
+// ends Uncertain, guard-blocked, refused or max_tokens-truncated — any
+// terminal shape the commit seam never fires for.
+func (p StablePrefix) DropPrefixCache(ctx context.Context) {
+	if p.pending == nil {
+		return
+	}
+	ri, _ := types.RunInfoFrom(ctx)
+	p.pending.drop(prefixRunKey(ri))
 }
 
 func (p StablePrefix) keyCtx(ctx context.Context, in AssembleInput) context.Context {

@@ -145,12 +145,14 @@ func TestPrefixCache(t *testing.T) {
 			return map[types.ContextSlot][]types.ContextProvider{types.SlotStatic: {counter}}
 		}
 		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
-		ctx := cacheCtx(t, nil)
+		ctx := types.WithRunInfo(cacheCtx(t, nil), cacheInput("prompt A", nil).Run)
 
 		first, err := p.Assemble(ctx, freshCacheInput("prompt A", providers()))
 		if err != nil {
 			t.Fatalf("first assemble: %v", err)
 		}
+		// Clean settle: the miss write is pending until the run commits it.
+		p.CommitPrefixCache(ctx)
 		// A different input evicts the single-slot memo, so the repeat
 		// falls through to the content-keyed store.
 		if _, err := p.Assemble(ctx, cacheInput("prompt B", nil)); err != nil {
@@ -178,7 +180,7 @@ func TestPrefixCache(t *testing.T) {
 	t.Run("usage marks report write on a miss and cached read on a hit", func(t *testing.T) {
 		store := cache.NewStore()
 		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
-		ctx := cacheCtx(t, nil)
+		ctx := types.WithRunInfo(cacheCtx(t, nil), cacheInput("prompt A", nil).Run)
 
 		miss, err := p.Assemble(ctx, cacheInput("prompt A", nil))
 		if err != nil {
@@ -192,6 +194,9 @@ func TestPrefixCache(t *testing.T) {
 			t.Fatalf("assembled options drifted: %+v", miss.Options)
 		}
 
+		// Clean settle: the miss write publishes here, so the cached read
+		// consults the store.
+		p.CommitPrefixCache(ctx)
 		hit, err := p.Assemble(ctx, cacheInput("prompt A", nil))
 		if err != nil {
 			t.Fatalf("repeat assemble: %v", err)
@@ -236,6 +241,97 @@ func TestPrefixCache(t *testing.T) {
 		}
 		if got := sink.counts["gohan.cache.hit"]; got != 1 {
 			t.Fatalf("gohan.cache.hit = %d, want 1", got)
+		}
+	})
+}
+
+func TestPrefixCacheSettlement(t *testing.T) {
+	providers := func(counter *buildCounter) map[types.ContextSlot][]types.ContextProvider {
+		return map[types.ContextSlot][]types.ContextProvider{types.SlotStatic: {counter}}
+	}
+
+	t.Run("pending entry publishes on commit only", func(t *testing.T) {
+		store := cache.NewStore()
+		counter := &buildCounter{}
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		in := cacheInput("prompt A", providers(counter))
+		runCtx := types.WithRunInfo(cacheCtx(t, nil), in.Run)
+
+		// All inputs stay alive, so the pointer memo never collapses two
+		// assembles into one and every store consult is deliberate.
+		inputs := make([]types.AssembleInput, 3)
+		for i := range inputs {
+			inputs[i] = freshCacheInput("prompt A", providers(counter))
+		}
+
+		if _, err := p.Assemble(runCtx, inputs[0]); err != nil {
+			t.Fatalf("first assemble: %v", err)
+		}
+		if _, err := p.Assemble(runCtx, inputs[1]); err != nil {
+			t.Fatalf("uncommitted assemble: %v", err)
+		}
+		if counter.calls != 2 {
+			t.Fatalf("provider calls = %d, want 2 rebuilds before the commit", counter.calls)
+		}
+		p.CommitPrefixCache(runCtx)
+		third, err := p.Assemble(runCtx, inputs[2])
+		if err != nil {
+			t.Fatalf("committed assemble: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(third); !ok || !o.Hit {
+			t.Fatalf("outcome = %+v ok=%v, want a hit mark after the commit", o, ok)
+		}
+	})
+
+	t.Run("dropped run leaves no entry", func(t *testing.T) {
+		store := cache.NewStore()
+		counter := &buildCounter{}
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		in := cacheInput("prompt A", providers(counter))
+		runCtx := types.WithRunInfo(cacheCtx(t, nil), in.Run)
+
+		first, second := freshCacheInput("prompt A", providers(counter)), freshCacheInput("prompt A", providers(counter))
+		if _, err := p.Assemble(runCtx, first); err != nil {
+			t.Fatalf("assemble: %v", err)
+		}
+		p.DropPrefixCache(runCtx)
+		repeat, err := p.Assemble(runCtx, second)
+		if err != nil {
+			t.Fatalf("repeat assemble: %v", err)
+		}
+		if counter.calls != 2 {
+			t.Fatalf("provider calls = %d, want a rebuild after the drop", counter.calls)
+		}
+		if o, ok := chains.OutcomeOf(repeat); !ok || o.Hit {
+			t.Fatalf("outcome = %+v ok=%v, want a miss after the drop", o, ok)
+		}
+	})
+
+	t.Run("prompt version changes the key", func(t *testing.T) {
+		store := cache.NewStore()
+		counter := &buildCounter{}
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+
+		v1 := freshCacheInput("prompt A", providers(counter))
+		v1.Run.PromptVersion = "v1"
+		ctxV1 := types.WithRunInfo(cacheCtx(t, nil), v1.Run)
+		if _, err := p.Assemble(ctxV1, v1); err != nil {
+			t.Fatalf("assemble v1: %v", err)
+		}
+		p.CommitPrefixCache(ctxV1)
+
+		v2 := freshCacheInput("prompt A", providers(counter))
+		v2.Run.PromptVersion = "v2"
+		ctxV2 := types.WithRunInfo(cacheCtx(t, nil), v2.Run)
+		second, err := p.Assemble(ctxV2, v2)
+		if err != nil {
+			t.Fatalf("assemble v2: %v", err)
+		}
+		if counter.calls != 2 {
+			t.Fatalf("provider calls = %d, want v2 to rebuild instead of serving v1's entry", counter.calls)
+		}
+		if o, ok := chains.OutcomeOf(second); !ok || o.Hit {
+			t.Fatalf("outcome = %+v ok=%v, want a miss for the changed prompt version", o, ok)
 		}
 	})
 }
