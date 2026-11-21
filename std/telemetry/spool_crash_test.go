@@ -16,8 +16,8 @@ import (
 	"github.com/victorzhuk/gohan/std/telemetry"
 )
 
-// The self re-exec children are keyed off one env var so a mis-invocation
-// (helper test running in the parent process) is a no-op.
+// Self re-exec children are keyed off one env var; TestMain dispatches the
+// child mode before the test phase and the parent never carries the variable.
 const walCrashEnv = "GOHAN_WAL_CRASH_MODE"
 
 const (
@@ -158,7 +158,9 @@ func walCrashChildCmd(t *testing.T, mode, dir string, extra *os.File) (*exec.Cmd
 	if err != nil {
 		t.Skipf("cannot re-exec the test binary: %v", err)
 	}
-	cmd := exec.Command(exe, "-test.run=TestWalCrashProcessHelper$", "-test.timeout=90s")
+	// Child mode exits in TestMain before the test phase; the timeout only
+	// bounds a child that hangs outside its designed crash window.
+	cmd := exec.Command(exe, "-test.timeout=90s")
 	cmd.Env = append(os.Environ(), walCrashEnv+"="+mode, "GOHAN_WAL_CRASH_DIR="+dir)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -259,24 +261,22 @@ func walCrashChildRun(mode, dir string) int {
 	return 0
 }
 
-func TestWalCrashProcessHelper(t *testing.T) {
-	mode := os.Getenv(walCrashEnv)
-	if mode == "" {
-		return
+// TestMain handles the self re-exec child before the test phase: the child
+// never runs package tests, so no test needs a child-mode guard.
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(walCrashEnv); mode != "" {
+		dir := os.Getenv("GOHAN_WAL_CRASH_DIR")
+		if dir == "" {
+			os.Exit(3)
+		}
+		os.Exit(walCrashChildRun(mode, dir))
 	}
-	dir := os.Getenv("GOHAN_WAL_CRASH_DIR")
-	if dir == "" {
-		os.Exit(3)
-	}
-	os.Exit(walCrashChildRun(mode, dir))
+	os.Exit(m.Run())
 }
 
 func TestWalCrashProcess(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process crash windows re-exec the test binary; skipped under -short")
-	}
-	if os.Getenv(walCrashEnv) != "" {
-		t.Skip("child mode reached without the helper gate")
 	}
 	t.Run("kill after synced append before delivery", func(t *testing.T) {
 		dir := t.TempDir()

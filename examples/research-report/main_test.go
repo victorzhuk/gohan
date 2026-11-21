@@ -263,10 +263,10 @@ func assertDetachedResumeEvidence(t *testing.T, rep DetachedReport) {
 
 func TestResearchReportOffline(t *testing.T) {
 	t.Run("tools.activation-persists-across-resume", func(t *testing.T) {
-		t.Skip("unmet prerequisite: no shipped native resume path restores a per-run deferred-tool selection; the checkpoint envelope carries no activation payload and runtime.State.ActiveTools has no production reader (design D3)")
+		t.Skip("deferred_to post-v1 in openspec/scenarios.json; unmet prerequisite: no shipped native resume path restores a per-run deferred-tool selection (the checkpoint envelope carries no activation payload and runtime.State.ActiveTools has no production reader)")
 	})
 	t.Run("tools.governed-while-deferred", func(t *testing.T) {
-		t.Skip("unmet prerequisite: this example installs no visibility-scoped permission lookup, so governed execution resolves over the full registered toolset (design D3)")
+		t.Skip("deferred_to post-v1 in openspec/scenarios.json; unmet prerequisite: this example installs no visibility-scoped permission lookup, so governed execution resolves over the full registered toolset")
 	})
 
 	t.Run("composition", func(t *testing.T) {

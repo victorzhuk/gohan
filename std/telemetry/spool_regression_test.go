@@ -614,7 +614,7 @@ func TestWalDiskFullMapping(t *testing.T) {
 		break
 	}
 	if !diskFull {
-		t.Skipf("ENOSPC not triggered after %d appends within the constrained window", appended)
+		t.Fatalf("ENOSPC not triggered after %d appends within the constrained window", appended)
 	}
 
 	_ = os.Remove(filepath.Join(base, "filler"))

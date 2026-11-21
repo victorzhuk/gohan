@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-RANKS = {"M0": 0, "M0.5": 1, "M1": 2, "M2": 3, "M3": 4, "M4": 5}
+RANKS = {"M0": 0, "M0.5": 1, "M1": 2, "M2": 3, "M3": 4, "M4": 5, "post-v1": 6}
 DEFAULT_REGISTRY = Path(__file__).resolve().parent.parent / "openspec" / "scenarios.json"
 
 

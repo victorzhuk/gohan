@@ -2,7 +2,6 @@ package gohan
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
 	"iter"
@@ -65,6 +64,14 @@ func (prepAllowDecider) Decide(context.Context, *permission.ToolInvocation) (typ
 	return types.Decision[permission.Verdict]{Value: permission.Allow, Confidence: 1}, nil
 }
 
+// prepAskDecider asks for every call, so a side-effect call suspends for
+// human approval instead of executing.
+type prepAskDecider struct{}
+
+func (prepAskDecider) Decide(context.Context, *permission.ToolInvocation) (types.Decision[permission.Verdict], error) {
+	return types.Decision[permission.Verdict]{Value: permission.Ask, Confidence: 1}, nil
+}
+
 // prepTurns emits the given calls on the first turn and stops once the
 // request carries tool results.
 func prepTurns(calls ...types.ToolUse) types.ModelFunc {
@@ -87,12 +94,16 @@ func prepTurns(calls ...types.ToolUse) types.ModelFunc {
 	}
 }
 
-func prepStack(t *testing.T, gen types.ModelFunc, tools []types.Tool, chain chains.ToolChain, instruction []types.Block, asm func(context.Context, types.AssembleInput) (types.ModelRequest, error)) *Stack {
+func prepStack(t *testing.T, gen types.ModelFunc, tools []types.Tool, chain chains.ToolChain, instruction []types.Block, asm func(context.Context, types.AssembleInput) (types.ModelRequest, error), deciders ...types.Decider[*permission.ToolInvocation, permission.Verdict]) *Stack {
 	t.Helper()
 	if asm == nil {
 		asm = func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 			return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 		}
+	}
+	decider := types.Decider[*permission.ToolInvocation, permission.Verdict](prepAllowDecider{})
+	if len(deciders) > 0 {
+		decider = deciders[0]
 	}
 	opts := []Option{
 		WithStores(stores.Stores{
@@ -111,7 +122,7 @@ func prepStack(t *testing.T, gen types.ModelFunc, tools []types.Tool, chain chai
 			Tools:       tools,
 			Assemble:    asm,
 			ToolChain:   chain,
-			Decider:     prepAllowDecider{},
+			Decider:     decider,
 		}),
 		WithLimits("chat", nativeConvLimits(8)),
 	}
@@ -309,7 +320,7 @@ func TestNativeAssemblyReceivesResolvedConfiguration(t *testing.T) {
 		return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 	}
 	askStack := prepStack(t, prepTurns(types.ToolUse{ID: "c1", Name: "se", Args: jsontext.Value(`{}`)}),
-		[]types.Tool{ask}, nil, instruction, asm2)
+		[]types.Tool{ask}, nil, instruction, asm2, prepAskDecider{})
 	askConv := prepConv(t, askStack)
 
 	var token ResumeToken
@@ -322,9 +333,7 @@ func TestNativeAssemblyReceivesResolvedConfiguration(t *testing.T) {
 		}
 	}
 	if token == "" {
-		// The ask/suspension seam is being reworked concurrently; the
-		// send-side assertions above still hold.
-		t.Skip("send produced no approval suspension")
+		t.Fatalf("send produced no approval suspension: want a types.Suspended event carrying a resume token for the side-effect ask")
 	}
 	mu2.Lock()
 	n2 := len(resumed)
@@ -334,7 +343,7 @@ func TestNativeAssemblyReceivesResolvedConfiguration(t *testing.T) {
 	}
 	checkAssembled(resumed[0], "ask send", "se")
 
-	for ev, err := range askConv.Resume(principalCtx(context.Background()), token, Deliver(json.RawMessage(`approved`))) {
+	for ev, err := range askConv.Resume(principalCtx(context.Background()), token, Approve()) {
 		if err != nil {
 			t.Fatalf("resume: %v", err)
 		}

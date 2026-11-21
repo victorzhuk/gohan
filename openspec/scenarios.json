@@ -232,12 +232,14 @@
   "tools.activation-persists-across-resume": {
     "capability": "tools",
     "origin": "R5q",
-    "title": "activation persists across resume"
+    "title": "activation persists across resume",
+    "deferred_to": "post-v1"
   },
   "tools.governed-while-deferred": {
     "capability": "tools",
     "origin": "R5q",
-    "title": "governed while deferred"
+    "title": "governed while deferred",
+    "deferred_to": "post-v1"
   },
   "tools.timeout-kills-group": {
     "capability": "tools",
