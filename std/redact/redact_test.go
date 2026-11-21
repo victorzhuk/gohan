@@ -119,3 +119,49 @@ func TestOverlappingSpansRedactFully(t *testing.T) {
 		t.Fatalf("rehydrated = %q, want the original text", got)
 	}
 }
+
+// contentAddressedRef mints a 64-character lowercase hex digest whose
+// middle carries a 10-digit run, the shape a content-addressed ref or a
+// digest has. The detector must treat the run as a fragment of that
+// identifier, not a phone, so the ref survives redaction byte-identical.
+const contentAddressedRef = "e3b0c44298fc1c149afb" + "1234567890" + "2427ae41e4649b934ca495991b7852b855"
+
+func TestContentAddressedHexRefSurvivesRedaction(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	redacted, _, err := r.Redact(ctx, []types.Block{types.Text{Text: contentAddressedRef}}, types.RedactionPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := redacted[0].(types.Text).Text
+	if text != contentAddressedRef {
+		t.Fatalf("content-addressed ref was rewritten: %q", text)
+	}
+	if strings.Contains(text, "<gohan:") {
+		t.Fatalf("redaction token inserted into a content-addressed ref: %q", text)
+	}
+}
+
+// TestShortHexGluedNumberStillDetectedAsPhone pins the other edge of the
+// hex boundary: a short hex-glued digit run like ref4155552671 is a phone,
+// not an identifier, and must yield a phone span covering the digits.
+func TestShortHexGluedNumberStillDetectedAsPhone(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	original := "ref4155552671"
+	redacted, mapping, err := r.Redact(ctx, []types.Block{types.Text{Text: original}}, types.RedactionPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := redacted[0].(types.Text).Text
+	if !strings.Contains(text, "<gohan:phone:") {
+		t.Fatalf("phone span missing for %q: redacted to %q", original, text)
+	}
+	mapped := map[types.EntityKind]string{}
+	for _, entity := range mapping.Entries {
+		mapped[entity.Kind] = entity.Value
+	}
+	if got := mapped[types.EntityPhone]; got != "4155552671" {
+		t.Fatalf("phone entity = %q, want the digit run 4155552671 (entries %+v)", got, mapping.Entries)
+	}
+}

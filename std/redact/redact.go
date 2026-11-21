@@ -295,6 +295,9 @@ func (defaultDetector) Detect(ctx context.Context, blocks []types.Block) ([]type
 				if !validCandidate(rule.kind, value) {
 					continue
 				}
+				if allDigits(value) && hexRunLength(text.Text, loc[0], loc[1]) >= minIdentityHexRun {
+					continue
+				}
 				spans = append(spans, types.Span{Block: index, Start: loc[0], End: loc[1], Kind: rule.kind})
 			}
 		}
@@ -311,6 +314,46 @@ func validCandidate(kind types.EntityKind, value string) bool {
 	default:
 		return true
 	}
+}
+
+// minIdentityHexRun is the shortest hexadecimal run still treated as an
+// identifier: 24 covers a <gohan:kind:hex> token body and the shortest
+// digest identity, so a real phone or card glued to a letter stays
+// redacted while a content-addressed ref is not.
+const minIdentityHexRun = 24
+
+// hexRunLength measures the maximal hexadecimal run containing [start, end).
+func hexRunLength(text string, start, end int) int {
+	left := start
+	for left > 0 && isHexByte(text[left-1]) {
+		left--
+	}
+	right := end
+	for right < len(text) && isHexByte(text[right]) {
+		right++
+	}
+	return right - left
+}
+
+func allDigits(value string) bool {
+	for i := range value {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexByte(b byte) bool {
+	switch {
+	case b >= '0' && b <= '9':
+		return true
+	case b >= 'a' && b <= 'f':
+		return true
+	case b >= 'A' && b <= 'F':
+		return true
+	}
+	return false
 }
 
 func luhn(value string) bool {
