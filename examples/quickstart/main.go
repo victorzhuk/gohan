@@ -59,6 +59,7 @@ func Run(ctx context.Context, input string) ([]types.Event, error) {
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(stores.Stores{SessionLog: sessions}),
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(types.InteractiveLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request:  gohan.FlowRequest{Name: "quickstart"},
 			Profile:  "scripted",

@@ -55,7 +55,7 @@ func TestMetadataNeverContent(t *testing.T) {
 			Profile:  "primary",
 			Assemble: neverContentAssemble(tags),
 		}
-		stack, err := Build(
+		stack, err := testBuild(
 			AllowAnonymous(),
 			WithTelemetry(tel),
 			WithLogger(captureLogger(&logBuf)),

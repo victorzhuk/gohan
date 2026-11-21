@@ -206,7 +206,7 @@ func shadowBuild(s *shadowStores, model types.Model, native gohan.NativeSpec, sh
 		gohan.WithModels(model),
 		gohan.WithNativeAgent(native),
 	)
-	return gohan.Build(opts...)
+	return testBuild(opts...)
 }
 
 func shadowConversation(t *testing.T, s *shadowStores, model types.Model, native gohan.NativeSpec, shadow bool) gohan.Conversation {
@@ -688,7 +688,7 @@ func TestShadowMode(t *testing.T) {
 			t.Fatalf("NewNativeConversation: %v", err)
 		}
 
-		foreignStack, err := gohan.Build(
+		foreignStack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithTelemetry(s.tel),
 			gohan.WithShadowMode(),

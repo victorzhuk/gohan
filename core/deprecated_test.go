@@ -61,7 +61,7 @@ func deprecatedRoutesToSuccessor(t *testing.T) {
 	req := types.ModelRequest{}
 
 	sink := &sunsetSink{}
-	s, err := Build(
+	s, err := testBuild(
 		WithModels(
 			&deprecationModel{profile: oldProfile, err: deprecatedErr},
 			&deprecationModel{profile: newProfile, chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "hello"}}},
@@ -104,7 +104,7 @@ func deprecatedReturnsClassNoFallback(t *testing.T) {
 	req := types.ModelRequest{}
 
 	sink := &sunsetSink{}
-	s, err := Build(
+	s, err := testBuild(
 		WithModels(&deprecationModel{profile: types.ModelProfile{Name: "old"}, err: deprecatedErr}),
 		WithTelemetry(sink),
 	)
@@ -152,7 +152,7 @@ func successorParamsValidated(t *testing.T) {
 	spec := nativeSpec("agent", "old")
 	temp := 0.7
 	spec.ModelOptions = types.ModelOptions{Temperature: &temp}
-	_, err := Build(
+	_, err := testBuild(
 		WithModels(
 			fakeModel{profile: oldProfile},
 			fakeModel{profile: newProfile},

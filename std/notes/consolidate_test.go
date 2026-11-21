@@ -42,7 +42,7 @@ func (m *scriptModel) Generate(_ context.Context, _ types.ModelRequest) iter.Seq
 
 func consolidateStack(t *testing.T, texts ...string) *gohan.Stack {
 	t.Helper()
-	s, err := gohan.Build(
+	s, err := testBuild(
 		gohan.WithModels(&scriptModel{profile: types.ModelProfile{Name: "cheap"}, texts: texts}),
 		gohan.WithPrompts(chains.PromptSet{}),
 	)

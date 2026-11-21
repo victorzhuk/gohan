@@ -57,7 +57,7 @@ func feedbackFixture(t *testing.T, sink types.Telemetry) (*Stack, *stores.Memory
 	)
 	audit := stores.NewMemoryAuditLog()
 	events := stores.NewMemoryEventLog()
-	s, err := Build(
+	s, err := testBuild(
 		WithTenant(types.Tenant{ID: "t-a"}),
 		WithStores(stores.Stores{Feedback: fb, Audit: audit, EventLog: events}),
 	)

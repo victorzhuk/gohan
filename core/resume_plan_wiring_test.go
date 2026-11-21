@@ -41,7 +41,7 @@ func seedPlanHarness(t *testing.T, rt *planRT, storedVersion string) (Conversati
 	ctx := context.Background()
 	alice := types.Principal{Subject: "alice", Tenant: "t1", Scopes: []string{"flow:run"}}
 	sink := newPlanTel()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

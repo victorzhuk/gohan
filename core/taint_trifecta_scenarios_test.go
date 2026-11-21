@@ -62,7 +62,7 @@ func TestTaintTrifectaScenarios(t *testing.T) {
 
 	t.Run("taint.trifecta-fails-build", func(t *testing.T) {
 		m := model()
-		_, err := gohan.Build(gohan.WithModels(m), flow(tools(t), nil))
+		_, err := testBuild(gohan.WithModels(m), flow(tools(t), nil))
 		var trifecta types.ErrTaintTrifecta
 		if !errors.As(err, &trifecta) || trifecta.Flow != "refunds" || !trifecta.Exfil || !trifecta.PrivateRead || !trifecta.Untrusted {
 			t.Fatalf("Build error = %v, want ErrTaintTrifecta for refunds with all legs true", err)
@@ -78,7 +78,7 @@ func TestTaintTrifectaScenarios(t *testing.T) {
 			return types.TaintAllow, nil
 		})
 		telemetry := &taintTrifectaTelemetry{}
-		if _, err := gohan.Build(gohan.WithModels(m), gohan.WithTelemetry(telemetry), flow(tools(t), hook)); err != nil {
+		if _, err := testBuild(gohan.WithModels(m), gohan.WithTelemetry(telemetry), flow(tools(t), hook)); err != nil {
 			t.Fatalf("Build with policy: %v", err)
 		}
 		for _, metric := range telemetry.metrics {
@@ -100,7 +100,7 @@ func TestTaintTrifectaScenarios(t *testing.T) {
 	t.Run("taint.no-exfil", func(t *testing.T) {
 		m := model()
 		ts := tools(t)[:2]
-		if _, err := gohan.Build(gohan.WithModels(m), flow(ts, nil)); err != nil {
+		if _, err := testBuild(gohan.WithModels(m), flow(ts, nil)); err != nil {
 			t.Fatalf("Build without exfil: %v", err)
 		}
 	})

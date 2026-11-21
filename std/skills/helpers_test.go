@@ -114,7 +114,7 @@ func scenarioStackStores(t *testing.T, model *scenarioModel, tools []types.Tool,
 		}),
 		gohan.WithEgressClient(func(types.EgressPolicy) *http.Client { return http.DefaultClient }),
 	}, opts...)
-	stack, err := gohan.Build(buildOpts...)
+	stack, err := testBuild(buildOpts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

@@ -62,6 +62,7 @@ func TestBlobProviderIDReuseShippedPath(t *testing.T) {
 	)
 	model := &reuseModel{}
 	stack, err := gohan.Build(
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithStores(stores.Stores{SessionLog: log, Runs: runs, OutputStore: outs}),
 		gohan.WithModels(model),
 		gohan.WithNativeAgent(gohan.NativeSpec{

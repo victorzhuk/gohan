@@ -18,6 +18,37 @@ REGISTRY = {
 }
 
 
+FLOW_SPEC = """# Flow and Conversation
+
+### Requirement: Invocation
+
+#### Scenario: plain invoke
+ID: `flow.plain-invoke`
+- WHEN a flow is invoked
+- THEN the run completes
+
+#### Scenario: backend swap
+ID: `flow.backend-swap`
+- WHEN the backend is swapped
+- THEN the run completes
+"""
+
+OVERVIEW = """# overview
+
+## Capabilities
+
+<!-- scenario-counts:begin -->
+<!-- scenario-counts:end -->
+
+<!-- scenario-exceptions:begin -->
+<!-- scenario-exceptions:end -->
+
+## More
+
+Body text.
+"""
+
+
 def ev(action, test=None):
     e = {"Action": action}
     if test:
@@ -58,11 +89,16 @@ class CoverageTest(unittest.TestCase):
         self.assertIn("covered=1", out.stdout)
 
     def test_multiple_module_streams_aggregate(self):
+        b = Path(self.dir.name) / "bindings.json"
+        b.write_text(json.dumps({"flow.plain-invoke": {"bindings": [
+            {"package": "", "test": "TestFlow/flow.plain-invoke", "reason": "core leg"},
+            {"package": "", "test": "TestExample/flow.plain-invoke", "reason": "example leg"},
+        ]}}))
         out = self.stream(
             ran("TestFlow/flow.plain-invoke")
             + ran("TestAdapter/flow.backend-swap")
             + ran("TestExample/flow.plain-invoke"),
-            ["--gate", "M0.5"],
+            ["--gate", "M0.5", "--bindings", str(b)],
         )
         self.assertEqual(out.returncode, 0)
         self.assertIn("subtests=2", out.stdout)
@@ -202,6 +238,262 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0)
         self.assertNotIn("failed_leg  ", out.stdout)
         self.assertIn("failed_legs=0", out.stdout)
+
+    # --- provenance ---
+
+    def write_specs(self, files):
+        specs = Path(self.dir.name) / "specs"
+        for cap, text in files.items():
+            d = specs / cap
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "spec.md").write_text(text)
+        return specs
+
+    def exceptions_file(self, data):
+        path = Path(self.dir.name) / "exceptions.json"
+        path.write_text(json.dumps(data))
+        return path
+
+    def provenance(self, files, exceptions):
+        args = [
+            "--check-provenance",
+            "--specs", str(self.write_specs(files)),
+            "--exceptions", str(self.exceptions_file(exceptions)),
+        ]
+        return run_script(self.registry, args)
+
+    def test_provenance_blocks_present_passes(self):
+        out = self.provenance({"flow": FLOW_SPEC}, {"flow.extra": "deferred requirement not specified yet"})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_provenance_wrong_capability_fails(self):
+        out = self.provenance({"stores": FLOW_SPEC}, {})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_wrong_capability flow.plain-invoke (stores)", out.stdout)
+
+    def test_provenance_missing_block_needs_exception(self):
+        out = self.provenance({"flow": "# Flow\n\nProse only, no scenario blocks.\n"}, {})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_missing flow.plain-invoke", out.stdout)
+
+    def test_provenance_duplicate_blocks_fail(self):
+        dup = FLOW_SPEC + """
+
+#### Scenario: plain invoke again
+ID: `flow.plain-invoke`
+- WHEN the same ID is declared twice
+- THEN the provenance check fails
+"""
+        out = self.provenance({"flow": dup}, {})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_duplicate flow.plain-invoke", out.stdout)
+
+    def test_provenance_stale_exception_when_block_lands(self):
+        out = self.provenance({"flow": FLOW_SPEC}, {"flow.plain-invoke": "old reviewed reason"})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_stale flow.plain-invoke", out.stdout)
+
+    def test_provenance_exception_absent_from_registry_is_stale(self):
+        out = self.provenance({"flow": FLOW_SPEC}, {"flow.ghost": "removed scenario"})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_stale flow.ghost", out.stdout)
+
+    def test_provenance_exception_without_reason_fails_cleanly(self):
+        specs = self.write_specs({"flow": FLOW_SPEC})
+        exc = self.exceptions_file({"flow.extra": "  "})
+        out = run_script(self.registry, ["--check-provenance", "--specs", str(specs), "--exceptions", str(exc)])
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("flow.extra", out.stderr)
+
+    # --- bindings ---
+
+    def pev(self, pkg, action, test):
+        return {"Action": action, "Package": pkg, "Test": test}
+
+    def bindings_file(self, data):
+        path = Path(self.dir.name) / "bindings.json"
+        path.write_text(json.dumps(data))
+        return path
+
+    def test_two_distinct_passing_bindings_need_approval(self):
+        b = self.bindings_file({})
+        events = ran("TestFlow/flow.plain-invoke") + ran("TestOther/flow.plain-invoke")
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_missing_approval flow.plain-invoke", out.stdout)
+
+    def test_unapproved_owners_are_listed_with_count(self):
+        b = self.bindings_file({})
+        events = (
+            [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+             self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+            + [self.pev("example.com/b", "run", "TestOther/flow.plain-invoke"),
+               self.pev("example.com/b", "pass", "TestOther/flow.plain-invoke")]
+        )
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_owner flow.plain-invoke (example.com/a TestFlow/flow.plain-invoke)", out.stdout)
+        self.assertIn("binding_owner flow.plain-invoke (example.com/b TestOther/flow.plain-invoke)", out.stdout)
+        self.assertIn("binding_count flow.plain-invoke 2", out.stdout)
+        self.assertIn("binding_missing_approval flow.plain-invoke", out.stdout)
+
+    def test_binding_candidates_dump_lists_owners_without_approving(self):
+        b = self.bindings_file({})
+        cand = Path(self.dir.name) / "candidates.json"
+        events = (
+            [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+             self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+            + [self.pev("example.com/b", "run", "TestOther/flow.plain-invoke"),
+               self.pev("example.com/b", "pass", "TestOther/flow.plain-invoke")]
+        )
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b), "--binding-candidates", str(cand)])
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(json.loads(cand.read_text()), {"flow.plain-invoke": {"bindings": [
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": ""},
+            {"package": "example.com/b", "test": "TestOther/flow.plain-invoke", "reason": ""},
+        ]}})
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_missing_approval flow.plain-invoke", out.stdout)
+
+    def test_approved_absent_owner_also_lists_contested_owners(self):
+        b = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "core boundary witness"},
+            {"package": "example.com/b", "test": "TestOther/flow.plain-invoke", "reason": "adapter witness"},
+        ]}})
+        events = [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+                  self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_approved_absent flow.plain-invoke (example.com/b TestOther/flow.plain-invoke)", out.stdout)
+        self.assertNotIn("binding_owner flow.plain-invoke", out.stdout)
+
+    def test_approved_exact_bindings_pass(self):
+        b = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "core boundary witness"},
+            {"package": "example.com/b", "test": "TestOther/flow.plain-invoke", "reason": "adapter witness"},
+        ]}})
+        events = (
+            [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+             self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+            + [self.pev("example.com/b", "run", "TestOther/flow.plain-invoke"),
+               self.pev("example.com/b", "pass", "TestOther/flow.plain-invoke")]
+        )
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_approved_owner_absent_fails(self):
+        b = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "core boundary witness"},
+            {"package": "example.com/b", "test": "TestOther/flow.plain-invoke", "reason": "adapter witness"},
+        ]}})
+        events = [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+                  self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_approved_absent flow.plain-invoke (example.com/b TestOther/flow.plain-invoke)", out.stdout)
+
+    def test_repeated_pass_events_count_once(self):
+        b = self.bindings_file({})
+        events = ran("TestFlow/flow.plain-invoke") + ran("TestFlow/flow.plain-invoke")
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotIn("binding_", out.stdout)
+
+    def test_same_package_distinct_paths_need_exact_approval(self):
+        b = self.bindings_file({})
+        events = (
+            [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+             self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+            + [self.pev("example.com/a", "run", "TestFlow/backend/flow.plain-invoke"),
+               self.pev("example.com/a", "pass", "TestFlow/backend/flow.plain-invoke")]
+        )
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_missing_approval flow.plain-invoke", out.stdout)
+        approved = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "root flow witness"},
+            {"package": "example.com/a", "test": "TestFlow/backend/flow.plain-invoke", "reason": "backend swap witness"},
+        ]}})
+        out = self.stream(events, ["--check-bindings", "--bindings", str(approved)])
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_skip_only_full_lane_candidate_is_unexecuted_and_gate_fails(self):
+        b = self.bindings_file({"flow.plain-invoke": {"full_lane": [
+            {"package": "example.com/pg", "test": "TestStore/flow.plain-invoke", "reason": "postgres full lane"},
+        ]}})
+        events = [self.pev("example.com/pg", "run", "TestStore/flow.plain-invoke"),
+                  self.pev("example.com/pg", "skip", "TestStore/flow.plain-invoke")]
+        out = self.stream(events, ["--gate", "M0", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("unexecuted_full flow.plain-invoke (example.com/pg TestStore/flow.plain-invoke)", out.stdout)
+        self.assertIn("missing_in_scope=1", out.stdout)
+
+    def test_full_lane_pass_counts_as_evidence(self):
+        b = self.bindings_file({"flow.plain-invoke": {"full_lane": [
+            {"package": "example.com/pg", "test": "TestStore/flow.plain-invoke", "reason": "postgres full lane"},
+        ]}})
+        events = [self.pev("example.com/pg", "run", "TestStore/flow.plain-invoke"),
+                  self.pev("example.com/pg", "pass", "TestStore/flow.plain-invoke")]
+        out = self.stream(events, ["--gate", "M0", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotIn("unexecuted_full", out.stdout)
+        self.assertIn("covered=1", out.stdout)
+
+    # --- overview ledger ---
+
+    def overview_setup(self):
+        specs = self.write_specs({"flow": FLOW_SPEC})
+        exc = self.exceptions_file({"flow.extra": "deferred requirement not specified yet"})
+        ov = Path(self.dir.name) / "overview.md"
+        ov.write_text(OVERVIEW)
+        return ["--overview", str(ov), "--specs", str(specs), "--exceptions", str(exc)], ov
+
+    def test_overview_write_then_check_clean(self):
+        args, ov = self.overview_setup()
+        out = run_script(self.registry, ["--write-overview"] + args)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        text = ov.read_text()
+        self.assertIn("| `flow` | Flow and Conversation | 3 |", text)
+        self.assertIn("- `flow.extra`: deferred requirement not specified yet", text)
+        out = run_script(self.registry, ["--check-overview"] + args)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotIn("overview_drift", out.stdout)
+
+    def test_overview_drift_fails(self):
+        args, ov = self.overview_setup()
+        run_script(self.registry, ["--write-overview"] + args)
+        text = ov.read_text()
+        ov.write_text(text.replace("| `flow` | Flow and Conversation | 3 |", "| `flow` | Flow and Conversation | 4 |"))
+        out = run_script(self.registry, ["--check-overview"] + args)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("overview_drift scenario-counts", out.stdout)
+        ov.write_text(text.replace("- `flow.extra`: deferred requirement not specified yet", "- `flow.extra`: drifted reason"))
+        out = run_script(self.registry, ["--check-overview"] + args)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("overview_drift scenario-exceptions", out.stdout)
+
+    def test_overview_table_covers_registry_only_capability_and_sums(self):
+        reg = dict(REGISTRY)
+        reg["smoke.send-through-each-constructor"] = {
+            "capability": "smoke", "origin": "R1", "title": "send through each constructor",
+        }
+        regpath = Path(self.dir.name) / "with-smoke.json"
+        regpath.write_text(json.dumps(reg))
+        specs = self.write_specs({"flow": FLOW_SPEC})
+        exc = self.exceptions_file({})
+        ov = Path(self.dir.name) / "overview.md"
+        ov.write_text(OVERVIEW)
+        args = ["--write-overview", "--registry", str(regpath), "--overview", str(ov),
+                "--specs", str(specs), "--exceptions", str(exc)]
+        out = run_script(regpath, args)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        text = ov.read_text()
+        self.assertIn("| `smoke` | No spec dir: send through each constructor | 1 |", text)
+        start = text.index("<!-- scenario-counts:begin -->")
+        end = text.index("<!-- scenario-counts:end -->")
+        rows = [l for l in text[start:end].splitlines() if l.startswith("| `")]
+        self.assertEqual(sum(int(r.rsplit("|", 2)[-2].strip()) for r in rows), len(reg))
 
 
 if __name__ == "__main__":

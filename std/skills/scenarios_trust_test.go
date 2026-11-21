@@ -47,7 +47,7 @@ func (trustAllowDecider) Decide(context.Context, *permission.ToolInvocation) (ty
 func trustConversation(t *testing.T, model *scenarioModel, tools []types.Tool, provider types.ContextProvider) (gohan.Conversation, stores.SessionLog) {
 	t.Helper()
 	_, set := memoryStores()
-	stack, err := gohan.Build(
+	stack, err := testBuild(
 		gohan.WithStores(set),
 		gohan.WithModels(model),
 		gohan.WithNativeAgent(gohan.NativeSpec{

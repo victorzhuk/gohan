@@ -80,17 +80,22 @@ func batchTools(erp *fakeERP, journal *stores.MemoryJournal) []types.Tool {
 // journal the booking tool holds.
 func buildBatchStack(model types.Model, erp *fakeERP, journal *stores.MemoryJournal) (*gohan.Stack, *stores.MemorySessionLog, error) {
 	sessions := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+	batchLimits := types.RunLimits{
+		MaxTurns:            20,
+		MaxToolCalls:        40,
+		MaxCost:             100,
+		MaxWallClock:        time.Minute,
+		SoftRatio:           0.8,
+		MaxDepth:            1,
+		MaxParallelChildren: 4,
+		MaxParallelTools:    4,
+	}
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(stores.Stores{SessionLog: sessions, Audit: stores.NewMemoryAuditLog()}),
 		gohan.WithModels(model),
 		gohan.WithEstimator(stdtokens.Heuristic),
-		gohan.WithModelMiddleware(stdlimit.Limits(types.RunLimits{
-			MaxTurns:     20,
-			MaxToolCalls: 40,
-			MaxCost:      100,
-			MaxWallClock: time.Minute,
-			SoftRatio:    0.8,
-		}, types.Pricing{Input: 0.001, Output: 0.002})),
+		gohan.WithLimitBaseline(batchLimits),
+		gohan.WithModelMiddleware(stdlimit.Limits(batchLimits, types.Pricing{Input: 0.001, Output: 0.002})),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{
 				Name:   flowName,

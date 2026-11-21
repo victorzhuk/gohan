@@ -22,12 +22,20 @@ import (
 // serve. The assembly cache's outcome mark folds into the usage before
 // the charge, so a served prefix prices at the cached rate. Every exit —
 // the stream's end, a model error, a consumer break — charges the usage
-// consumed so far, exactly once. Without a ledger in the context the step
-// forwards unchanged.
+// consumed so far, exactly once. When the context carries the run's
+// resolved limits they govern the step; without them, or without a ledger
+// in the context, the step keeps its configured behavior and forwards
+// unchanged.
 func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 	return func(next types.ModelFunc) types.ModelFunc {
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 			return func(yield func(types.ModelChunk, error) bool) {
+				limits := l
+				if resolved, ok := chains.RunLimitsFrom(ctx); ok {
+					// The run's resolved limits govern; the captured value
+					// only serves standalone use without a run context.
+					limits = resolved
+				}
 				st, ok := chains.LimitsStateFrom(ctx)
 				if !ok {
 					for chunk, err := range next(ctx, req) {
@@ -37,7 +45,7 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 					}
 					return
 				}
-				remaining, err := st.ChargeModelCall(l, time.Now())
+				remaining, err := st.ChargeModelCall(limits, time.Now())
 				if err != nil {
 					yield(types.ModelChunk{}, err)
 					return
@@ -60,17 +68,17 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
 						settleUsage(st, ctx, usage, req, p)
-						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()})
+						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
 					settleUsage(st, ctx, usage, req, p)
-					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()})
+					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
 				settleUsage(st, ctx, usage, req, p)
-				if err := st.AfterCharge(l); err != nil {
+				if err := st.AfterCharge(limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
 			}
@@ -93,26 +101,33 @@ func settleUsage(st *chains.LimitsState, ctx context.Context, u types.Usage, req
 // runs inside one — and bounds the call by the wall clock the run has
 // left, so a tool's context is cancelled when the run overruns. It never
 // refuses a call for a counter: ending the run on MaxTurns or MaxToolCalls
-// belongs to the driver. Without a ledger in the context the step forwards
-// unchanged.
+// belongs to the driver. When the context carries the run's resolved
+// limits they govern the step; without them, or without a ledger in the
+// context, the step keeps its configured behavior and forwards unchanged.
 func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 	return func(next types.ToolFunc) types.ToolFunc {
 		return func(ctx context.Context, call types.ToolUse) (res types.ToolResult, err error) {
+			limits := l
+			if resolved, ok := chains.RunLimitsFrom(ctx); ok {
+				// The run's resolved limits govern; the captured value
+				// only serves standalone use without a run context.
+				limits = resolved
+			}
 			st, ok := chains.LimitsStateFrom(ctx)
 			if !ok {
 				return next(ctx, call)
 			}
-			if l.MaxCost > 0 {
-				if cost := st.TreeCost(); cost > l.MaxCost {
+			if limits.MaxCost > 0 {
+				if cost := st.TreeCost(); cost > limits.MaxCost {
 					return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxCost", Value: cost}
 				}
 			}
 			if !st.ConsumeReservation(ctx) {
-				if _, err := st.ChargeToolCall(l, time.Now()); err != nil {
+				if _, err := st.ChargeToolCall(limits, time.Now()); err != nil {
 					return types.ToolResult{}, err
 				}
 			}
-			remaining, err := st.WallClockLeft(l, time.Now())
+			remaining, err := st.WallClockLeft(limits, time.Now())
 			if err != nil {
 				return types.ToolResult{}, err
 			}
@@ -120,7 +135,7 @@ func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 			defer cancel()
 			res, err = next(callCtx, call)
 			if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
-				return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: l.MaxWallClock.Seconds()}
+				return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()}
 			}
 			return res, err
 		}

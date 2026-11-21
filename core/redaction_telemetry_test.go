@@ -23,7 +23,7 @@ func redactionTelStack(t *testing.T, tel *fakeTelemetry, buf *bytes.Buffer, out 
 			return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 		},
 	}
-	stack, err := Build(
+	stack, err := testBuild(
 		AllowAnonymous(),
 		WithTelemetry(tel),
 		WithLogger(captureLogger(buf)),

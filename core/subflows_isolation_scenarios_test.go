@@ -163,7 +163,7 @@ func newIsolationHarness(t *testing.T, guarded bool, childOut string) *isolation
 		WithLimits("parent", subflowLimits(nil)),
 		WithLimits("childflow", subflowLimits(nil)),
 	}
-	inner, err := Build(base...)
+	inner, err := testBuild(base...)
 	if err != nil {
 		t.Fatalf("build inner stack: %v", err)
 	}
@@ -197,7 +197,7 @@ func newIsolationHarness(t *testing.T, guarded bool, childOut string) *isolation
 			Assemble: chainAssemble,
 		}),
 	)
-	outer, err := Build(buildOpts...)
+	outer, err := testBuild(buildOpts...)
 	if err != nil {
 		t.Fatalf("build outer stack: %v", err)
 	}

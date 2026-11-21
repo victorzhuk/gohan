@@ -50,7 +50,7 @@ func TestSandboxReplayNoReexec(t *testing.T) {
 			gohantest.ToolCall("run_code", map[string]any{"code": "print(42)"}),
 			gohantest.Text("done"),
 		)
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithStores(stores.Stores{
 				SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),

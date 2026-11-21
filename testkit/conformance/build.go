@@ -21,6 +21,7 @@ func BuildScenarios(t *testing.T) {
 			},
 		}
 		_, err := gohan.Build(
+			gohan.WithLimitBaseline(testRunLimits),
 			gohan.WithModels(buildModel{}),
 			gohan.WithNativeAgent(spec),
 		)
@@ -35,6 +36,7 @@ func BuildScenarios(t *testing.T) {
 			Profile: "primary",
 		}
 		_, err := gohan.Build(
+			gohan.WithLimitBaseline(testRunLimits),
 			gohan.WithModels(buildModel{}),
 			gohan.WithNativeAgent(spec),
 		)

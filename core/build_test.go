@@ -14,7 +14,7 @@ import (
 
 func TestBuildStrategies(t *testing.T) {
 	t.Run("build.impossible-combination", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -33,7 +33,7 @@ func TestBuildStrategies(t *testing.T) {
 	})
 
 	t.Run("build.provider-tool-unsupported", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -52,7 +52,7 @@ func TestBuildStrategies(t *testing.T) {
 	})
 
 	t.Run("model.incompatible-fallback-rejected-at-build", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -77,7 +77,7 @@ func TestBuildStrategies(t *testing.T) {
 	})
 
 	t.Run("resolution-precedence", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -110,7 +110,7 @@ func TestBuildStrategies(t *testing.T) {
 	})
 
 	t.Run("minimal-build", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -123,7 +123,7 @@ func TestBuildStrategies(t *testing.T) {
 		var buf bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&buf, nil))
 		model := fakeModel{profile: profile("m", true)}
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(model),
 			WithProviderKeys(fakeKeySource{}),
 			WithModelMiddleware(func(next types.ModelFunc) types.ModelFunc {
@@ -161,7 +161,7 @@ func TestBuildStrategies(t *testing.T) {
 			t.Error("logger not applied")
 		}
 
-		seq, err := Build(SequentialTools(), MaxParallelTools(4))
+		seq, err := testBuild(SequentialTools(), MaxParallelTools(4))
 		if err != nil {
 			t.Fatalf("sequential build: %v", err)
 		}
@@ -180,7 +180,7 @@ func TestBuildStrategies(t *testing.T) {
 		if _, err := Build(MaxParallelTools(0)); !errors.Is(err, ErrNotPositive) {
 			t.Errorf("MaxParallelTools(0) err = %v, want ErrNotPositive", err)
 		}
-		if _, err := Build(WithLogger(nil)); err == nil {
+		if _, err := testBuild(WithLogger(nil)); err == nil {
 			t.Error("nil logger accepted")
 		}
 	})

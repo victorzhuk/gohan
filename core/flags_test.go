@@ -107,7 +107,7 @@ func TestRunInfoFlags(t *testing.T) {
 
 func TestFlagSnapshotPersisted(t *testing.T) {
 	f := staticFlags{values: map[string]any{"assist_v2": "b"}}
-	stack, err := Build(
+	stack, err := testBuild(
 		WithFlags(f),
 		WithFrozenFlags(map[string]any{"assist_v2": "a"}),
 		WithStores(stores.Stores{Audit: stores.NewMemoryAuditLog()}),
@@ -175,7 +175,7 @@ func TestSteerCancelNoReevaluation(t *testing.T) {
 	runs := &cancelGateRuns{runsFixture: steerNewRuns(), gate: make(chan struct{})}
 	f := &countingFlags{staticFlags: staticFlags{values: map[string]any{"assist_v2": "b"}}}
 	events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

@@ -11,7 +11,7 @@ func TestNativeExtraMerge(t *testing.T) {
 	staticTemp := 0.7
 	build := func(spec NativeSpec) *Stack {
 		t.Helper()
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(fakeModel{profile: profile("primary", true)}),
 			WithNativeAgent(spec),
 		)

@@ -143,7 +143,7 @@ func newRecoverFixture(t *testing.T, flows ...string) *recoverFixture {
 	for _, flow := range flows {
 		opts = append(opts, WithRecoveryRuntime(flow, f.rt))
 	}
-	st, err := Build(opts...)
+	st, err := testBuild(opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

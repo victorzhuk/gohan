@@ -123,6 +123,7 @@ func (t *Trip) start() error {
 			Journal:     t.journal,
 		}),
 		gohan.WithModels(&travelModel{trip: t}),
+		gohan.WithLimitBaseline(types.InteractiveLimits),
 		gohan.WithCredentialSource(offlineCredentials{}),
 		gohan.WithRecoveryRuntime(flowName, runtime.NewNative()),
 		gohan.WithNativeAgent(gohan.NativeSpec{

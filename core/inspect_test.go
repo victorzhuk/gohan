@@ -19,7 +19,7 @@ func inspectStores(t *testing.T) (runs *stores.MemoryRuns, log *stores.MemorySes
 }
 
 func inspectStack(runs *stores.MemoryRuns, log *stores.MemorySessionLog, cps *stores.MemoryCheckpoints) *Stack {
-	st, err := Build(WithStores(stores.Stores{SessionLog: log, Runs: runs, Checkpoints: cps}))
+	st, err := testBuild(WithStores(stores.Stores{SessionLog: log, Runs: runs, Checkpoints: cps}))
 	if err != nil {
 		panic(err)
 	}

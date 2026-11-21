@@ -42,7 +42,7 @@ func redactionSinkStack(t *testing.T, out stores.OutputStore, opts ...Option) (*
 		WithRedactionPolicy(scenarioPolicy()),
 		WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "chat"}, Profile: "primary"}),
 	}, opts...)
-	return Build(all...)
+	return testBuild(all...)
 }
 
 func TestNativeConversationCarriesRedactionConfig(t *testing.T) {

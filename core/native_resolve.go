@@ -206,7 +206,21 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 				return fmt.Errorf("flow %q: cache step %q: %s", name, step, reason)
 			}
 		}
-		limits, _ := s.Limits(name)
+		limits, ok := s.Limits(name)
+		if !ok {
+			// A definition flow registers through the foreign path after
+			// Build resolved the named set; it resolves here under the
+			// same precedence and the same strict rejection.
+			named, hasNamed := s.limitOverrides[name]
+			limits, err = resolveLimits(name, named, hasNamed, s.limitBaseline, s.hasLimitBaseline)
+			if err != nil {
+				return err
+			}
+			s.limits[name] = limits
+			if limits.MaxCost == 0 && s.limitBaseline != types.BatchLimits {
+				s.logger.Warn("gohan: run cost limit is unbounded", "flow", name)
+			}
+		}
 		modelChain := modelChainWithMiddleware(spec.ModelChain, s.middleware)
 		var exfil, privateRead, untrusted bool
 		for _, toolSpec := range req.Tools {

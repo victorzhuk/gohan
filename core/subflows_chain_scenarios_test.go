@@ -237,7 +237,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		WithLimits("mid", limits),
 		WithLimits("leaf", limits),
 	}
-	inner, err := Build(base...)
+	inner, err := testBuild(base...)
 	if err != nil {
 		t.Fatalf("build inner stack: %v", err)
 	}
@@ -307,7 +307,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		}))
 		h.rootFlow = &chainFlow{spec: "root"}
 	}
-	outer, err := Build(buildOpts...)
+	outer, err := testBuild(buildOpts...)
 	if err != nil {
 		t.Fatalf("build outer stack: %v", err)
 	}

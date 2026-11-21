@@ -36,7 +36,7 @@ func TestBuildSunset(t *testing.T) {
 	inside := time.Now().Add(20 * 24 * time.Hour)
 
 	t.Run("lifecycle.sunset-inside-notice-window", func(t *testing.T) {
-		_, err := Build(
+		_, err := testBuild(
 			WithSunsetNoticeWindow(30*24*time.Hour),
 			WithModels(fakeModel{profile: sunsetProfile("old", inside)}),
 		)
@@ -52,7 +52,7 @@ func TestBuildSunset(t *testing.T) {
 
 	t.Run("buildSunsetWarnOnly", func(t *testing.T) {
 		sink := &sunsetSink{}
-		s, err := Build(
+		s, err := testBuild(
 			WithSunsetNoticeWindow(30*24*time.Hour),
 			WithModels(fakeModel{profile: sunsetProfile("old", inside)}),
 			WithTelemetry(sink),
@@ -81,14 +81,14 @@ func TestBuildSunset(t *testing.T) {
 	})
 
 	t.Run("buildSunsetZeroPasses", func(t *testing.T) {
-		if _, err := Build(WithModels(fakeModel{profile: sunsetProfile("old", time.Time{})})); err != nil {
+		if _, err := testBuild(WithModels(fakeModel{profile: sunsetProfile("old", time.Time{})})); err != nil {
 			t.Fatalf("Build rejected a zero Sunset: %v", err)
 		}
 	})
 
 	t.Run("buildSunsetOutsideWindowPasses", func(t *testing.T) {
 		outside := time.Now().Add(60 * 24 * time.Hour)
-		if _, err := Build(WithModels(fakeModel{profile: sunsetProfile("old", outside)})); err != nil {
+		if _, err := testBuild(WithModels(fakeModel{profile: sunsetProfile("old", outside)})); err != nil {
 			t.Fatalf("Build rejected a profile outside the window: %v", err)
 		}
 	})

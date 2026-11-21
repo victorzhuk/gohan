@@ -37,6 +37,11 @@ tasks:
           go -C examples test -json -timeout 2m -short ./... || { echo "leg failed: examples" >&2; exit 1; }; } |
           python3 tools/spec_coverage.py {{.CLI_ARGS}}
 
+  spec:ledger:
+    desc: Check scenario provenance and the overview ledger
+    cmds:
+      - python3 tools/spec_coverage.py --check-provenance --check-overview --overview docs/overview.md
+
   spec:gate:
     desc: Spec gate across all modules (GATE overrides the milestone, default M0.5)
     vars:
@@ -69,6 +74,7 @@ tasks:
     desc: Regenerate the types index, then run the ordered spec gate
     cmds:
       - task: spec:types
+      - task: spec:ledger
       - task: spec:gate
 
 
@@ -167,6 +173,7 @@ tasks:
       - go -C adapter/langfuse test -timeout 10m -race -short ./...
       - go -C adapter/agui test -timeout 10m -race -short ./...
       - go -C adapter/postgres test -timeout 10m -race -short ./...
+      - go -C adapter/redis test -timeout 10m -race -short ./...
       - go -C examples test -timeout 10m -race -short ./...
 
   bench:

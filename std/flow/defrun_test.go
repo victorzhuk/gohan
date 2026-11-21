@@ -49,7 +49,7 @@ func (p fixedProgram) Cost() flowdef.CostEstimate { return flowdef.CostEstimate{
 
 func testStack(t *testing.T) *gohan.Stack {
 	t.Helper()
-	s, err := gohan.Build()
+	s, err := testBuild()
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

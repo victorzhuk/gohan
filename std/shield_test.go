@@ -73,7 +73,7 @@ func TestCancelShield(t *testing.T) {
 		t.Run("native turn journals nothing and records history", func(t *testing.T) {
 			j := &countingJournal{Journal: stores.NewMemoryJournal()}
 			log := &countingSessionLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
-			stack, err := gohan.Build(
+			stack, err := testBuild(
 				gohan.WithStores(stores.Stores{SessionLog: log, Journal: j}),
 				gohan.WithModels(&readOnlyTurnModel{}),
 				gohan.WithNativeAgent(gohan.NativeSpec{

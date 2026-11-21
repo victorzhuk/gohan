@@ -86,7 +86,7 @@ func projScenarioStack(t *testing.T, model *projScenarioModel, log stores.Sessio
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	stack, err := gohan.Build(
+	stack, err := testBuild(
 		gohan.WithStores(stores.Stores{
 			SessionLog:  log,
 			Runs:        runs,

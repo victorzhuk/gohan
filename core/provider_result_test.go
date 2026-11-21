@@ -157,7 +157,7 @@ func TestProviderToolTrifecta(t *testing.T) {
 
 	t.Run("providerToolTrifectaCountsBothLegs", func(t *testing.T) {
 		m := gohantest.NewScriptedModel(profile(map[string]types.ProviderToolCap{"web_search": {}}))
-		_, err := Build(WithModels(m), WithNativeAgent(flow(toolset(t), nil)))
+		_, err := testBuild(WithModels(m), WithNativeAgent(flow(toolset(t), nil)))
 		var trifecta types.ErrTaintTrifecta
 		if !errors.As(err, &trifecta) || !trifecta.Exfil || !trifecta.Untrusted {
 			t.Fatalf("Build error = %v, want exfil and untrusted legs from the provider tool", err)
@@ -169,7 +169,7 @@ func TestProviderToolTrifecta(t *testing.T) {
 		hook := types.TaintHook(func(context.Context, types.ToolSpec, jsontext.Value) (types.TaintAction, []types.ArgTaint) {
 			return types.TaintAllow, nil
 		})
-		if _, err := Build(WithModels(m), WithNativeAgent(flow(toolset(t), hook))); err != nil {
+		if _, err := testBuild(WithModels(m), WithNativeAgent(flow(toolset(t), hook))); err != nil {
 			t.Fatalf("Build with policy: %v", err)
 		}
 	})

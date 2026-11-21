@@ -48,7 +48,7 @@ func (h *evalSeamHook) count() int {
 
 func evalSeamStack(t *testing.T, hook *evalSeamHook, withEvaluator bool) *Stack {
 	t.Helper()
-	stack, err := Build(
+	stack, err := testBuild(
 		AllowAnonymous(),
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),

@@ -21,7 +21,7 @@ func TestTelemetryConversationRunSpan(t *testing.T) {
 		},
 	}
 	var logBuf bytes.Buffer
-	stack, err := Build(
+	stack, err := testBuild(
 		AllowAnonymous(),
 		WithTelemetry(tel),
 		WithLogger(captureLogger(&logBuf)),

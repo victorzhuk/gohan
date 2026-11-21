@@ -30,7 +30,7 @@ func TestBuildWiresSandboxCoordinator(t *testing.T) {
 		Handles: fakeLifecycleHandles{},
 		Policy:  types.SandboxPolicy{Lifecycle: types.PerCall},
 	}
-	s, err := Build(WithSandboxRegistration(reg))
+	s, err := testBuild(WithSandboxRegistration(reg))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestBuildWiresSandboxCoordinator(t *testing.T) {
 	}
 
 	// Without a registration the stack holds no coordinator.
-	bare, err := Build()
+	bare, err := testBuild()
 	if err != nil {
 		t.Fatalf("bare build: %v", err)
 	}
@@ -56,13 +56,13 @@ func TestBuildRefusesIncapablePerSession(t *testing.T) {
 		policy := types.SandboxPolicy{Lifecycle: types.PerSession}
 
 		// A PerSession policy with no coordinator is refused.
-		if s, err := Build(WithSandboxRegistration(SandboxRegistration{Policy: policy})); !errors.Is(err, types.ErrPerSessionUnsupported) || s != nil {
+		if s, err := testBuild(WithSandboxRegistration(SandboxRegistration{Policy: policy})); !errors.Is(err, types.ErrPerSessionUnsupported) || s != nil {
 			t.Fatalf("no coordinator: stack = %v err = %v, want nil, ErrPerSessionUnsupported", s, err)
 		}
 
 		// A coordinator without a durable metadata store on the log is refused.
 		reg := SandboxRegistration{Handles: fakeLifecycleHandles{}, Policy: policy}
-		if s, err := Build(WithSandboxRegistration(reg)); !errors.Is(err, types.ErrPerSessionUnsupported) || s != nil {
+		if s, err := testBuild(WithSandboxRegistration(reg)); !errors.Is(err, types.ErrPerSessionUnsupported) || s != nil {
 			t.Fatalf("no metadata store: stack = %v err = %v, want nil, ErrPerSessionUnsupported", s, err)
 		}
 	})

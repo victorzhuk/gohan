@@ -161,6 +161,8 @@ type config struct {
 	allowCache         bool
 	maxParallelTools   int
 	limits             map[string]types.RunLimits
+	baseline           types.RunLimits
+	hasBaseline        bool
 	recovery           map[string]runtime.Runtime
 	stores             stores.Stores
 	redactor           types.Redactor

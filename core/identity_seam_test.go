@@ -13,7 +13,7 @@ import (
 func TestAllowAnonymous(t *testing.T) {
 	newConv := func(t *testing.T, log stores.SessionLog, runs *countingRuns, events *countingEvents, opts ...Option) Conversation {
 		t.Helper()
-		stack, err := Build(opts...)
+		stack, err := testBuild(opts...)
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

@@ -49,7 +49,7 @@ func subflowParentCtx(depth int, runID string) context.Context {
 
 func subflowBuild(t *testing.T, adjust func(*types.RunLimits)) *Stack {
 	t.Helper()
-	s, err := Build(WithLimits("parent", subflowLimits(adjust)))
+	s, err := testBuild(WithLimits("parent", subflowLimits(adjust)))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestSubflowsLimits(t *testing.T) {
 
 	t.Run("subflows.nested-wall-clock-inheritance", func(t *testing.T) {
 		parentLimits := subflowLimits(func(l *types.RunLimits) { l.MaxWallClock = 30 * time.Minute })
-		s, err := Build(WithLimits("parent", parentLimits))
+		s, err := testBuild(WithLimits("parent", parentLimits))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -226,7 +226,7 @@ func TestSubflowsLimits(t *testing.T) {
 			l.MaxWallClock = 30 * time.Minute
 			l.MaxDepth = 3
 		})
-		s, err := Build(WithLimits("parent", parentLimits))
+		s, err := testBuild(WithLimits("parent", parentLimits))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -409,7 +409,7 @@ func TestSubflowsLimits(t *testing.T) {
 	})
 
 	t.Run("subflows.effect-derived", func(t *testing.T) {
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(&funcModel{}),
 			WithLimits("parent", subflowLimits(nil)),
 			WithNativeAgent(NativeSpec{
@@ -450,7 +450,7 @@ func TestSubflowsLimits(t *testing.T) {
 	})
 
 	t.Run("subflows.effect-tighten-only", func(t *testing.T) {
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(&funcModel{}),
 			WithLimits("parent", subflowLimits(nil)),
 			WithNativeAgent(NativeSpec{
@@ -547,7 +547,7 @@ func TestSubflowTaint(t *testing.T) {
 		// FlowAsTool resolves against a stack; the seed stack shares the
 		// stores and limits the parent run uses so the child books into the
 		// same run tree.
-		seedStack, err := Build(AllowAnonymous(), WithLimits("chat", subflowLimits(nil)), WithStores(storesFor()))
+		seedStack, err := testBuild(AllowAnonymous(), WithLimits("chat", subflowLimits(nil)), WithStores(storesFor()))
 		if err != nil {
 			t.Fatalf("seed build: %v", err)
 		}
@@ -564,7 +564,7 @@ func TestSubflowTaint(t *testing.T) {
 				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 			},
 		}
-		stack, err := Build(
+		stack, err := testBuild(
 			AllowAnonymous(),
 			WithTelemetry(telemetry),
 			WithLimits("chat", subflowLimits(nil)),

@@ -10,7 +10,7 @@ import (
 
 func TestBuildFidelity(t *testing.T) {
 	t.Run("messages.fidelity-gate-at-build", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -64,7 +64,7 @@ func TestBuildFidelity(t *testing.T) {
 	})
 
 	t.Run("model.undeclared-fidelity", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -88,7 +88,7 @@ func TestBuildFidelity(t *testing.T) {
 	})
 
 	t.Run("build.opaque-compaction-fallback", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -122,7 +122,7 @@ func TestBuildFidelity(t *testing.T) {
 	})
 
 	t.Run("compatible-matrix-passes", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

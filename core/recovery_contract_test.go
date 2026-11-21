@@ -299,7 +299,7 @@ func TestRecoveryContract(t *testing.T) {
 		f.seedHistory(t, 1)
 		frozenRuns := &frozenPortRuns{Runs: f.runs}
 		frozenCps := &frozenPortCheckpoints{Checkpoints: f.cps, CheckpointResumer: f.cps}
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: frozenRuns, Checkpoints: frozenCps, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", f.rt),
 		)
@@ -354,7 +354,7 @@ func TestRecoveryContract(t *testing.T) {
 		}
 
 		// New sends stay available on the frozen store.
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -423,7 +423,7 @@ func TestRecoveryContract(t *testing.T) {
 		f.seedHistory(t, 1)
 		f.seedPreempted(t, "r1")
 		unbound := stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(func() time.Time { return f.now }))
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: &frozenPortRuns{Runs: f.runs}, Checkpoints: unbound, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", f.rt),
 		)

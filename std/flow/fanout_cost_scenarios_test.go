@@ -56,7 +56,7 @@ func TestSubflowsFanoutCost(t *testing.T) {
 		limits.MaxCost = 1.0
 		limits.MaxDepth = 3
 
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.WithStores(stores.Stores{Runs: rec}),
 			gohan.WithLimits("parent", limits),
 		)

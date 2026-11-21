@@ -38,7 +38,7 @@ func scopedStack(t *testing.T, model types.Model, probe *naraProbeTool, now func
 	)
 	grants := std.NewMemoryGrantStore(now)
 	audit := stores.NewMemoryAuditLog()
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,
@@ -208,7 +208,7 @@ func resumedScopedStack(t *testing.T, model types.Model, book *bookTool) (*Stack
 		}),
 	)
 	grants := std.NewMemoryGrantStore(time.Now)
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,

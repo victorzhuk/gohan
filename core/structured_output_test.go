@@ -49,7 +49,7 @@ const fiveDeepSchema = `{
 
 func TestStructuredOutputHardening(t *testing.T) {
 	t.Run("structured-output.cap-negotiation", func(t *testing.T) {
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(
 				gohantest.NewScriptedModel(profile("capped", true), gohantest.Text("ok")),
 				gohantest.NewScriptedModel(profile("plain", false), gohantest.Text("ok")),
@@ -102,7 +102,7 @@ func TestStructuredOutputHardening(t *testing.T) {
 	})
 
 	t.Run("structured-output.unrepresentable-schema", func(t *testing.T) {
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(gohantest.NewScriptedModel(profile("capped", true), gohantest.Text("ok"))),
 			WithNativeAgent(NativeSpec{
 				Request:      FlowRequest{Name: "extract", Structured: true},

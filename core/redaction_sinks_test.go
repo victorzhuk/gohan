@@ -97,7 +97,7 @@ func TestRedactionSinks(t *testing.T) {
 		events := &sinkEvents{EventLog: stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))}
 		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
 
-		stack, err := Build(
+		stack, err := testBuild(
 			WithStores(stores.Stores{
 				SessionLog:    log,
 				Runs:          runs,
@@ -189,7 +189,7 @@ func TestRedactionSinks(t *testing.T) {
 		)
 		model := &countingModel{profile: profile("primary", true)}
 
-		stack, err := Build(
+		stack, err := testBuild(
 			WithStores(stores.Stores{
 				SessionLog:    log,
 				Runs:          runs,

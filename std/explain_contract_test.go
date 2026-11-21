@@ -53,7 +53,7 @@ func explainInteractive(t *testing.T, prompts chains.PromptSet) (chains.Explanat
 			},
 		}),
 	)
-	stack, err := gohan.Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

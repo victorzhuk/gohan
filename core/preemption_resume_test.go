@@ -77,7 +77,7 @@ func (r *preemptConvRT) Step(ctx context.Context, st runtime.State) (runtime.Sta
 
 func preemptConvSetup(t *testing.T, rt runtime.Runtime, log stores.SessionLog) Conversation {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

@@ -25,7 +25,7 @@ func TestNativeDefinitionScenarios(t *testing.T) {
 				return next(ctx, req)
 			}
 		}
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(model),
 			WithModelMiddleware(mw),
 			WithLimits("agent", types.InteractiveLimits),
@@ -105,7 +105,7 @@ func TestNativeDefinitionScenarios(t *testing.T) {
 				return types.RunInfo{Principal: p}, ok
 			}),
 		)
-		s, err := Build(
+		s, err := testBuild(
 			WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)), Runs: runs}),
 			WithModels(model),
 			WithNativeAgent(spec),

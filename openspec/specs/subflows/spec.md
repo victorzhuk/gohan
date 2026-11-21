@@ -192,6 +192,25 @@ ID: `subflows.fanout-partial-positions`
 - WHEN children at input positions 1 and 3 of five fail under `Collect`
 - THEN `*PartialError` reports two errors each identifying positions 1 and 3, and the results slice keeps all five positions with nil at the failed ones
 
+### Requirement: Fan-out inherits run-tree concurrency limit
+
+`Fork` and `MapReduce` SHALL use the calling run's resolved `MaxParallelChildren` as the default wave cap. Concurrent waves in the same run tree SHALL share that tree cap. An explicit wave cap SHALL further restrict the wave and SHALL NOT bypass the tree cap. A bare recipe with no run limits SHALL retain the default cap of eight.
+
+#### Scenario: overlapping waves share the run-tree cap
+ID: `subflows.overlapping-wave-tree-cap`
+- **WHEN** two waves overlap in a run tree with `MaxParallelChildren` set to four and no explicit wave cap
+- **THEN** at most four children execute across both waves until a child finishes
+
+#### Scenario: explicit wave cap is tighter
+ID: `subflows.explicit-wave-cap`
+- **WHEN** a wave specifies a cap of two under a run-tree cap of four
+- **THEN** at most two children of that wave execute concurrently
+
+#### Scenario: bare recipe keeps its default
+ID: `subflows.bare-recipe-cap`
+- **WHEN** a fan-out recipe runs without run limits and without an explicit wave cap
+- **THEN** its default wave cap is eight
+
 ### Requirement: Nested limit inheritance
 
 A child's effective budgets SHALL be derived at the call boundary from the parent's remaining budget: wall clock `min(declared, parent remaining)`, cost `min(cost share, tree remaining)`, depth allowance `MaxDepth - parent depth`. Derived budgets MUST be recorded on the child run so `Recover` replays the tree with the same budgets, and exceeding an effective budget MUST abort only the child that holds it.

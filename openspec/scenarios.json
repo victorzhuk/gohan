@@ -4188,5 +4188,50 @@
     "capability": "identity",
     "origin": "ADR-0188",
     "title": "anonymous bypasses no authorization"
+  },
+  "limits.override-option-order": {
+    "capability": "limits",
+    "origin": "repair-native-run-limits",
+    "title": "named override wins in both option orders"
+  },
+  "limits.override-zero-semantics": {
+    "capability": "limits",
+    "origin": "repair-native-run-limits",
+    "title": "zero field inherits and optional zero remains unbounded"
+  },
+  "limits.native-no-implicit-bounds": {
+    "capability": "limits",
+    "origin": "repair-native-run-limits",
+    "title": "no implicit all-zero limits"
+  },
+  "limits.preset-optout-explicit-bounds": {
+    "capability": "limits",
+    "origin": "repair-native-run-limits",
+    "title": "preset opt-out retains explicit limits"
+  },
+  "limits.override-enforced": {
+    "capability": "limits",
+    "origin": "repair-native-run-limits",
+    "title": "override governs cost and turn limits"
+  },
+  "limits.parallel-tools-resolved": {
+    "capability": "limits",
+    "origin": "repair-native-run-limits",
+    "title": "tool scheduler respects resolved cap"
+  },
+  "subflows.overlapping-wave-tree-cap": {
+    "capability": "subflows",
+    "origin": "repair-native-run-limits",
+    "title": "overlapping waves share the run-tree cap"
+  },
+  "subflows.explicit-wave-cap": {
+    "capability": "subflows",
+    "origin": "repair-native-run-limits",
+    "title": "explicit wave cap is tighter"
+  },
+  "subflows.bare-recipe-cap": {
+    "capability": "subflows",
+    "origin": "repair-native-run-limits",
+    "title": "bare recipe keeps its default"
   }
 }

@@ -54,7 +54,7 @@ func TestRecoveryAuthority(t *testing.T) {
 	t.Run("stale run executes as the session owner", func(t *testing.T) {
 		f := newRecoverFixture(t, "agent")
 		creds := &recordingCreds{}
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: f.runs, Checkpoints: f.cps, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", f.rt),
 			WithCredentialSource(creds),
@@ -83,7 +83,7 @@ func TestRecoveryAuthority(t *testing.T) {
 	t.Run("checkpoint originator outranks the session owner", func(t *testing.T) {
 		f := newRecoverFixture(t, "agent")
 		creds := &recordingCreds{}
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: f.runs, Checkpoints: f.cps, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", f.rt),
 			WithCredentialSource(creds),
@@ -135,7 +135,7 @@ func TestRecoveryAuthority(t *testing.T) {
 		f := newRecoverFixture(t, "agent")
 		sealed := errors.New("vault sealed")
 		creds := &recordingCreds{err: sealed}
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: f.runs, Checkpoints: f.cps, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", f.rt),
 			WithCredentialSource(creds),

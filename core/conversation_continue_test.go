@@ -65,7 +65,7 @@ func assistantMsg(text string) types.Message {
 
 func contSetup(t *testing.T, rt runtime.Runtime, log stores.SessionLog) *convFixture {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

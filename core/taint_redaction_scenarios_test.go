@@ -46,7 +46,7 @@ func taintRedactionStack(t *testing.T, redactor types.Redactor, fetchResult stri
 	}))
 	model := gohantest.NewScriptedModel(types.ModelProfile{Name: "native", Caps: types.Caps{Tools: true}}, turns...)
 	runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
-	stack, err := Build(
+	stack, err := testBuild(
 		AllowAnonymous(),
 		WithStores(stores.Stores{
 			SessionLog:    stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),

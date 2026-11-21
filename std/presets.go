@@ -73,8 +73,10 @@ func presetChain(limits types.RunLimits) chains.ToolChain {
 }
 
 // WithoutLimits returns a copy of the preset with limit enforcement
-// removed: the chain drops its limits step and Options drops the limit
-// middleware. A caller who wants the previous behaviour opts out here.
+// removed: the chain drops its limits step, Options drops the limit
+// middleware and installs no limit baseline, and a named WithLimits entry
+// stays valid on its own. A caller who wants the previous behaviour opts
+// out here; the opt-out does not make an unbounded native flow valid.
 func (p Preset) WithoutLimits() Preset {
 	ch := make(chains.ToolChain, 0, len(p.ToolChain))
 	for _, s := range p.ToolChain {
@@ -124,13 +126,16 @@ func Defaults() []gohan.Option {
 // buffer depth, the latency timeout table, the default prompt set and the
 // title hook; a later option of the same name overrides each. The preset's
 // prompt set crosses as WithPrompts, so a later WithPrompts replaces the
-// complete set, and the limit step as model middleware; the tool-chain
-// steps cross as chain data a service composes itself. Options never
-// constructs a Build itself; the caller composes it.
+// complete set, the limit step as model middleware, and the preset's
+// limits as WithLimitBaseline: the baseline every registered flow without
+// a named WithLimits entry resolves from, while the middleware charges
+// against the run's resolved value. The tool-chain steps cross as chain
+// data a service composes itself. Options never constructs a Build
+// itself; the caller composes it.
 func (p Preset) Options() []gohan.Option {
 	opts := append(Defaults(), gohan.WithPrompts(p.Prompts))
 	if mw, ok := p.LimitsMiddleware(); ok {
-		opts = append(opts, gohan.WithModelMiddleware(mw))
+		opts = append(opts, gohan.WithModelMiddleware(mw), gohan.WithLimitBaseline(p.Limits))
 	}
 	return opts
 }

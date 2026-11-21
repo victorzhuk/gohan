@@ -97,6 +97,7 @@ func newHealthFixture(t *testing.T, model types.Model) *healthFixture {
 			Checkpoints: f.cps,
 		}),
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "chat"},
 			Profile: model.Profile().Name,

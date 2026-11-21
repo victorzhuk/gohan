@@ -29,7 +29,7 @@ func TestConversationRunIdentity(t *testing.T) {
 		onSess: map[string]string{},
 	}
 	events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

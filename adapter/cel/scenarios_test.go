@@ -45,6 +45,7 @@ func TestCELScenarios(t *testing.T) {
 			gohan.WithExprLang(cel.New()),
 			gohan.WithExprEnv(scenarioEnv()),
 			gohan.WithExprBudget(flowdef.ExprBudget{Steps: 1}),
+			gohan.WithLimitBaseline(testRunLimits),
 			gohan.WithDefinitions(gohan.DefinitionSource{Def: budgetDef("cost", "1 + 2 + 3")}),
 			gohan.WithDefinitionCompiler(flow.Compiler()),
 		)
@@ -57,6 +58,7 @@ func TestCELScenarios(t *testing.T) {
 			gohan.WithExprLang(cel.New()),
 			gohan.WithExprEnv(scenarioEnv()),
 			gohan.WithExprBudget(flowdef.ExprBudget{Bytes: 10}),
+			gohan.WithLimitBaseline(testRunLimits),
 			gohan.WithDefinitions(gohan.DefinitionSource{Def: budgetDef("bytes", src)}),
 			gohan.WithDefinitionCompiler(flow.Compiler()),
 		)
@@ -88,6 +90,19 @@ func TestCELScenarios(t *testing.T) {
 	})
 }
 
+// testRunLimits is permissive: stacks that do not exercise limits keep
+// their previous unbounded behavior.
+var testRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
 // buildScenario Builds one stack whose set step compiles src and returns
 // the build error.
 func buildScenario(t *testing.T, src string, budget flowdef.ExprBudget) error {
@@ -96,6 +111,7 @@ func buildScenario(t *testing.T, src string, budget flowdef.ExprBudget) error {
 		gohan.WithExprLang(cel.New()),
 		gohan.WithExprEnv(scenarioEnv()),
 		gohan.WithExprBudget(budget),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithDefinitions(gohan.DefinitionSource{Def: budgetDef("escape", src)}),
 		gohan.WithDefinitionCompiler(flow.Compiler()),
 	)

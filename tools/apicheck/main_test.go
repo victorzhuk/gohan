@@ -108,6 +108,11 @@ func TestDiffTrees(t *testing.T) {
 			want: []string{"func New: changed from func(Options)(*Store, error) to func(Options, int)(*Store, error)"},
 		},
 		{
+			name: "port gains method",
+			head: write(base, "api.go", strings.Replace(base["api.go"], "\tGet(key string) (string, error)\n", "\tGet(key string) (string, error)\n\tPut(key string, v string)\n", 1)),
+			want: []string{"type Store: changed from interface{Get func(string)(string, error)}"},
+		},
+		{
 			name: "package removed",
 			head: drop(base, "util/util.go"),
 			want: []string{"util: func Help: package removed"},
@@ -218,7 +223,7 @@ func TestDumpPorts(t *testing.T) {
 	// exercise the unexported, alias and non-interface filters.
 	dir := writeTree(t, map[string]string{
 		"go.mod":     "module example.com/m\n\ngo 1.27\n",
-		"api.go":     "package m\n\ntype Base interface {\n\tZeta()\n}\n\ntype Port interface {\n\tBeta() error\n\tBase\n\tAlpha(n int) string\n}\n\ntype hidden interface {\n\tNope()\n}\n\ntype Alias = Port\n\ntype Plain struct{}\n",
+		"api.go":     "package m\n\ntype Base interface {\n\tZeta()\n}\n\ntype Port interface {\n\tBeta() error\n\tBase\n\tAlpha(n int) string\n}\n\ntype hidden interface {\n\tNope()\n}\n\ntype Alias = Port\n\ntype Plain struct{}\n\ntype Flow[T any] interface {\n\tRun(T) error\n}\n",
 		"sub/sub.go": "package sub\n\ntype Other interface {\n\tGamma()\n}\n",
 	})
 	out := captureStdout(t)
@@ -228,9 +233,149 @@ func TestDumpPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "example.com/m\tBase\tZeta\n" +
+		"example.com/m\tFlow\tRun\n" +
 		"example.com/m\tPort\tAlpha,Beta\n" +
 		"example.com/m/sub\tOther\tGamma\n"
 	if got != want {
 		t.Fatalf("dump-ports printed:\n%q\nwant:\n%q", got, want)
 	}
+}
+
+// TestGohanHandleAdditiveGrowth pins the handle carve-out at the strict
+// threshold: the package-qualified gohan Conversation and Flow handles grow
+// by additive completed methods only, every retained method must keep its
+// signature and imported type identity, and a same-named interface in any
+// other package stays a frozen port.
+func TestGohanHandleAdditiveGrowth(t *testing.T) {
+	const mod = "module github.com/victorzhuk/gohan\n\ngo 1.27\n"
+	const foreign = "module example.com/m\n\ngo 1.27\n"
+
+	t.Run("handle gains method is compatible", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n\tReply(text string) (string, error)\n}\n",
+		})
+		compileTree(t, base)
+		compileTree(t, head)
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("additive method Reply on the gohan Conversation handle reported as breaking: %v", got)
+		}
+	})
+
+	t.Run("generic Flow handle gains method is compatible", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Flow[In, Out any] interface {\n\tInvoke(in In) (Out, error)\n}\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Flow[In, Out any] interface {\n\tInvoke(in In) (Out, error)\n\tComplete(in In) Out\n}\n",
+		})
+		compileTree(t, base)
+		compileTree(t, head)
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("additive method Complete on the generic gohan Flow handle reported as breaking: %v", got)
+		}
+	})
+
+	t.Run("handle loses method is breaking", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n\tCancel() error\n}\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
+		})
+		compileTree(t, base)
+		compileTree(t, head)
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !mentionsBreak(got, "type Conversation") || !mentionsBreak(got, "Cancel") {
+			t.Fatalf("removed handle method Cancel not reported; got %v", got)
+		}
+	})
+
+	t.Run("handle method parameter type change is breaking", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text int) error\n}\n",
+		})
+		compileTree(t, base)
+		compileTree(t, head)
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !mentionsBreak(got, "type Conversation") {
+			t.Fatalf("changed handle method Send not reported; got %v", got)
+		}
+	})
+
+	t.Run("handle method imported type identity change is breaking", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod":       mod,
+			"api.go":       "package gohan\n\nimport \"github.com/victorzhuk/gohan/a/dep\"\n\ntype Conversation interface {\n\tSend(e dep.Event) error\n}\n",
+			"a/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
+			"b/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod":       mod,
+			"api.go":       "package gohan\n\nimport \"github.com/victorzhuk/gohan/b/dep\"\n\ntype Conversation interface {\n\tSend(e dep.Event) error\n}\n",
+			"a/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
+			"b/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
+		})
+		compileTree(t, base)
+		compileTree(t, head)
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("retargeted imported parameter type on the handle reported %d break(s); want exactly one: %v", len(got), got)
+		}
+		if !mentionsBreak(got, "type Conversation") ||
+			!mentionsBreak(got, "github.com/victorzhuk/gohan/a/dep.Event") ||
+			!mentionsBreak(got, "github.com/victorzhuk/gohan/b/dep.Event") {
+			t.Fatalf("break does not name the changed imported identity; got %v", got)
+		}
+	})
+
+	t.Run("same-named foreign interface gains method is breaking", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": foreign,
+			"api.go": "package m\n\ntype Conversation interface {\n\tPing() error\n}\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod": foreign,
+			"api.go": "package m\n\ntype Conversation interface {\n\tPing() error\n\tPong() error\n}\n",
+		})
+		compileTree(t, base)
+		compileTree(t, head)
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !mentionsBreak(got, "type Conversation") {
+			t.Fatalf("growth of the same-named non-handle interface not reported; got %v", got)
+		}
+	})
 }

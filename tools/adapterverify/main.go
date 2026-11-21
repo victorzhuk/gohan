@@ -1,8 +1,11 @@
 // Command adapterverify verifies release readiness of the adapter modules
 // from isolated copies. The release inventory must name every adapter
-// module: release-eligible modules run the full pipeline while pending and
-// blocked modules are listed as SKIP without verification, and -list prints
-// the inventory without verifying. For every release-eligible module it
+// module: release-eligible modules run the full pipeline, the default sweep
+// lists pending and blocked modules as SKIP and reports the result
+// incomplete, an explicit -mod request for such a module reports UNVERIFIED
+// and fails, and -list prints the inventory without verifying. A local tag
+// is not publication evidence and never promotes a module. For every
+// release-eligible module it
 // copies the directory out of the
 // repository, refuses any replace directive and any root requirement other
 // than the module's expected published version of github.com/victorzhuk/gohan,
@@ -35,9 +38,10 @@ import (
 
 const rootModulePath = "github.com/victorzhuk/gohan"
 
-// httpapiPendingTag is the root release that ships httpapi's generated
-// server contracts; until the tag exists the module is listed pending
-// instead of failing the default run on an unpublished pin.
+// httpapiPendingTag is the root release expected to ship httpapi's
+// generated server contracts. The module stays pending until a separately
+// verified published root at that version exists; the pin and the pending
+// status move together.
 const httpapiPendingTag = "v0.4.0"
 
 // moduleStatus records where an adapter module stands on the release path;
@@ -72,43 +76,22 @@ func (s moduleStatus) String() string {
 // unknown, and a release-eligible module without witnesses fails the run.
 var moduleStatuses = map[string]moduleStatus{
 	"adkgo":       {},
-	"agui":        {},
+	"agui":        {kind: statusPending, reason: "root v0.3.0 lacks types.EventMeta.ChildRunID, types.AssistantMessage.MessageID, gohan.MetaStream"},
 	"anthropic":   {},
-	"cel":         {},
+	"cel":         {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
 	"docker":      {},
 	"e2b":         {kind: statusBlocked, reason: "needs a live E2B cloud credential (E2B_API_KEY) and network transport"},
 	"eino":        {},
 	"httpapi":     {kind: statusPending, reason: "root " + httpapiPendingTag},
 	"jev":         {},
-	"langfuse":    {},
-	"lispico":     {},
+	"langfuse":    {kind: statusPending, reason: "root v0.3.0 lacks std/skills"},
+	"lispico":     {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
 	"mcp":         {},
 	"openai":      {},
 	"openfeature": {},
 	"otel":        {},
 	"postgres":    {},
 	"redis":       {},
-}
-
-// effectiveStatuses resolves the inventory against the repository: httpapi
-// stops being pending once the root tag it waits for exists, so the flip is
-// derived from the repo instead of a hardcoded boolean.
-func effectiveStatuses(root string) map[string]moduleStatus {
-	statuses := make(map[string]moduleStatus, len(moduleStatuses))
-	for base, st := range moduleStatuses {
-		if base == "httpapi" && st.kind == statusPending && gitTagExists(root, httpapiPendingTag) {
-			st = moduleStatus{}
-		}
-		statuses[base] = st
-	}
-	return statuses
-}
-
-// gitTagExists reports whether the repository at root carries the given tag;
-// an unavailable git counts as absent so verification stays conservative.
-func gitTagExists(root, tag string) bool {
-	out, err := exec.Command("git", "-C", root, "tag", "--list", tag).Output()
-	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 // requiredConformance maps a module directory base name to the conformance
@@ -213,8 +196,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 // runIn verifies the release inventory rooted at root. The default subject
 // set is every adapter module the go.work use block and the adapter/
-// directory agree on; -mod narrows it. Pending and blocked modules are
-// listed as SKIP and never fail the run.
+// directory agree on; -mod narrows it. The default sweep lists pending and
+// blocked modules as SKIP and reports the result incomplete without
+// failing; an explicit -mod request for one reports UNVERIFIED and fails.
 func runIn(root string, args []string, stdout, stderr io.Writer) error {
 	var mods moduleList
 	set := flag.NewFlagSet("adapterverify", flag.ContinueOnError)
@@ -225,7 +209,7 @@ func runIn(root string, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	statuses := effectiveStatuses(root)
+	statuses := moduleStatuses
 	subjects, err := resolveSubjects(root, statuses)
 	if err != nil {
 		return err
@@ -275,11 +259,18 @@ func runIn(root string, args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(*deadline))
 	defer cancel()
 
+	explicit := len(mods) > 0
 	failed := false
+	var unverified []string
 	for _, base := range subjects {
 		dir := filepath.Join(root, "adapter", base)
 		if statuses[base].kind != statusEligible {
-			if _, ferr := fmt.Fprintf(stdout, "%-*s SKIP (%s)\n", width, "adapter/"+base, statuses[base]); ferr != nil {
+			unverified = append(unverified, "adapter/"+base)
+			label := "SKIP"
+			if explicit {
+				label = "UNVERIFIED"
+			}
+			if _, ferr := fmt.Fprintf(stdout, "%-*s %s (%s)\n", width, "adapter/"+base, label, statuses[base]); ferr != nil {
 				return ferr
 			}
 			continue
@@ -299,7 +290,15 @@ func runIn(root string, args []string, stdout, stderr io.Writer) error {
 	if failed {
 		return errors.New("release verification incomplete: one or more adapter modules failed verification")
 	}
-	return nil
+	if len(unverified) == 0 {
+		return nil
+	}
+	summary := fmt.Sprintf("release verification incomplete: %d unverified module(s): %s", len(unverified), strings.Join(unverified, ", "))
+	if explicit {
+		return errors.New(summary)
+	}
+	_, err = fmt.Fprintln(stdout, summary)
+	return err
 }
 
 // resolveSubjects reconciles the go.work use block with the adapter module

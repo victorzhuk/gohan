@@ -102,7 +102,7 @@ func foreignConstructionStack(t *testing.T, rt *constructionRT, extra ...Option)
 			Tools:      []types.Tool{&governedCountTool{}},
 		}),
 	}, extra...)
-	st, err := Build(opts...)
+	st, err := testBuild(opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -158,7 +158,7 @@ func runEgressScenarioFactory(t *testing.T, policy types.EgressPolicy, rawURL st
 	if telemetry != nil {
 		options = append(options, gohan.WithTelemetry(telemetry))
 	}
-	stack, err := gohan.Build(options...)
+	stack, err := testBuild(options...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

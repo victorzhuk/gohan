@@ -280,7 +280,7 @@ func naraStack(t *testing.T, model types.Model, note *nrrNoteTool, probe *naraPr
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,
@@ -330,7 +330,7 @@ func naraOfflineStack(t *testing.T, model types.Model, book *bookTool, note *nrr
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,

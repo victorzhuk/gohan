@@ -26,7 +26,7 @@ func TestTrifectaBuildRequiresTaintPolicy(t *testing.T) {
 	}
 	spec := nativeSpec("trifecta", "native")
 	spec.Tools = tools
-	_, err := Build(WithModels(model), WithNativeAgent(spec))
+	_, err := testBuild(WithModels(model), WithNativeAgent(spec))
 	var trifecta types.ErrTaintTrifecta
 	if !errors.As(err, &trifecta) || !trifecta.Exfil || !trifecta.PrivateRead || !trifecta.Untrusted {
 		t.Fatalf("Build error = %v, want complete taint trifecta", err)
@@ -38,7 +38,7 @@ func TestTrifectaBuildRequiresTaintPolicy(t *testing.T) {
 	spec.TaintPolicy = func(context.Context, types.ToolSpec, jsontext.Value) (types.TaintAction, []types.ArgTaint) {
 		return types.TaintAllow, nil
 	}
-	if _, err := Build(WithModels(model), WithNativeAgent(spec)); err != nil {
+	if _, err := testBuild(WithModels(model), WithNativeAgent(spec)); err != nil {
 		t.Fatalf("Build with policy: %v", err)
 	}
 }
@@ -46,7 +46,7 @@ func TestTrifectaBuildRequiresTaintPolicy(t *testing.T) {
 func TestNativeWithoutExfilNeedsNoTaintPolicy(t *testing.T) {
 	spec := nativeSpec("no-exfil", "native")
 	spec.Tools = []types.Tool{&fakeNativeTool{spec: types.ToolSpec{Name: "private", Capabilities: types.Capabilities{PrivateRead: true}}}}
-	if _, err := Build(WithModels(fakeModel{profile: profile("native", true)}), WithNativeAgent(spec)); err != nil {
+	if _, err := testBuild(WithModels(fakeModel{profile: profile("native", true)}), WithNativeAgent(spec)); err != nil {
 		t.Fatalf("Build without exfil: %v", err)
 	}
 }

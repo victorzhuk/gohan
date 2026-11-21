@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ const rootRequire = "github.com/victorzhuk/gohan"
 // writeFakeGo installs a shell script named go on PATH that records every
 // invocation into invocations.log and replays canned output for the list and
 // test subcommands the verifier runs. PATH holds only the fake binary, so
-// the git tag probe finds no git and httpapi stays pending.
+// verification never reaches a real toolchain.
 func writeFakeGo(t *testing.T, listJSON, testEvents string) {
 	t.Helper()
 	base := t.TempDir()
@@ -93,6 +94,9 @@ func TestRunListsPendingWithoutFailing(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "adapter/httpapi") || !strings.Contains(out.String(), "SKIP (pending:root v0.4.0)") {
 		t.Fatalf("output = %q, want pending module listed as SKIP", out.String())
+	}
+	if !strings.Contains(out.String(), "release verification incomplete: 1 unverified module(s): adapter/httpapi") {
+		t.Fatalf("output = %q, want the incomplete-sweep summary", out.String())
 	}
 }
 
@@ -216,11 +220,12 @@ func TestPendingReasonVersionMatchesExpectedPin(t *testing.T) {
 		if st.kind != statusPending {
 			continue
 		}
-		tag, ok := strings.CutPrefix(st.reason, "root ")
-		if !ok || tag == "" {
+		rest, ok := strings.CutPrefix(st.reason, "root ")
+		if !ok || rest == "" {
 			t.Errorf("adapter/%s pending reason %q does not name a root version", base, st.reason)
 			continue
 		}
+		tag, _, _ := strings.Cut(rest, " ")
 		if got := expectedRoot("adapter/" + base); got != tag {
 			t.Errorf("adapter/%s pins %s but its pending reason names %s; the pin must be the version that unblocks the module", base, got, tag)
 		}
@@ -240,5 +245,130 @@ func TestExpectedRootsMirrorGoModPins(t *testing.T) {
 		if got := expectedRoot("adapter/" + base); got != want {
 			t.Errorf("expectedRoot(adapter/%s) = %s, want %s", base, got, want)
 		}
+	}
+}
+
+func TestRunSweepPassesEligibleModule(t *testing.T) {
+	repo := newRepo(t)
+	writeGoWork(t, repo, ".", "./adapter/anthropic")
+	writeFixtureModule(t, repo, "anthropic", "v0.2.0")
+	writeFakeGo(t,
+		`{"Path":"github.com/victorzhuk/gohan","Version":"v0.2.0"}`+"\n",
+		`{"Action":"pass","Package":"x","Test":"TestModelConformance"}`+"\n",
+	)
+
+	var out, errBuf bytes.Buffer
+	if err := runIn(repo, nil, &out, &errBuf); err != nil {
+		t.Fatalf("runIn: %v; output = %q", err, out.String())
+	}
+	if !strings.Contains(out.String(), "adapter/anthropic PASS (") {
+		t.Fatalf("output = %q, want the eligible module to pass", out.String())
+	}
+}
+
+func TestRunExplicitPendingModuleFails(t *testing.T) {
+	repo := newRepo(t)
+	writeGoWork(t, repo, ".", "./adapter/httpapi")
+	writeFixtureModule(t, repo, "httpapi", "v0.3.0")
+	writeFakeGo(t, "{}\n", "")
+
+	var out, errBuf bytes.Buffer
+	err := runIn(repo, []string{"-mod", "adapter/httpapi"}, &out, &errBuf)
+	if err == nil {
+		t.Fatalf("runIn succeeded, want nonzero for an explicitly requested pending module; output = %q", out.String())
+	}
+	if !strings.Contains(out.String(), "adapter/httpapi UNVERIFIED (pending:root v0.4.0)") {
+		t.Fatalf("output = %q, want UNVERIFIED line for the pending module", out.String())
+	}
+	if !strings.Contains(err.Error(), "release verification incomplete") {
+		t.Fatalf("error = %v, want an incomplete result", err)
+	}
+}
+
+func TestRunExplicitBlockedModuleFails(t *testing.T) {
+	repo := newRepo(t)
+	writeGoWork(t, repo, ".", "./adapter/e2b")
+	writeFixtureModule(t, repo, "e2b", "v0.2.0")
+	writeFakeGo(t, "{}\n", "")
+
+	var out, errBuf bytes.Buffer
+	err := runIn(repo, []string{"-mod", "adapter/e2b"}, &out, &errBuf)
+	if err == nil {
+		t.Fatalf("runIn succeeded, want nonzero for an explicitly requested blocked module; output = %q", out.String())
+	}
+	if !strings.Contains(out.String(), "adapter/e2b UNVERIFIED (blocked:") {
+		t.Fatalf("output = %q, want UNVERIFIED line for the blocked module", out.String())
+	}
+}
+
+func TestRunMixedExplicitRequestVerifiesEligibleAndFails(t *testing.T) {
+	repo := newRepo(t)
+	writeGoWork(t, repo, ".", "./adapter/anthropic", "./adapter/httpapi")
+	writeFixtureModule(t, repo, "anthropic", "v0.2.0")
+	writeFixtureModule(t, repo, "httpapi", "v0.3.0")
+	writeFakeGo(t,
+		`{"Path":"github.com/victorzhuk/gohan","Version":"v0.2.0"}`+"\n",
+		`{"Action":"pass","Package":"x","Test":"TestModelConformance"}`+"\n",
+	)
+
+	var out, errBuf bytes.Buffer
+	err := runIn(repo, []string{"-mod", "adapter/anthropic", "-mod", "adapter/httpapi"}, &out, &errBuf)
+	if err == nil {
+		t.Fatalf("runIn succeeded, want nonzero for the pending part of a mixed request; output = %q", out.String())
+	}
+	if !strings.Contains(out.String(), "adapter/anthropic PASS (") {
+		t.Fatalf("output = %q, want the eligible module still verified", out.String())
+	}
+	if !strings.Contains(out.String(), "UNVERIFIED (pending:root v0.4.0)") {
+		t.Fatalf("output = %q, want the pending module unverified", out.String())
+	}
+}
+
+// TestLocalTagNeverPromotes keeps tags out of the status decision: a local
+// v0.4.0 tag must leave httpapi pending exactly like an absent one, because
+// publication and isolated conformance, not a tag, unblock a module.
+func TestLocalTagNeverPromotes(t *testing.T) {
+	tagRepo := func(tag bool) string {
+		repo := newRepo(t)
+		writeGoWork(t, repo, ".", "./adapter/httpapi")
+		writeFixtureModule(t, repo, "httpapi", "v0.3.0")
+		if !tag {
+			return repo
+		}
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = repo
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+		}
+		git("init", "-q")
+		if err := os.WriteFile(filepath.Join(repo, "snapshot.txt"), []byte("release"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "--", "snapshot.txt")
+		git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "chore(fixture): release")
+		git("tag", "v0.4.0")
+		return repo
+	}
+	sweep := func(repo string) (string, error) {
+		var out, errBuf bytes.Buffer
+		err := runIn(repo, nil, &out, &errBuf)
+		return out.String(), err
+	}
+
+	absent, absentErr := sweep(tagRepo(false))
+	present, presentErr := sweep(tagRepo(true))
+	if absentErr != nil || presentErr != nil {
+		t.Fatalf("sweep errors: absent %v, present %v", absentErr, presentErr)
+	}
+	for _, out := range []string{absent, present} {
+		if !strings.Contains(out, "SKIP (pending:root v0.4.0)") {
+			t.Errorf("output = %q, want httpapi pending in both tag states", out)
+		}
+	}
+	if absent != present {
+		t.Fatalf("a local tag changed the sweep output:\nabsent:\n%s\npresent:\n%s", absent, present)
 	}
 }

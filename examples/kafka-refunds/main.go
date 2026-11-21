@@ -63,6 +63,7 @@ func newConsumer(do refundTool, kill func() bool) (*consumer, error) {
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(stores.Stores{SessionLog: c.sessions, Journal: c.journal}),
 		gohan.WithModels(&refundScript{}),
+		gohan.WithLimitBaseline(types.BatchLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "refunds"},
 			Profile: "scripted",

@@ -194,7 +194,7 @@ func TestDetachedCredentialReissue(t *testing.T) {
 
 func TestIdentityDetach(t *testing.T) {
 	t.Run("identity.idempotency-key-transport-only", func(t *testing.T) {
-		if _, err := Build(); err != nil {
+		if _, err := testBuild(); err != nil {
 			t.Fatalf("build: %v", err)
 		}
 		subflowStrip(t)

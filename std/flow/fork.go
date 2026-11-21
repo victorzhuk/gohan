@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	gohan "github.com/victorzhuk/gohan/core"
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -21,6 +22,7 @@ type FanOption func(*fanConfig)
 type fanConfig struct {
 	onError     types.OnError
 	parallelism int
+	explicit    bool
 }
 
 func newFanConfig(opts []FanOption) fanConfig {
@@ -41,38 +43,72 @@ func WithOnError(e types.OnError) FanOption {
 
 // WithParallelism caps the children running concurrently per wave; queued
 // children start as running ones finish. Values n <= 0 are ignored and keep
-// the default of 8.
+// the default of 8. The cap only tightens: a run-tree gate in the context
+// keeps bounding the wave.
 func WithParallelism(n int) FanOption {
 	return func(c *fanConfig) {
 		if n > 0 {
 			c.parallelism = n
+			c.explicit = true
 		}
 	}
 }
 
 // Fork returns a Flow over input slices that invokes child once per input.
-// Results land at their input positions regardless of completion order; the
-// wave shares one concurrency cap across every concurrent invocation of the
-// returned flow.
+// Results land at their input positions regardless of completion order. A
+// run-tree gate in the context bounds the children of every overlapping
+// wave of the tree together; without one, a bare recipe shares its
+// construction cap across concurrent invocations.
 func Fork[In, Out any](child gohan.Flow[In, Out], opts ...FanOption) gohan.Flow[[]In, []Out] {
 	c := newFanConfig(opts)
 	sem := make(chan struct{}, c.parallelism)
 	return fanFlow[[]In, []Out]{
 		fn: func(ctx context.Context, in []In) ([]Out, error) {
-			return runFan(ctx, sem, c.onError, in, func(ctx context.Context, _ int, v In) (Out, error) {
+			return runFan(ctx, c, sem, in, func(ctx context.Context, _ int, v In) (Out, error) {
 				return child.Invoke(ctx, v)
 			})
 		},
 	}
 }
 
-// runFan invokes child for every input under the wave's semaphore. Under
-// FailFast the first error cancels the siblings and is returned; under
-// Collect every child settles, failed positions hold nil in the returned
-// *types.PartialError, and the failures come back keyed by input position. A
-// cancelled wave ctx cancels the children and returns the ctx error, and the
-// caller's return waits for every started child.
-func runFan[In, Mid any](ctx context.Context, sem chan struct{}, onError types.OnError, in []In, child func(context.Context, int, In) (Mid, error)) ([]Mid, error) {
+// fanWave resolves one invocation's wave cap and its run-tree gate. A gate
+// in the context admits the children of every overlapping wave of the tree
+// through one shared cap, so the wave's own cap tightens to the gate
+// capacity; an explicit cap only tightens further, and without one the
+// wave defaults to the run's resolved MaxParallelChildren. A recipe with
+// no run-limit context and no explicit cap keeps the shared construction
+// semaphore.
+func fanWave(ctx context.Context, c fanConfig, sem chan struct{}) (*chains.TreeGate, chan struct{}) {
+	gate, hasGate := chains.TreeGateFrom(ctx)
+	waveCap := c.parallelism
+	if !c.explicit {
+		if limits, ok := chains.RunLimitsFrom(ctx); ok && limits.MaxParallelChildren > 0 {
+			waveCap = min(waveCap, limits.MaxParallelChildren)
+		}
+	}
+	if hasGate {
+		return gate, make(chan struct{}, min(waveCap, gate.Capacity()))
+	}
+	if c.explicit {
+		return nil, sem
+	}
+	if limits, ok := chains.RunLimitsFrom(ctx); ok && limits.MaxParallelChildren > 0 {
+		return nil, make(chan struct{}, waveCap)
+	}
+	return nil, sem
+}
+
+// runFan invokes child for every input under the wave's cap. Under FailFast
+// the first error cancels the siblings and is returned; under Collect every
+// child settles, failed positions hold nil in the returned
+// *types.PartialError, and the failures come back keyed by input position.
+// A cancelled wave ctx cancels the children and returns the ctx error, and
+// the caller's return waits for every started child. A child runs only
+// after it holds the run-tree gate and releases the gate on completion or
+// cancellation, so overlapping waves never exceed the tree cap and
+// cancellation leaks no slot.
+func runFan[In, Mid any](ctx context.Context, c fanConfig, sem chan struct{}, in []In, child func(context.Context, int, In) (Mid, error)) ([]Mid, error) {
+	gate, wave := fanWave(ctx, c, sem)
 	results := make([]Mid, len(in))
 	errs := make([]error, len(in))
 	runCtx, cancel := context.WithCancel(ctx)
@@ -85,16 +121,23 @@ func runFan[In, Mid any](ctx context.Context, sem chan struct{}, onError types.O
 launch:
 	for i := range in {
 		select {
-		case sem <- struct{}{}:
+		case wave <- struct{}{}:
 		case <-runCtx.Done():
 			break launch
 		}
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() { <-wave }()
+			if gate != nil {
+				if !gate.Acquire(runCtx) {
+					errs[i] = runCtx.Err()
+					return
+				}
+				defer gate.Release()
+			}
 			results[i], errs[i] = child(runCtx, i, in[i])
-			if errs[i] != nil && onError == types.FailFast {
+			if errs[i] != nil && c.onError == types.FailFast {
 				once.Do(func() { firstErr = errs[i]; cancel() })
 			}
 		}(i)
@@ -106,7 +149,7 @@ launch:
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if onError == types.Collect {
+	if c.onError == types.Collect {
 		var failed []error
 		for i, err := range errs {
 			if err != nil {

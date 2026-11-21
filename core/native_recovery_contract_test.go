@@ -285,7 +285,7 @@ func TestRecoveryAuthorityMissingOwnerFailsClosed(t *testing.T) {
 func TestNativeRecoveryPreservesCheckpointOriginator(t *testing.T) {
 	f := newRecoverFixture(t, "agent")
 	creds := &recordingCreds{}
-	st, err := Build(
+	st, err := testBuild(
 		WithStores(stores.Stores{SessionLog: f.log, Runs: f.runs, Checkpoints: f.cps, Journal: f.jnl}),
 		WithRecoveryRuntime("agent", f.rt),
 		WithCredentialSource(creds),

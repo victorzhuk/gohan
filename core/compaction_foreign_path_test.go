@@ -87,7 +87,7 @@ func foreignPublicStackOver(t *testing.T, st stores.Stores, model *publicPathMod
 		WithCompactionFallback(shrinkProjection{drop: 4}),
 		WithCompactionGuard(stdguard.NewContextGuard()),
 	}, extra...)
-	s, err := Build(opts...)
+	s, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

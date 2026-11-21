@@ -105,7 +105,7 @@ func TestRecoverPreemptedFirst(t *testing.T) {
 		f.seedRun(t, stores.Run{SessionID: "s1", RunID: "r1", Flow: "agent", State: stores.Running, Turn: 2, Seq: 3, Pending: pendingCalls("c1", "c2")})
 		f.expire()
 
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: bareRuns{f.runs}, Checkpoints: f.cps, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", f.rt),
 		)
@@ -210,7 +210,7 @@ func TestRecoverPreemptedFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 		sus := &resuspendRuntime{recoverRuntime: f.rt}
-		st, err := Build(
+		st, err := testBuild(
 			WithStores(stores.Stores{SessionLog: f.log, Runs: f.runs, Checkpoints: f.cps, Journal: f.jnl}),
 			WithRecoveryRuntime("agent", sus),
 		)

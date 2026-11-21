@@ -60,11 +60,25 @@ func noteMiddleware(obs *conformance.Observations) types.ToolMiddleware {
 	}
 }
 
+// testRunLimits is permissive: stacks that do not exercise limits keep
+// their previous unbounded behavior.
+var testRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
 func foreignTestStack(t *testing.T, model types.Model, bridged types.Tool, dec types.Decider[*permission.ToolInvocation, permission.Verdict], obs *conformance.Observations) (*gohan.Stack, gohan.Conversation) {
 	t.Helper()
 	runsStore := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
 	stack, err := gohan.Build(
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runsStore,

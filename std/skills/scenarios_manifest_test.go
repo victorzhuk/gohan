@@ -42,7 +42,7 @@ func TestSkillsToolsManifest(t *testing.T) {
 		_, st := memoryStores()
 
 		build := func(tools []types.Tool) error {
-			_, err := gohan.Build(
+			_, err := testBuild(
 				gohan.WithStores(st),
 				gohan.WithModels(&scenarioModel{}),
 				gohan.WithNativeAgent(gohan.NativeSpec{
@@ -110,7 +110,7 @@ func TestSkillsToolsManifest(t *testing.T) {
 			toolStep(t, "call-load", "load_skill", map[string]string{"name": "search-user"}),
 		}}
 		_, st := memoryStores()
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.WithStores(st),
 			gohan.WithModels(model),
 			gohan.WithNativeAgent(gohan.NativeSpec{

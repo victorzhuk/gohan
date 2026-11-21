@@ -13,7 +13,7 @@ import (
 func memoryTestStack(t *testing.T) *Stack {
 	t.Helper()
 	notes := stores.NewMemoryNotes()
-	st, err := Build(WithStores(stores.Stores{Notes: notes}))
+	st, err := testBuild(WithStores(stores.Stores{Notes: notes}))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

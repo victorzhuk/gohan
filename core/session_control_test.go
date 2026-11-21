@@ -37,7 +37,7 @@ func (r *controlRuns) posted() ([]string, []stores.Signal) {
 func controlSetup(t *testing.T) (*conversation, *stores.MemorySessionLog, *controlRuns) {
 	t.Helper()
 	log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestSessionControl(t *testing.T) {
 			t.Fatalf("set control: %v", err)
 		}
 
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -194,7 +194,7 @@ func TestSessionControl(t *testing.T) {
 		}
 		ctx := principalCtx(context.Background())
 		_ = log.SetControl(ctx, "sess-2", stores.ControlHuman)
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

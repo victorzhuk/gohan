@@ -1,0 +1,2154 @@
+{
+  "cache.key-includes-manifest": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestPrefixCache/cache.key-includes-manifest",
+        "reason": "std policy witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/cache",
+        "test": "TestKey/cache.key-includes-manifest",
+        "reason": "std/cache package witness for the same contract"
+      }
+    ]
+  },
+  "chains.empty-chains": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestExplainEmptyChains/chains.empty-chains",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/chains",
+        "test": "TestChain/chains.empty-chains",
+        "reason": "driver-side chains contract witness"
+      }
+    ]
+  },
+  "chains.hedge-never-same-endpoint": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestModelChainHedge/chains.hedge-never-same-endpoint",
+        "reason": "std policy witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/hedge",
+        "test": "TestHedgeAttempts/chains.hedge-never-same-endpoint",
+        "reason": "std/hedge package witness for the same contract"
+      }
+    ]
+  },
+  "chains.prompt-strings-accounted-for": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestExplainPromptAccounting/chains.prompt-strings-accounted-for",
+        "reason": "std policy witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestExplanation/chains.prompt-strings-accounted-for",
+        "reason": "std policy witness for the same contract"
+      }
+    ]
+  },
+  "context.clear-at-least": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionPublicPath/context.clear-at-least",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/context",
+        "test": "TestClearToolResults/context.clear-at-least",
+        "reason": "std/context package witness for the same contract"
+      }
+    ]
+  },
+  "context.compaction-counting-required": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionBuildGate/context.compaction-counting-required",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.compaction-counting-required",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "context.compaction-fallback-required": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionBuildGate/context.compaction-fallback-required",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.compaction-fallback-required",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "context.compaction-persisted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.compaction-persisted",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/research-report",
+        "test": "TestResearchReportOffline/context.compaction-persisted",
+        "reason": "offline research-report example witness for the same contract"
+      }
+    ]
+  },
+  "context.compaction-single-summary": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCollapseCompactionHistory/context.compaction-single-summary",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.compaction-single-summary",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "context.compaction-tokens-measured": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.compaction-tokens-measured",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/context",
+        "test": "TestSummarizeProducesText/context.compaction-tokens-measured",
+        "reason": "std/context package witness for the same contract"
+      }
+    ]
+  },
+  "context.keep-last-n": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionPublicPath/context.keep-last-n",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/context",
+        "test": "TestClearToolResults/context.keep-last-n",
+        "reason": "std/context package witness for the same contract"
+      }
+    ]
+  },
+  "context.notes-excluded": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionPublicPath/context.notes-excluded",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/context",
+        "test": "TestClearToolResults/context.notes-excluded",
+        "reason": "std/context package witness for the same contract"
+      }
+    ]
+  },
+  "context.opaque-bound-to-model": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCollapseCompactionHistory/context.opaque-bound-to-model",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.opaque-bound-to-model",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "context.projection-deterministic": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionAssembly/context.projection-deterministic",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionPublicPath/context.projection-deterministic",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "context.projection-does-not-write": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionAssembly/context.projection-does-not-write",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestProjectionPublicPath/context.projection-does-not-write",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/research-report",
+        "test": "TestResearchReportOffline/context.projection-does-not-write",
+        "reason": "offline research-report example witness for the same contract"
+      }
+    ]
+  },
+  "context.summary-guarded": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.summary-guarded",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionStage/context.summary-guarded",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "flags.from-default-suspends": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestControlWait/flags.from-default-suspends",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/flags",
+        "test": "TestFreshnessWatcher/flags.from-default-suspends",
+        "reason": "std/flags package witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/flags",
+        "test": "TestModelCallControl/flags.from-default-suspends",
+        "reason": "std/flags package witness for the same contract"
+      }
+    ]
+  },
+  "flags.frozen-snapshot": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestFlagSnapshotPersisted/flags.frozen-snapshot",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/flags",
+        "test": "TestFlagSnapshot/flags.frozen-snapshot",
+        "reason": "std/flags package witness for the same contract"
+      }
+    ]
+  },
+  "flow.backend-swap": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "flow.feedback-idempotent-per-name": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackFeedback/flow.feedback-idempotent-per-name",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestFeedbackStore/flow.feedback-idempotent-per-name",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "flow.feedback-owner-checked": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackFeedback/flow.feedback-owner-checked",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestFeedbackStore/flow.feedback-owner-checked",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "flow.title-generated-after-first-done": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSessionMetadataHandoff/flow.title-generated-after-first-done",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSessionTitleOnce/flow.title-generated-after-first-done",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "flow.title-locked-by-rename": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSessionMetadataHandoff/flow.title-locked-by-rename",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSessionTitleOnce/flow.title-locked-by-rename",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "guards.origin-survives-conversion": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestMessageBridge/guards.origin-survives-conversion",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestMessageBridge/guards.origin-survives-conversion",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "identity.approver-from-transport-only": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumeAuthority/identity.approver-from-transport-only",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumeValidation/identity.approver-from-transport-only",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "identity.no-principal": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestAllowAnonymous/identity.no-principal",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestPrincipalSeam/identity.no-principal",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumeValidation/identity.no-principal",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "identity.no-principal-at-seam": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestAllowAnonymous/identity.no-principal-at-seam",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestPrincipalSeam/identity.no-principal-at-seam",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "identity.sessions-owner-checked": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionLifecycle/identity.sessions-owner-checked",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionLogContract/identity.sessions-owner-checked",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "limits.cost-accumulates": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core/chains",
+        "test": "TestChainLimits/limits.cost-accumulates",
+        "reason": "driver-side chains contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/research-report",
+        "test": "TestResearchReportOffline/limits.cost-accumulates",
+        "reason": "offline research-report example witness for the same contract"
+      }
+    ]
+  },
+  "messages.blob-provider-id-reused": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/legacy_conformance_suite/messages.blob-provider-id-reused",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/messages.blob-provider-id-reused",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/legacy_conformance_suite/messages.blob-provider-id-reused",
+        "reason": "adapter/openai backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/messages.blob-provider-id-reused",
+        "reason": "adapter/openai backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestBlobProviderID/messages.blob-provider-id-reused",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestModelConformance/fixture_double/messages.blob-provider-id-reused",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestModelConformance/model.shared-suite-coverage/messages.blob-provider-id-reused",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "model.cache-explicit-breakpoints": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.cache-explicit-breakpoints",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.cache-explicit-breakpoints",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.cancel-returns-promptly": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestProviderComposition/model.cancel-returns-promptly",
+        "reason": "adapter/openai backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestModelStream/model.cancel-returns-promptly",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "model.extra-collision": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestModelBuildScenarios/model.extra-collision",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestModelBuildScenarios/model.extra-collision",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "model.forced-output-and-tool-truncation": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestProviderComposition/model.forced-output-and-tool-truncation",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestProviderComposition/model.forced-output-and-tool-truncation",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.isolation-per-key": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.isolation-per-key",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.isolation-per-key",
+        "reason": "adapter/openai backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestProviderKeyIsolation/model.isolation-per-key",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.key-never-in-telemetry": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.key-never-in-telemetry",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestKeyNeverInTelemetry/model.key-never-in-telemetry",
+        "reason": "adapter/openai backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.key-never-in-telemetry",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.provider-argument-preview-identity": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestProviderComposition/model.provider-argument-preview-identity",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestProviderComposition/model.provider-argument-preview-identity",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.raw-round-trip": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.raw-round-trip",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.raw-round-trip",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.retry-after-parsed": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.retry-after-parsed",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.retry-after-parsed",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.schema-never-ignored": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.schema-never-ignored",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.schema-never-ignored",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.status-to-class": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.status-to-class",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.status-to-class",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "model.undeclared-fidelity": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestBuildFidelity/model.undeclared-fidelity",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestModelBuildScenarios/model.undeclared-fidelity",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestModelBuildScenarios/model.undeclared-fidelity",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "model.usage-estimated": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestModelConformance/model.usage-estimated",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestModelConformance/model.usage-estimated",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "permission.ineligible-keeps-token": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumeAuthority/permission.ineligible-keeps-token",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/permission",
+        "test": "TestApprovalContract/permission.ineligible-keeps-token",
+        "reason": "driver-side permission contract witness"
+      }
+    ]
+  },
+  "permission.rich-request": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestApprovalRoundtrip/permission.rich-request",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestLifecycleApprovalEnvelope/permission.rich-request",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/permission",
+        "test": "TestApprovalContract/permission.rich-request",
+        "reason": "driver-side permission contract witness"
+      }
+    ]
+  },
+  "recovery.no-double-run": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRecover/recovery.no-double-run",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/recovery.no-double-run",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRunsState/recovery.no-double-run",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/recovery.no-double-run",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "runtime.batch-ask-after-allowed": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestRuntimeConstruction/runtime.batch-ask-after-allowed",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestApprovalRoundtrip/runtime.batch-ask-after-allowed",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestLifecycleApprovalEnvelope/runtime.batch-ask-after-allowed",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeBatchProtocol/runtime.batch-ask-after-allowed",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeBatchTurn/runtime.batch-ask-after-allowed",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.batch-one-result-per-call": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestRuntimeConstruction/runtime.batch-one-result-per-call",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeBatchProtocol/runtime.batch-one-result-per-call",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.cancellation": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestBackendSwap/engines.adkgo-workflow-swap/runtime.cancellation",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/engines.adkgo-runtime-conformance/runtime.cancellation",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/runtime.conformance-adkgo/runtime.cancellation",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.cancellation",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestConformance/runtime.conformance-eino/runtime.cancellation",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeTurns/runtime.cancellation",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.cancellation",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.cancellation",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "runtime.foreign-tool-envelope-parsed": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-envelope-parsed",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-envelope-parsed",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.foreign-tool-error-identity": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-error-identity",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-error-identity",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.foreign-tool-result-mapped": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-result-mapped",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-result-mapped",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.foreign-tool-spec-declared": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-spec-declared",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-spec-declared",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.foreign-tool-trust-untrusted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-trust-untrusted",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestForeignToolBridge/runtime.foreign-tool-trust-untrusted",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.foreign-tool-under-native": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestForeignToolUnderNative/runtime.foreign-tool-under-native",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.foreign-tool-under-native",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "runtime.max-turns": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestBackendSwap/engines.adkgo-workflow-swap/runtime.max-turns",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/engines.adkgo-runtime-conformance/runtime.max-turns",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/runtime.conformance-adkgo/runtime.max-turns",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.max-turns",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestConformance/runtime.conformance-eino/runtime.max-turns",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeTurns/runtime.max-turns",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.max-turns",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.max-turns",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "runtime.message-blob-carried": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestMessageBridge/runtime.message-blob-carried",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestMessageBridge/runtime.message-blob-carried",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.message-block-base-carried": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestMessageBridge/runtime.message-block-base-carried",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestMessageBridge/runtime.message-block-base-carried",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.message-round-trip": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestMessageBridge/runtime.message-round-trip",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestMessageBridge/runtime.message-round-trip",
+        "reason": "adapter/eino backend or parity witness"
+      }
+    ]
+  },
+  "runtime.no-goroutine-leak": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestBackendSwap/engines.adkgo-workflow-swap/runtime.no-goroutine-leak",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/engines.adkgo-runtime-conformance/runtime.no-goroutine-leak",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/runtime.conformance-adkgo/runtime.no-goroutine-leak",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.no-goroutine-leak",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestConformance/runtime.conformance-eino/runtime.no-goroutine-leak",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.no-goroutine-leak",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.no-goroutine-leak",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "runtime.parallel-calls-ordering": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestBackendSwap/engines.adkgo-workflow-swap/runtime.parallel-calls-ordering",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/engines.adkgo-runtime-conformance/runtime.parallel-calls-ordering",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/runtime.conformance-adkgo/runtime.parallel-calls-ordering",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.parallel-calls-ordering",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestConformance/runtime.conformance-eino/runtime.parallel-calls-ordering",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeTurns/runtime.parallel-calls-ordering",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.parallel-calls-ordering",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.parallel-calls-ordering",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "runtime.plain-answer": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestBackendSwap/engines.adkgo-workflow-swap/runtime.plain-answer",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/engines.adkgo-runtime-conformance/runtime.plain-answer",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/runtime.conformance-adkgo/runtime.plain-answer",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.plain-answer",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestConformance/runtime.conformance-eino/runtime.plain-answer",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeState/runtime.plain-answer",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.plain-answer",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.plain-answer",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "runtime.preempted-resume-continue": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestPreemption/runtime.preempted-resume-continue",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestPreemptedResumeContinue/runtime.preempted-resume-continue",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeLifecycleHeartbeat/runtime.preempted-resume-continue",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.readyz-false-during-shutdown": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestHealth/runtime.readyz-false-during-shutdown",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/httpapi",
+        "test": "TestHealth/runtime.readyz-false-during-shutdown",
+        "reason": "adapter/httpapi backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackShutdownHealth/runtime.readyz-false-during-shutdown",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.readyz-false-on-schema-skew": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestHealth/runtime.readyz-false-on-schema-skew",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/httpapi",
+        "test": "TestHealth/runtime.readyz-false-on-schema-skew",
+        "reason": "adapter/httpapi backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackShutdownHealth/runtime.readyz-false-on-schema-skew",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.shutdown-grace-exhausted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestPreemption/runtime.shutdown-grace-exhausted",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackShutdownHealth/runtime.shutdown-grace-exhausted",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.shutdown-partial-model-call-dropped": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestPreemption/runtime.shutdown-partial-model-call-dropped",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSafePointPreemption/runtime.shutdown-partial-model-call-dropped",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.shutdown-preempts-at-safe-point": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestPreemption/runtime.shutdown-preempts-at-safe-point",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSafePointPreemption/runtime.shutdown-preempts-at-safe-point",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.shutdown-rejects-new": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestPreemption/runtime.shutdown-rejects-new",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackShutdownHealth/runtime.shutdown-rejects-new",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.shutdown-side-effect-completes": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestPreemption/runtime.shutdown-side-effect-completes",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSafePointPreemption/runtime.shutdown-side-effect-completes",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.suspend-order": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestSuspend/runtime.suspend-order",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeLifecycle/runtime.suspend-order",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.tool-round-trip": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestBackendSwap/engines.adkgo-workflow-swap/runtime.tool-round-trip",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/engines.adkgo-runtime-conformance/runtime.tool-round-trip",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/adkgo",
+        "test": "TestConformance/runtime.conformance-adkgo/runtime.tool-round-trip",
+        "reason": "adapter/adkgo backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.tool-round-trip",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino",
+        "test": "TestConformance/runtime.conformance-eino/runtime.tool-round-trip",
+        "reason": "adapter/eino backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeTurns/runtime.tool-round-trip",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestBackendSwap/flow.backend-swap/runtime.tool-round-trip",
+        "reason": "shared runtime conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/conformance",
+        "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.tool-round-trip",
+        "reason": "shared runtime conformance suite"
+      }
+    ]
+  },
+  "sandbox.egress-denied": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.egress-denied",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/sandboxtest",
+        "test": "TestSuiteEntrypoint/sandbox.egress-denied",
+        "reason": "shared sandbox conformance suite"
+      }
+    ]
+  },
+  "sandbox.output-stored-redacted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.output-stored-redacted",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/sandbox",
+        "test": "TestSandboxOutput/sandbox.output-stored-redacted",
+        "reason": "std/sandbox package witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.output-to-store": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.output-to-store",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/sandbox",
+        "test": "TestSandboxOutputToStore/sandbox.output-to-store",
+        "reason": "std/sandbox package witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.per-session-persists": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.per-session-persists",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/sandbox",
+        "test": "TestSandboxPerSessionPersists/sandbox.per-session-persists",
+        "reason": "std/sandbox package witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.replay-no-reexec": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSandboxReplayNoReexec/sandbox.replay-no-reexec",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.replay-no-reexec",
+        "reason": "offline data-analyst example witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.resume-restores": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSandboxResumeRestores/sandbox.resume-restores",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.resume-restores",
+        "reason": "offline data-analyst example witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.secret-injected": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.secret-injected",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/sandbox",
+        "test": "TestSandboxSecrets/sandbox.secret-injected",
+        "reason": "std/sandbox package witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.secret-leak-redacted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.secret-leak-redacted",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/sandbox",
+        "test": "TestSandboxSecrets/sandbox.secret-leak-redacted",
+        "reason": "std/sandbox package witness for the same contract"
+      }
+    ]
+  },
+  "sandbox.snapshot-on-suspend": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSandboxSnapshotOnSuspend/sandbox.snapshot-on-suspend",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/sandbox.snapshot-on-suspend",
+        "reason": "offline data-analyst example witness for the same contract"
+      }
+    ]
+  },
+  "stores.checkpoint-lifetime-policy": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestCheckpointsLifetimeBind/stores.checkpoint-lifetime-policy",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointLifetimePolicy/stores.checkpoint-lifetime-policy",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.complete-without-reservation": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestJournalBind/stores.complete-without-reservation",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestJournal/stores.complete-without-reservation",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.concurrent-reserve": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestJournalBind/stores.concurrent-reserve",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestJournalReserve/stores.concurrent-reserve",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestJournal/stores.concurrent-reserve",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.graph-checkpoint-incompatible": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino/einoflow",
+        "test": "TestNativeResume/stores.graph-checkpoint-incompatible",
+        "reason": "adapter/eino/einoflow backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumePlanWiring/stores.graph-checkpoint-incompatible",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointCompatibility/stores.graph-checkpoint-incompatible",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.journal-ttl": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestJournalBind/stores.journal-ttl",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestJournalLifecycle/stores.journal-ttl",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestJournal/stores.journal-ttl",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.lease-exclusivity": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.lease-exclusivity",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRunsLeases/stores.lease-exclusivity",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.lease-exclusivity",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.mailbox-full": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.mailbox-full",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRunsMailbox/stores.mailbox-full",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.mailbox-full",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.native-checkpoint-after-adapter-upgrade": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/eino/einoflow",
+        "test": "TestNativeResume/stores.native-checkpoint-after-adapter-upgrade",
+        "reason": "adapter/eino/einoflow backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumePlanWiring/stores.native-checkpoint-after-adapter-upgrade",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointCompatibility/stores.native-checkpoint-after-adapter-upgrade",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.optional-checkpoint-resume-port": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsWithCheckpointsBind/stores.optional-checkpoint-resume-port",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointResumePort/stores.optional-checkpoint-resume-port",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.preempted-filter-before-limit": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRecoveryDiscoveryBind/stores.preempted-filter-before-limit",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRecoveryDiscovery/stores.preempted-filter-before-limit",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.purge-respects-pinned-and-archived": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionLifecycle/stores.purge-respects-pinned-and-archived",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionLogContract/stores.purge-respects-pinned-and-archived",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.reclaim-race": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.reclaim-race",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRunsLeases/stores.reclaim-race",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.reclaim-race",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.reclaim-session-exclusive": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.reclaim-session-exclusive",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionExclusivity/stores.reclaim-session-exclusive",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.reclaim-session-exclusive",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.reclaim-state-refused": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.reclaim-state-refused",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionExclusivity/stores.reclaim-state-refused",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.reclaim-state-refused",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.replay-returns-recorded-result": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestJournalBind/stores.replay-returns-recorded-result",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestJournalLifecycle/stores.replay-returns-recorded-result",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestJournal/stores.replay-returns-recorded-result",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.reserve-fingerprint-mismatch": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestJournalBind/stores.reserve-fingerprint-mismatch",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestJournal/stores.reserve-fingerprint-mismatch",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.resume-current-token-fenced": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsWithCheckpointsBind/stores.resume-current-token-fenced",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointResumePort/stores.resume-current-token-fenced",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.resume-ready-filter-before-limit": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRecoveryDiscoveryBind/stores.resume-ready-filter-before-limit",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRecoveryDiscovery/stores.resume-ready-filter-before-limit",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "stores.resume-session-exclusive": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.resume-session-exclusive",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionExclusivity/stores.resume-session-exclusive",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.resume-session-exclusive",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.signal-cancel-cross-pod": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.signal-cancel-cross-pod",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRunsMailbox/stores.signal-cancel-cross-pod",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.signal-cancel-cross-pod",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "stores.stale-by-store-clock": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStoretestRunsBind/stores.stale-by-store-clock",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestStoreClock/stores.stale-by-store-clock",
+        "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/testkit/storetest",
+        "test": "TestStoretestRuns/stores.stale-by-store-clock",
+        "reason": "shared store conformance suite"
+      }
+    ]
+  },
+  "streams.error-tuple-terminal": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestConversationStreamEventOrdering/streams.error-tuple-terminal",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStreamErrorProtocol/streams.error-tuple-terminal",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "streams.feedback-recorded-event": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStackFeedback/streams.feedback-recorded-event",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestFeedbackLifecycle/streams.feedback-recorded-event",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "streams.heartbeat-independent-of-consumer": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRuntimeLifecycleHeartbeat/streams.heartbeat-independent-of-consumer",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStreamHeartbeat/streams.heartbeat-independent-of-consumer",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "streams.slow-consumer-no-idle-retry": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStreamBuffer/streams.slow-consumer-no-idle-retry",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStreamStall/streams.slow-consumer-no-idle-retry",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "streams.stream-buffer-bound": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStreamBuffer/streams.stream-buffer-bound",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStreamStall/streams.stream-buffer-bound",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "structured-output.dynamic-schema-without-cap": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestAnthropicSend/structured-output.dynamic-schema-without-cap",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestSchemaCapability/structured-output.dynamic-schema-without-cap",
+        "reason": "adapter/openai backend or parity witness"
+      }
+    ]
+  },
+  "structured-output.unrepresentable-schema": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestStructuredOutputHardening/structured-output.unrepresentable-schema",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/flow",
+        "test": "TestStructuredOutputHardening/structured-output.unrepresentable-schema",
+        "reason": "std/flow package witness for the same contract"
+      }
+    ]
+  },
+  "suspension.approve-on-another-pod": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestApprovalEnvelopeForged/suspension.approve-on-another-pod",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestApprovalResume/suspension.approve-on-another-pod",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestApprovalRoundtrip/suspension.approve-on-another-pod",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumeAuthority/suspension.approve-on-another-pod",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "suspension.token-reuse": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumeValidation/suspension.token-reuse",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointConsume/suspension.token-reuse",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "taint.short-untainted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintComputationScenarios/taint.short-untainted",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/taint",
+        "test": "TestShortValueUntainted/taint.short-untainted",
+        "reason": "std/taint package witness for the same contract"
+      }
+    ]
+  },
+  "taint.substring-match": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintComputationScenarios/taint.substring-match",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/taint",
+        "test": "TestSubstringMatch/taint.substring-match",
+        "reason": "std/taint package witness for the same contract"
+      }
+    ]
+  },
+  "taint.user-untainted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintComputationScenarios/taint.user-untainted",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/taint",
+        "test": "TestUserTextUntainted/taint.user-untainted",
+        "reason": "std/taint package witness for the same contract"
+      }
+    ]
+  },
+  "taint.window-since-user-turn": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintComputationScenarios/taint.window-since-user-turn",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/taint",
+        "test": "TestWindowSinceUserTurn/taint.window-since-user-turn",
+        "reason": "std/taint package witness for the same contract"
+      }
+    ]
+  },
+  "telemetry.export-bounds-privacy": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/otel",
+        "test": "TestExportInstrumentRegistration/telemetry.export-bounds-privacy",
+        "reason": "adapter/otel backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/telemetry",
+        "test": "TestExportBoundsPrivacy/telemetry.export-bounds-privacy",
+        "reason": "std/telemetry package witness for the same contract"
+      }
+    ]
+  },
+  "telemetry.export-signal-fidelity": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/otel",
+        "test": "TestExportSignalFidelity/telemetry.export-signal-fidelity",
+        "reason": "adapter/otel backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/telemetry",
+        "test": "TestExportSignalRejection/telemetry.export-signal-fidelity",
+        "reason": "std/telemetry package witness for the same contract"
+      }
+    ]
+  },
+  "telemetry.feedback-metric-labels": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestFeedbackMetricEmit/telemetry.feedback-metric-labels",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSessionMetadataHandoff/telemetry.feedback-metric-labels",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/telemetry",
+        "test": "TestFeedbackMetricDropsIdentityLabels/telemetry.feedback-metric-labels",
+        "reason": "std/telemetry package witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/telemetry",
+        "test": "TestFeedbackMetricLabels/telemetry.feedback-metric-labels",
+        "reason": "std/telemetry package witness for the same contract"
+      }
+    ]
+  },
+  "tools.egress-body-read-bounded": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/egress",
+        "test": "TestEgressBodyReadBounded/tools.egress-body-read-bounded",
+        "reason": "std/egress package witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/tool/http",
+        "test": "TestFetchEgressLifetime/tools.egress-body-read-bounded",
+        "reason": "std/tool/http package witness for the same contract"
+      }
+    ]
+  },
+  "tools.egress-per-request-transport-released": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/egress",
+        "test": "TestEgressPerRequestTransportReleased/tools.egress-per-request-transport-released",
+        "reason": "std/egress package witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/tool/http",
+        "test": "TestFetchEgressLifetime/tools.egress-per-request-transport-released",
+        "reason": "std/tool/http package witness for the same contract"
+      }
+    ]
+  },
+  "tools.exact-numeric-fingerprint": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCallAuthorityScenarios/tools.exact-numeric-fingerprint",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/permission",
+        "test": "TestApprovalContract/tools.exact-numeric-fingerprint",
+        "reason": "driver-side permission contract witness"
+      }
+    ]
+  },
+  "tools.not-assembled-until-discovered": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/research-report",
+        "test": "TestResearchReportOffline/tools.not-assembled-until-discovered",
+        "reason": "offline research-report example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/toolsearch",
+        "test": "TestDeferredTools/tools.not-assembled-until-discovered",
+        "reason": "std/toolsearch package witness for the same contract"
+      }
+    ]
+  },
+  "tools.verify-reconciles-unknown": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestVerifySend/tools.verify-reconciles-unknown",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestVerifyReconciliation/tools.verify-reconciles-unknown",
+        "reason": "std policy witness for the same contract"
+      }
+    ]
+  },
+  "working-state.memory-consolidate-at-done": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestMemoryConsolidation/working-state.memory-consolidate-at-done",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/notes",
+        "test": "TestConsolidation/working-state.memory-consolidate-at-done",
+        "reason": "std/notes package witness for the same contract"
+      }
+    ]
+  },
+  "working-state.memory-store-optional": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestOptionalInterfaceFallbacks/working-state.memory-store-optional",
+        "reason": "driver public path for the contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/notes",
+        "test": "TestMemory/working-state.memory-store-optional",
+        "reason": "std/notes package witness for the same contract"
+      }
+    ]
+  },
+  "working-state.notes-survive-compaction": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/research-report",
+        "test": "TestResearchReportOffline/working-state.notes-survive-compaction",
+        "reason": "offline research-report example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/context",
+        "test": "TestTruncateKeepsNotes/working-state.notes-survive-compaction",
+        "reason": "std/context package witness for the same contract"
+      }
+    ]
+  },
+  "working-state.output-paging": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
+        "test": "TestDataAnalystOffline/working-state.output-paging",
+        "reason": "offline data-analyst example witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/outputs",
+        "test": "TestReadOutput/working-state.output-paging",
+        "reason": "std/outputs package witness for the same contract"
+      }
+    ]
+  },
+  "working-state.shared-state-versioned": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/state",
+        "test": "TestSharedStateVersioned/working-state.shared-state-versioned",
+        "reason": "std/state package witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/state",
+        "test": "TestStatePatch/working-state.shared-state-versioned",
+        "reason": "std/state package witness for the same contract"
+      }
+    ]
+  }
+}

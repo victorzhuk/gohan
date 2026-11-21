@@ -111,6 +111,7 @@ func (f *flow) conversationFor() (gohan.Conversation, error) {
 			Checkpoints: f.checkpoints,
 		}),
 		gohan.WithModels(f.model),
+		gohan.WithLimitBaseline(types.BatchLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "camunda-invoice"},
 			Profile: "scripted",

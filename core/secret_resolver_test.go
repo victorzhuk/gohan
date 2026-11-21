@@ -17,7 +17,7 @@ func (r testSecretResolver) Resolve(context.Context, types.Principal, string) (s
 
 func TestWithSecretResolver(t *testing.T) {
 	resolver := testSecretResolver{name: "primary"}
-	stack, err := Build(WithModels(fakeModel{profile: profile("native", true)}), WithSecretResolver(resolver))
+	stack, err := testBuild(WithModels(fakeModel{profile: profile("native", true)}), WithSecretResolver(resolver))
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestWithSecretResolver(t *testing.T) {
 		t.Fatalf("SecretsFrom effect ctx = %v, %v; want bound resolver", got, ok)
 	}
 
-	bare, err := Build(WithModels(fakeModel{profile: profile("native", true)}))
+	bare, err := testBuild(WithModels(fakeModel{profile: profile("native", true)}))
 	if err != nil {
 		t.Fatalf("Build without resolver: %v", err)
 	}

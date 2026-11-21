@@ -46,7 +46,7 @@ func buildEgressTestStackUsingModel(t *testing.T, tool types.Tool, model types.M
 		}),
 	}
 	all = append(all, opts...)
-	return Build(all...)
+	return testBuild(all...)
 }
 
 func newEgressBuildTool(t *testing.T, name string, specOptions ...ToolOption) types.Tool {

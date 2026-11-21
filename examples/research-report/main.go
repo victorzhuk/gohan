@@ -85,19 +85,24 @@ func buildStack(topic string, requests *[]types.ModelRequest, opts ...stackOptio
 		return nil, stores.Stores{}, nil, err
 	}
 	tools := fixtureTools(pair)
+	limits := types.RunLimits{
+		MaxTurns:            20,
+		MaxToolCalls:        40,
+		MaxCost:             cfg.maxCost,
+		MaxWallClock:        time.Minute,
+		SoftRatio:           0.8,
+		MaxDepth:            1,
+		MaxParallelChildren: 4,
+		MaxParallelTools:    4,
+	}
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(stores.Stores{SessionLog: sessions, Audit: stores.NewMemoryAuditLog(), EventLog: stores.NewMemoryEventLog()}),
 		gohan.WithModels(cfg.model),
 		gohan.WithEstimator(stdtokens.Heuristic),
 		gohan.WithCompactionGuard(stdguard.NewContextGuard()),
 		gohan.WithCompactionFallback(stdcontext.NewTruncate(stdcontext.WithTruncateEstimator(stdtokens.Heuristic))),
-		gohan.WithModelMiddleware(limit.Limits(types.RunLimits{
-			MaxTurns:     20,
-			MaxToolCalls: 40,
-			MaxCost:      cfg.maxCost,
-			MaxWallClock: time.Minute,
-			SoftRatio:    0.8,
-		}, types.Pricing{Input: 0.001, Output: 0.002})),
+		gohan.WithLimitBaseline(limits),
+		gohan.WithModelMiddleware(limit.Limits(limits, types.Pricing{Input: 0.001, Output: 0.002})),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "research_report"},
 			Profile: "scripted",

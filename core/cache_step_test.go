@@ -36,7 +36,7 @@ func cacheFlowStack(t *testing.T, opts ...Option) (*Stack, error) {
 			ModelChain: chains.ModelChain{{Name: "prefix", Kind: chains.KindCache}},
 		}),
 	}
-	return Build(append(base, opts...)...)
+	return testBuild(append(base, opts...)...)
 }
 
 func TestCacheStepRefused(t *testing.T) {
@@ -51,7 +51,7 @@ func TestCacheStepRefused(t *testing.T) {
 	})
 
 	t.Run("refused-on-non-readonly-tool", func(t *testing.T) {
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(&funcModel{}),
 			WithNativeAgent(NativeSpec{
 				Request: FlowRequest{Name: "agent"},
@@ -83,7 +83,7 @@ func TestCacheStepRefused(t *testing.T) {
 	})
 
 	t.Run("no-cache-step-no-warning", func(t *testing.T) {
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(&funcModel{}),
 			AllowCache(),
 			WithNativeAgent(NativeSpec{

@@ -201,7 +201,7 @@ func TestFlowComposition(t *testing.T) {
 	})
 
 	t.Run("flow.rag-retrieval-guarded", func(t *testing.T) {
-		s, err := gohan.Build(gohan.AllowAnonymous())
+		s, err := testBuild(gohan.AllowAnonymous())
 		if err != nil || s == nil {
 			t.Fatalf("Build: %v", err)
 		}

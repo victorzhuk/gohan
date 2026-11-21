@@ -277,7 +277,7 @@ func TestLoadDisconnectStorm(t *testing.T) {
 			return types.ToolSpec{}, false
 		})
 		jchain := chains.ToolChain{{Name: "journal", Kind: chains.KindJournal, Use: jmw}}
-		stack, err := Build(
+		stack, err := testBuild(
 			WithStores(loadtest.Wrap(base, faults, loadtest.PortEventLog)),
 			WithModels(model),
 			WithNativeAgent(NativeSpec{
@@ -489,7 +489,7 @@ func TestLoadDisconnectStorm(t *testing.T) {
 			return types.ToolSpec{}, false
 		})
 		jchain := chains.ToolChain{{Name: "journal", Kind: chains.KindJournal, Use: jmw}}
-		stack, err := Build(
+		stack, err := testBuild(
 			WithStores(loadtest.Wrap(base, faults, loadtest.PortEventLog)),
 			WithModels(model),
 			WithNativeAgent(NativeSpec{

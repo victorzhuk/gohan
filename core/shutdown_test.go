@@ -48,7 +48,7 @@ func TestStackShutdownHealth(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("runtime.shutdown-rejects-new", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -64,7 +64,7 @@ func TestStackShutdownHealth(t *testing.T) {
 	})
 
 	t.Run("runtime.readyz-false-on-schema-skew", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -88,7 +88,7 @@ func TestStackShutdownHealth(t *testing.T) {
 	})
 
 	t.Run("runtime.readyz-false-during-shutdown", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -121,7 +121,7 @@ func TestStackShutdownHealth(t *testing.T) {
 	})
 
 	t.Run("runtime.shutdown-grace-exhausted", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -146,7 +146,7 @@ func TestStackShutdownHealth(t *testing.T) {
 	})
 
 	t.Run("shutdown is idempotent", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -175,7 +175,7 @@ func TestStackShutdownHealth(t *testing.T) {
 	})
 
 	t.Run("ready false after completed shutdown", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -196,7 +196,7 @@ func TestConversationShutdownAdmission(t *testing.T) {
 
 	newConv := func(t *testing.T, rt runtime.Runtime) (Conversation, *Stack) {
 		t.Helper()
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

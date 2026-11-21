@@ -51,7 +51,7 @@ func TestBlobProviderID(t *testing.T) {
 			}),
 		)
 		model := &blobUploadingModel{}
-		stack, err := Build(
+		stack, err := testBuild(
 			WithStores(stores.Stores{SessionLog: log, Runs: runs, OutputStore: outs}),
 			WithModels(model),
 			WithNativeAgent(NativeSpec{

@@ -21,7 +21,7 @@ func residencyProfile(name, region string) fakeModel {
 func TestResidencyEnforcedAtBuild(t *testing.T) {
 	t.Run("redaction.residency-enforced-at-build", func(t *testing.T) {
 		t.Run("profile in another region", func(t *testing.T) {
-			_, err := Build(
+			_, err := testBuild(
 				WithTenant(types.Tenant{ID: "t1", Residency: "eu"}),
 				WithModels(residencyProfile("primary", "us")),
 			)
@@ -35,7 +35,7 @@ func TestResidencyEnforcedAtBuild(t *testing.T) {
 			}
 		})
 		t.Run("fallback candidate in another region", func(t *testing.T) {
-			_, err := Build(
+			_, err := testBuild(
 				WithTenant(types.Tenant{ID: "t1", Residency: "eu"}),
 				WithModels(residencyProfile("primary", "eu"), residencyProfile("backup", "us")),
 			)
@@ -44,7 +44,7 @@ func TestResidencyEnforcedAtBuild(t *testing.T) {
 			}
 		})
 		t.Run("store region mismatch", func(t *testing.T) {
-			_, err := Build(
+			_, err := testBuild(
 				WithTenant(types.Tenant{ID: "t1", Residency: "eu"}),
 				WithStores(stores.Stores{
 					SessionLog: stores.NewMemorySessionLog(
@@ -64,7 +64,7 @@ func TestResidencyEnforcedAtBuild(t *testing.T) {
 			}
 		})
 		t.Run("store without region", func(t *testing.T) {
-			_, err := Build(
+			_, err := testBuild(
 				WithTenant(types.Tenant{ID: "t1", Residency: "eu"}),
 				WithStores(stores.Stores{
 					SessionLog: regionlessSessionLog{},
@@ -76,7 +76,7 @@ func TestResidencyEnforcedAtBuild(t *testing.T) {
 			}
 		})
 		t.Run("all regions match", func(t *testing.T) {
-			s, err := Build(
+			s, err := testBuild(
 				WithTenant(types.Tenant{ID: "t1", Residency: "eu"}),
 				WithStores(stores.Stores{
 					SessionLog: stores.NewMemorySessionLog(
@@ -94,10 +94,10 @@ func TestResidencyEnforcedAtBuild(t *testing.T) {
 			}
 		})
 		t.Run("no tenant checks nothing", func(t *testing.T) {
-			if _, err := Build(WithModels(residencyProfile("primary", "us"))); err != nil {
+			if _, err := testBuild(WithModels(residencyProfile("primary", "us"))); err != nil {
 				t.Fatalf("Build: %v", err)
 			}
-			if _, err := Build(
+			if _, err := testBuild(
 				WithTenant(types.Tenant{ID: "t1"}),
 				WithModels(residencyProfile("primary", "us")),
 			); err != nil {

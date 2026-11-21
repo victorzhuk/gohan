@@ -109,7 +109,7 @@ func nativeConvStack(t *testing.T, gen types.ModelFunc, mw types.ModelMiddleware
 	if limits.MaxToolCalls > 0 {
 		opts = append(opts, WithLimits("chat", limits))
 	}
-	stack, err := Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

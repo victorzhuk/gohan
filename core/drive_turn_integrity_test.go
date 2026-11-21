@@ -150,7 +150,7 @@ func integrityStack(t *testing.T, model types.Model, chain chains.ToolChain, ext
 	if cr, ok := runs.(stores.CheckpointRuns); ok {
 		cpOpts = append(cpOpts, stores.WithMemoryCheckpointRuns(cr))
 	}
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,

@@ -238,7 +238,7 @@ func (f *govStack) build(t *testing.T, jr *stores.MemoryJournal, withChain bool,
 			Decider:    dec,
 		}),
 	}
-	stack, err := gohan.Build(append(opts, extra...)...)
+	stack, err := testBuild(append(opts, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

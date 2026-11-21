@@ -93,6 +93,7 @@ func preemptStack(t *testing.T, model types.Model) (*gohan.Stack, gohan.Conversa
 	runsStore := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
 	stack, err := gohan.Build(
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runsStore,

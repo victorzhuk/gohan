@@ -12,7 +12,7 @@ func TestModelBuildScenarios(t *testing.T) {
 	t.Run("model.extra-collision", func(t *testing.T) {
 		spec := nativeSpec("agent", "primary")
 		spec.ModelOptions.Extra = map[string]any{"max_tokens": 10}
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(fakeModel{profile: profile("primary", true)}),
 			WithNativeAgent(spec),
 		)
@@ -25,7 +25,7 @@ func TestModelBuildScenarios(t *testing.T) {
 	t.Run("model.undeclared-fidelity", func(t *testing.T) {
 		spec := nativeSpec("agent", "primary")
 		spec.Request.Blocks = []types.BlockKind{types.KindFile}
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(fakeModel{profile: profile("primary", true)}),
 			WithNativeAgent(spec),
 		)

@@ -226,7 +226,7 @@ func TestConversationSteer(t *testing.T) {
 			}
 			runs := steerNewRuns()
 			events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
-			stack, err := Build()
+			stack, err := testBuild()
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}

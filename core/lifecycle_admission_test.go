@@ -21,7 +21,7 @@ import (
 // flow, so both constructors bind and admit against the same stack.
 func lifecycleStack(t *testing.T) *Stack {
 	t.Helper()
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
 		WithModels(&funcModel{fn: func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 			return func(yield func(types.ModelChunk, error) bool) {
@@ -54,7 +54,7 @@ func lifecycleStack(t *testing.T) *Stack {
 // conversation bound to it. advance moves the store clock forward.
 func lifecycleConversation(t *testing.T, rt runtime.Runtime, opts ...ConversationOption) (*conversation, *stores.MemoryRuns, func(time.Duration)) {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestConstructorBindings(t *testing.T) {
 
 func TestShutdownAdmission(t *testing.T) {
 	t.Run("runtime.shutdown-admission-atomic", func(t *testing.T) {
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

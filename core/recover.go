@@ -311,6 +311,7 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 		// effects a live run uses.
 		ledger := chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry))
 		ctx = chains.WithLimitsState(ctx, ledger)
+		ctx = chains.WithRunLimits(ctx, cfg.limits)
 		var hist stores.History
 		if s.stores.SessionLog != nil {
 			if h, err := s.stores.SessionLog.Load(ctx, run.SessionID); err == nil {

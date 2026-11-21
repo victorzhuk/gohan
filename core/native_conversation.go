@@ -85,6 +85,7 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 	c.newRun = func(ctx context.Context, sessionID string, lease stores.Lease, input []Message) (context.Context, runtime.AgentRun, error) {
 		ledger := chains.NewLimitsState(chains.WithCostTelemetry(c.telemetry))
 		ctx = chains.WithLimitsState(ctx, ledger)
+		ctx = chains.WithRunLimits(ctx, cfg.limits)
 
 		hist, err := c.load(ctx, sessionID)
 		if err != nil {
@@ -138,6 +139,7 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 	c.newResumeRun = func(ctx context.Context, sessionID string, hist stores.History, seed float64) (context.Context, runtime.Runtime, runtime.AgentRun, *chains.LimitsState, error) {
 		ledger := chains.NewLimitsStateSeeded(seed, chains.WithCostTelemetry(c.telemetry))
 		ctx = chains.WithLimitsState(ctx, ledger)
+		ctx = chains.WithRunLimits(ctx, cfg.limits)
 		ctx = c.loadSessionState(ctx, sessionID)
 
 		tc := stack.nativeTurnConfig(cfg)

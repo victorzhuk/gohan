@@ -68,7 +68,7 @@ func (r *limitStopRT) Step(_ context.Context, st runtime.State) (runtime.State, 
 
 func TestRuntimeFinishError(t *testing.T) {
 	t.Run("runtime.finish-error-no-done", func(t *testing.T) {
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -449,7 +449,7 @@ func TestRecoveryTailRedaction(t *testing.T) {
 		)
 		evlog := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
 		maps := stores.NewMemoryRedactionMaps()
-		stack, err := Build(
+		stack, err := testBuild(
 			WithStores(stores.Stores{
 				SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 				Runs:       runs,
@@ -600,7 +600,7 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 			}),
 		)
 		runs := memRuns
-		stack2, err := Build(
+		stack2, err := testBuild(
 			WithStores(stores.Stores{
 				SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 				Runs:       runs,

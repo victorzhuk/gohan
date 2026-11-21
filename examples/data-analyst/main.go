@@ -246,6 +246,7 @@ func (e *analysisEnv) conversation(model types.Model, set sandbox.ToolSet, handl
 			OutputStore: e.Redacting,
 		}),
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(types.AgenticLimits),
 		gohan.WithTelemetry(tel),
 		gohan.WithSecretResolver(newFakeSecretResolver(fixtureSecretValue)),
 		gohan.WithEgressClient(func(types.EgressPolicy) *http.Client { return http.DefaultClient }),

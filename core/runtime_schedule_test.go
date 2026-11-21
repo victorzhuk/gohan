@@ -18,7 +18,7 @@ import (
 // tools, so the cap and the hint arrive through the resolved strategy.
 func scheduleStack(t *testing.T, opts ...Option) runtime.SchedulerConfig {
 	t.Helper()
-	stack, err := Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

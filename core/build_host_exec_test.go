@@ -17,6 +17,7 @@ func buildLog(t *testing.T, tools []types.Tool, foreign []ForeignSpec) string {
 	spec := nativeSpec("agent", "primary")
 	spec.Tools = tools
 	opts := []Option{
+		WithLimitBaseline(testRunLimits),
 		WithLogger(slog.New(slog.NewTextHandler(&buf, nil))),
 		WithModels(fakeModel{profile: profile("primary", true)}),
 		WithNativeAgent(spec),

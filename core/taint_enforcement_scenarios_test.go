@@ -88,7 +88,7 @@ func TestTaintEnforcementScenarios(t *testing.T) {
 					return types.TaintDeny, "emergency deny"
 				}
 			}
-			stack, err := gohan.Build(
+			stack, err := testBuild(
 				gohan.AllowAnonymous(),
 				gohan.WithTelemetry(telemetry),
 				gohan.WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)), Runs: runs, Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(time.Now), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom))}),

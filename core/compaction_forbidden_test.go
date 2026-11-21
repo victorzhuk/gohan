@@ -63,7 +63,7 @@ func forbiddenPublicationMessage(p stores.CompactionPublication, summary []types
 // reconciliation stays the flow's only compaction duty.
 func forbiddenNativeStack(t *testing.T, st stores.Stores, model *publicPathModel) *Stack {
 	t.Helper()
-	s, err := Build(
+	s, err := testBuild(
 		WithModels(model),
 		WithStores(st),
 		WithNativeAgent(NativeSpec{
@@ -185,7 +185,7 @@ func TestCompactionForbidden(t *testing.T) {
 		src := &summarizingSource{summary: "s"}
 		st := publicPathStores()
 		st.Audit = failingAudit{stores.NewMemoryAuditLog()}
-		stack, err := Build(
+		stack, err := testBuild(
 			WithModels(model),
 			WithStores(st),
 			WithNativeAgent(NativeSpec{

@@ -400,6 +400,7 @@ func newIncident() (*incident, error) {
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(stores.Stores{SessionLog: sessions, Checkpoints: stores.NewMemoryCheckpoints()}),
 		gohan.WithModels(&incidentScript{}),
+		gohan.WithLimitBaseline(types.AgenticLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: flowName},
 			Profile: "scripted",

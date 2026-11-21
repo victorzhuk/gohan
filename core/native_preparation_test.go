@@ -126,7 +126,7 @@ func prepStack(t *testing.T, gen types.ModelFunc, tools []types.Tool, chain chai
 		}),
 		WithLimits("chat", nativeConvLimits(8)),
 	}
-	stack, err := Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

@@ -109,7 +109,7 @@ func TestCalibrationWiring(t *testing.T) {
 		profile: types.ModelProfile{Name: "calib-wire", ContextWindow: 20000, Caps: types.Caps{Tools: true}},
 		script:  scriptTurns{turns: [][]types.ModelChunk{{{Usage: &types.Usage{InputTokens: 12000}}, turnTextChunk("ok")}}},
 	}
-	stack, err := Build(
+	stack, err := testBuild(
 		WithModels(m),
 		WithStores(publicPathStores()),
 		WithEstimator(fixedEstimator{n: 10000}),

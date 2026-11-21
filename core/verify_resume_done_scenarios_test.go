@@ -197,7 +197,7 @@ func newVerifyResumeFixture(t *testing.T, gateAsks bool, journal stores.Journal,
 	if verifier != nil {
 		buildOpts = append(buildOpts, gohan.WithVerifier(verifier(journal, lookup)))
 	}
-	stack, err := gohan.Build(buildOpts...)
+	stack, err := testBuild(buildOpts...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

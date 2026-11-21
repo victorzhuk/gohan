@@ -106,7 +106,7 @@ func TestModelStepJournal(t *testing.T) {
 				Journal:     journal,
 			}),
 		}
-		stack, err := Build(opts...)
+		stack, err := testBuild(opts...)
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

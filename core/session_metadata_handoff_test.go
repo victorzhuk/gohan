@@ -261,7 +261,7 @@ func TestSessionMetadataHandoff(t *testing.T) {
 		const operatorMarker = "an operator turn follows"
 		log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
 		var reqs []types.ModelRequest
-		stack, err := Build(
+		stack, err := testBuild(
 			WithPrompts(chains.PromptSet{OperatorTurn: operatorMarker, Version: "v1"}),
 			WithModels(&funcModel{fn: func(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 				reqs = append(reqs, req)
@@ -392,7 +392,7 @@ func TestSessionMetadataHandoff(t *testing.T) {
 			stores.WithFeedbackSessionOwner(func(_ context.Context, sid string) (types.SessionOwner, error) {
 				return ownerOf(t, log, sid), nil
 			}))
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

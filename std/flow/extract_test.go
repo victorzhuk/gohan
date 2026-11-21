@@ -82,7 +82,7 @@ func recipeStack(t *testing.T, prompts chains.PromptSet, models ...*scriptedMode
 	for i, m := range models {
 		ms[i] = m
 	}
-	s, err := gohan.Build(append([]gohan.Option{gohan.WithModels(ms...)}, gohan.WithPrompts(prompts))...)
+	s, err := testBuild(append([]gohan.Option{gohan.WithModels(ms...)}, gohan.WithPrompts(prompts))...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

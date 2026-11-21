@@ -138,6 +138,7 @@ func buildStack(requests *[]types.ModelRequest, opts ...stackOption) (*gohan.Sta
 		gohan.WithCompactionGuard(stdguard.NewContextGuard()),
 		gohan.WithCompactionFallback(stdcontext.NewTruncate(stdcontext.WithTruncateEstimator(stdtokens.Heuristic))),
 		gohan.WithModelMiddleware(limit.Limits(types.BatchLimits, types.Pricing{Input: 0.001, Output: 0.002})),
+		gohan.WithLimitBaseline(types.BatchLimits),
 		skills.Wire(skillSet),
 	)
 	if cfg.limits != nil {

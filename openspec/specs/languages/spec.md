@@ -117,16 +117,6 @@ ID: `languages.schema-mismatch-rejected`
 - WHEN a `call` output does not match the next step's declared input schema
 - THEN `Build` fails naming both steps
 
-#### Scenario: expression cannot escape
-ID: `languages.expression-cannot-escape`
-- WHEN an expression references a function not in the `ExprEnv`
-- THEN compilation fails at `Build`
-
-#### Scenario: expression budget
-ID: `languages.expression-budget`
-- WHEN an expression's `Cost()` exceeds the flow's `ExprBudget`
-- THEN `Build` rejects it; WHEN runtime evaluation exceeds the budget THEN the step fails `Permanent`
-
 #### Scenario: language admission
 ID: `languages.language-admission`
 - WHEN a `Lang` without `StepLimit` is configured as `ExprLang`

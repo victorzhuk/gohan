@@ -250,7 +250,7 @@ func invariantJournalStack(t *testing.T, model *recordingModel, log stores.Sessi
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	stack, err := gohan.Build(
+	stack, err := testBuild(
 		gohan.WithStores(stores.Stores{SessionLog: log, Journal: journal}),
 		gohan.WithModels(model),
 		gohan.WithNativeAgent(gohan.NativeSpec{
@@ -388,7 +388,7 @@ func compactionViewStack(t *testing.T, model *recordingModel, st stores.Stores, 
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	stack, err := gohan.Build(
+	stack, err := testBuild(
 		gohan.WithStores(st),
 		gohan.WithModels(model),
 		gohan.WithNativeAgent(gohan.NativeSpec{

@@ -12,7 +12,7 @@ import (
 
 func crossInstanceConvs(t *testing.T, rt runtime.Runtime, opts ...ConversationOption) (*conversation, *conversation) {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

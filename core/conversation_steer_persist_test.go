@@ -19,7 +19,7 @@ func TestConversationSteerPersisted(t *testing.T) {
 	log := steerLog(t)
 	runs := steerNewRuns()
 	events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

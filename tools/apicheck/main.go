@@ -234,10 +234,22 @@ type breakage string
 // a string, so baseline and candidate graphs compare without pointer
 // equality.
 type symbol struct {
+	render      string
+	identity    string
+	fields      map[string]string
+	isStruct    bool
+	methods     map[string]methodShape
+	isInterface bool
+	typeName    string
+}
+
+// methodShape is one entry of an interface's completed method set: its
+// rendered signature and its package-qualified identity. Both compare, so
+// neither a textual collision nor a same-shaped type from another package
+// passes for an unchanged method.
+type methodShape struct {
 	render   string
 	identity string
-	fields   map[string]string
-	isStruct bool
 }
 
 // modMode constants select the go list module mode. -mod=mod is permitted
@@ -321,13 +333,40 @@ func callableIdentity(identity string) string {
 	return identity
 }
 
+// gohanHandles names the package-qualified gohan handles whose completed
+// method sets may grow additively across releases: the Conversation handle
+// and the generic Flow handle, both at import path github.com/victorzhuk/gohan.
+// A same-named interface in any other package is a port and stays frozen.
+var gohanHandles = map[string]bool{
+	"github.com/victorzhuk/gohan.Conversation": true,
+	"github.com/victorzhuk/gohan.Flow":         true,
+}
+
+// handleGrowsCompatibly reports whether the handle's completed method set
+// only grew: every base method survives with the same rendered signature
+// and identity in head. A removal or any signature change breaks, and an
+// imported parameter type change breaks through its identity.
+func handleGrowsCompatibly(base, head *symbol) bool {
+	for name, m := range base.methods {
+		if head.methods[name] != m {
+			return false
+		}
+	}
+	return true
+}
+
 // breaking reports whether one symbol change cannot survive source
 // compatibility. A change of the canonical named identity always breaks:
 // alpha.Coder and beta.Coder are different types however equal their shapes
 // are. Two struct types of one identity compare field-wise: every exported
 // field present in base must survive with the same type in head; fields
-// added in head are keyed-literal-compatible growth.
+// added in head are keyed-literal-compatible growth. The gohan handles are
+// the one carve-out: their completed method sets may grow additively, while
+// a removed or changed method still breaks.
 func breaking(base, head *symbol) bool {
+	if base.isInterface && head.isInterface && base.typeName == head.typeName && gohanHandles[base.typeName] {
+		return !handleGrowsCompatibly(base, head)
+	}
 	if base.identity != head.identity {
 		return true
 	}
@@ -719,16 +758,20 @@ func packageSymbols(pkg *types.Package) map[string]*symbol {
 // equal.
 func shapeSymbol(shape types.Type, q types.Qualifier, self *types.TypeName) *symbol {
 	identity := canonicalType(shape)
-	if self != nil && !self.IsAlias() && identity != "" {
-		identity = canonicalName(self)
+	typeName := ""
+	if self != nil && !self.IsAlias() {
+		typeName = canonicalName(self)
+		if identity != "" {
+			identity = typeName
+		}
 	}
 	switch t := shape.(type) {
 	case *types.Struct:
 		render, fields := structShape(t, q)
 		return &symbol{render: render, identity: identity, fields: fields, isStruct: true}
 	case *types.Interface:
-		render, id := interfaceShape(t, q)
-		return &symbol{render: render, identity: identity + id}
+		render, id, methods := interfaceShape(t, q)
+		return &symbol{render: render, identity: identity + id, methods: methods, isInterface: true, typeName: typeName}
 	default:
 		return &symbol{render: types.TypeString(shape, q), identity: identity}
 	}
@@ -882,21 +925,25 @@ func structShape(st *types.Struct, q types.Qualifier) (string, map[string]string
 // only moves between an interface and its embeds keeps the set identical
 // and stays compatible. Identities compare package-qualified signatures, so
 // equal method shapes from different packages never collide.
-func interfaceShape(it *types.Interface, q types.Qualifier) (string, string) {
+func interfaceShape(it *types.Interface, q types.Qualifier) (string, string, map[string]methodShape) {
 	parts := make([]string, 0, it.NumMethods())
 	ids := make([]string, 0, it.NumMethods())
+	methods := make(map[string]methodShape, it.NumMethods())
 	for i := range it.NumMethods() {
 		m := it.Method(i)
 		sig, ok := m.Type().(*types.Signature)
 		if !ok {
 			continue
 		}
-		parts = append(parts, m.Name()+" "+signatureString(sig, q))
-		ids = append(ids, m.Name()+" "+signatureIdentity(sig, ""))
+		render := signatureString(sig, q)
+		identity := signatureIdentity(sig, "")
+		parts = append(parts, m.Name()+" "+render)
+		ids = append(ids, m.Name()+" "+identity)
+		methods[m.Name()] = methodShape{render: render, identity: identity}
 	}
 	sort.Strings(parts)
 	sort.Strings(ids)
-	return "interface{" + strings.Join(parts, ";") + "}", strings.Join(ids, ";")
+	return "interface{" + strings.Join(parts, ";") + "}", strings.Join(ids, ";"), methods
 }
 
 func sortedKeys[V any](m map[string]V) []string {

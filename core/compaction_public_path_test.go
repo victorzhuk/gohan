@@ -101,7 +101,7 @@ func publicPathStack(t *testing.T, model *publicPathModel, src *summarizingSourc
 		WithCompactionFallback(shrinkProjection{drop: 4}),
 		WithCompactionGuard(stdguard.NewContextGuard()),
 	}, extra...)
-	s, err := Build(opts...)
+	s, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -343,7 +343,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		fb := &countingFallback{inner: shrinkProjection{drop: 40}}
 		tel := &guardCountTelemetry{}
 		st := publicPathStores()
-		stack, err := Build(
+		stack, err := testBuild(
 			WithModels(model),
 			WithStores(st),
 			WithNativeAgent(NativeSpec{
@@ -441,7 +441,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		fb := &countingFallback{inner: shrinkProjection{drop: 4}}
 		tel := &guardCountTelemetry{}
 		st := publicPathStores()
-		stack, err := Build(
+		stack, err := testBuild(
 			WithModels(model),
 			WithStores(st),
 			WithNativeAgent(NativeSpec{
@@ -534,7 +534,7 @@ func TestCompactionPublicPath(t *testing.T) {
 				WithCompactionFallback(shrinkProjection{drop: 1}),
 				WithCompactionGuard(stdguard.NewContextGuard()),
 			}, extra...)
-			_, err := Build(opts...)
+			_, err := testBuild(opts...)
 			return err
 		}
 		err := build()
@@ -546,7 +546,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		}
 		// A counting model needs no declared estimator while the injected
 		// fallback validates.
-		if _, err := Build(
+		if _, err := testBuild(
 			WithModels(&publicPathModel{}),
 			WithStores(publicPathStores()),
 			WithNativeAgent(spec),
@@ -574,7 +574,7 @@ func TestCompactionPublicPath(t *testing.T) {
 				WithNativeAgent(spec),
 				WithCompactionGuard(stdguard.NewContextGuard()),
 			}, extra...)
-			_, err := Build(opts...)
+			_, err := testBuild(opts...)
 			return err
 		}
 		err := build()
@@ -601,7 +601,7 @@ func TestCompactionPublicPath(t *testing.T) {
 			}}
 			src2 := &summarizingSource{summary: "s"}
 			st := publicPathStores()
-			stack, err := Build(
+			stack, err := testBuild(
 				WithModels(opaqueModel, textModel),
 				WithStores(st),
 				WithNativeAgent(NativeSpec{
@@ -749,7 +749,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		build := func(primaryCaps types.CompactionMode) error {
 			primary := profile("opaque-primary", true)
 			primary.Caps.Compaction = primaryCaps
-			_, err := Build(
+			_, err := testBuild(
 				WithModels(fakeModel{primary}, fakeModel{profile("text-fallback", true)}),
 				WithStores(publicPathStores()),
 				WithNativeAgent(NativeSpec{
@@ -787,7 +787,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		echo := &echoTool{}
 		src := &summarizingSource{summary: "s"}
 		st := publicPathStores()
-		stack, err := Build(
+		stack, err := testBuild(
 			WithModels(m),
 			WithStores(st),
 			WithEstimator(runeEstimator{}),
@@ -865,7 +865,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
 		st.Checkpoints = cps
 		st.Runs = runs
-		stack, err := Build(
+		stack, err := testBuild(
 			WithModels(m),
 			WithStores(st),
 			WithEstimator(runeEstimator{}),
@@ -972,7 +972,7 @@ func TestCompactionPublicPath(t *testing.T) {
 			}
 			src := &summarizingSource{summary: "s"}
 			st := publicPathStores()
-			stack, err := Build(
+			stack, err := testBuild(
 				WithModels(m),
 				WithStores(st),
 				WithNativeAgent(NativeSpec{
@@ -1231,7 +1231,7 @@ func TestCompactionPublicPathReconciled(t *testing.T) {
 			src := &summarizingSource{summary: "s"}
 			st := publicPathStores()
 			st.Audit = failingAudit{stores.NewMemoryAuditLog()}
-			s, err := Build(
+			s, err := testBuild(
 				WithModels(model),
 				WithStores(st),
 				WithNativeAgent(NativeSpec{

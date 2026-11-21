@@ -28,7 +28,7 @@ func TestQuarantine(t *testing.T) {
 
 	t.Run("record-one-block-per-origin", func(t *testing.T) {
 		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithStores(stores.Stores{SessionLog: log}),
 		)
@@ -86,7 +86,7 @@ func TestQuarantine(t *testing.T) {
 			Name: "native",
 			Caps: types.Caps{Constrained: true},
 		}, gohantest.Text(`{"iban":"`+iban+`","name":"`+value.Name+`"}`))
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithStores(stores.Stores{SessionLog: log}),
 			gohan.WithModels(model),
@@ -190,7 +190,7 @@ func TestQuarantine(t *testing.T) {
 				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 			},
 		}
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithTelemetry(telemetry),
 			gohan.WithStores(stores.Stores{SessionLog: log, Runs: runs, Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(time.Now), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom))}),
@@ -261,7 +261,7 @@ func TestQuarantine(t *testing.T) {
 			principal, ok := types.PrincipalFrom(ctx)
 			return types.RunInfo{Principal: principal}, ok
 		}))
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithStores(stores.Stores{SessionLog: log, Runs: runs}),
 			gohan.WithModels(model),

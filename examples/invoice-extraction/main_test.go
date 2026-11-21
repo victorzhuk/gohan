@@ -34,6 +34,7 @@ func TestInvoiceExtractionOffline(t *testing.T) {
 		dropper := answerModel(fixtureProfile("paper", types.Dropped), types.DeltaText, fixtureInvoiceText)
 		_, err := gohan.Build(append(std.Defaults(),
 			gohan.WithModels(dropper),
+			gohan.WithLimitBaseline(types.BatchLimits),
 			gohan.WithNativeAgent(spec(false)),
 		)...)
 		if !errors.Is(err, gohan.ErrFidelityDropped) {
@@ -44,6 +45,7 @@ func TestInvoiceExtractionOffline(t *testing.T) {
 		}
 		if _, err := gohan.Build(append(std.Defaults(),
 			gohan.WithModels(dropper),
+			gohan.WithLimitBaseline(types.BatchLimits),
 			gohan.WithNativeAgent(spec(true)),
 		)...); err != nil {
 			t.Fatalf("build with AllowDrop(File) = %v, want the flow admitted", err)
@@ -51,6 +53,7 @@ func TestInvoiceExtractionOffline(t *testing.T) {
 		carrier := answerModel(fixtureProfile("paper", types.Preserved), types.DeltaText, fixtureInvoiceText)
 		if _, err := gohan.Build(append(std.Defaults(),
 			gohan.WithModels(carrier),
+			gohan.WithLimitBaseline(types.BatchLimits),
 			gohan.WithNativeAgent(spec(false)),
 		)...); err != nil {
 			t.Fatalf("build with File Preserved = %v, want the flow admitted", err)

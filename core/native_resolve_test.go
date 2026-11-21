@@ -31,7 +31,7 @@ func TestResolveNative(t *testing.T) {
 		tool := &fakeNativeTool{spec: types.ToolSpec{Name: "search", Executor: types.ByHarness}}
 		spec := nativeSpec("agent", "primary")
 		spec.Tools = []types.Tool{tool}
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(fakeModel{profile: profile("primary", true)}),
 			WithModelMiddleware(mw),
 			WithLimits("agent", types.InteractiveLimits),
@@ -74,7 +74,7 @@ func TestResolveNative(t *testing.T) {
 	t.Run("constrained-without-cap-rejected", func(t *testing.T) {
 		spec := nativeSpec("agent", "plain")
 		spec.Request.Strategy = StructuredConstrained
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(fakeModel{profile: profile("plain", false)}),
 			WithNativeAgent(spec),
 		)
@@ -84,7 +84,7 @@ func TestResolveNative(t *testing.T) {
 	})
 
 	t.Run("unknown-profile-rejected", func(t *testing.T) {
-		_, err := Build(WithNativeAgent(nativeSpec("agent", "ghost")))
+		_, err := testBuild(WithNativeAgent(nativeSpec("agent", "ghost")))
 		if err == nil || !strings.Contains(err.Error(), "not configured") {
 			t.Fatalf("err = %v, want unknown profile", err)
 		}
@@ -93,7 +93,7 @@ func TestResolveNative(t *testing.T) {
 	t.Run("unknown-fallback-rejected", func(t *testing.T) {
 		spec := nativeSpec("agent", "primary")
 		spec.Request.Fallback = "ghost"
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(fakeModel{profile: profile("primary", true)}),
 			WithNativeAgent(spec),
 		)
@@ -106,7 +106,7 @@ func TestResolveNative(t *testing.T) {
 		model := &countingModel{profile: profile("plain", false)}
 		spec := nativeSpec("agent", "plain")
 		spec.Request.Strategy = StructuredConstrained
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(model),
 			WithNativeAgent(spec),
 		)

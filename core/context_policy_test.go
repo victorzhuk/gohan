@@ -56,7 +56,7 @@ func policyTestStack(t *testing.T, model *recordingModel, opts ...gohan.Option) 
 		gohan.WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
 		gohan.WithModels(model),
 	}, opts...)
-	stack, err := gohan.Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

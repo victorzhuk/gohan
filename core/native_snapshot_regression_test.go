@@ -102,7 +102,7 @@ func TestResolveNativeOwnsDefinitionSlices(t *testing.T) {
 			if tc.mw != nil {
 				opts = append(opts, WithModelMiddleware(tc.mw))
 			}
-			s, err := Build(opts...)
+			s, err := testBuild(opts...)
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
@@ -169,7 +169,7 @@ func TestNativeConversationDefinitionMutationDoesNotChangeExecution(t *testing.T
 			return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 		},
 	}
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
 		WithModels(&funcModel{fn: toolCallTurn()}),
 		WithLimits("chat", nativeConvLimits(4)),

@@ -41,7 +41,7 @@ func TestConversationCancelAuthorization(t *testing.T) {
 				return types.RunInfo{Principal: p}, ok
 			}),
 		)}
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -102,7 +102,7 @@ func TestSessionsListingOwnerScoped(t *testing.T) {
 	if _, err := log.Append(types.WithPrincipal(bg, other), "s-other", 0, userMsg("hi")); err != nil {
 		t.Fatalf("seed other session: %v", err)
 	}
-	stack, err := Build(WithStores(stores.Stores{SessionLog: log}))
+	stack, err := testBuild(WithStores(stores.Stores{SessionLog: log}))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

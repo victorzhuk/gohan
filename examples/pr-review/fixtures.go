@@ -367,6 +367,7 @@ func buildStack(opts ...stackOption) (*gohan.Stack, stores.Stores, error) {
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(cfg.stores),
 		gohan.WithModels(cfg.model),
+		gohan.WithLimitBaseline(types.BatchLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request:   gohan.FlowRequest{Name: reviewFlowName},
 			Profile:   fixtureProfileName,

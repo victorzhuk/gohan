@@ -79,7 +79,7 @@ func (r *stallRT) Step(ctx context.Context, st runtime.State) (runtime.State, []
 
 func streamSetup(t *testing.T, rt runtime.Runtime, opts ...ConversationOption) *conversation {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestStreamLifetime(t *testing.T) {
 	})
 
 	t.Run("streams.detached-requires-log", func(t *testing.T) {
-		stack, err := Build()
+		stack, err := testBuild()
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

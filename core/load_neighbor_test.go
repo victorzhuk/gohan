@@ -155,7 +155,7 @@ func neighborStack(t *testing.T, model types.Model, tools []types.Tool) (*Stack,
 		}),
 	)
 	evlog := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:       runs,

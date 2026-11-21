@@ -345,7 +345,7 @@ func foreignAccountBuild(
 	if recovery != nil {
 		opts = append(opts, gohan.WithRecoveryRuntime("chat", recovery))
 	}
-	stack, err := gohan.Build(append(opts, extra...)...)
+	stack, err := testBuild(append(opts, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

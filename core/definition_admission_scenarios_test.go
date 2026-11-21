@@ -32,7 +32,7 @@ func stubCompiler(*Stack, flowdef.Definition) (CompiledDefinition, error) {
 
 func TestBuildDefinitionAdmission(t *testing.T) {
 	t.Run("languages.unknown-call-rejected", func(t *testing.T) {
-		_, err := Build(WithDefinitions(DefinitionSource{Def: flowdef.Definition{
+		_, err := testBuild(WithDefinitions(DefinitionSource{Def: flowdef.Definition{
 			Name: "quote",
 			Steps: []flowdef.Step{{
 				ID:   "price",
@@ -51,7 +51,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 	})
 
 	t.Run("languages.schema-mismatch-rejected", func(t *testing.T) {
-		_, err := Build(WithDefinitions(DefinitionSource{Def: flowdef.Definition{
+		_, err := testBuild(WithDefinitions(DefinitionSource{Def: flowdef.Definition{
 			Name: "pipe",
 			Steps: []flowdef.Step{
 				{
@@ -107,7 +107,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 				},
 			},
 		}
-		if _, err := Build(
+		if _, err := testBuild(
 			WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
 			WithDefinitions(DefinitionSource{Def: matched}),
 			WithDefinitionCompiler(stubCompiler),
@@ -117,12 +117,12 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 	})
 
 	t.Run("languages.language-admission", func(t *testing.T) {
-		_, err := Build(WithExprLang(fakeLang{caps: flowdef.Deterministic}))
+		_, err := testBuild(WithExprLang(fakeLang{caps: flowdef.Deterministic}))
 		if !errors.Is(err, types.ErrLangNotAdmitted) {
 			t.Fatalf("err = %v, want ErrLangNotAdmitted", err)
 		}
 
-		_, err = Build(WithScriptLang(fakeLang{}))
+		_, err = testBuild(WithScriptLang(fakeLang{}))
 		if !errors.Is(err, types.ErrLangNotAdmitted) {
 			t.Fatalf("script err = %v, want ErrLangNotAdmitted", err)
 		}
@@ -137,7 +137,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 				For:  &flowdef.ForStep{Max: 0},
 			}},
 		}
-		_, err := Build(WithDefinitions(DefinitionSource{Def: unbounded}))
+		_, err := testBuild(WithDefinitions(DefinitionSource{Def: unbounded}))
 		if err == nil {
 			t.Fatalf("build accepted a for step with max 0")
 		}
@@ -161,7 +161,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 				},
 			}},
 		}
-		if _, err := Build(
+		if _, err := testBuild(
 			WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
 			WithDefinitions(DefinitionSource{Def: bounded}),
 			WithDefinitionCompiler(stubCompiler),

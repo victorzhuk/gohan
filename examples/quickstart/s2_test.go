@@ -137,6 +137,19 @@ func (b *pgBooking) Call(ctx context.Context, args json.RawMessage) (types.ToolR
 	return res, tx.Commit(ctx)
 }
 
+// testRunLimits is permissive: stacks that do not exercise limits keep
+// their previous unbounded behavior.
+var testRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
 func s2Stack(t *testing.T, st testinfra.Stores, model types.Model, flow string, decider types.Decider[*permission.ToolInvocation, permission.Verdict]) (gohan.Conversation, *pgBooking, *gohan.Stack) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `CREATE TABLE IF NOT EXISTS booking (id text PRIMARY KEY)`); err != nil {
@@ -155,6 +168,7 @@ func s2Stack(t *testing.T, st testinfra.Stores, model types.Model, flow string, 
 	stack, err := gohan.Build(
 		gohan.WithStores(st.Ports()),
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(spec),
 		gohan.WithRecoveryRuntime(flow, runtime.NewNative()),
 	)

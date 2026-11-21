@@ -1,6 +1,10 @@
 package chains
 
-import "context"
+import (
+	"context"
+
+	"github.com/victorzhuk/gohan/core/types"
+)
 
 type limitsStateKey struct{}
 
@@ -18,3 +22,77 @@ func LimitsStateFrom(ctx context.Context) (*LimitsState, bool) {
 	}
 	return st, true
 }
+
+type runLimitsKey struct{}
+type treeGateKey struct{}
+
+// WithRunLimits carries the flow's resolved run limits and, when the
+// context carries no tree gate yet, installs one sized by
+// MaxParallelChildren. The first installer in a run tree sizes the gate;
+// sub-flow contexts inherit it, so overlapping waves share one admission
+// cap while each run keeps its own resolved values.
+func WithRunLimits(ctx context.Context, l types.RunLimits) context.Context {
+	ctx = context.WithValue(ctx, runLimitsKey{}, l)
+	if l.MaxParallelChildren > 0 {
+		if _, ok := TreeGateFrom(ctx); !ok {
+			ctx = WithTreeGate(ctx, NewTreeGate(l.MaxParallelChildren))
+		}
+	}
+	return ctx
+}
+
+// RunLimitsFrom reports the resolved run limits the context carries, if
+// any. Limit middleware prefers it over its configured argument and a
+// fan-out wave reads its default cap from it; absent, both fall back to
+// what they were given, so standalone use keeps its configured behavior.
+func RunLimitsFrom(ctx context.Context) (types.RunLimits, bool) {
+	l, ok := ctx.Value(runLimitsKey{}).(types.RunLimits)
+	return l, ok
+}
+
+// TreeGate admits simultaneous children across one run tree. Overlapping
+// waves in the same tree share the gate, so the tree's
+// MaxParallelChildren bounds the total running children, not each wave.
+type TreeGate struct {
+	sem chan struct{}
+}
+
+// NewTreeGate returns a gate that admits capacity children at once.
+func NewTreeGate(capacity int) *TreeGate {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &TreeGate{sem: make(chan struct{}, capacity)}
+}
+
+// Capacity reports how many children the gate admits at once.
+func (g *TreeGate) Capacity() int { return cap(g.sem) }
+
+// WithTreeGate carries the run tree's admission gate in ctx.
+func WithTreeGate(ctx context.Context, g *TreeGate) context.Context {
+	return context.WithValue(ctx, treeGateKey{}, g)
+}
+
+// TreeGateFrom reports the gate the context carries, if any.
+func TreeGateFrom(ctx context.Context) (*TreeGate, bool) {
+	g, ok := ctx.Value(treeGateKey{}).(*TreeGate)
+	if !ok || g == nil {
+		return nil, false
+	}
+	return g, true
+}
+
+// Acquire holds one child slot, blocking until a slot frees or ctx ends.
+// The caller releases the slot with Release when its child finishes, so
+// cancellation never leaks a slot.
+func (g *TreeGate) Acquire(ctx context.Context) bool {
+	select {
+	case g.sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Release frees one child slot.
+func (g *TreeGate) Release() { <-g.sem }

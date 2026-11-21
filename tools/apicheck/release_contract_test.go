@@ -217,10 +217,34 @@ func fixtureEnv(t *testing.T, proxy, modCache string) []string {
 	)
 }
 
-func runVerifier(t *testing.T, modDir, proxy string) (string, int) {
+// writeReleaseTree assembles the disposable release inventory the verifier
+// requires: a root whose go.work use block and adapter/ directory agree on
+// exactly one fixture module, because the verifier only accepts
+// adapter/<base> subjects from the inventory it names.
+func writeReleaseTree(t *testing.T, modDir string) string {
 	t.Helper()
+	repo := t.TempDir()
+	base := filepath.Base(modDir)
+	adapterDir := filepath.Join(repo, "adapter", base)
+	if err := os.MkdirAll(filepath.Dir(adapterDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(adapterDir, os.DirFS(modDir)); err != nil {
+		t.Fatal(err)
+	}
+	goWork := "go 1.27\n\nuse ./adapter/" + base + "\n"
+	if err := os.WriteFile(filepath.Join(repo, "go.work"), []byte(goWork), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func runVerifier(t *testing.T, bin, modDir, proxy string) (string, int) {
+	t.Helper()
+	repo := writeReleaseTree(t, modDir)
 	var stdout bytes.Buffer
-	cmd := exec.Command("go", "run", "../adapterverify", "-mod", modDir)
+	cmd := exec.Command(bin, "-mod", "adapter/"+filepath.Base(modDir))
+	cmd.Dir = repo
 	cmd.Env = fixtureEnv(t, proxy, "")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stdout
@@ -244,9 +268,16 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	proxy := gohanProxyFile(t, "v0.1.0", "v0.2.0")
 	before := gitTags(t)
 
+	bin := filepath.Join(t.TempDir(), "adapterverify")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = filepath.Join("..", "adapterverify")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build adapterverify: %v\n%s", err, out)
+	}
+
 	// replacement-refused: the replace directive must be refused and named.
-	refused := writeFixtureModule(t, fixtureSpec{dirName: "verify", withReplace: true, rootVersion: "v0.2.0"}, proxy)
-	out, code := runVerifier(t, refused, proxy)
+	refused := writeFixtureModule(t, fixtureSpec{dirName: "docker", withReplace: true, rootVersion: "v0.2.0"}, proxy)
+	out, code := runVerifier(t, bin, refused, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a go.mod with a replace directive; exit 0, output:\n%s", out)
 	}
@@ -256,8 +287,8 @@ func TestReleaseVerificationCLI(t *testing.T) {
 
 	// wrong-root-refused: a root requirement other than v0.2.0 is refused
 	// before any command rewrites or fetches it.
-	wrongRoot := writeFixtureModule(t, fixtureSpec{dirName: "verify", rootVersion: "v0.1.0"}, proxy)
-	out, code = runVerifier(t, wrongRoot, proxy)
+	wrongRoot := writeFixtureModule(t, fixtureSpec{dirName: "docker", rootVersion: "v0.1.0"}, proxy)
+	out, code = runVerifier(t, bin, wrongRoot, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a go.mod requiring gohan v0.1.0; exit 0, output:\n%s", out)
 	}
@@ -269,7 +300,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	// carrying its telemetry export contracts, and the refusal names it
 	// before any command rewrites or fetches the manifest.
 	otelWrong := writeFixtureModule(t, fixtureSpec{dirName: "otel", rootVersion: "v0.2.0"}, proxy)
-	out, code = runVerifier(t, otelWrong, proxy)
+	out, code = runVerifier(t, bin, otelWrong, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted adapter/otel pinning root v0.2.0; exit 0, output:\n%s", out)
 	}
@@ -284,7 +315,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 		rootVersion:  "v0.2.0",
 		passingTests: []string{"TestSandboxConformance"},
 	}, proxy)
-	out, code = runVerifier(t, clean, proxy)
+	out, code = runVerifier(t, bin, clean, proxy)
 	if code != 0 {
 		t.Fatalf("verifier refused a clean module copy (positive control failed); exit %d, output:\n%s", code, out)
 	}
@@ -296,7 +327,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 		rootVersion:  "v0.2.0",
 		passingTests: []string{"TestUnrelatedHappiness"},
 	}, proxy)
-	out, code = runVerifier(t, missing, proxy)
+	out, code = runVerifier(t, bin, missing, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a module whose required TestSandboxConformance never ran; exit 0, output:\n%s", out)
 	}
@@ -311,7 +342,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 		passingTests: []string{"TestOtherHappiness"},
 		skippedTests: []string{"TestSandboxConformance"},
 	}, proxy)
-	out, code = runVerifier(t, skipped, proxy)
+	out, code = runVerifier(t, bin, skipped, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a module whose required TestSandboxConformance was skipped; exit 0, output:\n%s", out)
 	}

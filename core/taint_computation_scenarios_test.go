@@ -29,7 +29,7 @@ func TestTaintComputationScenarios(t *testing.T) {
 			principal, ok := types.PrincipalFrom(ctx)
 			return types.RunInfo{Principal: principal}, ok
 		}))
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)), Runs: runs}),
 			gohan.WithModels(model),

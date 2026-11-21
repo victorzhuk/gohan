@@ -86,6 +86,19 @@ func s2ExcursionModel() types.Model {
 	}}
 }
 
+// testRunLimits is permissive: stacks that do not exercise limits keep
+// their previous unbounded behavior.
+var testRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
 func s2ExcursionStack(t *testing.T, st testinfra.Stores, model types.Model, decider types.Decider[*permission.ToolInvocation, permission.Verdict]) (gohan.Conversation, *s2Booking, *gohan.Stack) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `CREATE TABLE IF NOT EXISTS cabin_booking (id text PRIMARY KEY)`); err != nil {
@@ -116,6 +129,7 @@ func s2ExcursionStack(t *testing.T, st testinfra.Stores, model types.Model, deci
 	stack, err := gohan.Build(
 		gohan.WithStores(st.Ports()),
 		gohan.WithModels(model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(spec),
 		gohan.WithRecoveryRuntime("excursions", runtime.NewNative()),
 	)

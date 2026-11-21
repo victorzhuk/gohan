@@ -100,6 +100,9 @@ type Stack struct {
 	allowCache         bool
 	maxParallelTools   int
 	limits             map[string]types.RunLimits
+	limitOverrides     map[string]types.RunLimits
+	limitBaseline      types.RunLimits
+	hasLimitBaseline   bool
 	stores             stores.Stores
 	tenant             types.Tenant
 	native             map[string]*resolvedNativeConfig
@@ -207,9 +210,35 @@ func Build(opts ...Option) (*Stack, error) {
 			return nil, err
 		}
 	}
-	limits := make(map[string]types.RunLimits, len(cfg.limits))
+	registered := make(map[string]struct{}, len(cfg.native)+len(cfg.foreign))
+	for _, spec := range cfg.native {
+		registered[spec.Request.Name] = struct{}{}
+	}
+	for _, spec := range cfg.foreign {
+		registered[spec.Request.Name] = struct{}{}
+	}
+	limits := make(map[string]types.RunLimits, len(cfg.limits)+len(registered))
+	// Every registered native and foreign flow resolves to one effective
+	// set: the last named WithLimits entry when present, else the
+	// installed baseline. A flow with neither fails here, before any
+	// provider call. A resolved cost of zero stays unbounded, so the
+	// build records it once per flow outside the Batch baseline.
+	for flow := range registered {
+		named, hasNamed := cfg.limits[flow]
+		resolved, err := resolveLimits(flow, named, hasNamed, cfg.baseline, cfg.hasBaseline)
+		if err != nil {
+			return nil, err
+		}
+		limits[flow] = resolved
+		if resolved.MaxCost == 0 && cfg.baseline != types.BatchLimits {
+			cfg.logger.Warn("gohan: run cost limit is unbounded", "flow", flow)
+		}
+	}
 	for flow, l := range cfg.limits {
-		resolved, err := resolveLimits(flow, l)
+		if _, ok := registered[flow]; ok {
+			continue
+		}
+		resolved, err := resolveLimits(flow, l, true, cfg.baseline, cfg.hasBaseline)
 		if err != nil {
 			return nil, err
 		}
@@ -249,6 +278,9 @@ func Build(opts ...Option) (*Stack, error) {
 		allowCache:         cfg.allowCache,
 		maxParallelTools:   cfg.maxParallelTools,
 		limits:             limits,
+		limitOverrides:     cfg.limits,
+		limitBaseline:      cfg.baseline,
+		hasLimitBaseline:   cfg.hasBaseline,
 		recovery:           cfg.recovery,
 		stores:             cfg.stores,
 		tenant:             cfg.tenant,

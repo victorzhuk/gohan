@@ -217,7 +217,7 @@ func nrrStack(t *testing.T, model types.Model, book *bookTool, note *nrrNoteTool
 	if mw != nil {
 		opts = append(opts, WithModelMiddleware(mw.middleware()))
 	}
-	stack, err := Build(append(opts, extra...)...)
+	stack, err := testBuild(append(opts, extra...)...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

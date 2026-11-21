@@ -24,7 +24,7 @@ func (m *recipeModel) Generate(_ context.Context, req types.ModelRequest) iter.S
 func TestRecipePath(t *testing.T) {
 	t.Run("prompts accessor returns the resolved set", func(t *testing.T) {
 		want := chains.PromptSet{RepairInstruction: "repair now", Version: "3"}
-		s, err := Build(WithPrompts(want))
+		s, err := testBuild(WithPrompts(want))
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}
@@ -54,7 +54,7 @@ func TestRecipePath(t *testing.T) {
 				return next(ctx, req)
 			}
 		}
-		s, err := Build(WithModels(m), WithModelMiddleware(mw))
+		s, err := testBuild(WithModels(m), WithModelMiddleware(mw))
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}
@@ -79,7 +79,7 @@ func TestRecipePath(t *testing.T) {
 	})
 
 	t.Run("unknown profile is refused before a call", func(t *testing.T) {
-		s, err := Build()
+		s, err := testBuild()
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}

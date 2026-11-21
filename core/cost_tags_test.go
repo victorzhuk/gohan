@@ -67,7 +67,7 @@ func TestCostTagsForwarded(t *testing.T) {
 			Profile:  "primary",
 			Assemble: std.StablePrefix{}.Assemble,
 		}
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithTelemetry(tel),
 			gohan.WithModelMiddleware(limit.Limits(types.RunLimits{MaxCost: 100, MaxWallClock: time.Minute, SoftRatio: 0.8}, pricing)),

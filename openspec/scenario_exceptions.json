@@ -1,0 +1,11 @@
+{
+  "context.compaction-fallback-oversized": "fallback added by a later change without a spec edit",
+  "context.compaction-fallback-required-nil-estimator": "fallback added by a later change without a spec edit",
+  "context.compaction-fallback-required-no-budget": "fallback added by a later change without a spec edit",
+  "context.compaction-measure-mismatch-failclosed": "fallback added by a later change without a spec edit",
+  "context.compaction-publication-survives-crash": "fallback added by a later change without a spec edit",
+  "context.compaction-stage-publishes": "fallback added by a later change without a spec edit",
+  "runtime.no-goroutine-leak": "conformance leak check bound to the runtime spec's leak requirement prose, not a Scenario: block",
+  "smoke.send-through-each-constructor": "constructor smoke check, never specified",
+  "stores.run-for-session-expired": "added by a later change without a spec edit"
+}

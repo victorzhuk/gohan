@@ -89,7 +89,7 @@ func compactionBuildOptions(model types.Model, extra ...Option) []Option {
 
 func TestCompactionBuildGate(t *testing.T) {
 	t.Run("context.compaction-counting-required", func(t *testing.T) {
-		_, err := Build(compactionBuildOptions(compactionBuildModel{})...)
+		_, err := testBuild(compactionBuildOptions(compactionBuildModel{})...)
 		if err == nil {
 			t.Fatal("compactor without a counting source accepted")
 		}
@@ -109,7 +109,7 @@ func TestCompactionBuildGate(t *testing.T) {
 			}),
 			WithCompactionGuard(buildGuard{}),
 		}
-		_, err := Build(opts...)
+		_, err := testBuild(opts...)
 		if err == nil {
 			t.Fatal("compactor without an injected fallback accepted")
 		}
@@ -117,7 +117,7 @@ func TestCompactionBuildGate(t *testing.T) {
 			t.Fatalf("err = %v, want the flow and the profile named", err)
 		}
 
-		_, err = Build(compactionBuildOptions(countingBuildModel{}, WithCompactionFallback(buildFallback{err: errors.New("profile out of range")}))...)
+		_, err = testBuild(compactionBuildOptions(countingBuildModel{}, WithCompactionFallback(buildFallback{err: errors.New("profile out of range")}))...)
 		if err == nil {
 			t.Fatal("compactor with an unvalidated fallback accepted")
 		}
@@ -129,7 +129,7 @@ func TestCompactionBuildGate(t *testing.T) {
 	t.Run("sink-without-compaction-seam-refused", func(t *testing.T) {
 		st := compactionBuildStores()
 		st.SessionLog = noCompactionLog{st.SessionLog}
-		_, err := Build([]Option{
+		_, err := testBuild([]Option{
 			WithModels(countingBuildModel{}),
 			WithStores(st),
 			WithNativeAgent(NativeSpec{
@@ -146,7 +146,7 @@ func TestCompactionBuildGate(t *testing.T) {
 	})
 
 	t.Run("active-compactor-accepted-and-seams-resolved", func(t *testing.T) {
-		s, err := Build(compactionBuildOptions(countingBuildModel{})...)
+		s, err := testBuild(compactionBuildOptions(countingBuildModel{})...)
 		if err != nil {
 			t.Fatalf("valid compaction build: %v", err)
 		}
@@ -171,7 +171,7 @@ func TestCompactionBuildGate(t *testing.T) {
 
 	t.Run("estimator-fallback-resolved-when-model-has-no-counter", func(t *testing.T) {
 		opts := compactionBuildOptions(compactionBuildModel{}, WithEstimator(buildEstimator{}))
-		s, err := Build(opts...)
+		s, err := testBuild(opts...)
 		if err != nil {
 			t.Fatalf("estimator-backed compaction build: %v", err)
 		}
@@ -186,7 +186,7 @@ func TestCompactionBuildGate(t *testing.T) {
 	})
 
 	t.Run("context.compaction-guard-required", func(t *testing.T) {
-		_, err := Build([]Option{
+		_, err := testBuild([]Option{
 			WithModels(countingBuildModel{}),
 			WithStores(compactionBuildStores()),
 			WithNativeAgent(NativeSpec{
@@ -205,7 +205,7 @@ func TestCompactionBuildGate(t *testing.T) {
 	})
 
 	t.Run("no-compactor-keeps-plain-path", func(t *testing.T) {
-		_, err := Build([]Option{
+		_, err := testBuild([]Option{
 			WithModels(compactionBuildModel{}),
 			WithStores(stores.Stores{}),
 			WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "chat"}, Profile: "compaction-test"}),

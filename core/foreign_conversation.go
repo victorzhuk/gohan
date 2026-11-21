@@ -84,6 +84,7 @@ func (s *Stack) foreignAgentRun(ctx context.Context, sessionID string, name stri
 	}
 	ledger := chains.NewLimitsStateSeeded(seed, chains.WithCostTelemetry(s.telemetry))
 	ctx = chains.WithLimitsState(ctx, ledger)
+	ctx = chains.WithRunLimits(ctx, cfg.limits)
 	ctx = withHistoryVersion(ctx, hist.Version)
 	// A log without the shared-state metadata surface or a failed read
 	// leaves the run context unchanged.

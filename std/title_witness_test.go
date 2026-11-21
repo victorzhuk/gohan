@@ -134,7 +134,7 @@ func TestPresetTitleWitness(t *testing.T) {
 			gohan.WithModels(m),
 			gohan.WithStores(stores.Stores{SessionLog: log}),
 		)
-		stack, err := gohan.Build(opts...)
+		stack, err := testBuild(opts...)
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -202,7 +202,7 @@ func TestPresetTitleWitness(t *testing.T) {
 	t.Run("build-without-the-hook-starts-no-title", func(t *testing.T) {
 		m := &witnessModel{}
 		log, runs := witnessStores(t)
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.WithModels(m),
 			gohan.WithStores(stores.Stores{SessionLog: log}),
 		)
@@ -232,7 +232,7 @@ func TestPresetTitleWitness(t *testing.T) {
 			gohan.WithModels(m),
 			gohan.WithTitleProfile("gold"),
 		)
-		stack, err := gohan.Build(opts...)
+		stack, err := testBuild(opts...)
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

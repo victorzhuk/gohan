@@ -12,7 +12,7 @@ import (
 
 func stackTestStores(t *testing.T) (*Stack, *stores.MemorySessionLog) {
 	t.Helper()
-	s, err := Build()
+	s, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

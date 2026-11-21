@@ -24,7 +24,7 @@ func TestForeignRuntimeRegistration(t *testing.T) {
 	}
 
 	t.Run("foreign_runtime_registers_once", func(t *testing.T) {
-		st, err := Build(base(WithStores(stores.Stores{}))...)
+		st, err := testBuild(base(WithStores(stores.Stores{}))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,21 +41,21 @@ func TestForeignRuntimeRegistration(t *testing.T) {
 	})
 
 	t.Run("duplicate_registration_refused", func(t *testing.T) {
-		_, err := Build(base(
+		_, err := testBuild(base(
 			WithStores(stores.Stores{}),
 			WithForeignAgent(spec("chat")),
 		)...)
 		if err == nil || !strings.Contains(err.Error(), "already registered") {
 			t.Fatalf("duplicate foreign registration err = %v, want already registered", err)
 		}
-		_, err = Build(append([]Option{
+		_, err = testBuild(append([]Option{
 			WithModels(foreignFlowModel{}),
 			WithStores(stores.Stores{}),
 		}, WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "chat"}, Profile: "foreign-test"}), WithForeignAgent(spec("chat")))...)
 		if err == nil || !strings.Contains(err.Error(), "already registered") {
 			t.Fatalf("native/foreign name clash err = %v, want already registered", err)
 		}
-		_, err = Build(base(WithStores(stores.Stores{}), WithForeignAgent(ForeignSpec{
+		_, err = testBuild(base(WithStores(stores.Stores{}), WithForeignAgent(ForeignSpec{
 			Request: FlowRequest{Name: "bare"},
 			Profile: "foreign-test",
 		}))...)

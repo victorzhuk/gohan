@@ -101,7 +101,7 @@ func foreignIdentityStack(t *testing.T, rt runtime.Runtime, tools ...types.Tool)
 	clock := func() time.Time { return now }
 	age := func() { now = now.Add(2 * stores.LeaseTTL) }
 	runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(clock), stores.WithMemoryRunInfo(types.RunInfoFrom))
-	stack, err := Build([]Option{
+	stack, err := testBuild([]Option{
 		WithModels(foreignFlowModel{}),
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),

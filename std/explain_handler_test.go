@@ -51,7 +51,7 @@ func explainHandlerStack(t *testing.T, tools ...types.Tool) (*gohan.Stack, *goha
 			},
 		}),
 	)
-	stack, err := gohan.Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestExplainHandlerDefinition(t *testing.T) {
 			return gohan.CompiledDefinition{NewRuntime: func() runtime.Runtime { return runtime.NewNative() }}, nil
 		}),
 	)
-	stack, err := gohan.Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

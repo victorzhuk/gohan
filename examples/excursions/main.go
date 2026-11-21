@@ -38,6 +38,7 @@ func Plan(ctx context.Context, input string) (Trip, error) {
 	stack, err := gohan.Build(append(std.Defaults(),
 		gohan.WithStores(stores.Stores{SessionLog: sessions}),
 		gohan.WithModels(fixtureModel()),
+		gohan.WithLimitBaseline(types.InteractiveLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "excursions"},
 			Profile: "scripted",

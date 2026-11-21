@@ -104,7 +104,7 @@ type convFixture struct {
 
 func convSetup(t *testing.T, rt *convRT, log stores.SessionLog) *convFixture {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -196,7 +196,7 @@ func (f *finishCountRuns) FinishWithReason(ctx context.Context, l stores.Lease, 
 
 func convWithLog(t *testing.T, rt *convRT, runs stores.Runs, log stores.EventLog) Conversation {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

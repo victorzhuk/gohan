@@ -47,7 +47,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | Path | Holds |
 |---|---|
 | `openspec/specs/<capability>/spec.md` | Normative contract and requirements per capability (below) |
-| `docs/adr/` | 205 architecture decision records, numbered 0001–0205 (D1–D89 from the monolith, 0090+ from later grill rounds) |
+| `docs/adr/` | 207 architecture decision records, numbered 0001–0207 (D1–D89 from the monolith, 0090+ from later grill rounds) |
 | `docs/design/types.md` | generated index of every normative type, function and sentinel error with its defining capability |
 | `docs/design/` | Architecture, module layout, Go baseline, compatibility policy (normative), adapter mappings, inference layer, reference scenarios, testing, evidence, risks |
 | `openspec/changes/` | Change proposals with task lists and design notes; every milestone change through `m4` and the post-M4 repair change are archived under `openspec/changes/archive/`, and no active change remains |
@@ -56,53 +56,69 @@ The design target is evolution without rewrites: a service starts as a small, cl
 
 ## Capabilities
 
+<!-- scenario-counts:begin -->
 | Capability | Title | Scenarios |
 |---|---|---|
-| `flow` | Flow and Conversation | 37 |
-| `messages` | Messages and blocks | 15 |
-| `suspension` | Suspension and resume | 7 |
-| `identity` | Identity, approval and run trees | 29 |
-| `model` | Model and profiles | 43 |
-| `tools` | Tools | 60 |
-| `decider` | Decider | 6 |
-| `chains` | Chains, prompts and Explain | 17 |
-| `cache` | Cache contract | 9 |
-| `flags` | Feature flags | 7 |
-| `redaction` | Redaction, erasure and residency | 13 |
-| `guards` | Guards and provenance | 11 |
-| `permission` | Permission gate and approvals | 25 |
+| `agui` | Client transport: AG-UI | 14 |
 | `assembly` | Context assembly | 3 |
-| `context` | Context management: projections and compaction | 47 |
-| `subflows` | Sub-flows: isolation, effects, nested suspension, limits | 26 |
-| `interop` | MCP client and server (2026-07-28), `AwaitingInput` | 23 |
-| `sandbox` | Sandboxed execution: port, policy, workspace lifecycle | 57 |
-| `skills` | Skills: SKILL.md progressive disclosure under tool controls | 16 |
-| `agui` | Client transport (AG-UI): message ids, reasoning deltas, shared state | 14 |
-| `release` | Release safety: shadow runs, release identity, evals | 27 |
-| `taint` | Information-flow control: taint, trifecta check, quarantine | 18 |
 | `build` | Strategies and Build | 8 |
-| `stores` | Store ports | 112 |
-| `recovery` | Crash recovery | 14 |
-| `limits` | Run limits and uncertainty | 7 |
-| `runtime` | Runtimes and stepper | 57 |
-| `streams` | Events, cancellation and streams | 29 |
-| `working-state` | Durable working state | 15 |
-| `telemetry` | Telemetry and prompt sources | 20 |
-| `structured-output` | Structured output | 16 |
+| `cache` | Cache contract | 9 |
+| `chains` | Chains, prompts and Explain | 17 |
+| `context` | Context management | 47 |
+| `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
+| `flags` | Feature flags | 7 |
+| `flow` | Flow and Conversation | 37 |
+| `guards` | Guards and provenance | 11 |
+| `identity` | Identity, approval and run trees | 29 |
+| `interop` | Interop: MCP client and server | 23 |
 | `languages` | Embedded languages and definitions | 8 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
-| `routing` | Endpoint-ordering policies of the router | 5 |
+| `limits` | Run limits and uncertainty | 13 |
+| `messages` | Messages and blocks | 15 |
+| `model` | Model and profiles | 43 |
 | `performance` | Harness performance budgets | 9 |
+| `permission` | Permission gate and approvals | 25 |
+| `recovery` | Crash recovery | 14 |
+| `redaction` | Redaction, erasure and residency | 13 |
+| `release` | Release safety: shadow runs, release identity, evals | 27 |
+| `routing` | routing | 5 |
+| `runtime` | Runtimes and stepper | 57 |
+| `sandbox` | Sandboxed execution | 57 |
+| `skills` | Skills | 16 |
 | `smoke` | No spec dir: send through each constructor | 1 |
+| `stores` | Store ports | 112 |
+| `streams` | Events, cancellation and streams | 29 |
+| `structured-output` | Structured output | 16 |
+| `subflows` | Sub-flows | 29 |
+| `suspension` | Suspension and resume | 7 |
+| `taint` | Information-flow control (taint) | 18 |
+| `telemetry` | Telemetry and prompt sources | 20 |
+| `tools` | Tools | 60 |
+| `working-state` | Durable working state | 15 |
+<!-- scenario-counts:end -->
 
 Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
-Total: 836 scenarios in `openspec/scenarios.json` (counted 2026-11-20), each with a stable ID that is the name of the subtest covering it. `task spec:coverage` reports scenarios without tests and tests without scenarios.
+<!-- scenario-exceptions:begin -->
+Total: 845 scenarios in `openspec/scenarios.json`.
 
-Twenty-four registered IDs have no `openspec/specs/<capability>/spec.md` requirement block: the six fallbacks `context.compaction-fallback-oversized`, `context.compaction-fallback-required-nil-estimator`, `context.compaction-fallback-required-no-budget`, `context.compaction-measure-mismatch-failclosed`, `context.compaction-publication-survives-crash` and `context.compaction-stage-publishes`, and `stores.run-for-session-expired`, added by later changes without a spec edit; `smoke.send-through-each-constructor` (a constructor smoke check, never specified); `runtime.no-goroutine-leak` (the conformance leak check, bound to the runtime spec's leak requirement rather than to a `Scenario:` block); and `guards.guard-error-fails-closed`, `identity.anonymous-bypasses-no-authorization`, `permission.decider-error-asks`, `redaction.erasure-covers-notes`, `redaction.eval-export-redacted`, `redaction.failure-fails-closed`, `redaction.telemetry-capture-redacted`, `sandbox.admin-channel-isolated`, `sandbox.workload-posture-locked`, `taint.clear-tool-results-no-launder`, `taint.matches-post-redaction`, `taint.notes-readback-carries-origin`, `taint.window-truncated-reported`, `tools.egress-glob-no-exempt` and `tools.egress-literal-cgnat-allowed`, registered without a spec block. A row leaves the list when its block lands.
+9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
+
+- `context.compaction-fallback-oversized`: fallback added by a later change without a spec edit
+- `context.compaction-fallback-required-nil-estimator`: fallback added by a later change without a spec edit
+- `context.compaction-fallback-required-no-budget`: fallback added by a later change without a spec edit
+- `context.compaction-measure-mismatch-failclosed`: fallback added by a later change without a spec edit
+- `context.compaction-publication-survives-crash`: fallback added by a later change without a spec edit
+- `context.compaction-stage-publishes`: fallback added by a later change without a spec edit
+- `runtime.no-goroutine-leak`: conformance leak check bound to the runtime spec's leak requirement prose, not a Scenario: block
+- `smoke.send-through-each-constructor`: constructor smoke check, never specified
+- `stores.run-for-session-expired`: added by a later change without a spec edit
+<!-- scenario-exceptions:end -->
+
+Every ID is the name of the subtest covering it; `task spec:coverage` reports scenarios without tests and tests without scenarios. A row leaves the exception list when its block lands.
 
 Each scenario also carries an `origin` label: a requirement heading of the archived v0.13 monolith (`R1`–`R14`, `R5a`–`R5y` — the archive is the only place those are written down), the ADR that added the scenario (`ADR-NNNN`), or the slug of the change that added it. Labels from later review rounds (`R35`–`R60`, `R52`, `RPERF`) name no written requirement list and are provenance only. A slug without a live change directory remains historic provenance. Acceptance is `deferred_to` plus `task spec:coverage`; never the label (ADR-0189).
 

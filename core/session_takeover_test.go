@@ -107,7 +107,7 @@ type takeoverFixture struct {
 
 func takeoverSetup(t *testing.T, rt *takeoverRT, log *takeoverLog) *takeoverFixture {
 	t.Helper()
-	stack, err := Build()
+	stack, err := testBuild()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

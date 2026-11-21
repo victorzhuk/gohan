@@ -94,7 +94,7 @@ func (h *consolidateHook) auditRecords(t *testing.T, sessionID string) []stores.
 
 func consolidationStack(t *testing.T, hook *consolidateHook, policy stores.MemoryPolicy) *Stack {
 	t.Helper()
-	stack, err := Build(
+	stack, err := testBuild(
 		AllowAnonymous(),
 		WithConsolidator(func(w ConsolidationWiring) MemoryConsolidator {
 			if w.Profile != "primary" || w.Policy.Schema == nil || w.Stack == nil {
@@ -181,7 +181,7 @@ func TestMemoryConsolidation(t *testing.T) {
 
 	t.Run("no memory policy consolidates nothing", func(t *testing.T) {
 		hook := newConsolidateHook(stores.MemoryPolicy{})
-		stack, err := Build(
+		stack, err := testBuild(
 			AllowAnonymous(),
 			WithConsolidator(func(ConsolidationWiring) MemoryConsolidator {
 				t.Error("factory ran for a flow without a memory policy")

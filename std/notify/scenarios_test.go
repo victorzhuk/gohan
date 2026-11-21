@@ -202,7 +202,7 @@ func suspensionApproval(t *testing.T) {
 			return types.RunInfo{Principal: p}, true
 		}),
 	)
-	stack, err := gohan.Build(
+	stack, err := testBuild(
 		gohan.WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,
@@ -221,7 +221,7 @@ func suspensionApproval(t *testing.T) {
 		}),
 	)
 	if err != nil {
-		t.Fatalf("Build() error = %v", err)
+		t.Fatalf("testBuild() error = %v", err)
 	}
 	conv, err := gohan.NewNativeConversation(stack, "chat",
 		gohan.WithConversationRuns(runs),

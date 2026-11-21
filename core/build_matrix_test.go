@@ -27,7 +27,7 @@ func testProfile(name, version string, constrained bool) types.ModelProfile {
 
 func matrixStack(t *testing.T, buf *bytes.Buffer) (*Stack, []matrixEntry) {
 	t.Helper()
-	s, err := Build(WithLogger(slog.New(slog.NewTextHandler(buf, nil))))
+	s, err := testBuild(WithLogger(slog.New(slog.NewTextHandler(buf, nil))))
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -52,7 +52,7 @@ func matrixStack(t *testing.T, buf *bytes.Buffer) (*Stack, []matrixEntry) {
 func TestBuildResolvedMatrix(t *testing.T) {
 	t.Run("one record per build", func(t *testing.T) {
 		var buf bytes.Buffer
-		_, err := Build(WithLogger(slog.New(slog.NewTextHandler(&buf, nil))))
+		_, err := testBuild(WithLogger(slog.New(slog.NewTextHandler(&buf, nil))))
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}
@@ -160,7 +160,7 @@ func TestBuildMatrix(t *testing.T) {
 		}
 		build := func(d flowdef.Definition) *Stack {
 			t.Helper()
-			s, err := Build(
+			s, err := testBuild(
 				WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
 				WithDefinitions(DefinitionSource{Def: d}),
 				WithDefinitionCompiler(stubCompiler),

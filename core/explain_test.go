@@ -44,7 +44,7 @@ func explainStack(t *testing.T, prompts chains.PromptSet, calls *atomic.Int64) *
 	spec.Assemble = func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 		return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 	}
-	s, err := Build(
+	s, err := testBuild(
 		WithModels(&explainModel{profile: profile("primary", true), calls: calls}),
 		WithModelMiddleware(passThroughMW),
 		WithPrompts(prompts),
@@ -68,7 +68,7 @@ func TestExplainForeignGranularity(t *testing.T) {
 			return &constructionRT{}
 		},
 	}
-	s, err := Build(
+	s, err := testBuild(
 		WithModels(&explainModel{profile: profile("primary", true)}),
 		WithLimits("agent", types.InteractiveLimits),
 		WithForeignAgent(spec),
@@ -135,7 +135,7 @@ func TestExplain(t *testing.T) {
 		}}
 		spec := nativeSpec("agent", "primary")
 		spec.Tools = []types.Tool{tool, &fakeNativeTool{spec: types.ToolSpec{Name: "search", Executor: types.ByHarness}}}
-		s, err := Build(
+		s, err := testBuild(
 			WithModels(&explainModel{profile: profile("primary", true)}),
 			WithPrompts(prompts),
 			WithLimits("agent", types.InteractiveLimits),
@@ -248,7 +248,7 @@ func TestBuildResolvedMatrixNativeEntries(t *testing.T) {
 	specA := nativeSpec("agent", "primary")
 	specA.Tools = []types.Tool{tool}
 	specB := nativeSpec("zflow", "primary")
-	_, err := Build(
+	_, err := testBuild(
 		WithLogger(slog.New(slog.NewTextHandler(&buf, nil))),
 		WithModels(&explainModel{profile: profile("primary", true)}),
 		WithNativeAgent(specA),

@@ -202,7 +202,7 @@ func TestPresetOptions(t *testing.T) {
 			if len(opts) == 0 {
 				t.Fatal("preset yields no options")
 			}
-			if _, err := gohan.Build(opts...); err != nil {
+			if _, err := testBuild(opts...); err != nil {
 				t.Fatalf("Build rejected preset options: %v", err)
 			}
 
@@ -274,7 +274,7 @@ func TestPresetOptions(t *testing.T) {
 	t.Run("later-withprompts-replaces-set", func(t *testing.T) {
 		p := std.Interactive()
 		manifestID := func(opts []gohan.Option) string {
-			s, err := gohan.Build(opts...)
+			s, err := testBuild(opts...)
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}

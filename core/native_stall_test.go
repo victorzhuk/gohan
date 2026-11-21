@@ -62,7 +62,7 @@ func nativeStallStack(t *testing.T, model types.Model, limits types.RunLimits, c
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)}
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{
 			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 			Runs:        runs,

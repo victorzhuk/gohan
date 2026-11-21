@@ -104,7 +104,7 @@ func promptScenarioNew(t *testing.T, tel types.Telemetry, model types.Model, ext
 		gohan.WithStores(s),
 		gohan.WithModels(model),
 	}, extra...)
-	stack, err := gohan.Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -322,7 +322,7 @@ func TestPromptScenarios(t *testing.T) {
 		model := gohantest.NewScriptedModel(types.ModelProfile{Name: "primary"}, gohantest.Text("ok"))
 		src := &promptScenarioStaticSource{p: types.Prompt{Name: "assist", Version: "1", Text: "resolved"}}
 
-		_, err := gohan.Build(
+		_, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithModels(model),
 			gohan.WithStores(promptScenarioStores()),
@@ -339,7 +339,7 @@ func TestPromptScenarios(t *testing.T) {
 			t.Fatalf("build err = %v, want mutually exclusive", err)
 		}
 
-		_, err = gohan.Build(
+		_, err = testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithModels(model),
 			gohan.WithStores(promptScenarioStores()),
@@ -354,7 +354,7 @@ func TestPromptScenarios(t *testing.T) {
 			t.Fatalf("build err = %v, want needs WithPromptSource", err)
 		}
 
-		_, err = gohan.Build(
+		_, err = testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithModels(model),
 			gohan.WithStores(promptScenarioStores()),

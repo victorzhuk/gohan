@@ -84,6 +84,7 @@ func newLiveFixture(t *testing.T, model types.Model) *fixture {
 	stack, err := gohan.Build(
 		gohan.WithStores(stores.Stores{SessionLog: f.sessions, Checkpoints: f.cps}),
 		gohan.WithModels(f.model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "chat"},
 			Profile: model.Profile().Name,

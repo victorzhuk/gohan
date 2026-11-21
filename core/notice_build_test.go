@@ -44,7 +44,7 @@ func noticeStack(t *testing.T, sink types.Notifier, log *bytes.Buffer) *Stack {
 	if log != nil {
 		opts = append(opts, WithLogger(slog.New(slog.NewTextHandler(log, nil))))
 	}
-	stack, err := Build(opts...)
+	stack, err := testBuild(opts...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

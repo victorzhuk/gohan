@@ -101,7 +101,7 @@ func turnStack(t *testing.T, log stores.SessionLog, model types.Model, tools ...
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	stack, err := Build(
+	stack, err := testBuild(
 		WithStores(stores.Stores{SessionLog: log, Runs: runs}),
 		WithModels(model),
 		WithNativeAgent(NativeSpec{

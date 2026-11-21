@@ -121,7 +121,7 @@ func defOptions(st stores.Stores, extra []gohan.Option, tools []types.Tool, defs
 
 func defStack(t *testing.T, st stores.Stores, extra []gohan.Option, tools []types.Tool, defs ...flowdef.Definition) *gohan.Stack {
 	t.Helper()
-	s, err := gohan.Build(defOptions(st, extra, tools, defs...)...)
+	s, err := testBuild(defOptions(st, extra, tools, defs...)...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestDefinitionScenarios(t *testing.T) {
 				defer wg.Done()
 				// The goroutine owns no *testing.T: the build error is
 				// captured and asserted on the test goroutine.
-				s, err := gohan.Build(defOptions(st, nil, []types.Tool{newDefTool("ledger.read", types.ReadOnly)}, checkoutV1())...)
+				s, err := testBuild(defOptions(st, nil, []types.Tool{newDefTool("ledger.read", types.ReadOnly)}, checkoutV1())...)
 				if err != nil {
 					errs[i] = err
 					return

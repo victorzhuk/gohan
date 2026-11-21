@@ -260,26 +260,35 @@ type Port interface {
         doc = (self.tmp / 'docs/design/types.md').read_text()
         self.assertIn('| `Port` | `stores` | `Read` | `Read` | match |', doc)
 
-    def test_illustrative_block_excluded_from_port_table(self):
-        # A leak would pair the dump line below with a declared port and exit 1
-        # as drift, since the dumped method set differs.
-        spec = """```go
-// (illustrative)
-type Port interface {
-	Read(ctx context.Context) (string, error)
-}
-```
-"""
-        make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tWrite\n')
+    def test_shipped_only_port_row_and_illustrative_block_excluded(self):
+        # A shipped interface no normative spec block declares gets an
+        # informational `not declared` row and the run passes. Declaring the
+        # same interface only in an illustrative block must not create a
+        # declared row or a drift.
+        dump = 'github.com/victorzhuk/gohan/stores\tPort\tWrite\n'
+        make_tree(self.tmp, stores=STORES, dump=dump)
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         doc = (self.tmp / 'docs/design/types.md').read_text()
         start = doc.index('## Port method sets')
         section = doc[start:doc.index('\n## ', start)]
-        # The heading and the `| Port |` header cell carry the word, so assert
-        # on the backticked type-name cell a leaked row would render.
-        self.assertNotIn('| `Port` |', section)
+        self.assertIn('| `Port` | `-` | - | `Write` | not declared |', section)
+        illustrative = """```go
+// (illustrative)
+type Port interface {
+	Write(ctx context.Context) error
+}
+```
+"""
+        make_tree(self.tmp, stores=STORES + illustrative, dump=dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        start = doc.index('## Port method sets')
+        section = doc[start:doc.index('\n## ', start)]
+        self.assertIn('| `Port` | `-` | - | `Write` | not declared |', section)
+        self.assertNotIn('| `Port` | `stores` |', section)
+        self.assertNotIn('port method-set drift', r.stdout)
 
     def test_malformed_dump_line_fails_loudly(self):
         make_tree(self.tmp, stores=STORES + PORT_SPEC, dump='github.com/x/y\tPort\n')

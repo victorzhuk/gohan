@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	lispico "github.com/victorzhuk/gohan/adapter/lispico"
 	gohan "github.com/victorzhuk/gohan/core"
@@ -139,10 +140,24 @@ func scenarioProfile() types.ModelProfile {
 	return types.ModelProfile{Name: "fake", Version: "1"}
 }
 
+// testRunLimits is permissive: stacks that do not exercise limits keep
+// their previous unbounded behavior.
+var testRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
 func buildStack(t *testing.T, parser flowdef.DefinitionParser, src []byte) *gohan.Stack {
 	t.Helper()
 	s, err := gohan.Build(
 		gohan.WithModels(fakeModel{profile: scenarioProfile()}),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithExprLang(lispico.NewExpression()),
 		gohan.WithExprEnv(flowdef.ExprEnv{}),
 		gohan.WithDefinitions(gohan.DefinitionSource{Parser: parser, Src: src}),

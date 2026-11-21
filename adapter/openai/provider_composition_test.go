@@ -453,7 +453,7 @@ func nativeCaseAssemble(t *testing.T, raw string, assemble func(context.Context,
 	stack, err := gohan.Build(
 		gohan.WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
 		gohan.WithModels(provider),
-		gohan.WithLimits(fixtureProfile, types.RunLimits{
+		gohan.WithLimits("chat", types.RunLimits{
 			MaxTurns:            3,
 			MaxToolCalls:        2,
 			MaxWallClock:        time.Minute,

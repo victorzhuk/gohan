@@ -10,7 +10,7 @@ import (
 
 func TestBuildForeignPreservesNative(t *testing.T) {
 	t.Run("build.foreign-preserves-native", func(t *testing.T) {
-		stack, err := Build([]Option{
+		stack, err := testBuild([]Option{
 			WithModels(foreignFlowModel{}),
 			WithApprovalPolicySource(&roundtripPolicy{}),
 			WithCredentialSource(&authCreds{}),
@@ -36,7 +36,7 @@ func TestBuildForeignPreservesNative(t *testing.T) {
 	})
 
 	t.Run("build.foreign-native-name-clash", func(t *testing.T) {
-		_, err := Build([]Option{
+		_, err := testBuild([]Option{
 			WithModels(foreignFlowModel{}),
 			WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "chat"}, Profile: "foreign-test"}),
 			WithForeignAgent(ForeignSpec{

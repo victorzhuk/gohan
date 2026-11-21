@@ -53,7 +53,7 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 		scheduler: runtime.SchedulerConfig{
 			EffectOf:    nativeEffectOf(cfg.tools),
 			Parallel:    cfg.plan.ParallelTools,
-			MaxParallel: cfg.plan.MaxParallelTools,
+			MaxParallel: effectiveParallelTools(cfg.plan.MaxParallelTools, cfg.limits.MaxParallelTools),
 		},
 		exec:     governedToolExec(cfg.toolChain, toolset, specLookup(cfg.specs), cfg.clients),
 		verifier: cfg.verifier,
@@ -67,6 +67,20 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 		}
 	}
 	return tc
+}
+
+// effectiveParallelTools tightens the strategy and stack cap by the flow's
+// resolved MaxParallelTools. A plan that left the cap unset keeps the
+// scheduler's sequential floor regardless of the limits, so limits can
+// never widen what the strategy resolved.
+func effectiveParallelTools(plan, limits int) int {
+	if plan < 1 {
+		return 1
+	}
+	if limits > 0 && limits < plan {
+		return limits
+	}
+	return plan
 }
 
 // compactionAppendOf adapts the session log's optional compaction append

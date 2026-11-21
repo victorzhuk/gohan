@@ -126,7 +126,7 @@ func TestReleaseAttributes(t *testing.T) {
 			Profile:  "primary",
 			Assemble: std.StablePrefix{}.Assemble,
 		}
-		stack, err := gohan.Build(
+		stack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithTelemetry(tel),
 			gohan.WithFlags(releaseFlags{}),
@@ -242,7 +242,7 @@ func TestReleaseAttributes(t *testing.T) {
 
 		shadowTel := &releaseTelemetry{}
 		shadowModel := &releaseModel{profile: types.ModelProfile{Name: "primary", Pricing: types.Pricing{Input: 0.04}}}
-		shadowStack, err := gohan.Build(
+		shadowStack, err := testBuild(
 			gohan.AllowAnonymous(),
 			gohan.WithTelemetry(shadowTel),
 			gohan.WithShadowMode(),

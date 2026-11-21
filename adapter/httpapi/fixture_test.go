@@ -142,6 +142,19 @@ type fixture struct {
 	principal types.Principal
 }
 
+// testRunLimits is permissive: fixture stacks that do not exercise limits
+// keep their previous unbounded behavior.
+var testRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
 func newFixture(t *testing.T, model types.Model) *fixture {
 	t.Helper()
 	f := &fixture{
@@ -175,6 +188,7 @@ func newFixture(t *testing.T, model types.Model) *fixture {
 			Checkpoints: f.cps,
 		}),
 		gohan.WithModels(f.model),
+		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "chat"},
 			Profile: model.Profile().Name,

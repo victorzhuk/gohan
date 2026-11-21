@@ -96,7 +96,7 @@ func runFetchTool(t *testing.T, tool gohan.Tool, rawURL string, outputsStore sto
 	if tel != nil {
 		options = append(options, gohan.WithTelemetry(tel))
 	}
-	stack, err := gohan.Build(options...)
+	stack, err := testBuild(options...)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

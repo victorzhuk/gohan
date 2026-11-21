@@ -262,7 +262,7 @@ func testTitleHook() TitleHook {
 func TestTitleProfileOption(t *testing.T) {
 	big := &titleProfileModel{profile: types.ModelProfile{Name: "big", Pricing: types.Pricing{Input: 2}}}
 	small := &titleProfileModel{profile: types.ModelProfile{Name: "small", Pricing: types.Pricing{Input: 1}}}
-	stack, err := Build(WithModels(big, small))
+	stack, err := testBuild(WithModels(big, small))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestTitleProfileOption(t *testing.T) {
 	if stack.titleGenerate != nil {
 		t.Fatal("bare build bound a title generator, want none without a hook")
 	}
-	stack, err = Build(WithModels(big, small), WithTitleProfile("big"))
+	stack, err = testBuild(WithModels(big, small), WithTitleProfile("big"))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestTitleHookBinding(t *testing.T) {
 	small := &titleProfileModel{profile: types.ModelProfile{Name: "small", Pricing: types.Pricing{Input: 1}}}
 
 	t.Run("hook-resolves-profile-and-binds-generator", func(t *testing.T) {
-		stack, err := Build(WithModels(big, small), WithTitleHook(testTitleHook()))
+		stack, err := testBuild(WithModels(big, small), WithTitleHook(testTitleHook()))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -299,7 +299,7 @@ func TestTitleHookBinding(t *testing.T) {
 	})
 
 	t.Run("explicit-unknown-profile-still-builds", func(t *testing.T) {
-		stack, err := Build(WithModels(big), WithTitleProfile("absent"), WithTitleHook(testTitleHook()))
+		stack, err := testBuild(WithModels(big), WithTitleProfile("absent"), WithTitleHook(testTitleHook()))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -309,7 +309,7 @@ func TestTitleHookBinding(t *testing.T) {
 	})
 
 	t.Run("no-candidates-and-no-explicit-profile-binds-nothing", func(t *testing.T) {
-		stack, err := Build(WithTitleHook(testTitleHook()))
+		stack, err := testBuild(WithTitleHook(testTitleHook()))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

@@ -30,7 +30,7 @@ func TestProviderToolRegistered(t *testing.T) {
 		spec.Assemble = func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 			return types.ModelRequest{Tools: []types.ToolSpec{search.spec}}, nil
 		}
-		s, err := Build(WithModels(fakeModel{profile: p}), WithNativeAgent(spec))
+		s, err := testBuild(WithModels(fakeModel{profile: p}), WithNativeAgent(spec))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -78,7 +78,7 @@ func TestProviderToolUnsupported(t *testing.T) {
 			Trust:    types.Untrusted,
 			Executor: types.ByProvider,
 		}}}
-		_, err := Build(
+		_, err := testBuild(
 			WithModels(fakeModel{profile: profile("small", true)}),
 			WithTelemetry(tel),
 			WithNativeAgent(spec),
