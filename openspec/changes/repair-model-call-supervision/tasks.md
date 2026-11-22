@@ -24,5 +24,5 @@
 - [x] 4.1 Register and bind each delta scenario to exact test subtests. Preserve existing chain, model, telemetry, and Explain scenarios.
 - [x] 4.1a Reconcile the `chains` contract prose with unavailable safe previews while retaining prompt accounting and supported-sample guarantees.
 - [x] 4.2 Update the applicable ADR, architecture and API documentation, and changelog. Record the local versus distributed limiter boundary.
-- [ ] 4.3 Run targeted core, preset, `std/limit`, routing, retry, hedge, and telemetry tests. Run the applicable performance gate without automatically revising baselines.
+- [x] 4.3 Run targeted core, preset, `std/limit`, routing, retry, hedge, and telemetry tests. Run the applicable performance gate without automatically revising baselines.
 - [x] 4.4 Run `task lint`, `task spec`, and `task test`. Resolve failures before closure.
