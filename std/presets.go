@@ -32,11 +32,12 @@ var DefaultPrompts = chains.PromptSet{
 // configuration only: the run's ledger and the resolved PromptSet live in
 // the invocation context, never here.
 type Preset struct {
-	Name      string
-	Prompts   chains.PromptSet
-	ToolChain chains.ToolChain
-	Limits    types.RunLimits
-	Pricing   types.Pricing
+	Name         string
+	Prompts      chains.PromptSet
+	ToolChain    chains.ToolChain
+	Limits       types.RunLimits
+	Pricing      types.Pricing
+	ToolDefaults ToolDefaults
 }
 
 // Interactive bundles the low-latency class.
@@ -56,10 +57,11 @@ func Batch() Preset {
 
 func limitsPreset(name string, limits types.RunLimits) Preset {
 	return Preset{
-		Name:      name,
-		Prompts:   DefaultPrompts,
-		ToolChain: presetChain(limits),
-		Limits:    limits,
+		Name:         name,
+		Prompts:      DefaultPrompts,
+		ToolChain:    presetChain(limits),
+		Limits:       limits,
+		ToolDefaults: DefaultToolDefaults,
 	}
 }
 

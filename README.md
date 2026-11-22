@@ -13,11 +13,11 @@
 
 <p align="center">Structure and governance for AI features in Go services — boundaries, identity, durability, approvals, telemetry — with loop execution and providers left to adapters.</p>
 
-**Status:** Early development, not production ready. Core contracts, driver components, memory stores, governance building blocks, and offline examples are implemented. The public governed native-agent path (`Build` + `WithNativeAgent` + `NewNativeConversation`) and `Stack.Explain` are implemented and exercised by the shipped examples. `std.ExplainHandler` — the HTTP surface for `Explain` — does not exist yet and is M1 scope. Integration and compatibility review is open. See the [hardening review and next plan](openspec/changes/m0-hardening/plan.md). Requires Go 1.27.1.
+**Status:** Early development, not production ready. Core contracts, driver components, memory stores, governance building blocks, and offline examples are implemented. The public governed native-agent path (`Build` + `WithNativeAgent` + `NewNativeConversation`), `Stack.Explain`, and its HTTP surface `std.ExplainHandler` are implemented. Integration and compatibility review is open. See the [hardening review and next plan](openspec/changes/archive/2026-10-05-m0-hardening/plan.md). Requires Go 1.27.1.
 
 - [Quickstart](#quickstart)
 - [What is implemented](#what-is-implemented)
-- [What is planned](#what-is-planned)
+- [Adapter status](#adapter-status)
 - [Modules](#modules)
 - [Task targets](#task-targets)
 - [Where to read](#where-to-read)
@@ -48,22 +48,17 @@ M0 task-list scope, in the root module unless noted:
 - **Telemetry** — a dependency-free emission port in `core/types` (spans, counters, histograms) with the governed call sites emitting through it, and a backend-mapping convention layer in `std/telemetry`. The OpenTelemetry implementation lives in the separate `adapter/otel` module, which is the only module with OTel dependencies; core and std import no third-party package.
 - **Testing** — `testkit/gohantest` (scripted model, cassettes, fakes, fault injection, leak checks), `testkit/conformance` and `testkit/storetest` suites.
 
-Current boundaries: `std/flow.Extract` and `Classify` do more than a bare model call: each derives a strict schema, decodes, validates through `std/structured`, and spends a bounded repair turn (`WithRepairs`, one by default) before failing — `Extract` returns the typed value only after validation passes, and `Classify` fails as a permanent model error once the label set is missed. What they do not carry is the full documented governance seam: each resolves a governed model call from the Stack and the named profile (`Stack.RecipeModel` returns the `RecipeCall`) and takes its repair instruction from the resolved prompt set (`chains.PromptSet.RepairInstruction`, overridable per stack), but the recipe runs a bare model call — no journal, guard, shield or permission step, and no tool is offered to the call. And `Explain` ships: `Stack.Explain` projects the resolved configuration — profile, chains' steps, limits, prompts, release — from a flow name or handle with zero provider calls. `std.ExplainHandler`, the HTTP surface over it, does not exist yet and is specified in [the `chains` contract](openspec/specs/chains/spec.md) §6.8a for M1.
+Current boundaries: `std/flow.Extract` and `Classify` do more than a bare model call: each derives a strict schema, decodes, validates through `std/structured`, and spends a bounded repair turn (`WithRepairs`, one by default) before failing — `Extract` returns the typed value only after validation passes, and `Classify` fails as a permanent model error once the label set is missed. What they do not carry is the full documented governance seam: each resolves a governed model call from the Stack and the named profile (`Stack.RecipeModel` returns the `RecipeCall`) and takes its repair instruction from the resolved prompt set (`chains.PromptSet.RepairInstruction`, overridable per stack), but the recipe runs a bare model call — no journal, guard, shield or permission step, and no tool is offered to the call. `Stack.Explain` projects the resolved configuration — profile, chains' steps, limits, prompts, release — from a flow name or handle with zero provider calls. `std.ExplainHandler` serves that projection over HTTP.
 
-## What is planned
+## Adapter status
 
-The `openai`, `anthropic`, `postgres`, `eino`, `docker` and `otel` adapters have shipped; see [Modules](#modules). The planned adapters below are not in the workspace. `docs/design/architecture.md` §4.3 is the normative mapping.
-
-| Milestone | Adapters |
-|---|---|
-| M3 | `adkgo` (runtime, workflow flows), `mcp` (client and server), `redis` (limiter, event log) |
-| M4 | `agui` (transport), `jev` (decider), `cel` and `lispico` (expression/definition front-ends), `langfuse`, `openfeature`, `httpapi` |
+No adapter module remains planned: all listed adapters are on disk. Release status is determined per adapter; see [architecture](docs/design/architecture.md#43-adapter-roles) for roles and limitations.
 
 ## Modules
 
-`go.work` contains the root module, six adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
+`go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The published root is `v0.3.0`. `adapter/otel` requires `v0.3.0` for the telemetry export contracts; the other adapters require `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer.
+The published root is `v0.3.0`. The `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` adapters require root `v0.3.0`; `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` require `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer.
 
 ## Task targets
 
@@ -74,9 +69,9 @@ task spec           # spec:types, then spec:gate
 task spec:types     # regenerate docs/design/types.md; fails on duplicate or undefined identifiers
 task spec:coverage  # scenarios without a subtest, and subtests named like an unregistered ID
 task spec:gate      # coverage gate across every module in the workspace (GATE overrides the milestone)
-task api:check      # compare tagged module APIs with their latest tags
+task api:check      # check generated HTTP API and compare tagged module APIs with their latest tags
 task adapters:verify # verify isolated adapters without tagging or publishing
-task lint           # golangci-lint v2.14.0; depguard enforces the core budget rule
+task lint           # golangci-lint, examples import-boundary check, postgres and redis legs
 task test           # short tests across root, adapters and examples
 task examples:test  # the examples module only
 task test:race      # -race, -timeout 10m
@@ -105,7 +100,7 @@ A scenario ID is the exact subtest name that covers it. `task spec:coverage` rep
 
 The v1-candidate declaration is a shape decision, not a passed gate. Read it as pending review in three specific ways.
 
-- **The gate is not fully exercisable.** `task api:check` does not compare `api/gohan.yaml` with a generated `adapter/httpapi` server; neither artifact exists yet. See [compatibility](docs/design/compatibility.md).
+- **HTTP API release is pending.** `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. The adapter's release awaits root `v0.4.0`; see [architecture](docs/design/architecture.md#5-repository-layout-and-modules) and [compatibility](docs/design/compatibility.md).
 - **A module with no tag is skipped, not compared.** `api:check` prints that it skipped a module and exits 0. An untagged module therefore reports no incompatibility, which is weaker evidence than a clean diff.
 - **Workspace success is not release verification.** `task adapters:verify` checks the published dependency contract and runs full conformance on isolated adapter copies with `GOWORK=off`. Required conformance entry points must pass; missing prerequisites fail verification. CI's `release-verify` job needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. The task runs independently of the examples workspace and creates no tag or publication.
 

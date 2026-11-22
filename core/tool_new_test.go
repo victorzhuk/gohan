@@ -138,4 +138,15 @@ func TestNewToolExecution(t *testing.T) {
 			t.Fatalf("result = %+v, want Failed(Retryable)", res)
 		}
 	})
+
+	t.Run("max-output-default", func(t *testing.T) {
+		tool, err := NewTool("output_probe", "default inline cap",
+			func(ctx context.Context, _ struct{}) (string, error) { return "", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tool.Spec().MaxOutput; got != 64<<10 {
+			t.Fatalf("MaxOutput = %d, want %d", got, 64<<10)
+		}
+	})
 }

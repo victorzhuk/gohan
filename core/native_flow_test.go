@@ -3,6 +3,8 @@ package gohan
 import (
 	"context"
 	"iter"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,6 +45,46 @@ func TestRecipePath(t *testing.T) {
 		}
 		if err := RequirePrompts(chains.PromptSet{RepairInstruction: "x"}, "flow.extract", "RepairInstruction"); err != nil {
 			t.Fatalf("filled field refused: %v", err)
+		}
+	})
+
+	t.Run("require prompts accepts every declared field and refuses it empty", func(t *testing.T) {
+		ps := chains.PromptSet{
+			FenceOpen:           "fence-open",
+			FenceClose:          "fence-close",
+			DataNotInstructions: "data not instructions",
+			OutcomeUnknown:      "outcome unknown",
+			ReadBackHint:        "read back hint",
+			OutputRefHint:       "output ref hint",
+			RepairInstruction:   "repair instruction",
+			TitleInstruction:    "title instruction",
+			NotesPreamble:       "notes preamble",
+			OperatorTurn:        "operator turn",
+			Compaction:          "compaction",
+			Version:             "1",
+		}
+		for _, f := range slices.Sorted(maps.Keys(chains.PromptFields(ps))) {
+			if err := RequirePrompts(ps, "flow.extract", f); err != nil {
+				t.Errorf("set %s refused: %v", f, err)
+			}
+			err := RequirePrompts(chains.PromptSet{}, "flow.extract", f)
+			if err == nil {
+				t.Errorf("empty %s accepted", f)
+				continue
+			}
+			if !strings.Contains(err.Error(), "flow.extract") || !strings.Contains(err.Error(), f) {
+				t.Errorf("empty %s: err = %v, want the consumer and the field named", f, err)
+			}
+		}
+	})
+
+	t.Run("require prompts refuses an unknown field", func(t *testing.T) {
+		err := RequirePrompts(chains.PromptSet{RepairInstruction: "x"}, "flow.extract", "Absent")
+		if err == nil {
+			t.Fatal("unknown field accepted")
+		}
+		if !strings.Contains(err.Error(), "flow.extract") || !strings.Contains(err.Error(), "Absent") {
+			t.Fatalf("err = %v, want the consumer and the field named", err)
 		}
 	})
 

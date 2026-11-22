@@ -113,16 +113,27 @@ With an event log configured, recovered execution records its redacted event tai
 
 ### 4.3 Adapter roles
 
-| Module | Runtime | Flow backends | Model | Tool | Decider |
-|---|---|---|---|---|---|
-| `core/runtime` (native) | ✓ | agent | – | – | – |
-| `adapter/openai` (incl. vLLM, OpenAI-compatible gateways) | – | – | ✓ | – | ✓ (LLM + schema) |
-| `adapter/anthropic` | – | – | ✓ | – | ✓ |
-| `adapter/eino` | ✓ | agent, graph | ✓ ↔ | ✓ ↔ | – |
-| `adapter/adkgo` | ✓ | agent, workflow | ✓ ↔ | ✓ ↔ | – |
-| `adapter/mcp` | – | exposes flows as MCP tools | – | imports MCP server tools | – |
-| `adapter/jev` | – | – | – | – | ✓ |
-| `testkit/gohantest` | – | – | scripted, record/replay | fakes | fixed |
+| Module | Roles |
+|---|---|
+| `core/runtime` (native) | Native runtime, agent flows |
+| `adapter/openai` | Model, including vLLM and OpenAI-compatible gateways |
+| `adapter/anthropic` | Model |
+| `adapter/eino` | Runtime, agent and graph flows, model and tool bridges ↔ |
+| `adapter/adkgo` | Runtime, agent and workflow flows, model and tool bridges ↔ |
+| `adapter/mcp` | Client imports server tools; server exposes flows as MCP tools |
+| `adapter/jev` | Decider |
+| `adapter/otel` | Telemetry export |
+| `adapter/postgres` | Session log, checkpoints, journal, runs, audit, outputs, events, notes and redaction maps; `CompleteTx` |
+| `adapter/redis` | Quota-pool limiter and `EventLog` |
+| `adapter/docker` | Sandbox |
+| `adapter/e2b` | Sandbox |
+| `adapter/agui` | AG-UI server transport over SSE and WebSocket |
+| `adapter/httpapi` | REST and SSE transport generated from `api/gohan.yaml` |
+| `adapter/cel` | `ExprLang` |
+| `adapter/lispico` | Definition front-end and restricted `ExprLang` |
+| `adapter/langfuse` | Prompt source, untrusted skill source, evaluation datasets and export |
+| `adapter/openfeature` | Flags |
+| `testkit/gohantest` | Scripted model, record/replay and fakes |
 
 `↔` = import (foreign → gohan, for mixing) and export (governed gohan → foreign, for execution). `adapter/jev` now ships on disk with its live provider transport blocked: no official Jev API documentation, endpoint or client exists (§5).
 
@@ -159,12 +170,12 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     storetest/   SessionLog, Checkpoints, Journal, Runs, EventLog, AuditLog suites
     sandboxtest/ sandbox conformance suite (policy, egress, timeout)
   adapter/                                    ← each directory is its OWN module with its own version
-    anthropic/   Model + Decider                                               ON DISK
+    anthropic/   Model                                                         ON DISK
     docker/      Sandbox (dev)                                                ON DISK     docker client
     eino/        runtime, graph flows, Model/Tool bridges         ON DISK     github.com/cloudwego/eino
-    openai/      Model + Decider (OpenAI, vLLM, OpenAI-compatible gateways)   ON DISK
+    openai/      Model (OpenAI, vLLM, OpenAI-compatible gateways)             ON DISK
     otel/        telemetry: borrowed providers or owned export pipeline        ON DISK
-    postgres/    SessionLog, Checkpoints, Journal, Runs, AuditLog, OutputStore; CompleteTx   ON DISK  pgx, sqlc, goose
+    postgres/    Stores + CompleteTx                                          ON DISK  pgx, embedded SQL migrations
     adkgo/       runtime, workflow flows, Model/Tool bridges      ON DISK     google.golang.org/adk
     mcp/         client + server (2026-07-28)                    ON DISK     official go-sdk
     redis/       Limiter with quota pools + admission control, EventLog       ON DISK     go-redis
@@ -212,7 +223,7 @@ Rules:
 2. Core and std are one module and version together: a std preset can never compile against the wrong core, and the ordering constraints std relies on ship in the same release. After M2 the core API changes only additively.
 3. Adapters are separate modules: bumping, pinning or archiving one never touches core or other adapters. No gohan feature may depend on a capability only one adapter has; S1–S3 must pass on core + std + provider adapters alone.
 4. Directory `core/`, package clause `package gohan`: explicit folder, idiomatic call sites (`gohan.Flow`, `gohan.Build`).
-5. Services import adapters only from their infrastructure/wiring packages. The examples lint leg is expected to carry a `depguard` rule that enforces this; teams can copy it.
+5. Services should import adapters only from their infrastructure/wiring packages; the repository does not enforce this guidance. The examples lint leg enforces a narrower boundary: an example imports neither root-module internal packages nor another example's packages. Its own subpackages and `examples/testinfra` remain allowed.
 6. `Explain` is a library call. There is no external CLI: a service exposes it as its own `explain` subcommand and/or mounts `std.ExplainHandler` on a debug port.
 
 Tooling: Go 1.27 (see §6.0), `go.work`, Taskfile, golangci-lint (incl. depguard) and govulncheck via `task security:scan`, which scans every workspace module reported by `go list -m`, testcontainers, `-race` everywhere.

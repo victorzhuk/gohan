@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/tooldefaults"
 )
 
 type egressClientContextKey struct{}
@@ -22,10 +23,6 @@ func EgressClient(ctx context.Context) *http.Client {
 func withEgressClient(ctx context.Context, c *http.Client) context.Context {
 	return context.WithValue(ctx, egressClientContextKey{}, c)
 }
-
-// defaultMaxOutput is the tools spec's inline output cap: content beyond
-// it moves to the output store.
-const defaultMaxOutput = 64 << 10
 
 // toolConfig collects everything the NewTool options touch: the spec the
 // tool value carries and the schema derivation knobs the driver maps onto
@@ -121,17 +118,6 @@ func defaultRisk(e types.Effect) types.RiskTier {
 	}
 }
 
-func defaultTimeout(e types.Effect) time.Duration {
-	switch e {
-	case types.SideEffect:
-		return 60 * time.Second
-	case types.Idempotent:
-		return 30 * time.Second
-	default:
-		return 10 * time.Second
-	}
-}
-
 // tool is the concrete value NewTool returns: built once, shared by every
 // run, with all per-request state taken from ctx and args.
 type tool[In, Out any] struct {
@@ -178,13 +164,13 @@ func NewTool[In, Out any](name, desc string, fn func(context.Context, In) (Out, 
 		Description: desc,
 		Effect:      types.ReadOnly,
 		Risk:        types.RiskLow,
-		MaxOutput:   defaultMaxOutput,
+		MaxOutput:   tooldefaults.MaxOutput,
 	}}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 	if cfg.spec.Timeout == 0 {
-		cfg.spec.Timeout = defaultTimeout(cfg.spec.Effect)
+		cfg.spec.Timeout = tooldefaults.Timeout(cfg.spec.Effect)
 	}
 	builder := types.NewSchemaBuilder(cfg.schema...)
 	schema, err := builder.Schema(reflect.TypeFor[In]())

@@ -49,6 +49,9 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Changed
 
+- `std.DefaultToolDefaults` and `Preset.ToolDefaults` expose the recommended tool construction policy: per-effect timeouts and the 64 KiB inline output cap, sourced from one immutable internal baseline that `NewTool` and `std/outputs.DefaultMaxOutput` also read. Explicit `WithTimeout` and positive `MaxOutput` values still win.
+- `RequirePrompts` derives its field lookup from `chains.PromptFields`, so every declared field including `TitleInstruction` is accepted, and an unknown field name is refused with a distinct error naming the consumer and field.
+- The examples lint leg enforces the example import boundary through `tools/examplelint`, wired into `task lint`: an example may import its own subpackages and `examples/testinfra`, and fails on root `internal` packages or another example's packages. Discovery is dynamic, so a new example cannot escape the check.
 - `Explain` identifies retry-turn persistence separately from ordinary turn writes.
 
 ### Removed
@@ -57,6 +60,8 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Fixed
 
+- Breaker and fallback share one failover classification table in `std/route`; behavior is unchanged — rate-limited, transient and version-drift errors fail over, and every other class surfaces. `ModelError.Retryable` is documented as rate-limited/transient only, distinct from both the failover table and `std/retry`'s same-endpoint policy.
+- Published documentation matches the tree: adapter inventory and root pins, OpenAPI adapter status, the executable quickstart smoke path, the ADR inventory, and the retired local `v1.0.0` changelog draft without a fabricated release link.
 - Governed execution errors report `Failed` consistently in history, journal, event and span.
 - Recipe primary and successor streams receive the same first-chunk and idle supervision.
 - Presets enforce `MaxInFlight` per provider attempt and report `gohan.model.inflight` and `gohan.model.queue_wait` per profile.
@@ -142,7 +147,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 - `core` no longer imports `std`: the cache key seam it used now lives in `core/chains`, and the depguard rules that were meant to hold the line match the real import paths (the `std/**` prefix never matched, and the shared root allow admitted `adapter/*`).
 
-## [1.0.0] - 2026-10-12
+## [1.0.0] - 2026-10-12 (retired local draft, never published)
 
 ### Breaking
 
@@ -269,6 +274,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/victorzhuk/gohan/releases/tag/v1.0.0
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/victorzhuk/gohan/releases/tag/v0.3.0
+[0.2.0]: https://github.com/victorzhuk/gohan/releases/tag/v0.2.0
 [0.1.0]: https://github.com/victorzhuk/gohan/releases/tag/v0.1.0

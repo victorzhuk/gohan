@@ -6,12 +6,13 @@ import (
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/tooldefaults"
 )
 
 // DefaultMaxOutput is the per-stream inline cap (tools contract default):
 // bytes beyond it are dropped from the inline result, and content larger
 // than the cap is stored whole with a retrievable ref.
-const DefaultMaxOutput = 64 * 1024
+const DefaultMaxOutput = tooldefaults.MaxOutput
 
 // SanitizeFunc rewrites one stream's bytes before they are capped or
 // stored. It returns the clean bytes and the number of occurrences it

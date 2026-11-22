@@ -113,65 +113,11 @@ import (
 
 `examples/excursions` covers the same ground end to end: the offline plan streams an assistant message and one `Done`, the fixture decider denies `book_cabin` so the booking tool never runs, and the persisted history carries the denial as an ordered `not_executed` result.
 
-### 9.0 Quickstart (canonical smoke test; every identifier is checked against `docs/design/types.md`)
+### 9.0 Quickstart (canonical smoke test)
 
-```go
-package main
+The [quickstart](../../examples/quickstart/main.go) builds a governed native conversation with a scripted model, `std.Defaults()` and memory stores. It registers a `NativeSpec` through `WithNativeAgent` and obtains the conversation through `NewNativeConversation`.
 
-import (
-	"context"
-	"fmt"
-	"os"
-
-	gohan "github.com/victorzhuk/gohan/core"
-	"github.com/victorzhuk/gohan/core/stores"
-	"github.com/victorzhuk/gohan/core/types"
-	"github.com/victorzhuk/gohan/std/flow"
-)
-
-type Ticket struct {
-	Category string `json:"category" desc:"one of billing, refund, other" enum:"billing,refund,other"`
-	Urgent   bool   `json:"urgent" desc:"customer threatens to churn or mentions a deadline"`
-}
-
-func main() {
-	// Illustrative only — no provider adapter exists yet. The tree ships
-	// adapter/otel (telemetry) alone, and the only types.Model implementations
-	// are the scripted one in testkit/gohantest and the per-example fakes. A
-	// provider adapter will return a types.Model built from a types.ModelProfile:
-	//
-	//	model, err := adapteropenai.New(os.Getenv("OPENAI_BASE_URL"), types.ModelProfile{
-	//		Name: "default", Version: "gpt-5.2-2025-12-11",
-	//		Caps:         types.Caps{Tools: true, Streaming: true, Constrained: true, Cache: types.CacheAuto},
-	//		LatencyClass: types.Interactive,
-	//	})
-	var model types.Model
-
-	stack, err := gohan.Build(
-		gohan.WithModels(model),
-		gohan.WithStores(stores.Stores{
-			SessionLog:  stores.NewMemorySessionLog(),
-			Runs:        stores.NewMemoryRuns(),
-			Checkpoints: stores.NewMemoryCheckpoints(),
-			Journal:     stores.NewMemoryJournal(),
-		}),
-	)
-	if err != nil {
-		panic(err)
-	}
-	classify := flow.Extract[Ticket](stack, "default")
-	ctx := types.WithPrincipal(context.Background(), types.Principal{Tenant: "demo", Subject: "dev"})
-	out, err := classify.Invoke(ctx, []types.Block{types.Text{Text: os.Args[1]}})
-	if err != nil {
-		panic(err)
-	}
-	fmt.Printf("%+v\n", out)
-}
-```
-
-`ModelProfile`, `Caps`, `CacheAuto` and `Interactive` live in `core/types`, not in the driver package; `flow.Extract` takes the `*gohan.Stack` and a profile name, not a `types.Model`.
-
-No preset, no chain, no prompt text: the empty-chain path with `Extract`'s schema-only request. Spreading `std.Interactive().Options()` into `Build` is the first governance step.
+The model scripts two chunks, `Hello, ` and `quickstart!`. `TestQuickstartOffline` checks four events: two `TextDelta` events whose combined text is `Hello, quickstart!`, one `AssistantMessage` and one `Done`. It also checks that the memory `SessionLog` contains the user message and assistant reply.
 
 ### 9.1 Example catalog
 
@@ -179,7 +125,7 @@ Selection is driven by what is actually in production: customer service (26.5 %)
 
 | Example | Real-world shape | Recipes / flows | What it proves |
 |---|---|---|---|
-| `quickstart` (new capabilities exercised: none — the empty-chain path) | "Classify this ticket" in 30 lines: `FlowFunc` + `Extract`, memory stores, no std preset | `Extract` | The empty-chain path (R5i): core alone, no hidden behavior, zero persistence writes |
+| `quickstart` | Governed native conversation over a scripted model with memory stores | `agent` / native conversation (no recipe) | Governed native path end to end, including session persistence |
 | `excursions` (exercises `agui`, `subflows` nested approval, `Verify` on `create_booking`, `interop` MRTR for a partner MCP tool) | The S1–S4 travel assistant: SSE chat, search/availability tools, gRPC pricing, CLI voucher, `create_booking` behind approval, payment webhook, eino RAG graph | `agent`, `Conversation`, `RAG`, `FlowAsTool` | Backend swap without rewrites (R1), approval grants (R5p), suspension reasons incl. `AwaitingExternal` and `Scheduled`, crash recovery under pod kill (R5b), reconnect via `Seq` (R5h) |
 | `support-triage` (exercises `skills` refund-dispute procedure, `taint` on customer data → email, `context` compaction on long threads) | Ticket intake from a Kafka topic: classify (Jev or LLM decider) → route → extract entities → draft reply → judge/refine; refunds are `SideEffect` with `Ask`; at-least-once delivery | `Classify`, `Route`, `Extract`, `Judge`/`Refine`, `Pipeline` | Idempotent consumption via journal fingerprints (R5, R5a), confidence-escalation, batch admission class vs interactive (R5n), approval expiry and pending cap |
 | `invoice-extraction` | PDFs arrive as `File` blocks; `Extract[Invoice]` with constrained or validate/repair output; read-back against a mock ERP; booking the invoice uses `CompleteTx`; nightly batch via provider batch API | `Extract`, `Pipeline` | Fidelity matrix and `AllowDrop` (R5o), structured output modes (R9), same-transaction journaling (R5), `AwaitingBatch` suspension (R4) |

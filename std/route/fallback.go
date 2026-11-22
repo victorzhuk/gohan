@@ -111,9 +111,10 @@ func served(r *Router, cfg *FallbackConfig, m types.Model) {
 	}
 }
 
-// failoverEligible holds the class table: rate-limited and transient errors
-// fail over, version drift fails over immediately, and everything else
-// surfaces to the caller.
+// failoverEligible is the package's one failover class table, consulted by
+// both the Breaker and the Fallback: rate-limited, transient and
+// version-drift errors are eligible, and every other class surfaces to the
+// caller. Wrapped errors are found with errors.AsType.
 func failoverEligible(err error) bool {
 	me, ok := errAsModelError(err)
 	if !ok {

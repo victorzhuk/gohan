@@ -240,6 +240,10 @@ func (e *ModelError) Error() string {
 
 func (e *ModelError) Unwrap() error { return e.Err }
 
+// Retryable reports whether the class can succeed unchanged on a retry:
+// true for ClassRateLimited and ClassTransient only. It is not the route
+// failover table; ClassVersionDrift fails a call over to another endpoint
+// without being retryable.
 func (e *ModelError) Retryable() bool {
 	return e.Class == ClassRateLimited || e.Class == ClassTransient
 }

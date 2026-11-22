@@ -73,42 +73,20 @@ func (s *Stack) successorModelFunc(profile types.ModelProfile) types.ModelFunc {
 }
 
 // RequirePrompts refuses a declared prompt consumer when one of its
-// required PromptSet fields is empty. The refusal names the consumer and
-// the field, so a caller surfaces the gap at construction rather than
-// sending a half-configured prompt to a model.
+// required PromptSet fields is empty or its name is not a PromptSet field
+// at all. The refusal names the consumer and the field, so a caller
+// surfaces the gap at construction rather than sending a half-configured
+// prompt to a model.
 func RequirePrompts(ps chains.PromptSet, consumer string, fields ...string) error {
+	lookup := chains.PromptFields(ps)
 	for _, f := range fields {
-		if promptField(ps, f) == "" {
+		v, ok := lookup[f]
+		if !ok {
+			return fmt.Errorf("gohan: prompt consumer %q: unknown prompt field %q", consumer, f)
+		}
+		if v == "" {
 			return fmt.Errorf("gohan: prompt consumer %q: prompt field %q is empty", consumer, f)
 		}
 	}
 	return nil
-}
-
-func promptField(ps chains.PromptSet, name string) string {
-	switch name {
-	case "FenceOpen":
-		return ps.FenceOpen
-	case "FenceClose":
-		return ps.FenceClose
-	case "DataNotInstructions":
-		return ps.DataNotInstructions
-	case "OutcomeUnknown":
-		return ps.OutcomeUnknown
-	case "ReadBackHint":
-		return ps.ReadBackHint
-	case "OutputRefHint":
-		return ps.OutputRefHint
-	case "RepairInstruction":
-		return ps.RepairInstruction
-	case "NotesPreamble":
-		return ps.NotesPreamble
-	case "OperatorTurn":
-		return ps.OperatorTurn
-	case "Compaction":
-		return ps.Compaction
-	case "Version":
-		return ps.Version
-	}
-	return ""
 }

@@ -8,8 +8,6 @@ package route
 import (
 	"sync"
 	"time"
-
-	"github.com/victorzhuk/gohan/core/types"
 )
 
 // Frozen: no spec pins these values.
@@ -108,14 +106,13 @@ func (b *Breaker) Allow() bool {
 	return true
 }
 
-// Record counts a failure. A rate-limited or transient error advances the
-// consecutive-failure count; any other class resets it. A failed probe
-// reopens the breaker.
+// Record counts a failure. A failover-eligible error (rate-limited,
+// transient or version drift) advances the consecutive-failure count; any
+// other class resets it. A failed probe reopens the breaker.
 func (b *Breaker) Record(err error) {
-	me, ok := errAsModelError(err)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !ok || !b.failoverEligible(me) {
+	if !failoverEligible(err) {
 		b.failures = 0
 		b.probing = false
 		return
@@ -138,10 +135,4 @@ func (b *Breaker) Succeeded() {
 	defer b.mu.Unlock()
 	b.failures = 0
 	b.probing = false
-}
-
-func (b *Breaker) failoverEligible(me *types.ModelError) bool {
-	return me.Class == types.ClassRateLimited ||
-		me.Class == types.ClassTransient ||
-		me.Class == types.ClassVersionDrift
 }
