@@ -100,15 +100,19 @@ func systemText(blocks []types.Block) string {
 
 // anthropicBlobSource renders the source object for a blob block: the file
 // id the provider issued when assembly stamped one, otherwise the bytes as
-// base64. A block with neither encodes nothing.
-func anthropicBlobSource(b types.Blob, mime string, data []byte) map[string]any {
+// base64. A block with neither has no wire shape and refuses the request.
+func anthropicBlobSource(kind string, b types.Blob, mime string, data []byte) (map[string]any, error) {
 	if b.ProviderID != "" {
-		return map[string]any{"type": "file", "file_id": b.ProviderID}
+		return map[string]any{"type": "file", "file_id": b.ProviderID}, nil
 	}
 	if len(data) == 0 {
-		return nil
+		return nil, &types.ModelError{
+			Class:    types.ClassPermanent,
+			Provider: providerName,
+			Err:      fmt.Errorf("%s block: the blob has neither a provider id nor inline data", kind),
+		}
 	}
-	return map[string]any{"type": "base64", "media_type": mime, "data": base64.StdEncoding.EncodeToString(data)}
+	return map[string]any{"type": "base64", "media_type": mime, "data": base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 func (m *Model) content(ctx context.Context, messages []types.Message, state *assembled) ([]any, error) {
@@ -171,9 +175,9 @@ func (m *Model) content(ctx context.Context, messages []types.Message, state *as
 					})
 				}
 			case types.Image:
-				src := anthropicBlobSource(block.Blob, block.MIME, block.Data)
-				if src == nil {
-					continue
+				src, err := anthropicBlobSource("image", block.Blob, block.MIME, block.Data)
+				if err != nil {
+					return nil, err
 				}
 				blocks = append(blocks, map[string]any{"type": "image", "source": src})
 			case types.Audio:
@@ -183,9 +187,9 @@ func (m *Model) content(ctx context.Context, messages []types.Message, state *as
 					Err:      errors.New("audio block: the profile's provider has no audio wire shape"),
 				}
 			case types.File:
-				src := anthropicBlobSource(block.Blob, block.MIME, block.Data)
-				if src == nil {
-					continue
+				src, err := anthropicBlobSource("file", block.Blob, block.MIME, block.Data)
+				if err != nil {
+					return nil, err
 				}
 				blocks = append(blocks, map[string]any{"type": "document", "source": src})
 			case types.Raw:

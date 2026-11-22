@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,10 +18,9 @@ const cacheBreakpointMarker = "gohan:cache_breakpoint"
 
 var governedKeys = types.GovernedModelOptionKeys()
 
-// assembleBody maps one ModelRequest onto the chat-completions body. It is
-// pure: every capability decision comes from the profile, never from call
-// state.
-func (p *Provider) assembleBody(req types.ModelRequest) (map[string]any, error) {
+// assembleBody maps one ModelRequest onto the chat-completions body. Every
+// capability decision comes from the profile, never from call state.
+func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (map[string]any, error) {
 	body := map[string]any{"model": p.profile.Version}
 	// messages stays untyped so the opaque compaction item can ride
 	// through as the provider sent it: json.RawMessage marshals
@@ -54,9 +54,9 @@ func (p *Provider) assembleBody(req types.ModelRequest) (map[string]any, error) 
 			case types.Text:
 				addText(bl.Text)
 			case types.Image, types.Audio, types.File:
-				part := openaiBlobPart(block)
-				if part == nil {
-					continue
+				part, err := p.openaiBlobPart(block)
+				if err != nil {
+					return nil, err
 				}
 				if rich == nil {
 					for _, s := range content {
@@ -132,8 +132,12 @@ func (p *Provider) assembleBody(req types.ModelRequest) (map[string]any, error) 
 	}
 	flush()
 	if breaksDropped > 0 {
-		slog.InfoContext(context.Background(), "cache breakpoints dropped",
+		slog.InfoContext(ctx, "cache breakpoints dropped",
 			"gohan.cache.breakpoints_dropped", breaksDropped)
+		if tel := types.TelemetryFrom(ctx); tel != nil {
+			tel.Count(ctx, "gohan.cache.breakpoints_dropped", int64(breaksDropped),
+				types.String(types.KeyModelProfile, p.profile.Name))
+		}
 	}
 	body["messages"] = messages
 	if len(req.Tools) > 0 {
@@ -178,8 +182,31 @@ func (p *Provider) assembleBody(req types.ModelRequest) (map[string]any, error) 
 			},
 		}
 	}
+	if p.priorityField != "" {
+		if slices.Contains(governedKeys[:], p.priorityField) || p.priorityField == "metadata" {
+			return nil, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: p.profile.Name,
+				Err:      fmt.Errorf("priority field %q is adapter-owned", p.priorityField),
+			}
+		}
+		if _, ok := req.Options.Extra[p.priorityField]; ok {
+			return nil, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: p.profile.Name,
+				Err:      fmt.Errorf("priority field %q is already set in option extra", p.priorityField),
+			}
+		}
+	}
 	if req.Options.Priority != 0 {
-		body["extra_body"] = map[string]any{"priority": req.Options.Priority}
+		if p.priorityField == "" {
+			return nil, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: p.profile.Name,
+				Err:      errors.New("option priority has no configured request field"),
+			}
+		}
+		body[p.priorityField] = req.Options.Priority
 	}
 	if meta := costTagMetadata(req.Metadata.CostTags); len(meta) > 0 {
 		body["metadata"] = meta
@@ -229,32 +256,41 @@ func blocksText(blocks []types.Block) string {
 
 // openaiBlobPart renders a blob block as one chat-completions content part:
 // the provider id when one was issued for the ref, otherwise the bytes as a
-// data URI. A block with neither encodes nothing.
-func openaiBlobPart(block types.Block) map[string]any {
+// data URI. A block with neither is refused before the transport runs.
+func (p *Provider) openaiBlobPart(block types.Block) (map[string]any, error) {
 	switch bl := block.(type) {
 	case types.Image:
 		ref, ok := blobRef(bl.Blob, bl.MIME, bl.Data)
 		if !ok {
-			return nil
+			return nil, p.unresolvedBlob("image")
 		}
-		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}, nil
 	case types.Audio:
 		ref, ok := blobRef(bl.Blob, bl.MIME, bl.Data)
 		if !ok {
-			return nil
+			return nil, p.unresolvedBlob("audio")
 		}
-		return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": ref, "format": mimeFormat(bl.MIME)}}
+		return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": ref, "format": mimeFormat(bl.MIME)}}, nil
 	case types.File:
 		ref, ok := blobRef(bl.Blob, bl.MIME, bl.Data)
 		if !ok {
-			return nil
+			return nil, p.unresolvedBlob("file")
 		}
 		if bl.Blob.ProviderID != "" {
-			return map[string]any{"type": "file", "file": map[string]any{"file_id": ref, "filename": bl.Name}}
+			return map[string]any{"type": "file", "file": map[string]any{"file_id": ref, "filename": bl.Name}}, nil
 		}
-		return map[string]any{"type": "file", "file": map[string]any{"file_data": ref, "filename": bl.Name}}
+		return map[string]any{"type": "file", "file": map[string]any{"file_data": ref, "filename": bl.Name}}, nil
 	}
-	return nil
+	return nil, nil
+}
+
+// unresolvedBlob names only the block kind, never the block content.
+func (p *Provider) unresolvedBlob(kind string) *types.ModelError {
+	return &types.ModelError{
+		Class:    types.ClassPermanent,
+		Provider: p.profile.Name,
+		Err:      fmt.Errorf("%s block has neither provider id nor data", kind),
+	}
 }
 
 // blobRef prefers the issued provider id over the bytes: assembly only

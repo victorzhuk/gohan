@@ -1,4 +1,44 @@
 {
+  "model.openai-unresolved-blob-refused": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "OpenAI refuses an unresolved attachment"
+  },
+  "model.anthropic-unresolved-blob-refused": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "Anthropic refuses an unresolved attachment"
+  },
+  "model.openai-priority-encoded": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "priority uses its configured field"
+  },
+  "model.openai-priority-field-missing": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "priority has no configured field"
+  },
+  "model.openai-priority-field-collision": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "priority field collides"
+  },
+  "model.openai-cache-break-drop-counted": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "OpenAI counts excess cache breaks"
+  },
+  "model.anthropic-cache-break-drop-counted": {
+    "capability": "model",
+    "origin": "repair-transport-fidelity",
+    "title": "Anthropic counts excess cache breaks"
+  },
+  "identity.http-auth-infrastructure-error": {
+    "capability": "identity",
+    "origin": "repair-transport-fidelity",
+    "title": "HTTP authenticator infrastructure failure"
+  },
   "flow.route-selects-subflow": {
     "capability": "flow",
     "origin": "m4-flow-recipes",

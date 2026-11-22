@@ -128,7 +128,7 @@ func TestProviderCompact(t *testing.T) {
 				Opaque: types.Raw{Provider: "oai-opaque", Value: json.RawMessage(compactItem)},
 			}}},
 		}}
-		body, err := p.assembleBody(req)
+		body, err := p.assembleBody(t.Context(), req)
 		if err != nil {
 			t.Fatalf("assemble: %v", err)
 		}
@@ -158,7 +158,7 @@ func TestProviderCompact(t *testing.T) {
 				Opaque: types.Raw{Provider: "other", Value: json.RawMessage(compactItem)},
 			}}},
 		}}
-		body, err := p.assembleBody(req)
+		body, err := p.assembleBody(t.Context(), req)
 		if err != nil {
 			t.Fatalf("assemble: %v", err)
 		}

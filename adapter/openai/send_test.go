@@ -42,6 +42,25 @@ func proofModel(t *testing.T, caps types.Caps, keys types.ProviderKeySource, tp 
 	return p
 }
 
+func priorityModel(t *testing.T, tp *captureTransport, field string) *openai.Provider {
+	t.Helper()
+	p, err := openai.New(openai.Config{
+		Profile: types.ModelProfile{
+			Name:    fixtureProfile,
+			Version: fixtureVersion,
+			Keys:    types.PlatformKey,
+			Caps:    proofCaps(nil),
+		},
+		Keys:          simpleKeys(fixtureKeyID, fixtureToken),
+		Transport:     tp,
+		PriorityField: field,
+	})
+	if err != nil {
+		t.Fatalf("build provider: %v", err)
+	}
+	return p
+}
+
 func proofRequest(fixture string) types.ModelRequest {
 	req := types.ModelRequest{
 		Messages: []types.Message{
@@ -139,6 +158,24 @@ func withSlog(t *testing.T, h *captureHandler) {
 	slog.SetDefault(slog.New(h))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 }
+
+type countTelemetry struct {
+	counts map[string]int64
+}
+
+func newCountTelemetry() *countTelemetry {
+	return &countTelemetry{counts: map[string]int64{}}
+}
+
+func (t *countTelemetry) StartSpan(ctx context.Context, _ string, _ ...types.Attr) (context.Context, func(...types.Attr)) {
+	return ctx, func(...types.Attr) {}
+}
+
+func (t *countTelemetry) Count(_ context.Context, name string, n int64, _ ...types.Attr) {
+	t.counts[name] += n
+}
+
+func (t *countTelemetry) Record(context.Context, string, float64, ...types.Attr) {}
 
 func lastUsage(t *testing.T, chunks []types.ModelChunk) *types.Usage {
 	t.Helper()
@@ -375,6 +412,158 @@ func TestCacheModes(t *testing.T) {
 			t.Errorf("no caching emitted %d cache markers, want none", len(at))
 		}
 	})
+
+	t.Run("model.openai-cache-break-drop-counted", func(t *testing.T) {
+		h := &captureHandler{}
+		withSlog(t, h)
+		tp := &captureTransport{}
+		p := proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+		req := proofRequest("cache breakpoints")
+		for range 6 {
+			req.Messages = append(req.Messages, cacheBreakMessage())
+		}
+		tel := newCountTelemetry()
+		lastUsage(t, collectIn(t, types.WithTelemetry(t.Context(), tel), p, req))
+		at := markers(t, tp.requests[0])
+		if len(at) != 4 {
+			t.Fatalf("%d cache markers in the outgoing body, want 4", len(at))
+		}
+		if at[0] >= at[1] || at[1] >= at[2] || at[2] >= at[3] {
+			t.Errorf("cache markers out of order: %v", at)
+		}
+		if got := tel.counts["gohan.cache.breakpoints_dropped"]; got != 2 {
+			t.Errorf("telemetry gohan.cache.breakpoints_dropped %d, want 2", got)
+		}
+		if n := h.droppedCount(); n != 2 {
+			t.Errorf("gohan.cache.breakpoints_dropped %d, want 2", n)
+		}
+
+		h = &captureHandler{}
+		withSlog(t, h)
+		tp = &captureTransport{}
+		p = proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+		req = proofRequest("cache breakpoints")
+		for range 3 {
+			req.Messages = append(req.Messages, cacheBreakMessage())
+		}
+		tel = newCountTelemetry()
+		lastUsage(t, collectIn(t, types.WithTelemetry(t.Context(), tel), p, req))
+		if at := markers(t, tp.requests[0]); len(at) != 3 {
+			t.Errorf("%d cache markers in the outgoing body, want 3", len(at))
+		}
+		if got := tel.counts["gohan.cache.breakpoints_dropped"]; got != 0 {
+			t.Errorf("telemetry gohan.cache.breakpoints_dropped %d, want 0", got)
+		}
+	})
+}
+
+func TestPriorityEncoding(t *testing.T) {
+	t.Run("model.openai-priority-encoded", func(t *testing.T) {
+		tp := &captureTransport{}
+		p := priorityModel(t, tp, "priority")
+		temp := 0.4
+		req := proofRequest("usage reported")
+		req.Options.Priority = 7
+		req.Options.MaxTokens = 512
+		req.Options.Temperature = &temp
+		collect(t, p, req)
+		if len(tp.requests) != 1 {
+			t.Fatalf("transport called %d times, want 1", len(tp.requests))
+		}
+		var body map[string]any
+		if err := json.Unmarshal(tp.requests[0].Body, &body); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if body["priority"] != float64(7) {
+			t.Errorf("top-level priority %v, want 7", body["priority"])
+		}
+		if _, ok := body["extra_body"]; ok {
+			t.Errorf("body still carries extra_body: %v", body["extra_body"])
+		}
+		if body["model"] != fixtureVersion {
+			t.Errorf("model %v, want %q", body["model"], fixtureVersion)
+		}
+		if body["max_tokens"] != float64(512) {
+			t.Errorf("max_tokens %v, want 512", body["max_tokens"])
+		}
+		if body["temperature"] != temp {
+			t.Errorf("temperature %v, want %v", body["temperature"], temp)
+		}
+		msgs, ok := body["messages"].([]any)
+		if !ok || len(msgs) == 0 {
+			t.Fatalf("messages %v, want the proof message", body["messages"])
+		}
+	})
+
+	t.Run("model.openai-priority-field-missing", func(t *testing.T) {
+		tp := &captureTransport{}
+		p := proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+		req := proofRequest("usage reported")
+		req.Options.Priority = 7
+		err := drainErr(p, req)
+		if err == nil {
+			t.Fatal("priority without a configured field streamed")
+		}
+		var modelErr *types.ModelError
+		if !errors.As(err, &modelErr) {
+			t.Fatalf("error is %T, want *ModelError", err)
+		}
+		if modelErr.Class != types.ClassPermanent {
+			t.Errorf("class %d, want permanent", modelErr.Class)
+		}
+		if modelErr.Provider != fixtureProfile {
+			t.Errorf("provider %q, want %q", modelErr.Provider, fixtureProfile)
+		}
+		if len(tp.requests) != 0 {
+			t.Errorf("transport called %d times before refusal", len(tp.requests))
+		}
+	})
+
+	t.Run("model.openai-priority-field-collision", func(t *testing.T) {
+		tp := &captureTransport{}
+		p := priorityModel(t, tp, "max_tokens")
+		req := proofRequest("usage reported")
+		req.Options.Priority = 7
+		err := drainErr(p, req)
+		if err == nil {
+			t.Fatal("adapter-owned priority field streamed")
+		}
+		var modelErr *types.ModelError
+		if !errors.As(err, &modelErr) {
+			t.Fatalf("error is %T, want *ModelError", err)
+		}
+		if modelErr.Class != types.ClassPermanent {
+			t.Errorf("class %d, want permanent", modelErr.Class)
+		}
+		if !strings.Contains(modelErr.Error(), "max_tokens") {
+			t.Errorf("error %q does not name the configured field", modelErr.Error())
+		}
+		if len(tp.requests) != 0 {
+			t.Errorf("transport called %d times before refusal", len(tp.requests))
+		}
+
+		tp = &captureTransport{}
+		p = priorityModel(t, tp, "priority_hint")
+		req = proofRequest("usage reported")
+		req.Options.Priority = 7
+		req.Options.Extra["priority_hint"] = "high"
+		err = drainErr(p, req)
+		if err == nil {
+			t.Fatal("extra-colliding priority field streamed")
+		}
+		if !errors.As(err, &modelErr) {
+			t.Fatalf("error is %T, want *ModelError", err)
+		}
+		if modelErr.Class != types.ClassPermanent {
+			t.Errorf("class %d, want permanent", modelErr.Class)
+		}
+		if !strings.Contains(modelErr.Error(), "priority_hint") {
+			t.Errorf("error %q does not name the configured field", modelErr.Error())
+		}
+		if len(tp.requests) != 0 {
+			t.Errorf("transport called %d times before refusal", len(tp.requests))
+		}
+	})
 }
 
 func TestMetadataCostTags(t *testing.T) {
@@ -547,6 +736,44 @@ func TestBlobProviderID(t *testing.T) {
 		content := contentOf(t, tp)
 		if !strings.Contains(content, "data:image/png;base64,AQID") {
 			t.Errorf("outgoing body carries no inline bytes: %s", content)
+		}
+	})
+
+	t.Run("model.openai-unresolved-blob-refused", func(t *testing.T) {
+		for _, tc := range []struct {
+			kind  string
+			block types.Block
+		}{
+			{"image", types.Image{MIME: "image/png"}},
+			{"audio", types.Audio{MIME: "audio/wav"}},
+			{"file", types.File{MIME: "application/pdf", Name: "brief.pdf"}},
+		} {
+			t.Run(tc.kind, func(t *testing.T) {
+				tp := &captureTransport{}
+				p := proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+				req := proofRequest("usage reported")
+				req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{tc.block}})
+				err := drainErr(p, req)
+				if err == nil {
+					t.Fatalf("%s block with neither id nor data streamed", tc.kind)
+				}
+				var modelErr *types.ModelError
+				if !errors.As(err, &modelErr) {
+					t.Fatalf("error is %T, want *ModelError", err)
+				}
+				if modelErr.Class != types.ClassPermanent {
+					t.Errorf("class %d, want permanent", modelErr.Class)
+				}
+				if modelErr.Provider != fixtureProfile {
+					t.Errorf("provider %q, want %q", modelErr.Provider, fixtureProfile)
+				}
+				if !strings.Contains(modelErr.Error(), tc.kind) || !strings.Contains(modelErr.Error(), "neither provider id nor data") {
+					t.Errorf("error %q does not name the %s kind and its absence", modelErr.Error(), tc.kind)
+				}
+				if len(tp.requests) != 0 {
+					t.Errorf("transport called %d times before refusal", len(tp.requests))
+				}
+			})
 		}
 	})
 }

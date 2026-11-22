@@ -75,6 +75,19 @@ func methodNotAllowedProblem(w http.ResponseWriter, r *http.Request, allowed str
 	})
 }
 
+// authenticatorUnavailableProblem answers an authenticator infrastructure
+// failure. Its code and status are fixed transport contract, not a catalog
+// row; the failure cause never reaches the body.
+func authenticatorUnavailableProblem(w http.ResponseWriter) {
+	writeProblem(w, types.Problem{
+		Code:   "gohan.authenticator_unavailable",
+		Kind:   types.Retryable,
+		Status: http.StatusServiceUnavailable,
+		Title:  "Authenticator unavailable",
+		Detail: "authentication is temporarily unavailable",
+	})
+}
+
 func writeProblem(w http.ResponseWriter, p types.Problem) {
 	status := p.Status
 	if status == 0 {

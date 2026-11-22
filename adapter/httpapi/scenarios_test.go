@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,6 +211,64 @@ func TestHTTPScenarios(t *testing.T) {
 		code, _ := decodeProblem(t, res)
 		if code != "gohan.no_principal" {
 			t.Fatalf("problem code = %q, want gohan.no_principal", code)
+		}
+		if n := atomic.LoadInt32(&probes); n != 0 {
+			t.Fatalf("health probe ran %d times behind a rejected request, want 0", n)
+		}
+	})
+
+	t.Run("identity.http-auth-infrastructure-error", func(t *testing.T) {
+		model := &scriptedModel{
+			profile: types.ModelProfile{Name: "native"},
+			turns:   []modelTurn{textTurn(1)},
+		}
+		f := newFixture(t, model)
+
+		down := func(*http.Request) (httpapi.AuthPrincipal, httpapi.AuthCredential, error) {
+			return httpapi.AuthPrincipal{}, httpapi.AuthCredential{},
+				fmt.Errorf("fixture: backend down: %w", httpapi.ErrAuthUnavailable)
+		}
+		srv := httptest.NewServer(httpapi.NewHandler(f.stack, down))
+		t.Cleanup(srv.Close)
+
+		var probes int32
+		f.stack.RegisterHealthProbe("auth-infra-probe", func(context.Context) error {
+			atomic.AddInt32(&probes, 1)
+			return nil
+		})
+
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/healthz", nil)
+		if err != nil {
+			t.Fatalf("new healthz request: %v", err)
+		}
+		client := &http.Client{Timeout: 5 * time.Second}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET /healthz: %v", err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		if res.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("healthz status = %d, want 503 (body %q)", res.StatusCode, bodySnippet(t, res))
+		}
+		body := bodySnippet(t, res)
+		if strings.Contains(body, "backend down") {
+			t.Fatalf("healthz body leaks the authenticator cause: %s", body)
+		}
+		var p struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			t.Fatalf("decode problem body: %v", err)
+		}
+		if p.Code != "gohan.authenticator_unavailable" {
+			t.Fatalf("problem code = %q, want gohan.authenticator_unavailable", p.Code)
+		}
+		if p.Detail != "authentication is temporarily unavailable" {
+			t.Fatalf("problem detail = %q, want authentication is temporarily unavailable", p.Detail)
+		}
+		if ct := res.Header.Get("Content-Type"); ct != "application/problem+json" {
+			t.Fatalf("content type = %q, want application/problem+json", ct)
 		}
 		if n := atomic.LoadInt32(&probes); n != 0 {
 			t.Fatalf("health probe ran %d times behind a rejected request, want 0", n)

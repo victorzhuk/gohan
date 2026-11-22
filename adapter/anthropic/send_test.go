@@ -491,6 +491,85 @@ func TestAnthropicSend(t *testing.T) {
 			t.Fatalf("second key failed: %v", err)
 		}
 	})
+
+	t.Run("model.anthropic-cache-break-drop-counted", func(t *testing.T) {
+		markers := func(t *testing.T, tr *captureTransport) []map[string]any {
+			t.Helper()
+			if len(tr.bodies) == 0 {
+				t.Fatal("no request captured")
+			}
+			var found []map[string]any
+			for _, msg := range tr.bodies[0]["messages"].([]any) {
+				for _, b := range msg.(map[string]any)["content"].([]any) {
+					if block, ok := b.(map[string]any); ok && block["cache_control"] != nil {
+						found = append(found, block)
+					}
+				}
+			}
+			return found
+		}
+		capFour := func(c *Config) { c.Profile.Caps.CacheBreakpoints = 4 }
+		breaks := func(n int) types.ModelRequest {
+			req := probeReq()
+			for range n {
+				req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+			}
+			return req
+		}
+
+		tel := &fakeTelemetry{}
+		tr := &captureTransport{}
+		okStream(tr)
+		m := newTestModel(t, tr, capFour)
+		if _, err := collectChunks(types.WithTelemetry(context.Background(), tel), m, breaks(6)); err != nil {
+			t.Fatalf("collect: %v", err)
+		}
+		sent := markers(t, tr)
+		if len(sent) != 4 {
+			t.Fatalf("sent %d cache_control markers, want 4", len(sent))
+		}
+		for i, marker := range sent {
+			cc, ok := marker["cache_control"].(map[string]any)
+			if !ok || cc["type"] != "ephemeral" {
+				t.Fatalf("marker %d cache_control %v, want ephemeral", i, marker["cache_control"])
+			}
+		}
+		if len(tel.counts) != 1 {
+			t.Fatalf("counted %d metrics, want one breakpoints_dropped count", len(tel.counts))
+		}
+		dropped := tel.counts[0]
+		if dropped.name != "gohan.cache.breakpoints_dropped" {
+			t.Fatalf("counted %q, want gohan.cache.breakpoints_dropped", dropped.name)
+		}
+		if dropped.value != 2 {
+			t.Fatalf("drop count %d, want 2", dropped.value)
+		}
+		profileAttr := types.String(types.KeyModelProfile, m.cfg.Profile.Name)
+		found := false
+		for _, a := range dropped.attrs {
+			if a == profileAttr {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("attrs %v, want the model profile attribute %v", dropped.attrs, profileAttr)
+		}
+
+		tel2 := &fakeTelemetry{}
+		tr2 := &captureTransport{}
+		okStream(tr2)
+		m2 := newTestModel(t, tr2, capFour)
+		if _, err := collectChunks(types.WithTelemetry(context.Background(), tel2), m2, breaks(3)); err != nil {
+			t.Fatalf("collect: %v", err)
+		}
+		if got := len(markers(t, tr2)); got != 3 {
+			t.Fatalf("sent %d cache_control markers, want 3", got)
+		}
+		if len(tel2.counts) != 0 {
+			t.Fatalf("counted %d metrics, want none below the cap", len(tel2.counts))
+		}
+	})
 }
 
 type spyTelemetry struct {
@@ -514,6 +593,26 @@ func (s *spyTelemetry) dump() string {
 	out, _ := json.Marshal(s.attrs)
 	return string(out)
 }
+
+type countedMetric struct {
+	name  string
+	value int64
+	attrs []types.Attr
+}
+
+type fakeTelemetry struct {
+	counts []countedMetric
+}
+
+func (f *fakeTelemetry) StartSpan(ctx context.Context, name string, attrs ...types.Attr) (context.Context, func(...types.Attr)) {
+	return ctx, func(...types.Attr) {}
+}
+
+func (f *fakeTelemetry) Count(ctx context.Context, name string, n int64, attrs ...types.Attr) {
+	f.counts = append(f.counts, countedMetric{name: name, value: n, attrs: append([]types.Attr(nil), attrs...)})
+}
+
+func (f *fakeTelemetry) Record(ctx context.Context, name string, v float64, attrs ...types.Attr) {}
 
 func TestBlobProviderID(t *testing.T) {
 	lastBlocks := func(t *testing.T, tr *captureTransport) string {
@@ -567,6 +666,52 @@ func TestBlobProviderID(t *testing.T) {
 		blocks := lastBlocks(t, tr)
 		if !strings.Contains(blocks, `"media_type":"image/png"`) || !strings.Contains(blocks, `"data":"AQID"`) {
 			t.Errorf("outgoing body carries no inline bytes: %s", blocks)
+		}
+	})
+
+	t.Run("model.anthropic-unresolved-blob-refused", func(t *testing.T) {
+		for _, probe := range []struct {
+			kind  string
+			block types.Block
+		}{
+			{"image", types.Image{MIME: "image/png"}},
+			{"file", types.File{MIME: "application/pdf", Name: "r.pdf"}},
+		} {
+			tr := &captureTransport{}
+			okStream(tr)
+			m := newTestModel(t, tr, nil)
+			req := probeReq()
+			req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{probe.block}})
+			_, err := collectChunks(context.Background(), m, req)
+			var me *types.ModelError
+			if !errors.As(err, &me) || me.Class != types.ClassPermanent {
+				t.Fatalf("%s: err = %v, want permanent ModelError", probe.kind, err)
+			}
+			if !strings.Contains(me.Error(), probe.kind) {
+				t.Errorf("%s: error %q does not name the block kind", probe.kind, me.Error())
+			}
+			if tr.requests != 0 {
+				t.Fatalf("%s: requests = %d, want the refusal before any request", probe.kind, tr.requests)
+			}
+		}
+
+		tr := &captureTransport{}
+		okStream(tr)
+		m := newTestModel(t, tr, nil)
+		req := probeReq()
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{
+			types.Image{MIME: "image/png", Blob: types.Blob{Ref: "r1", Provider: "anthropic", ProviderID: "file-9"}},
+			types.Image{MIME: "image/png", Data: []byte{1, 2, 3}},
+		}})
+		if _, err := collectChunks(context.Background(), m, req); err != nil {
+			t.Fatalf("collect: %v", err)
+		}
+		blocks := lastBlocks(t, tr)
+		if !strings.Contains(blocks, `{"file_id":"file-9","type":"file"}`) {
+			t.Errorf("provider id mapping changed: %s", blocks)
+		}
+		if !strings.Contains(blocks, `{"data":"AQID","media_type":"image/png","type":"base64"}`) {
+			t.Errorf("base64 mapping changed: %s", blocks)
 		}
 	})
 }

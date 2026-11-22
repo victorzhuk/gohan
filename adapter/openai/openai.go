@@ -23,7 +23,10 @@ type Config struct {
 	Transport      Transport
 	Keys           types.ProviderKeySource
 	AffinityHeader string
-	Now            func() time.Time
+	// PriorityField names the top-level request field that carries
+	// Options.Priority; empty disables priority encoding.
+	PriorityField string
+	Now           func() time.Time
 }
 
 // Transport performs the provider call; *http.Client satisfies it.
@@ -38,6 +41,7 @@ type Provider struct {
 	transport      Transport
 	keys           types.ProviderKeySource
 	affinityHeader string
+	priorityField  string
 	now            func() time.Time
 }
 
@@ -77,6 +81,7 @@ func New(cfg Config) (*Provider, error) {
 		transport:      transport,
 		keys:           cfg.Keys,
 		affinityHeader: cfg.AffinityHeader,
+		priorityField:  cfg.PriorityField,
 		now:            now,
 	}, nil
 }
@@ -122,8 +127,13 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 			})
 			return
 		}
-		body, err := p.assembleBody(req)
+		body, err := p.assembleBody(ctx, req)
 		if err != nil {
+			var modelErr *types.ModelError
+			if errors.As(err, &modelErr) {
+				yield(types.ModelChunk{}, modelErr)
+				return
+			}
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassPermanent,
 				Provider: p.profile.Name,

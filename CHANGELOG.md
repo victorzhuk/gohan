@@ -12,6 +12,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 - `anthropic.Config` gains `KeySource`; `APIKey` stays as a deprecated single-key source and a missing credential now fails construction instead of sending an unauthenticated request. The default client refuses redirects and carries a timeout.
 - `types.ClassifyProviderError` is deprecated: each adapter owns its wire-code mapping, and no shipped adapter calls the shared helper.
 - `core.NewRequestHumanTool` is deprecated in favour of `std/flow.NewRequestHumanTool`; the core entry point stays for two v0 minors with identical behaviour.
+- OpenAI no longer writes `Options.Priority` into `extra_body`. A nonzero priority now requires `openai.Config.PriorityField`, and an unset, adapter-owned or `Extra`-colliding field fails the call before transport.
 - The assembly prefix cache publishes on a clean settle: a host that wires `WithCacheStore` calls `StablePrefix.CommitPrefixCache` when the run settles and `DropPrefixCache` on an uncertain, blocked, refused or truncated finish. `cache.Key` now refuses an absent principal or an empty scoped subject instead of sharing one key.
 
 ### Added
@@ -55,6 +56,9 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 - The spool rollback no longer zero-extends a freshly rolled segment, recovery retires orphan compaction files and repairs a torn tail, and state is persisted before compaction unlinks originals.
 - Taint matches a secret embedded in a longer payload, overlapping redaction spans are fully covered, and a partially buffered retry no longer hides a first chunk.
 - The default entity detector no longer rewrites a digit run inside a hexadecimal token, so redaction leaves a content-addressed output ref intact and the store pages it under the ref the tool result reported.
+- OpenAI refuses unresolved image, audio and file blocks, and Anthropic refuses unresolved image and file blocks, with `ClassPermanent` before transport instead of silently encoding nothing.
+- Both providers report dropped `CacheBreak` counts through `gohan.cache.breakpoints_dropped`, with OpenAI keeping its log record.
+- `httpapi` answers a wrapped `ErrAuthUnavailable` with a fixed 503 problem and keeps unclassified authenticator errors at `401 gohan.no_principal`, calling no stack method in either case.
 
 ## [0.3.0] - 2026-11-15
 

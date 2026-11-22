@@ -305,7 +305,7 @@ Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `
 4. **Structured output.** `ResponseSchema` on a profile without `Caps.Constrained` is a `ClassPermanent` `ModelError` at call time; adapters never silently ignore a schema. `std/structured.ToolSchema` is the app-side fallback the strategy resolver picks at `Build`.
 5. **Usage.** Fill `Usage` on the final chunk: input, cached input, cache write, output tokens, `ModelVersion` as served; zero is never reported when the provider gives no usage — the adapter sets `Usage.Estimated = true` and a tokenizer estimate.
 6. **Streaming.** Emit typed deltas in provider order; `ToolUse` blocks complete; a `max_tokens` finish marks any open `ToolUse` as truncated (`structured-output`); honour `Timeout` per ADR-0104; stop promptly on ctx cancellation (iterator contract below).
-7. **Pass-through.** `Extra` keys that collide with governed request fields (`model`, `messages`, `tools`, `tool_choice`, `max_tokens`, `temperature`, `response_format`/`output_schema`, `stream`) fail `Build` when static and the call (`ClassPermanent`) when dynamic. `AffinityKey` and `Priority` map to documented headers/parameters or are ignored with a `Build` warning.
+7. **Pass-through.** `Extra` keys that collide with governed request fields (`model`, `messages`, `tools`, `tool_choice`, `max_tokens`, `temperature`, `response_format`/`output_schema`, `stream`) fail `Build` when static and the call (`ClassPermanent`) when dynamic. `AffinityKey` and `Priority` map to documented headers/parameters or are ignored with a `Build` warning; a provider with a documented top-level priority field refuses a nonzero `Priority` at call time with `ClassPermanent` when that field is unconfigured or collides with an adapter-owned or `Extra` key.
 8. **Raw.** Provider blocks gohan does not model round-trip as `Raw{Provider, Value}` to the same provider and are `Dropped` elsewhere. Provider-executed tool blocks are not `Raw`: they are converted per `tools` *Provider-executed tools* and `Usage.ProviderToolCalls` counts them by tool name.
 9. Pass `conformance.Model(t, newModel, fixtures)` (`docs/design/testing.md`).
 
@@ -588,3 +588,50 @@ A reported usage record without cache details MUST remain valid for `CacheAuto`.
 ID: `model.openai-cache-details-absent`
 - WHEN `CacheAuto` receives nonzero usage totals without prompt-token details
 - THEN usage is reported with zero cached tokens and iteration completes safely
+
+### Requirement: Supported attachment reference is resolvable
+
+OpenAI SHALL refuse image, audio and file blocks without a provider ID or data. Anthropic SHALL refuse image and file blocks without a provider ID or data. Each refusal SHALL return `*ModelError` with `ClassPermanent` before sending a request. Anthropic's unsupported audio refusal SHALL retain `ClassPermanent`.
+
+#### Scenario: OpenAI refuses an unresolved attachment
+ID: `model.openai-unresolved-blob-refused`
+- WHEN an OpenAI request contains an image, audio or file block without a provider ID or data
+- THEN assembly returns `ClassPermanent` and sends no request
+
+#### Scenario: Anthropic refuses an unresolved attachment
+ID: `model.anthropic-unresolved-blob-refused`
+- WHEN an Anthropic request contains an image or file block without a provider ID or data
+- THEN assembly returns `ClassPermanent` and sends no request
+
+### Requirement: OpenAI priority wire field
+
+OpenAI SHALL encode nonzero `Options.Priority` only in an explicitly configured top-level field. It SHALL reject an absent field, an adapter-owned field collision or an `Extra` collision with `ClassPermanent` before transport. It SHALL preserve the values of all adapter-owned fields.
+
+#### Scenario: Priority uses its configured field
+ID: `model.openai-priority-encoded`
+- WHEN a request sets priority and the profile configures a noncolliding top-level field
+- THEN the request body contains priority in that field and preserves the other fields
+
+#### Scenario: Priority has no configured field
+ID: `model.openai-priority-field-missing`
+- WHEN a request sets priority and the profile configures no priority field
+- THEN assembly returns `ClassPermanent` and sends no request
+
+#### Scenario: Priority field collides
+ID: `model.openai-priority-field-collision`
+- WHEN a configured priority field names an adapter-owned field or an `Extra` key
+- THEN assembly returns `ClassPermanent` and sends no request
+
+### Requirement: Provider cache drop counts
+
+OpenAI and Anthropic SHALL report the number of dropped `CacheBreak` blocks through `gohan.cache.breakpoints_dropped`. Each adapter SHALL preserve the ordered markers allowed by the configured explicit-cache cap.
+
+#### Scenario: OpenAI counts excess cache breaks
+ID: `model.openai-cache-break-drop-counted`
+- WHEN an OpenAI request has six cache breaks and an explicit-cache cap of four
+- THEN four markers are sent and the reported drop count is two
+
+#### Scenario: Anthropic counts excess cache breaks
+ID: `model.anthropic-cache-break-drop-counted`
+- WHEN an Anthropic request has six cache breaks and an explicit-cache cap of four
+- THEN four markers are sent and the reported drop count is two

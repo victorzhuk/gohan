@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -20,6 +21,11 @@ type AuthPrincipal = types.Principal
 type AuthCredential = types.Credential
 
 type Authenticator func(r *http.Request) (AuthPrincipal, AuthCredential, error)
+
+// ErrAuthUnavailable marks an authenticator infrastructure failure. A host
+// wraps its authenticator infrastructure failure with this sentinel and the
+// transport answers a fixed 503 without the cause.
+var ErrAuthUnavailable = errors.New("httpapi: authenticator unavailable")
 
 type api struct {
 	stack *gohan.Stack
@@ -54,7 +60,15 @@ func NewHandler(stack *gohan.Stack, auth Authenticator) http.Handler {
 
 func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, cred, err := a.auth(r)
-	if err != nil || p.Subject == "" || p.Tenant == "" {
+	if err != nil {
+		if errors.Is(err, ErrAuthUnavailable) {
+			authenticatorUnavailableProblem(w)
+			return
+		}
+		writeProblem(w, types.ProblemOf(types.ErrNoPrincipal))
+		return
+	}
+	if p.Subject == "" || p.Tenant == "" {
 		writeProblem(w, types.ProblemOf(types.ErrNoPrincipal))
 		return
 	}
@@ -74,9 +88,13 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.srv.ServeHTTP(w, r.WithContext(ctx))
 }
 
+// entropySource stands in for crypto/rand.Read so tests can force entropy
+// exhaustion through the same code path.
+var entropySource = rand.Read
+
 func randHex(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := entropySource(b); err != nil {
 		return ""
 	}
 	return hex.EncodeToString(b)
@@ -84,7 +102,7 @@ func randHex(n int) string {
 
 func synthKey() (string, error) {
 	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := entropySource(b); err != nil {
 		return "", fmt.Errorf("synthesize idempotency key: %w", err)
 	}
 	return hex.EncodeToString(b), nil
