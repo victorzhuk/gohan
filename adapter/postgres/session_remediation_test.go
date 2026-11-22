@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -583,5 +584,173 @@ func TestSessionCascadeRemediation(t *testing.T) {
 			t.Fatal("Purge with a failing dependent returned nil error, want error")
 		}
 		assertCounts(t, db, alive)
+	})
+}
+
+func sessionExists(t *testing.T, db *postgres.DB, id string) bool {
+	t.Helper()
+	return count(t, db, `SELECT count(*) FROM session_record WHERE session_id = $1`, id) == 1
+}
+
+// A row-lock wait is a transactionid lock with no relation, so the waiter
+// is the backend that waits on a lock and queries the locked table.
+func purgeWaitsOnSessionRow(t *testing.T, db *postgres.DB) int {
+	t.Helper()
+	return count(t, db, `SELECT count(*)
+		FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE NOT l.granted AND l.locktype = 'transactionid'
+		  AND a.wait_event_type = 'Lock'
+		  AND a.query LIKE '%session_record%' AND a.query LIKE '%FOR UPDATE%'`)
+}
+
+func TestSessionPurgeEligibility(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("archived pinned and held sessions survive an aged purge", func(t *testing.T) {
+		clk := &advClock{now: time.Now().UTC()}
+		s, db := newRemediationSessions(t, "purgeeligible", clk)
+		for _, id := range []string{"pe-plain", "pe-held", "pe-pinned", "pe-arch-old"} {
+			remediationAppend(t, ctx, s, id)
+		}
+		clk.Advance(100 * 24 * time.Hour)
+		remediationAppend(t, ctx, s, "pe-arch-young")
+		if _, err := db.Pool().Exec(ctx,
+			`UPDATE `+histQuote(db.Schema())+`.session_record SET archived = true WHERE session_id IN ('pe-arch-old', 'pe-arch-young')`); err != nil {
+			t.Fatalf("archive: %v", err)
+		}
+		if _, err := db.Pool().Exec(ctx,
+			`UPDATE `+histQuote(db.Schema())+`.session_record SET payload = convert_to(jsonb_set(convert_from(payload,'utf8')::jsonb, '{payload,pinned}', 'true'::jsonb)::text, 'UTF8') WHERE session_id = 'pe-pinned'`); err != nil {
+			t.Fatalf("pin: %v", err)
+		}
+		if _, err := db.Pool().Exec(ctx,
+			`UPDATE `+histQuote(db.Schema())+`.session_record SET payload = convert_to(jsonb_set(convert_from(payload,'utf8')::jsonb, '{payload,hold}', '"case-42"'::jsonb)::text, 'UTF8') WHERE session_id = 'pe-held'`); err != nil {
+			t.Fatalf("hold: %v", err)
+		}
+		clk.Advance(100 * 24 * time.Hour)
+		remediationAppend(t, ctx, s, "pe-fresh")
+		n, err := s.Purge(ctx, clk.Now())
+		if err != nil {
+			t.Fatalf("Purge: %v", err)
+		}
+		if n != 2 {
+			t.Fatalf("Purge removed %d sessions, want 2", n)
+		}
+		for _, id := range []string{"pe-fresh", "pe-held", "pe-pinned", "pe-arch-young"} {
+			if !sessionExists(t, db, id) {
+				t.Fatalf("Purge removed %s, want it alive", id)
+			}
+		}
+	})
+
+	t.Run("active lease blocks purge and a suspended run does not", func(t *testing.T) {
+		clk := &advClock{now: time.Now().UTC()}
+		db := newDB(t, bindSchema("purgelease"), postgres.WithClock(clk.Now))
+		runs := postgres.NewRuns(db)
+		cps := postgres.NewCheckpoints(db)
+		s := postgres.NewSessionLog(db,
+			postgres.WithSessionPrincipals(fixedPrincipal(bindPrincipal)),
+			postgres.WithSessionLeases(runs))
+		remediationAppend(t, ctx, s, "pl-active")
+		remediationAppend(t, ctx, s, "pl-suspended")
+		seedRun(t, ctx, runs, "pl-active", "pl-run-active", 365*24*time.Hour)
+		l := seedRun(t, ctx, runs, "pl-suspended", "pl-run-suspended", 365*24*time.Hour)
+		suspendRun(t, ctx, runs, cps, l, "pl-suspended", "")
+		clk.Advance(48 * time.Hour)
+		n, err := s.Purge(ctx, clk.Now())
+		if err != nil {
+			t.Fatalf("Purge: %v", err)
+		}
+		if n != 1 {
+			t.Fatalf("Purge removed %d sessions, want 1", n)
+		}
+		if sessionExists(t, db, "pl-suspended") {
+			t.Fatal("Purge left suspended pl-suspended alive, want it purged")
+		}
+		if !sessionExists(t, db, "pl-active") {
+			t.Fatal("Purge removed leased pl-active, want it alive")
+		}
+	})
+
+	t.Run("eligibility changes before the row lock is released", func(t *testing.T) {
+		cases := map[string]func(t *testing.T, ctx context.Context, tx pgx.Tx, db *postgres.DB, clk *advClock){
+			"pin": func(t *testing.T, ctx context.Context, tx pgx.Tx, db *postgres.DB, clk *advClock) {
+				if _, err := tx.Exec(ctx, `UPDATE `+histQuote(db.Schema())+`.session_record SET payload = convert_to(jsonb_set(convert_from(payload,'utf8')::jsonb, '{payload,pinned}', 'true'::jsonb)::text, 'UTF8') WHERE session_id = 'pr-1'`); err != nil {
+					t.Fatalf("pin pr-1: %v", err)
+				}
+			},
+			"hold": func(t *testing.T, ctx context.Context, tx pgx.Tx, db *postgres.DB, clk *advClock) {
+				if _, err := tx.Exec(ctx, `UPDATE `+histQuote(db.Schema())+`.session_record SET payload = convert_to(jsonb_set(convert_from(payload,'utf8')::jsonb, '{payload,hold}', '"case-42"'::jsonb)::text, 'UTF8') WHERE session_id = 'pr-1'`); err != nil {
+					t.Fatalf("hold pr-1: %v", err)
+				}
+			},
+			"archive": func(t *testing.T, ctx context.Context, tx pgx.Tx, db *postgres.DB, clk *advClock) {
+				if _, err := tx.Exec(ctx, `UPDATE `+histQuote(db.Schema())+`.session_record SET archived = true WHERE session_id = 'pr-1'`); err != nil {
+					t.Fatalf("archive pr-1: %v", err)
+				}
+			},
+			"append": func(t *testing.T, ctx context.Context, tx pgx.Tx, db *postgres.DB, clk *advClock) {
+				if _, err := tx.Exec(ctx,
+					`UPDATE `+histQuote(db.Schema())+`.session_record SET version = version + 1, payload = convert_to(jsonb_set(jsonb_set(convert_from(payload,'utf8')::jsonb, '{payload,last_activity}', to_jsonb($1::timestamptz)), '{payload,messages}', '2'::jsonb)::text, 'UTF8') WHERE session_id = 'pr-1'`,
+					clk.Now()); err != nil {
+					t.Fatalf("append pr-1: %v", err)
+				}
+			},
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				clk := &advClock{now: time.Now().UTC()}
+				s, db := newRemediationSessions(t, "purgerace"+name, clk)
+				remediationAppend(t, ctx, s, "pr-1")
+				clk.Advance(100 * 24 * time.Hour)
+				cutoff := clk.Now().Add(-30 * 24 * time.Hour)
+				tx, err := db.Pool().Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx: %v", err)
+				}
+				defer tx.Rollback(ctx) //nolint:errcheck
+				if _, err := tx.Exec(ctx, `SELECT 1 FROM `+histQuote(db.Schema())+`.session_record WHERE session_id = 'pr-1' FOR UPDATE`); err != nil {
+					t.Fatalf("lock pr-1: %v", err)
+				}
+				type purgeResult struct {
+					n   int
+					err error
+				}
+				ch := make(chan purgeResult, 1)
+				go func() {
+					n, err := s.Purge(ctx, cutoff)
+					ch <- purgeResult{n: n, err: err}
+				}()
+				deadline := time.Now().Add(15 * time.Second)
+				for purgeWaitsOnSessionRow(t, db) == 0 {
+					select {
+					case res := <-ch:
+						t.Fatalf("Purge returned before blocking: n=%d err=%v", res.n, res.err)
+					default:
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("Purge never blocked on the locked candidate")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				mutate(t, ctx, tx, db, clk)
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit: %v", err)
+				}
+				select {
+				case res := <-ch:
+					if res.err != nil {
+						t.Fatalf("Purge: %v", res.err)
+					}
+					if res.n != 0 {
+						t.Fatalf("Purge removed %d sessions, want 0", res.n)
+					}
+				case <-time.After(15 * time.Second):
+					t.Fatal("Purge did not finish after the lock was released")
+				}
+				if !sessionExists(t, db, "pr-1") {
+					t.Fatal("Purge removed pr-1 after an eligibility change under the lock, want it alive")
+				}
+			})
+		}
 	})
 }

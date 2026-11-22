@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/victorzhuk/gohan/adapter/postgres"
@@ -138,6 +140,145 @@ func TestSessionHistory(t *testing.T) {
 		}
 		if _, ok, err := postgres.ReadHistoryBarrier(ctx, db.Pool(), schema); err != nil || ok {
 			t.Fatalf("ReadHistoryBarrier after append = (ok %v, err %v), want absent", ok, err)
+		}
+	})
+
+	t.Run("legacy and bridge writers commit concurrently", func(t *testing.T) {
+		db := newDB(t, bindSchema("histconc"))
+		s := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(fixedPrincipal(bindPrincipal)))
+		if _, err := s.Append(ctx, "s1", 0, historyMessage("seed-1"), historyMessage("seed-2")); err != nil {
+			t.Fatal(err)
+		}
+
+		legacyEnvelope := func(id string) []byte {
+			t.Helper()
+			raw, err := json.Marshal(types.Message{ID: id, Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "legacy-" + id}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, err := json.Marshal(stores.RecordEnvelope{Shape: "Message", SchemaVersion: int(stores.CurrentSchemaVersion), Payload: raw})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return env
+		}
+
+		const perWriter = 4
+		errCh := make(chan error, 2)
+		var wg sync.WaitGroup
+
+		// The legacy writer serializes itself through the session row lock:
+		// merge one envelope into the history document and bump the version.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			schema := db.Schema()
+			for i := range perWriter {
+				id := fmt.Sprintf("l%d", i)
+				tx, err := db.Pool().Begin(ctx)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := tx.Exec(ctx, `SELECT session_id FROM `+schema+`.session_record WHERE session_id = $1 FOR UPDATE`, "s1"); err != nil {
+					tx.Rollback(ctx)
+					errCh <- err
+					return
+				}
+				if _, err := tx.Exec(ctx, `UPDATE `+schema+`.session_record SET history = history || $2::jsonb, version = version + 1 WHERE session_id = $1`, "s1", legacyEnvelope(id)); err != nil {
+					tx.Rollback(ctx)
+					errCh <- err
+					return
+				}
+				if err := tx.Commit(ctx); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+
+		// The bridge writer reads the expected version through Load on every
+		// attempt; a legacy commit in between surfaces as ErrVersionConflict.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perWriter {
+				for {
+					h, err := s.Load(ctx, "s1")
+					if err != nil {
+						errCh <- err
+						return
+					}
+					if _, err := s.Append(ctx, "s1", h.Version, historyMessage("bridge-"+fmt.Sprint(i))); err != nil {
+						if errors.Is(err, types.ErrVersionConflict) {
+							continue
+						}
+						errCh <- err
+						return
+					}
+					break
+				}
+			}
+		}()
+
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("writer: %v", err)
+		}
+
+		h, err := s.Load(ctx, "s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Version != 2+2*perWriter || len(h.Messages) != 2+2*perWriter {
+			t.Fatalf("loaded version %d len %d, want %d len %d", h.Version, len(h.Messages), 2+2*perWriter, 2+2*perWriter)
+		}
+
+		seen := make(map[string]int, len(h.Messages))
+		for _, m := range h.Messages {
+			seen[m.ID]++
+			if seen[m.ID] != 1 {
+				t.Fatalf("message id %s appears %d times, want once", m.ID, seen[m.ID])
+			}
+		}
+		// Mirror rows hold only bridge-committed envelopes; the legacy
+		// writer's merged envelopes stay in the history document until the
+		// next backfill pass picks them up.
+		rows := messageRows(t, db, "s1")
+		if len(rows) != 2+perWriter {
+			t.Fatalf("session_message rows = %d, want %d", len(rows), 2+perWriter)
+		}
+		for _, r := range rows {
+			for _, m := range h.Messages {
+				if m.ID == r.messageID && len(m.Blocks) > 0 && len(blockText(t, m)) > len("legacy-") && blockText(t, m)[:len("legacy-")] == "legacy-" {
+					t.Fatalf("mirror row %d carries legacy message id %s", r.ordinal, r.messageID)
+				}
+			}
+		}
+
+		var bridgeSeen, legacySeen []int
+		for i, m := range h.Messages {
+			text := blockText(t, m)
+			switch {
+			case len(text) >= len("bridge-") && text[:len("bridge-")] == "bridge-":
+				bridgeSeen = append(bridgeSeen, i)
+			case len(text) >= len("legacy-") && text[:len("legacy-")] == "legacy-":
+				legacySeen = append(legacySeen, i)
+			case text == "seed-1" || text == "seed-2":
+			default:
+				t.Fatalf("message %d text %q, want a bridge or legacy writer message", i, text)
+			}
+		}
+		for label, got := range map[string][]int{"bridge": bridgeSeen, "legacy": legacySeen} {
+			if len(got) != perWriter {
+				t.Fatalf("%s messages = %v, want %d", label, got, perWriter)
+			}
+			for j := 1; j < len(got); j++ {
+				if got[j] <= got[j-1] {
+					t.Fatalf("%s message positions %v, want %d before %d", label, got, got[j-1], got[j])
+				}
+			}
 		}
 	})
 

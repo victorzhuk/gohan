@@ -83,6 +83,43 @@ func TestHistoryBackfill(t *testing.T) {
 			t.Fatalf("reconcile report %+v, want 2 sessions, 6 rows, no mismatches", rec)
 		}
 
+		// A row whose envelope diverges from the legacy history document
+		// must surface as a mismatch, not pass silently.
+		if _, err := pool.Exec(ctx,
+			`UPDATE `+histQuote(schema)+`.session_message SET envelope = jsonb_set(envelope, '{payload,ID}', '"tampered"')
+			 WHERE session_id = $1 AND ordinal = 2`, "s2"); err != nil {
+			t.Fatalf("inject divergent envelope: %v", err)
+		}
+		badEnv, envErr := postgres.ReconcileHistory(ctx, pool, postgres.HistoryReconcileOptions{Schema: schema})
+		if envErr == nil {
+			t.Fatalf("reconcile accepted a divergent envelope: %+v", badEnv)
+		}
+		foundS2 := false
+		for _, m := range badEnv.Mismatches {
+			if m.SessionID == "s2" {
+				foundS2 = true
+			}
+		}
+		if !foundS2 {
+			t.Fatalf("mismatches %+v, want one for session s2", badEnv.Mismatches)
+		}
+
+		// Restoring the stored envelope from the legacy history document
+		// at the row's ordinal must make reconcile clean again.
+		if _, err := pool.Exec(ctx,
+			`UPDATE `+histQuote(schema)+`.session_message m SET envelope = r.history -> (m.ordinal - 1)::int
+			 FROM `+histQuote(schema)+`.session_record r
+			 WHERE r.session_id = m.session_id AND m.session_id = $1 AND m.ordinal = 2`, "s2"); err != nil {
+			t.Fatalf("restore envelope: %v", err)
+		}
+		clean, cerr := postgres.ReconcileHistory(ctx, pool, postgres.HistoryReconcileOptions{Schema: schema})
+		if cerr != nil {
+			t.Fatalf("reconcile after restore: %v (mismatches %+v)", cerr, clean.Mismatches)
+		}
+		if len(clean.Mismatches) != 0 {
+			t.Fatalf("mismatches %+v, want none after restore", clean.Mismatches)
+		}
+
 		if _, err := pool.Exec(ctx,
 			`DELETE FROM `+histQuote(schema)+`.session_message WHERE session_id = $1 AND ordinal = 2`, "s1"); err != nil {
 			t.Fatalf("inject gap: %v", err)
