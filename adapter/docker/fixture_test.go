@@ -185,9 +185,10 @@ func (f *Factory) provisionFixture(ctx context.Context) (*fixtureResources, erro
 	start := func(cmd []string, netID string, addr string, aliases []string) error {
 		created, err := f.c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
 			Config: &container.Config{
-				Image:  f.c.BaseImage(),
-				Cmd:    cmd,
-				Labels: map[string]string{LabelSandbox: "true"},
+				Image:       f.c.BaseImage(),
+				Cmd:         cmd,
+				StopTimeout: &immediateStop,
+				Labels:      map[string]string{LabelSandbox: "true"},
 			},
 			NetworkingConfig: &network.NetworkingConfig{
 				EndpointsConfig: map[string]*network.EndpointSettings{netID: {

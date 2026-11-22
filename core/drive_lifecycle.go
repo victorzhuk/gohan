@@ -347,7 +347,9 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 				return
 			}
 			if ferr := lc.finishRun(sctx, st, stores.Failed, nil, types.StopFailed); ferr != nil {
-				yield(nil, ferr)
+				// The step error stays the primary cause; the failed
+				// terminal write rides beside it at the iterator boundary.
+				yield(nil, errors.Join(err, fmt.Errorf("failed terminal write: %w", ferr)))
 				return
 			}
 			lc.stopHeartbeat()

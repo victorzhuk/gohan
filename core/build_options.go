@@ -215,8 +215,11 @@ func WithNotifier(n types.Notifier) Option {
 }
 
 // WithRecoveryRuntime registers the backend runtime Recover re-drives a
-// flow's runs with. A flow without one cannot be re-run headlessly; its
-// stale runs finish as Failed with Uncertain.
+// flow's runs with. Recovery picks the backend in order: an explicit
+// registration first, then the native runtime derived from a resolved
+// native definition. A foreign or unknown flow without an explicit
+// registration cannot be re-run headlessly; its stale runs finish as
+// Failed with Uncertain.
 func WithRecoveryRuntime(flow string, rt runtime.Runtime) Option {
 	return func(c *config) error {
 		if c.recovery == nil {

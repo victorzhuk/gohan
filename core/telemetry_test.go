@@ -102,8 +102,7 @@ func (r *telRuntime) Step(ctx context.Context, st runtime.State) (runtime.State,
 		tools:    turnToolset(r.tool),
 		maxTurns: 4,
 	}
-	_, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
-	if err != nil {
+	if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 		return runtime.State{}, nil, runtime.DoneStatus, err
 	}
 	return runtime.State{Turn: st.Turn + 1, HistoryVersion: st.HistoryVersion + 1}, nil, runtime.DoneStatus, nil

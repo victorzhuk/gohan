@@ -888,9 +888,29 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 		}
 		return appendResumeResults(ctx, log, sessionID, st, res)
 	case r.Verdict == stores.VerdictEdit && len(r.Args) > 0:
-		for i, use := range st.Pending {
-			use.Args = json.RawMessage(r.Args)
-			st.Pending[i] = use
+		if len(st.Pending) == 0 {
+			return nil
+		}
+		head := st.Pending[0]
+		head.Args = json.RawMessage(r.Args)
+		st.Pending[0] = head
+		// The driver record carries the batch slots: the edited arguments
+		// must land there too, or the next decode of the state re-derives
+		// the call the edit superseded. The queue tail keeps its own
+		// arguments and decisions, matching live edit semantics.
+		if b, derr := decodeNativeBackend(*st); derr == nil && b.Driver != nil && b.Driver.Batch != nil {
+			for i, cu := range b.Driver.Batch.Calls {
+				if cu.ID != head.ID {
+					continue
+				}
+				cu.Args = head.Args
+				b.Driver.Batch.Calls[i] = cu
+			}
+			enc, encErr := encodeNativeBackend(b)
+			if encErr != nil {
+				return encErr
+			}
+			st.Backend = enc
 		}
 		return nil
 	case len(r.Data) > 0:

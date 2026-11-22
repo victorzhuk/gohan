@@ -37,13 +37,16 @@ type workspace struct {
 	netID     string
 
 	// egressAllowIPs are the resolved addresses the chain permits;
-	// chainReady marks the chain installed, denySeen the LOG rule's
-	// counter already reported. egressMu serializes the counter
-	// read-modify-write across concurrent Exec calls.
-	egressAllowIPs []string
-	chainReady     bool
-	denySeen       uint64
-	egressMu       sync.Mutex
+	// egressResolvers are the resolver addresses read from the
+	// workload's own /etc/resolv.conf; chainReady marks the chain
+	// installed, denySeen the LOG rule's counter already reported.
+	// egressMu serializes the counter read-modify-write across
+	// concurrent Exec calls.
+	egressAllowIPs  []string
+	egressResolvers []string
+	chainReady      bool
+	denySeen        uint64
+	egressMu        sync.Mutex
 
 	mu  sync.Mutex
 	env map[string]string
@@ -89,6 +92,7 @@ func (w *workspace) createWorkload(ctx context.Context, image string, p types.Sa
 		Image:       image,
 		Entrypoint:  []string{"sleep", "infinity"},
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
+		StopTimeout: &immediateStop,
 		Labels:      labels,
 	}
 	host := &container.HostConfig{
@@ -299,9 +303,20 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 	}
 	<-streamDone
 
-	if !timedOut && exitCode == 127 && bytes.HasPrefix(stdout.Bytes(), []byte("OCI runtime exec failed")) {
-		return types.ExecResult{}, fmt.Errorf("docker: exec start %v: %s", req.Argv,
-			bytes.TrimSuffix(stdout.Bytes(), []byte("\r\n")))
+	if !timedOut && exitCode == 127 {
+		// Docker reports an exec start failure as an OCI message on
+		// stdout; Podman reports it on stderr naming the container
+		// process. Both shapes mean the binary never ran, so the
+		// runtime message is the error, not a workload exit code.
+		dockerStart := bytes.HasPrefix(stdout.Bytes(), []byte("OCI runtime exec failed"))
+		podmanStart := bytes.Contains(stderr.Bytes(), []byte("unable to start container process"))
+		if dockerStart || podmanStart {
+			msg := bytes.TrimSuffix(stdout.Bytes(), []byte("\r\n"))
+			if !dockerStart {
+				msg = bytes.TrimSpace(stderr.Bytes())
+			}
+			return types.ExecResult{}, fmt.Errorf("docker: exec start %v: %s", req.Argv, msg)
+		}
 	}
 
 	return types.ExecResult{

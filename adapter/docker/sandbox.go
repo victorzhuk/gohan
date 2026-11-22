@@ -46,6 +46,12 @@ const workloadRefPrefix = "gohan-workload:v1:"
 // independently of the workload's own execution policy.
 const adminTimeout = 10 * time.Second
 
+// immediateStop pins StopTimeout to zero on every container the adapter
+// creates: Podman honours the stop timeout even on a forced remove and
+// would wait ten seconds on SIGTERM before SIGKILL, breaking bounded
+// cleanup, while Docker kills immediately on force either way.
+var immediateStop = 0
+
 // newOwnerName mints one never-reused workload group identity: the
 // "gohan-workload-" prefix over 32 lowercase hex digits of 16
 // crypto/rand bytes, the shape parseWorkloadRef enforces.
@@ -164,6 +170,7 @@ func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID
 		Image:       s.c.BaseImage(),
 		Entrypoint:  []string{"sleep", "infinity"},
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
+		StopTimeout: &immediateStop,
 		Labels: map[string]string{
 			LabelSandbox: "true",
 			labelRole:    roleAnchor,

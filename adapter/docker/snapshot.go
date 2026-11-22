@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -33,5 +34,8 @@ func (w *workspace) Snapshot(ctx context.Context) (types.WorkspaceRef, error) {
 	if res.ID == "" {
 		return "", fmt.Errorf("docker: snapshot container %s: empty commit ID", w.containerID)
 	}
-	return types.WorkspaceRef(res.ID), nil
+	// Podman returns a bare hex commit ID where Docker returns the
+	// sha256:-prefixed form; refs are compared and routed by their
+	// shape, so the canonical prefixed form is always emitted.
+	return types.WorkspaceRef("sha256:" + strings.TrimPrefix(res.ID, "sha256:")), nil
 }

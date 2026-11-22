@@ -168,8 +168,7 @@ func TestSnapshotRetention(t *testing.T) {
 	if err := fresh.Close(context.Background()); err != nil {
 		t.Fatalf("close fresh: %v", err)
 	}
-	if _, err := sb.c.api.ImageRemove(context.Background(), string(ref),
-		client.ImageRemoveOptions{}); err == nil {
+	if err := sb.CloseByRef(context.Background(), ref); err == nil {
 		t.Fatal("remove of a snapshot with a dependent child succeeded; want a non-forced conflict")
 	}
 	if _, err := sb.c.api.ImageInspect(context.Background(), string(second)); err != nil {
@@ -177,8 +176,7 @@ func TestSnapshotRetention(t *testing.T) {
 	}
 	// Removing the leaf first makes the parent removable: each snapshot
 	// is removed exactly when explicitly named, never together.
-	if _, err := sb.c.api.ImageRemove(context.Background(), string(second),
-		client.ImageRemoveOptions{}); err != nil {
+	if err := sb.CloseByRef(context.Background(), second); err != nil {
 		t.Fatalf("remove %s: %v", second, err)
 	}
 	if _, err := sb.c.api.ImageInspect(context.Background(), string(second)); err == nil {
@@ -187,8 +185,7 @@ func TestSnapshotRetention(t *testing.T) {
 	if _, err := sb.c.api.ImageInspect(context.Background(), string(ref)); err != nil {
 		t.Fatalf("parent snapshot %s removed by the child's removal: %v", ref, err)
 	}
-	if _, err := sb.c.api.ImageRemove(context.Background(), string(ref),
-		client.ImageRemoveOptions{}); err != nil {
+	if err := sb.CloseByRef(context.Background(), ref); err != nil {
 		t.Fatalf("remove %s: %v", ref, err)
 	}
 	if _, err := sb.c.api.ImageInspect(context.Background(), string(ref)); err == nil {

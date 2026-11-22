@@ -710,6 +710,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/recovery.no-double-run",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/recovery.no-double-run",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1419,6 +1424,11 @@
         "package": "github.com/victorzhuk/gohan/core/stores",
         "test": "TestCheckpointLifetimePolicy/stores.checkpoint-lifetime-policy",
         "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.checkpoint-lifetime-policy",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1433,6 +1443,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestJournal/stores.complete-without-reservation",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestJournal/stores.complete-without-reservation",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1452,6 +1467,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestJournal/stores.concurrent-reserve",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestJournal/stores.concurrent-reserve",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1490,6 +1510,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestJournal/stores.journal-ttl",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestJournal/stores.journal-ttl",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1509,6 +1534,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.lease-exclusivity",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.lease-exclusivity",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1528,6 +1558,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.mailbox-full",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.mailbox-full",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1561,6 +1596,16 @@
         "package": "github.com/victorzhuk/gohan/core/stores",
         "test": "TestCheckpointResumePort/stores.optional-checkpoint-resume-port",
         "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.optional-checkpoint-resume-port",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRunsWithCheckpoints/stores.optional-checkpoint-resume-port",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1575,6 +1620,16 @@
         "package": "github.com/victorzhuk/gohan/core/stores",
         "test": "TestRecoveryDiscovery/stores.preempted-filter-before-limit",
         "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.preempted-filter-before-limit",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRecoveryDiscovery/stores.preempted-filter-before-limit",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1608,6 +1663,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.reclaim-race",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.reclaim-race",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1627,6 +1687,16 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.reclaim-session-exclusive",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.reclaim-session-exclusive",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.reclaim-session-exclusive",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1646,6 +1716,16 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.reclaim-state-refused",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.reclaim-state-refused",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.reclaim-state-refused",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1665,6 +1745,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestJournal/stores.replay-returns-recorded-result",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestJournal/stores.replay-returns-recorded-result",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1679,6 +1764,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestJournal/stores.reserve-fingerprint-mismatch",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestJournal/stores.reserve-fingerprint-mismatch",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1693,6 +1783,16 @@
         "package": "github.com/victorzhuk/gohan/core/stores",
         "test": "TestCheckpointResumePort/stores.resume-current-token-fenced",
         "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.resume-current-token-fenced",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRunsWithCheckpoints/stores.resume-current-token-fenced",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1707,6 +1807,16 @@
         "package": "github.com/victorzhuk/gohan/core/stores",
         "test": "TestRecoveryDiscovery/stores.resume-ready-filter-before-limit",
         "reason": "driver-side stores contract witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.resume-ready-filter-before-limit",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRecoveryDiscovery/stores.resume-ready-filter-before-limit",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1726,6 +1836,16 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.resume-session-exclusive",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestPostgres/stores.resume-session-exclusive",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.resume-session-exclusive",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1745,6 +1865,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.signal-cancel-cross-pod",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.signal-cancel-cross-pod",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -1764,6 +1889,11 @@
         "package": "github.com/victorzhuk/gohan/testkit/storetest",
         "test": "TestStoretestRuns/stores.stale-by-store-clock",
         "reason": "shared store conformance suite"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRuns/stores.stale-by-store-clock",
+        "reason": "PostgreSQL store conformance"
       }
     ]
   },
@@ -2053,6 +2183,20 @@
       }
     ]
   },
+  "tools.governed-error-outcome-failed": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTurnLoopFidelity/tools.governed-error-outcome-failed",
+        "reason": "driver history, event and span witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestJournalIntent/tools.governed-error-outcome-failed",
+        "reason": "journal-backed witness for the same contract"
+      }
+    ]
+  },
   "tools.not-assembled-until-discovered": {
     "bindings": [
       {
@@ -2148,6 +2292,270 @@
         "package": "github.com/victorzhuk/gohan/std/state",
         "test": "TestStatePatch/working-state.shared-state-versioned",
         "reason": "std/state package witness for the same contract"
+      }
+    ]
+  },
+  "context.compaction-append-conflict-refused": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestSessionAppendCompaction/context.compaction-append-conflict-refused",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestMemorySessionAppendCompaction/context.compaction-append-conflict-refused",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "context.compaction-append-duplicate-noop": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestSessionAppendCompaction/context.compaction-append-duplicate-noop",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestMemorySessionAppendCompaction/context.compaction-append-duplicate-noop",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "context.compaction-append-stale-refused": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestSessionAppendCompaction/context.compaction-append-stale-refused",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestMemorySessionAppendCompaction/context.compaction-append-stale-refused",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "context.compaction-audit-hash": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestAuditCompactionHash/context.compaction-audit-hash",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestAuditCompactionHashMemory/context.compaction-audit-hash",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "context.compaction-publication-identity": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestSessionAppendCompaction/context.compaction-publication-identity",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestMemorySessionAppendCompaction/context.compaction-publication-identity",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "context.compaction-publication-once": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestCompactionSinkAppend/context.compaction-publication-once",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicPath/context.compaction-publication-once",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "sandbox.import-refuses": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestImportWorkspaceMeta/sandbox.import-refuses",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestImportWorkspaceMeta/sandbox.import-refuses",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "sandbox.import-writes-generation-one": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestImportWorkspaceMeta/sandbox.import-writes-generation-one",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestImportWorkspaceMeta/sandbox.import-writes-generation-one",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "sandbox.legacy-ref-explicit-import": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestWorkspaceRestoreRules/sandbox.legacy-ref-explicit-import",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestLegacyRefExplicitImport/sandbox.legacy-ref-explicit-import",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "sandbox.no-ref-session-migrates": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestWorkspaceRestoreRules/sandbox.no-ref-session-migrates",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestNoRefSessionMigrates/sandbox.no-ref-session-migrates",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "sandbox.restore-skips-equal-metadata": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestWorkspaceRestoreRules/sandbox.restore-skips-equal-metadata",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestRestoreSkipsEqualMetadata/sandbox.restore-skips-equal-metadata",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "stores.run-for-session-cross-instance": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestLifecycleCrossPod/stores.run-for-session-cross-instance",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRunForSession/stores.run-for-session-cross-instance",
+        "reason": "driver-side stores contract witness"
+      }
+    ]
+  },
+  "streams.active-run-cross-instance": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestLifecycleCrossPod/streams.active-run-cross-instance",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestActiveRun/streams.active-run-cross-instance",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "streams.active-run-owner-authorized": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestLifecycleCrossPod/streams.active-run-owner-authorized",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestActiveRun/streams.active-run-owner-authorized",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "streams.detached-run-discoverable": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestLifecycleCrossPod/streams.detached-run-discoverable",
+        "reason": "PostgreSQL store conformance"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestActiveRun/streams.detached-run-discoverable",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "taint.per-request-tools-trifecta-checked": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintPerRequestScenarios/taint.per-request-tools-trifecta-checked",
+        "reason": "constructor admission owns the combined tool set"
+      }
+    ]
+  },
+  "taint.per-request-tools-policy-admitted": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintPerRequestScenarios/taint.per-request-tools-policy-admitted",
+        "reason": "constructor admission owns the combined tool set"
+      }
+    ]
+  },
+  "taint.per-request-tools-exfil-disabled": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestTaintPerRequestScenarios/taint.per-request-tools-exfil-disabled",
+        "reason": "constructor admission owns the combined tool set"
+      }
+    ]
+  },
+  "agui.host-authentication-boundary": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/agui",
+        "test": "TestScenariosBoundary/agui.host-authentication-boundary",
+        "reason": "host middleware sits in front of the adapter handler"
+      }
+    ]
+  },
+  "agui.server-principal-scope": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/agui",
+        "test": "TestScenariosBoundary/agui.server-principal-scope",
+        "reason": "one configured principal per server instance"
+      }
+    ]
+  },
+  "suspension.token-absent-from-store-errors": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestCheckpointErrors/suspension.token-absent-from-store-errors",
+        "reason": "memory store witness for the shared token contract; PostgreSQL keeps its own test without the ID"
       }
     ]
   }

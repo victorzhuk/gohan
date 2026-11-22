@@ -237,6 +237,7 @@ FOR UPDATE`, append([]any{k.SessionID, k.CallID}, tsArgs...)...).Scan(&raw, &at)
 	entry.Result = res
 	entry.Attempts = mc.Attempts
 	entry.Endpoint = mc.Endpoint
+	entry.Finish = mc.Finish
 	entry.At = at
 	encoded, err := encodeEntry(entry)
 	if err != nil {

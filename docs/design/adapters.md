@@ -82,7 +82,7 @@ OpenAI validates the whole pending `tool_calls` batch before emitting any comple
 ### 7.7 Interop adapters
 
 - `adapter/mcp` (targets MCP 2026-07-28, contract in `openspec/specs/interop/`): client registers server tools as `Untrusted` + `Deferred`, catalog `ttlMs` drives manifest refresh, `input_required` becomes `HumanApproval`/`AwaitingInput` and is replayed with `inputResponses` on resume, Tasks extension becomes `AwaitingTool`; server exposes one `Flow` as one MCP tool, suspensions become `input_required` with the token in `_meta`, long flows go through Tasks. Roots, sampling and logging RPCs are not used.
-- `adapter/agui` (contract in `openspec/specs/agui/`): server transport for browsers and apps; `RunAgentInput` → `Send`/`Resume`, gohan events → AG-UI events, frontend tools as suspending `Untrusted` tools, interrupts ↔ `Suspended`, `Seq` as SSE id.
+- `adapter/agui` (contract in `openspec/specs/agui/`): server transport for browsers and apps; `RunAgentInput` → `Send`/`Resume`, gohan events → AG-UI events, frontend tools as suspending `Untrusted` tools, interrupts ↔ `Suspended`, `Seq` as SSE id. One instance serves one configured `WithPrincipal`; the host authenticates and authorizes each request for that principal and the requested thread or run before any SSE or WebSocket handler, and the adapter never resolves a per-request principal, so a multi-principal host runs separately scoped instances.
 - `adapter/a2a` (later): server maps `Flow` + `Detached` + `EventLog` to A2A tasks (`submitted`/`working`/`input-required`/`completed`/`failed`); `HumanApproval` → `input-required`; event `Seq` → status updates.
 - Exposure rule: single-shot recipes via MCP; agent flows via A2A; a flow is exposed on both only with an explicit option.
 

@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/victorzhuk/gohan/adapter/postgres"
+	"github.com/victorzhuk/gohan/adapter/postgres/internal/testctr"
 )
 
 var (
@@ -39,6 +41,9 @@ func waitReady(ctx context.Context, d string) error {
 }
 
 func TestMain(m *testing.M) {
+	if err := testctr.Configure(); err != nil {
+		log.Fatal(err)
+	}
 	code := m.Run()
 	if container != nil {
 		_ = container.Terminate(context.Background())

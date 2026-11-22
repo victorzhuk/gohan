@@ -24,7 +24,7 @@ func reasoningTurns() *scriptTurns {
 	}}
 }
 
-func driveReasoning(t *testing.T, visible bool) (evs []types.Event) {
+func driveReasoning(t *testing.T, visible bool) []types.Event {
 	t.Helper()
 	m := reasoningTurns()
 	tool := &echoTool{}
@@ -35,9 +35,8 @@ func driveReasoning(t *testing.T, visible bool) (evs []types.Event) {
 		maxTurns:         6,
 		reasoningVisible: visible,
 	}
-	if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-		driveTurns(types.WithSink(context.Background(), allSink(&evs)), cfg, y)
-	}); err != nil {
+	evs, err := newNativeDrive(cfg, nil).drive(context.Background())
+	if err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	return evs
@@ -77,9 +76,7 @@ func TestReasoningGating(t *testing.T) {
 			tools:    turnToolset(tool),
 			maxTurns: 6,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, noopSink()), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if len(m.reqs) != 2 {
@@ -98,9 +95,7 @@ func TestReasoningGating(t *testing.T) {
 			maxTurns:         6,
 			reasoningVisible: true,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, noopSink()), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if len(m.reqs) != 2 {

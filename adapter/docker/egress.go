@@ -1,8 +1,12 @@
 package docker
 
 import (
+	"archive/tar"
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -82,6 +86,7 @@ func (w *workspace) installEgressChain(ctx context.Context) error {
 		return fmt.Errorf("docker: base image %s lacks iptables", w.baseImage)
 	}
 	w.egressAllowIPs = w.resolveAllowInside(ctx)
+	w.egressResolvers = w.workloadResolvers(ctx)
 	for _, cmd := range w.egressRules() {
 		if _, err := w.adminRun(ctx, "sh", "-c", cmd); err != nil {
 			return fmt.Errorf("docker: egress rule %q: %w", cmd, err)
@@ -108,6 +113,10 @@ func (w *workspace) egressRules() []string {
 	}
 	for _, ip := range w.egressAllowIPs {
 		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j ACCEPT", egressChain, ip))
+	}
+	for _, ip := range w.egressResolvers {
+		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p udp --dport 53 -j ACCEPT", egressChain, ip))
+		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p tcp --dport 53 -j ACCEPT", egressChain, ip))
 	}
 	cmds = append(cmds,
 		"iptables -N "+egressDenyChain+" 2>/dev/null || true",
@@ -173,6 +182,47 @@ func permittedAllowIPs(ips []net.IP, ranges types.PrivateRanges) []string {
 		out = append(out, ip.String())
 	}
 	return out
+}
+
+// workloadResolvers reads the workload's own /etc/resolv.conf through
+// the archive API so the chain can permit the resolver the container
+// actually uses. Docker's embedded DNS is 127.0.0.11 on loopback and
+// already passes the loopback rule; Podman's resolver is the network
+// gateway, which the loopback-only rule would drop. Any read or parse
+// failure returns nil and changes nothing, keeping Docker's behaviour
+// exactly as before.
+func (w *workspace) workloadResolvers(ctx context.Context) []string {
+	res, err := w.api.CopyFromContainer(ctx, w.containerID, client.CopyFromContainerOptions{
+		SourcePath: "/etc/resolv.conf",
+	})
+	if err != nil {
+		return nil
+	}
+	defer res.Content.Close()
+	body, err := io.ReadAll(res.Content)
+	if err != nil {
+		return nil
+	}
+	tr := tar.NewReader(bytes.NewReader(body))
+	if _, err := tr.Next(); err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var resolvers []string
+	sc := bufio.NewScanner(tr)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) != 2 || fields[0] != "nameserver" {
+			continue
+		}
+		ip := net.ParseIP(fields[1])
+		if ip == nil || ip.To4() == nil || seen[fields[1]] {
+			continue
+		}
+		seen[fields[1]] = true
+		resolvers = append(resolvers, fields[1])
+	}
+	return resolvers
 }
 
 // dialFailureMarkers are the stderr signatures of a connect refused at

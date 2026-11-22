@@ -81,8 +81,12 @@ func WithGuard(g guards.Guard) Option {
 	return func(s *Server) { s.guard = g }
 }
 
-// WithPrincipal sets the transport principal attached to every run.
-// Required.
+// WithPrincipal sets the principal used for every run of that server
+// instance. Required. The hosting application authenticates and authorizes
+// every request before it reaches any AG-UI SSE or WebSocket handler, and
+// authorizes the caller for this principal and the requested thread or run.
+// The adapter never resolves a per-request principal; a host serving
+// several principals needs separately scoped server instances.
 func WithPrincipal(p types.Principal) Option {
 	return func(s *Server) { s.principal = &p }
 }
@@ -121,7 +125,10 @@ func NewServer(newConv ConversationFactory, opts ...Option) (*Server, error) {
 }
 
 // Handler routes POST /run and GET /events to the SSE transport and GET /ws
-// to the WebSocket transport.
+// to the WebSocket transport. It performs no authentication of its own: the
+// hosting application must wrap it with middleware that authenticates and
+// authorizes every request for the configured principal and the requested
+// thread or run before the request reaches any SSE or WebSocket route.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /run", s.ServeSSE)

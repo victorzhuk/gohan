@@ -672,7 +672,10 @@ func (c *conversation) find(ctx context.Context, sessionID string) (stores.Run, 
 	runID, ok := c.live[sessionID]
 	c.mu.Unlock()
 	if ok {
-		return stores.Run{SessionID: sessionID, RunID: runID}, true
+		// The live entry has no stored row, so the mode comes from this
+		// conversation: a shadow cancel must not wait on the primary
+		// session's lease.
+		return stores.Run{SessionID: sessionID, RunID: runID, Mode: c.runMode()}, true
 	}
 	if f, ok := c.runs.(SessionRunFinder); ok {
 		r, err := f.RunForSession(ctx, sessionID)

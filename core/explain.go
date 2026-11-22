@@ -34,9 +34,13 @@ func (s *Stack) Explain(f any) chains.Explanation {
 		return chains.Explanation{}
 	}
 	granularity := "effect"
+	// The counts are the native driver's; a foreign runtime owns its own
+	// persistence, so its projection stays zero.
+	persistence := chains.PersistenceInfo{TurnEnd: 1, BeforeBatch: 2, RetryTurn: 1}
 	if newRT, foreign := s.resolvedForeign(flow); foreign {
 		// A foreign flow reports its runtime's step granularity, not the
 		// native effect boundary.
+		persistence = chains.PersistenceInfo{}
 		if newRT().Granularity() == runtime.GranularityTurn {
 			granularity = "turn"
 		}
@@ -58,6 +62,7 @@ func (s *Stack) Explain(f any) chains.Explanation {
 		Prompts:     chains.PromptFields(s.prompts),
 		Skills:      s.skillHashes(),
 		Release:     s.manifest.ID(),
+		Persistence: persistence,
 	}
 	if resolved, ok := s.definitions[flow]; ok {
 		if v, ok := resolved.versions[resolved.current]; ok {

@@ -19,6 +19,12 @@ import (
 // the runs store: there is nothing to reclaim from.
 var errRecoverStoresRequired = fmt.Errorf("recover stack: %w", types.ErrRunNotActive)
 
+// Recovery pass names the gohan.recovery.failed count carries.
+const (
+	opReclaim     = "reclaim"
+	opResumeLease = "resume-lease"
+)
+
 // recoverStaleAfter is the heartbeat age Recover treats as a dead lease.
 // It matches the lease TTL: a run whose lease expired is stale by
 // definition, and a shorter window would race the live heartbeat.
@@ -34,9 +40,18 @@ const recoverStaleAfter = stores.LeaseTTL
 // appends with; the reaper is exempt from ownership checks, not from the
 // principal seam.
 //
-// A run whose flow has no registered recovery runtime cannot be re-run
+// Each run re-drives through its flow's recovery backend, chosen in
+// order: the explicit WithRecoveryRuntime registration first, then the
+// native runtime derived from a resolved native definition. A foreign or
+// unknown flow without an explicit registration cannot be re-run
 // headlessly; it finishes Failed with Uncertain and gohan.run.abandoned
 // records the abandonment. The session stays consistent for the next Send.
+//
+// The passes stay independent: a candidate's failure joins the result
+// instead of ending the sweep, a discovery failure does not stop the
+// later passes while the context is usable, and no new candidate starts
+// once ctx is done — the context error returns together with the earlier
+// failures.
 func (s *Stack) Recover(ctx context.Context, limit int) error {
 	if s.stores.Runs == nil {
 		return errRecoverStoresRequired
@@ -44,27 +59,39 @@ func (s *Stack) Recover(ctx context.Context, limit int) error {
 	if limit < 1 {
 		limit = 1
 	}
+	var errs []error
 	if err := s.recoverPreempted(ctx, limit); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 	stale, err := s.stores.Runs.Stale(ctx, recoverStaleAfter, limit)
 	if err != nil {
-		return fmt.Errorf("recover run: %w", err)
+		errs = append(errs, fmt.Errorf("recover run: %w", err))
 	}
 	for _, run := range orderTreeRootsFirst(stale) {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := s.recoverRun(ctx, run); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	// The sweep runs even when Stale returned no rows: cleanup records
 	// outlive a run's stale listing, and zero reclaims still leave
 	// resources to close.
-	if s.sandboxHandles != nil {
+	if ctx.Err() == nil && s.sandboxHandles != nil {
 		if err := s.sandboxHandles.Sweep(ctx, limit); err != nil {
-			return fmt.Errorf("sandbox sweep: %w", err)
+			errs = append(errs, fmt.Errorf("sandbox sweep: %w", err))
 		}
 	}
-	return s.recoverConsumed(ctx, limit)
+	if ctx.Err() == nil {
+		if err := s.recoverConsumed(ctx, limit); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if ctx.Err() != nil {
+		errs = append(errs, ctx.Err())
+	}
+	return errors.Join(errs...)
 }
 
 // recoverConsumed re-drives checkpoints whose token was consumed while the
@@ -83,15 +110,19 @@ func (s *Stack) recoverConsumed(ctx context.Context, limit int) error {
 	if err != nil {
 		return fmt.Errorf("recover run: %w", err)
 	}
+	var errs []error
 	for _, cp := range ready {
 		// The lease decides, not the reason: a live client holds it and
 		// wins the Resuming transition; a dead client left the run
 		// suspended with a consumed token, which recovery completes.
+		if ctx.Err() != nil {
+			break
+		}
 		if err := s.recoverConsumedRun(ctx, cp); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) error {
@@ -113,11 +144,14 @@ func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) er
 	// store refuse, and an obsolete token never replaces it.
 	lease, err := cr.ResumingCheckpoint(ctx, cp.RunID, cp.Token, stores.LeaseTTL)
 	if err != nil {
-		// A racing driver won the run, or a newer suspension replaced
-		// this token: driven exactly once either way.
-		return nil
+		if recoveryContention(err) {
+			// A racing driver won the run, or a newer suspension replaced
+			// this token: driven exactly once either way.
+			return nil
+		}
+		return s.recoverStepFailed(ctx, opResumeLease, run, err)
 	}
-	rt, ok := s.recovery[run.Flow]
+	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
 		return s.abandonRun(ctx, lease, run)
 	}
@@ -126,11 +160,11 @@ func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) er
 	if err != nil {
 		return s.abandonRun(ctx, lease, run)
 	}
-	rctx, p, err := s.recoveryContext(ctx, run, st, rcp)
+	rctx, cctx, p, err := s.recoveryContext(ctx, run, st, rcp)
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, lease, run, rt, st, rcp, rin, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, rcp, rin, p)
 }
 
 // orderTreeRootsFirst lists depth-zero runs before their children, so a
@@ -148,17 +182,57 @@ func orderTreeRootsFirst(runs []stores.Run) []stores.Run {
 	return append(roots, children...)
 }
 
+// recoveryContention reports the store refusals a concurrent client or
+// reaper legitimately produces: the run moved on while this pass raced
+// it, and recovery leaves it to the winner.
+func recoveryContention(err error) bool {
+	return errors.Is(err, types.ErrRunActive) ||
+		errors.Is(err, types.ErrRunNotActive) ||
+		errors.Is(err, types.ErrTokenMismatch) ||
+		errors.Is(err, types.ErrTokenConsumed) ||
+		errors.Is(err, types.ErrTokenExpired) ||
+		errors.Is(err, types.ErrVersionConflict)
+}
+
+// recoveryBackend picks the runtime Recover re-drives the flow with: an
+// explicit registration wins, a resolved native definition derives the
+// native runtime, and a foreign or unknown flow without an explicit
+// registration has none.
+func (s *Stack) recoveryBackend(flow string) (runtime.Runtime, bool) {
+	if rt, ok := s.recovery[flow]; ok && rt != nil {
+		return rt, true
+	}
+	if _, ok := s.resolvedForeign(flow); ok {
+		return nil, false
+	}
+	if _, ok := s.resolvedNative(flow); ok {
+		return runtime.NewNative(), true
+	}
+	return nil, false
+}
+
+// recoverStepFailed counts and returns one reclaim or resume-lease
+// refusal the expected contention set cannot explain: the count lands
+// once, the cause stays wrapped for the joined sweep result.
+func (s *Stack) recoverStepFailed(ctx context.Context, op string, run stores.Run, cause error) error {
+	countRecoveryFailed(ctx, s.telemetry, run, op)
+	return fmt.Errorf("recover run %s: %s: %w", run.RunID, op, cause)
+}
+
 func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 	if s.shuttingDown() {
 		return types.ErrShuttingDown
 	}
 	lease, err := s.stores.Runs.Reclaim(ctx, run, stores.LeaseTTL)
 	if err != nil {
-		// Another reaper won the reclaim or the lease came back live:
-		// both leave the run driven exactly once.
-		return nil
+		if recoveryContention(err) {
+			// Another reaper won the reclaim or the lease came back live:
+			// both leave the run driven exactly once.
+			return nil
+		}
+		return s.recoverStepFailed(ctx, opReclaim, run, err)
 	}
-	rt, ok := s.recovery[run.Flow]
+	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
 		return s.abandonRun(ctx, lease, run)
 	}
@@ -166,11 +240,11 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 	if err != nil {
 		return s.abandonRun(ctx, lease, run)
 	}
-	rctx, p, err := s.recoveryContext(ctx, run, st, cp)
+	rctx, cctx, p, err := s.recoveryContext(ctx, run, st, cp)
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, lease, run, rt, st, cp, in, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, cp, in, p)
 }
 
 // reconcileJournalUnknowns reconciles every Unknown journal entry the
@@ -203,7 +277,7 @@ func resumeDecided(in stores.ResumeInput) bool {
 // drive ends and the run is still Running or Resuming, nothing recorded a
 // terminal transition — the run is closed as failed instead of silently
 // left open.
-func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stores.Run, rt runtime.Runtime, st runtime.State, cp *stores.Checkpoint, in stores.ResumeInput, p types.Principal) error {
+func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, lease stores.Lease, run stores.Run, rt runtime.Runtime, st runtime.State, cp *stores.Checkpoint, in stores.ResumeInput, p types.Principal) error {
 	pre := NewPreemptor()
 	if err := s.beginRun(run.RunID, pre); err != nil {
 		return err
@@ -219,9 +293,22 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 	// them before the gate is wired, or the re-drive asks again for a call
 	// the approver already granted.
 	if cp != nil && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
-		if err := s.recoveryReceipts(ctx, cp, in, run, &st); err != nil {
+		if err := s.recoveryReceipts(ctx, cp, in, run, &st, rt); err != nil {
 			return s.abandonWith(ctx, lease, run, err)
 		}
+	}
+	// A chained suspension routes the recorded decision to the child flow
+	// instead of replaying it against the parent state, the way live
+	// resume does: the child's outcome settles the parent's pending call,
+	// and a child re-suspension re-suspends the parent with the child's
+	// new token. Any other failure abandons the run closed.
+	var chainSig *types.SuspendError
+	if cp != nil && cp.Child != "" {
+		sig, cerr := s.recoverChainedDecision(ctx, childCtx, run, &st, cp, in)
+		if cerr != nil {
+			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, cerr))
+		}
+		chainSig = sig
 	}
 	var unresolved []types.CallKey
 	if s.verifier != nil && s.stores.Journal != nil && run.SessionID != "" {
@@ -354,7 +441,19 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 		opts = append(opts, WithLifecycleLedger(ledger))
 		lc = NewLifecycle(opts...)
 	}
+	// An explicit registration outranks the runtime the branch derived:
+	// the replay decoded the checkpoint with it, so the drive steps
+	// through the same backend.
+	if reg, ok := s.recoveryBackend(run.Flow); ok {
+		rt = reg
+	}
 	var uncertain []types.CallKey
+	// The child's re-suspension must surface through the lifecycle before
+	// the runtime's own first step, so the parent parks with the child's
+	// new token through the normal suspension persistence.
+	if chainSig != nil {
+		rt = &chainSuspendRuntime{Runtime: rt, sig: chainSig}
+	}
 	rt = pre.Runtime(rt)
 	// The tail read carries one bounded completion context; every
 	// completion write in recordRecovered carries its own fresh bound, so
@@ -401,6 +500,9 @@ func (s *Stack) driveRecovered(ctx context.Context, lease stores.Lease, run stor
 	}
 	state, terminal := s.terminalRun(ctx, run.RunID)
 	if !terminal {
+		if driveErr != nil {
+			return s.abandonWith(ctx, lc.lease, run, driveErr)
+		}
 		return s.abandonRun(ctx, lc.lease, run)
 	}
 	if driveErr == nil && len(uncertain) > 0 {
@@ -564,11 +666,11 @@ type runFinder interface {
 // no scope context, so every receipt it records is explicitly unscoped:
 // the resume Send owns the scoped receipt, and a scoped approval's
 // authority lives in the grant store rather than in the receipt.
-func (s *Stack) recoveryReceipts(ctx context.Context, cp *stores.Checkpoint, in stores.ResumeInput, run stores.Run, st *runtime.State) error {
+func (s *Stack) recoveryReceipts(ctx context.Context, cp *stores.Checkpoint, in stores.ResumeInput, run stores.Run, st *runtime.State, rt runtime.Runtime) error {
 	if s.stores.SessionLog == nil || len(cp.Data) == 0 {
 		return nil
 	}
-	env, _, err := decodeCheckpoint(*cp, runtime.NewNative(), run.Flow)
+	env, _, err := decodeCheckpoint(*cp, rt, run.Flow)
 	if err != nil {
 		return fmt.Errorf("recover run %s: %w", run.RunID, err)
 	}
@@ -662,21 +764,28 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 		// The run continues as the originator before any history append
 		// touches the session.
 		ctx = WithPrincipal(ctx, cp.Originator)
-		// A Resuming run consumed its token before the lease, so the
-		// recorded input replays even when it is an empty Continue(),
-		// which applies nothing.
-		if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in); aerr != nil {
-			return st, nil, in, fmt.Errorf("recover run: %w", aerr)
-		}
-		// The consume that stranded the run is the decision the resume
-		// lease never delivered: without the ready mark the replayed ask
-		// suspends again instead of executing the call the approval paid
-		// for. Only a decided input releases the ask — the zero verdict is
-		// an approval, so an undecided wake must re-suspend instead of
-		// approving by omission.
-		if cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
-			if rerr := markAskReady(&st); rerr != nil {
-				return st, nil, in, fmt.Errorf("recover run: %w", rerr)
+		// A chained checkpoint forwards its decision to the child flow
+		// that owns the ask: replaying it here would settle the parent's
+		// pending call from the raw delivery instead of the child's
+		// outcome. The decoded state and the recorded input stay
+		// untouched for the routing helper in driveRecovered.
+		if cp.Child == "" {
+			// A Resuming run consumed its token before the lease, so the
+			// recorded input replays even when it is an empty Continue(),
+			// which applies nothing.
+			if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in); aerr != nil {
+				return st, nil, in, fmt.Errorf("recover run: %w", aerr)
+			}
+			// The consume that stranded the run is the decision the resume
+			// lease never delivered: without the ready mark the replayed ask
+			// suspends again instead of executing the call the approval paid
+			// for. Only a decided input releases the ask — the zero verdict is
+			// an approval, so an undecided wake must re-suspend instead of
+			// approving by omission.
+			if cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
+				if rerr := markAskReady(&st); rerr != nil {
+					return st, nil, in, fmt.Errorf("recover run: %w", rerr)
+				}
 			}
 		}
 		return st, &cp, in, nil
@@ -702,6 +811,87 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 		st.Pending = run.Pending
 	}
 	return st, nil, stores.ResumeInput{}, nil
+}
+
+// recoverChainedDecision drives a chained suspension the way live resume
+// does: the recorded decision goes to the child flow through its own
+// resume, and the parent's pending call settles from the child's outcome.
+// A child re-suspension returns as the chain signal without settling the
+// parent; any other error fails the run closed. A settlement the session
+// log already carries is never appended twice: the drive continues past
+// the settled call instead of resuming an already consumed child token.
+func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Context, run stores.Run, st *runtime.State, cp *stores.Checkpoint, in stores.ResumeInput) (*types.SuspendError, error) {
+	if s.stores.SessionLog == nil {
+		return nil, fmt.Errorf("recover run %s: no session log to settle the chained call: %w", run.RunID, types.ErrCheckpointIncompatible)
+	}
+	h, err := s.stores.SessionLog.Load(ctx, cp.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("load session history: %w", err)
+	}
+	if h.Version > st.HistoryVersion {
+		st.HistoryVersion = h.Version
+	}
+	head, err := chainResumeHead(st)
+	if err != nil {
+		return nil, err
+	}
+	for _, msg := range h.Messages {
+		for _, b := range msg.Blocks {
+			if tr, ok := b.(types.ToolResult); ok && tr.ID == head.ID {
+				// The crash landed after the settlement: the child's
+				// outcome is durable and the child token is consumed, so
+				// resuming it would refuse. The drive continues past the
+				// settled call.
+				st.Pending = nil
+				if _, native := s.resolvedNative(run.Flow); native {
+					if rerr := s.reconstructNativeRunning(ctx, run, st); rerr != nil {
+						return nil, rerr
+					}
+				}
+				return nil, nil
+			}
+		}
+	}
+	cfg, ok := s.resolvedNative(run.Flow)
+	if !ok {
+		return nil, fmt.Errorf("recover run %s: flow %q carries no native tool table for the chained call %q: %w", run.RunID, run.Flow, head.Name, types.ErrCheckpointIncompatible)
+	}
+	var target types.Tool
+	for _, tl := range cfg.tools {
+		if tl.Spec().Name == head.Name {
+			target = tl
+			break
+		}
+	}
+	if target == nil {
+		return nil, fmt.Errorf("recover run %s: tool %q is not registered on the recovered run: %w", run.RunID, head.Name, types.ErrCheckpointIncompatible)
+	}
+	sr, ok := target.(subflowResumer)
+	if !ok {
+		return nil, fmt.Errorf("recover run %s: tool %q cannot resume a child flow: %w", run.RunID, head.Name, types.ErrCheckpointIncompatible)
+	}
+	if in.Approver != nil {
+		childCtx = types.WithApproval(childCtx, types.Approval{Approver: *in.Approver, At: time.Now().UTC()})
+	}
+	// The child flow resumes its own run: the recovery context keeps the
+	// caller's cancellation, principal and credential lineage but drops
+	// the parent's run identity, which the child would refuse a resume
+	// for; the child re-establishes its own identity from its checkpoint.
+	out, err := sr.ResumeChild(childCtx, cp.Child, in)
+	if inner, ok := errors.AsType[*types.SuspendError](err); ok {
+		return inner, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res := types.ToolResult{
+		Outcome: types.Succeeded,
+		Content: []types.Block{types.Text{Text: string(out)}},
+	}
+	if aerr := appendResumeResults(ctx, s.stores.SessionLog, cp.SessionID, st, res); aerr != nil {
+		return nil, aerr
+	}
+	return nil, nil
 }
 
 // reconstructNativeRunning rebuilds the phase a crash left behind from the
@@ -805,8 +995,11 @@ func (s *Stack) sessionVersion(ctx context.Context, sessionID string) int64 {
 // checkpoint's originator, or the session owner when no checkpoint
 // survived. The reaper's ambient principal never becomes the driver, and
 // the credential resolution happens before any tool executes; its failure
-// stops the recovery.
-func (s *Stack) recoveryContext(ctx context.Context, run stores.Run, st runtime.State, cp *stores.Checkpoint) (context.Context, types.Principal, error) {
+// stops the recovery. Alongside the run context it returns the child
+// resume context for a chained suspension: the caller's cancellation with
+// the same principal and credential lineage, without the run identity a
+// child flow would refuse a resume for.
+func (s *Stack) recoveryContext(ctx context.Context, run stores.Run, st runtime.State, cp *stores.Checkpoint) (context.Context, context.Context, types.Principal, error) {
 	var p types.Principal
 	resolved := false
 	if cp != nil {
@@ -823,10 +1016,10 @@ func (s *Stack) recoveryContext(ctx context.Context, run stores.Run, st runtime.
 	if !resolved {
 		// No stored authority to drive with: the reaper's ambient
 		// principal and credentials must never fill the gap.
-		return ctx, p, fmt.Errorf("recover run %s: stored authority unresolved: %w", run.RunID, types.ErrSessionForbidden)
+		return ctx, ctx, p, fmt.Errorf("recover run %s: stored authority unresolved: %w", run.RunID, types.ErrSessionForbidden)
 	}
-	ctx = types.WithPrincipal(ctx, p)
-	ctx = types.WithRunInfo(ctx, types.RunInfo{
+	childCtx := types.WithPrincipal(ctx, p)
+	ctx = types.WithRunInfo(childCtx, types.RunInfo{
 		Flow:        run.Flow,
 		SessionID:   run.SessionID,
 		RunID:       run.RunID,
@@ -840,11 +1033,12 @@ func (s *Stack) recoveryContext(ctx context.Context, run stores.Run, st runtime.
 	if s.credentials != nil {
 		cred, err := s.credentials.Credentials(ctx, p)
 		if err != nil {
-			return ctx, p, fmt.Errorf("recover run %s: resolve credentials: %w", run.RunID, err)
+			return ctx, childCtx, p, fmt.Errorf("recover run %s: resolve credentials: %w", run.RunID, err)
 		}
 		ctx = WithCredential(ctx, cred)
+		childCtx = WithCredential(childCtx, cred)
 	}
-	return ctx, p, nil
+	return ctx, childCtx, p, nil
 }
 
 // abandonWith closes the run as Failed and reports the reason recovery

@@ -16,7 +16,7 @@ func TestJournalEntryAttempts(t *testing.T) {
 	if _, created, err := j.Reserve(ctx, k, "model", fp, nil); err != nil || !created {
 		t.Fatalf("Reserve: created=%v err=%v", created, err)
 	}
-	if err := j.CompleteModel(ctx, k, types.ToolResult{}, ModelCompletion{Attempts: 2, Endpoint: "fast"}); err != nil {
+	if err := j.CompleteModel(ctx, k, types.ToolResult{}, ModelCompletion{Attempts: 2, Endpoint: "fast", Finish: types.FinishMaxTokens}); err != nil {
 		t.Fatalf("CompleteModel: %v", err)
 	}
 	entries, err := j.ByFingerprint(ctx, "s1", fp)
@@ -24,8 +24,8 @@ func TestJournalEntryAttempts(t *testing.T) {
 		t.Fatalf("ByFingerprint: %v %v", entries, err)
 	}
 	e := entries[0]
-	if e.Attempts != 2 || e.Endpoint != "fast" {
-		t.Fatalf("attempts = %d endpoint = %q, want 2 and fast", e.Attempts, e.Endpoint)
+	if e.Attempts != 2 || e.Endpoint != "fast" || e.Finish != types.FinishMaxTokens {
+		t.Fatalf("attempts = %d endpoint = %q finish = %q, want 2, fast and max_tokens", e.Attempts, e.Endpoint, e.Finish)
 	}
 	// The stored envelope round-trips the new fields.
 	rec := j
@@ -41,8 +41,8 @@ func TestJournalEntryAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.Attempts != 2 || entry.Endpoint != "fast" {
-		t.Fatalf("decoded attempts = %d endpoint = %q, want 2 and fast", entry.Attempts, entry.Endpoint)
+	if entry.Attempts != 2 || entry.Endpoint != "fast" || entry.Finish != types.FinishMaxTokens {
+		t.Fatalf("decoded attempts = %d endpoint = %q finish = %q, want 2, fast and max_tokens", entry.Attempts, entry.Endpoint, entry.Finish)
 	}
 	t.Run("tool-entry-zero-valued", func(t *testing.T) {
 		k := types.CallKey{SessionID: "s1", CallID: "t1"}
@@ -56,8 +56,8 @@ func TestJournalEntryAttempts(t *testing.T) {
 		if err != nil || len(entries) != 1 {
 			t.Fatalf("ByFingerprint: %v %v", entries, err)
 		}
-		if entries[0].Attempts != 0 || entries[0].Endpoint != "" {
-			t.Fatalf("tool entry attempts = %d endpoint = %q, want zero values", entries[0].Attempts, entries[0].Endpoint)
+		if entries[0].Attempts != 0 || entries[0].Endpoint != "" || entries[0].Finish != "" {
+			t.Fatalf("tool entry attempts = %d endpoint = %q finish = %q, want zero values", entries[0].Attempts, entries[0].Endpoint, entries[0].Finish)
 		}
 	})
 }

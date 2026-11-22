@@ -61,8 +61,8 @@ func (s *Sandbox) Enumerate(ctx context.Context) ([]types.WorkspaceRef, error) {
 	for _, img := range images.Items {
 		ref := img.ID
 		for _, tag := range img.RepoTags {
-			if strings.HasPrefix(tag, snapshotPrefix+":") {
-				ref = tag
+			if short := shortTag(tag); strings.HasPrefix(short, snapshotPrefix+":") {
+				ref = short
 				break
 			}
 		}
@@ -112,6 +112,17 @@ func (s *Sandbox) ownedNetworks(ctx context.Context) ([]network.Summary, error) 
 // and its immutable owner name.
 func encodeWorkloadRef(id, owner string) types.WorkspaceRef {
 	return types.WorkspaceRef(workloadRefPrefix + id + ":" + owner)
+}
+
+// shortTag strips the registry/repository path a local tag can carry:
+// Podman normalises goohan-snap:<ts> to docker.io/library/gohan-snap:<ts>
+// while Docker lists the short form, and the emitted ref must stay the
+// bare gohan-snap:<ts> shape against both stores.
+func shortTag(tag string) string {
+	if i := strings.LastIndex(tag, "/"); i >= 0 {
+		return tag[i+1:]
+	}
+	return tag
 }
 
 // ownerNamePattern matches the frozen ownership seam newOwnerName
@@ -193,6 +204,22 @@ func (s *Sandbox) closeSnapshotImage(ctx context.Context, r string) (bool, error
 	target := r
 	if !strings.HasPrefix(r, snapshotPrefix+":") {
 		target = insp.ID
+	}
+	// The conflict Docker returns for a parent with dependent child
+	// images has no Podman counterpart: Podman deletes the parent and
+	// leaves the child. The parent link is compared over /images/json
+	// as bare hex on both sides, because Podman prefixes IDs with
+	// sha256: and Docker does not, so the never-forced,
+	// never-cascading removal contract holds on both runtimes.
+	images, err := s.c.api.ImageList(ctx, client.ImageListOptions{All: true})
+	if err != nil {
+		return true, fmt.Errorf("docker: close snapshot %s: list images: %w", r, err)
+	}
+	bare := strings.TrimPrefix(insp.ID, "sha256:")
+	for _, img := range images.Items {
+		if strings.TrimPrefix(img.ParentID, "sha256:") == bare {
+			return true, fmt.Errorf("docker: close snapshot %s: dependent image %s refuses the non-forced removal", r, img.ID)
+		}
 	}
 	if _, err := s.c.api.ImageRemove(ctx, target, client.ImageRemoveOptions{}); err != nil {
 		return true, fmt.Errorf("docker: close snapshot %s: %w", r, err)

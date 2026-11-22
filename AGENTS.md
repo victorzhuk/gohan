@@ -34,6 +34,7 @@ task api:check       apidiff of every module against its last tag
 task lint            golangci-lint (depguard enforces the core budget)
 task test            go test -short ./... across the workspace
 task test:full       includes testcontainers and real-provider tests behind build tags
+TESTS_USE_PODMAN=true task test:full   container legs over rootless Podman instead of Docker
 task bench           benchmark gate (openspec/specs/performance)
 task examples:test   every example offline from cassettes
 ```

@@ -193,11 +193,13 @@ type chainHarness struct {
 	rootFlow *chainFlow
 }
 
-// chainHarnessOpts tunes one fixture build: the root level's limits and
-// the budget bounds the leaf sub-flow call declares.
+// chainHarnessOpts tunes one fixture build: the root level's limits, the
+// budget bounds the leaf sub-flow call declares, and extra options for the
+// outer stack build (recovery runtime registrations and their peers).
 type chainHarnessOpts struct {
 	rootLimits  func(*types.RunLimits)
 	childLimits *types.ChildLimits
+	outerOpts   []Option
 }
 
 func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *chainHarness {
@@ -307,6 +309,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		}))
 		h.rootFlow = &chainFlow{spec: "root"}
 	}
+	buildOpts = append(buildOpts, o.outerOpts...)
 	outer, err := testBuild(buildOpts...)
 	if err != nil {
 		t.Fatalf("build outer stack: %v", err)

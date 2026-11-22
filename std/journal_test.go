@@ -11,6 +11,7 @@ import (
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -253,6 +254,105 @@ func TestJournalIntent(t *testing.T) {
 		}
 		if calls != 1 {
 			t.Fatalf("tool calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("tools.governed-error-outcome-failed", func(t *testing.T) {
+		j := &countingJournal{Journal: stores.NewMemoryJournal()}
+		tool := chains.ToolFunc(func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			return types.ToolResult{}, errors.New("boom")
+		})
+		step := Journal(j, WithJournalSpecs(lookupOf(bookingSpecs())))(tool)
+		ctx := context.Background()
+		res, err := step(ctx, toolCall("create_booking", "c1", `{"room":7}`))
+		if err == nil || err.Error() != "boom" {
+			t.Fatalf("err = %v, want boom unchanged", err)
+		}
+		if !reflect.DeepEqual(res, types.ToolResult{}) {
+			t.Fatalf("result = %+v, want zero result: the driver synthesizes the failed result", res)
+		}
+		if j.completes != 1 {
+			t.Fatalf("journal completes = %d, want 1", j.completes)
+		}
+		entries, ferr := j.ByFingerprint(ctx, "", CanonicalFingerprint("create_booking", json.RawMessage(`{"room":7}`)))
+		if ferr != nil {
+			t.Fatal(ferr)
+		}
+		if len(entries) != 1 || entries[0].State != stores.Completed {
+			t.Fatalf("entries = %+v, want one Completed entry", entries)
+		}
+		got := entries[0].Result
+		if got.ID != entries[0].Key || got.Outcome != types.Failed {
+			t.Fatalf("recorded result = %+v, want Failed under the pinned key %q", got, entries[0].Key)
+		}
+		if got.Error == nil || got.Error.Kind != types.Permanent || got.Error.Message != runtime.NotExecutedPrefix+"boom" {
+			t.Fatalf("recorded error = %+v, want Permanent %q", got.Error, runtime.NotExecutedPrefix+"boom")
+		}
+	})
+
+	t.Run("governed-control-errors-stay-reserved", func(t *testing.T) {
+		control := []error{
+			context.Canceled,
+			&types.SuspendError{Reason: types.Preempted},
+			&types.AbortError{Reason: "simulated mid-batch failure"},
+			&types.HandoffError{Context: types.HandoffContext{Reason: "needs owner"}},
+			&types.LimitExceededError{Limit: "MaxWallClock", Value: 12},
+			&types.GuardBlockedError{Stage: types.StageToolResult, Reason: "disallowed"},
+		}
+		for _, cerr := range control {
+			t.Run(cerr.Error(), func(t *testing.T) {
+				j := &countingJournal{Journal: stores.NewMemoryJournal()}
+				tool := chains.ToolFunc(func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+					return types.ToolResult{}, cerr
+				})
+				step := Journal(j, WithJournalSpecs(lookupOf(bookingSpecs())))(tool)
+				ctx := context.Background()
+				res, err := step(ctx, toolCall("create_booking", "c1", `{"room":7}`))
+				if !errors.Is(err, cerr) {
+					t.Fatalf("err = %v, want the control error unchanged", err)
+				}
+				if !reflect.DeepEqual(res, types.ToolResult{}) {
+					t.Fatalf("result = %+v, want zero result", res)
+				}
+				if j.completes != 0 {
+					t.Fatalf("journal completes = %d, want 0", j.completes)
+				}
+				entries, ferr := j.ByFingerprint(ctx, "", CanonicalFingerprint("create_booking", json.RawMessage(`{"room":7}`)))
+				if ferr != nil {
+					t.Fatal(ferr)
+				}
+				if len(entries) != 1 || entries[0].State != stores.Reserved {
+					t.Fatalf("entries = %+v, want the reservation left open", entries)
+				}
+			})
+		}
+	})
+
+	t.Run("governed-cancelled-run-stays-reserved", func(t *testing.T) {
+		j := &countingJournal{Journal: stores.NewMemoryJournal()}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		tool := chains.ToolFunc(func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			cancel()
+			return types.ToolResult{}, errors.New("boom")
+		})
+		step := Journal(j, WithJournalSpecs(lookupOf(bookingSpecs())))(tool)
+		res, err := step(ctx, toolCall("create_booking", "c1", `{"room":7}`))
+		if err == nil || err.Error() != "boom" {
+			t.Fatalf("err = %v, want boom unchanged", err)
+		}
+		if !reflect.DeepEqual(res, types.ToolResult{}) {
+			t.Fatalf("result = %+v, want zero result", res)
+		}
+		if j.completes != 0 {
+			t.Fatalf("journal completes = %d, want 0", j.completes)
+		}
+		entries, ferr := j.ByFingerprint(context.Background(), "", CanonicalFingerprint("create_booking", json.RawMessage(`{"room":7}`)))
+		if ferr != nil {
+			t.Fatal(ferr)
+		}
+		if len(entries) != 1 || entries[0].State != stores.Reserved {
+			t.Fatalf("entries = %+v, want the reservation left open", entries)
 		}
 	})
 

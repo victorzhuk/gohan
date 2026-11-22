@@ -122,36 +122,28 @@ func TestRuntimeTurns(t *testing.T) {
 			tools:    turnToolset(tool),
 			maxTurns: 6,
 		}
-		var evs []types.Event
-		var iterErr error
-		driveTurns(types.WithSink(ctx, sinkInto(&evs)), cfg, func(e types.Event, err error) bool {
-			if err != nil {
-				iterErr = err
-				return false
-			}
-			evs = append(evs, e)
-			return true
-		})
-		if iterErr != nil {
-			t.Fatalf("drive: %v", iterErr)
+		var sinkEvs []types.Event
+		evs, err := newNativeDrive(cfg, nil).drive(types.WithSink(ctx, sinkInto(&sinkEvs)))
+		if err != nil {
+			t.Fatalf("drive: %v", err)
 		}
-		if len(evs) != 4 {
-			t.Fatalf("got %d events, want 4: %v", len(evs), evs)
+		if len(sinkEvs) != 2 {
+			t.Fatalf("got %d component events, want 2: %v", len(sinkEvs), sinkEvs)
 		}
-		if _, ok := evs[0].(types.ToolStarted); !ok {
-			t.Fatalf("first event %v, want ToolStarted", evs[0])
+		if _, ok := sinkEvs[0].(types.ToolStarted); !ok {
+			t.Fatalf("first event %v, want ToolStarted", sinkEvs[0])
 		}
-		fin, ok := evs[1].(types.ToolFinished)
+		fin, ok := sinkEvs[1].(types.ToolFinished)
 		if !ok || fin.Result.ID != "c1" || fin.Result.Outcome != types.Succeeded {
-			t.Fatalf("second event %v, want ToolFinished c1", evs[1])
+			t.Fatalf("second event %v, want ToolFinished c1", sinkEvs[1])
 		}
-		asst, ok := evs[2].(types.AssistantMessage)
+		asst, ok := evs[len(evs)-2].(types.AssistantMessage)
 		if !ok || asst.Turn != 2 {
-			t.Fatalf("third event %v, want second-turn AssistantMessage", evs[2])
+			t.Fatalf("second-to-last event %v, want second-turn AssistantMessage", evs[len(evs)-2])
 		}
-		done, ok := evs[3].(types.Done)
+		done, ok := evs[len(evs)-1].(types.Done)
 		if !ok || done.Reason != types.StopCompleted {
-			t.Fatalf("last event %v, want Done completed", evs[3])
+			t.Fatalf("last event %v, want Done completed", evs[len(evs)-1])
 		}
 		if m.n != 2 {
 			t.Fatalf("got %d model calls, want 2", m.n)
@@ -172,7 +164,7 @@ func TestRuntimeTurns(t *testing.T) {
 			tools:    turnToolset(&echoTool{}),
 			maxTurns: 6,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) }); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if len(m.reqs) != 2 {
@@ -204,16 +196,22 @@ func TestRuntimeTurns(t *testing.T) {
 			tools:    turnToolset(&echoTool{}),
 			maxTurns: 3,
 		}
-		evs, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
 		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
-		if len(evs) != 1 {
-			t.Fatalf("got %d events, want 1: %v", len(evs), evs)
+		dones := 0
+		for _, ev := range evs {
+			if _, ok := ev.(types.Done); ok {
+				dones++
+			}
 		}
-		done, ok := evs[0].(types.Done)
+		if dones != 1 {
+			t.Fatalf("got %d Done events, want 1: %v", dones, evs)
+		}
+		done, ok := evs[len(evs)-1].(types.Done)
 		if !ok || done.Reason != types.StopLimit {
-			t.Fatalf("event %v, want Done limit", evs[0])
+			t.Fatalf("last event %v, want Done limit", evs[len(evs)-1])
 		}
 		if m.n != 3 {
 			t.Fatalf("got %d model calls, want 3", m.n)
@@ -239,9 +237,10 @@ func TestRuntimeTurns(t *testing.T) {
 			assemble: turnAssemble(nil),
 			maxTurns: 6,
 		}
+		app := &recAppender{}
 		done := make(chan error, 1)
 		go func() {
-			_, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
+			_, err := newNativeDrive(cfg, nil).withAppender(app).drive(ctx)
 			done <- err
 		}()
 		<-started
@@ -249,42 +248,44 @@ func TestRuntimeTurns(t *testing.T) {
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("error %v, want context.Canceled", err)
 		}
+		if len(app.msgs) != 0 || app.version != 0 {
+			t.Fatalf("cancellation appended %d records at version %d, want none", len(app.msgs), app.version)
+		}
 	})
 
 	t.Run("side effect finishes under the cancel shield", func(t *testing.T) {
-		finished := make(chan struct{}, 1)
-		effect := &blockingTool{finished: finished}
 		started := make(chan struct{})
+		release := make(chan struct{})
+		effect := &shieldProbe{started: started, release: release, settled: make(chan struct{}, 1)}
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		m := &scriptTurns{turns: [][]types.ModelChunk{
+			{toolCall("c1", "push"), {Finish: types.FinishToolUse}},
+		}}
 		cfg := turnConfig{
-			model: func(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-				return func(yield func(types.ModelChunk, error) bool) {
-					if !yield(toolCall("c1", "push"), nil) {
-						return
-					}
-					started <- struct{}{}
-					<-ctx.Done()
-					yield(types.ModelChunk{Finish: types.FinishToolUse}, nil)
-				}
-			},
+			model:    m.model(),
 			assemble: turnAssemble(nil),
 			tools:    turnToolset(effect),
 			maxTurns: 6,
 		}
 		done := make(chan error, 1)
 		go func() {
-			_, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
+			_, err := newNativeDrive(cfg, nil).drive(ctx)
 			done <- err
 		}()
 		<-started
 		cancel()
+		close(release)
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("error %v, want context.Canceled", err)
 		}
 		select {
-		case <-finished:
+		case <-effect.settled:
 		default:
-			t.Fatal("side effect did not finish under the shield")
+			t.Fatal("side effect had not settled when the drive returned")
+		}
+		if effect.observedErr != nil {
+			t.Fatalf("shielded context err = %v, want nil at settle", effect.observedErr)
 		}
 		if effect.ran != 1 {
 			t.Fatalf("side effect ran %d times, want 1", effect.ran)
@@ -307,7 +308,7 @@ func TestRuntimeTurns(t *testing.T) {
 				return types.StopCancelled
 			},
 		}
-		evs, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
 		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
@@ -348,7 +349,7 @@ func TestRuntimeTurns(t *testing.T) {
 				return 8192, &res, nil
 			},
 		}
-		evs, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
 		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
@@ -372,8 +373,8 @@ func TestRuntimeTurns(t *testing.T) {
 		if !sawTruncation {
 			t.Fatal("truncation result not sent back to the model")
 		}
-		if m.reqs[0].Options.MaxTokens != 4096 {
-			t.Fatalf("first allowance %d, want 4096", m.reqs[0].Options.MaxTokens)
+		if got := m.reqs[0].Options.MaxTokens; got != 4096 {
+			t.Fatalf("first allowance %d, want the configured 4096", got)
 		}
 	})
 
@@ -394,7 +395,7 @@ func TestRuntimeTurns(t *testing.T) {
 				return types.Message{}, false, nil
 			},
 		}
-		evs, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) })
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
 		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
@@ -475,19 +476,23 @@ func TestRuntimeBatchTurn(t *testing.T) {
 				return askCount == 1
 			}),
 		}
-		var evs []types.Event
-		_, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, sinkInto(&evs)), cfg, y)
-		})
-		var susp *types.SuspendError
-		if !errors.As(err, &susp) {
-			t.Fatalf("err = %v, want SuspendError", err)
+		lc := NewLifecycle(
+			WithLifecycleApprovalPolicy(nrrAllowPolicy{}),
+			WithLifecycleToolSpecs(specLookup([]types.ToolSpec{echo.Spec(), ask.Spec()})),
+		)
+		evs, err := newNativeDrive(cfg, nil).withLifecycle(lc).drive(ctx)
+		if err != nil {
+			t.Fatalf("drive: %v", err)
+		}
+		susp, ok := evs[len(evs)-1].(types.Suspended)
+		if !ok {
+			t.Fatalf("last event %v, want Suspended", evs[len(evs)-1])
 		}
 		if susp.Reason != types.HumanApproval {
 			t.Fatalf("reason = %v, want HumanApproval", susp.Reason)
 		}
-		if susp.Payload != nil {
-			t.Fatalf("payload = %v, want none: the lifecycle owns the approval payload", susp.Payload)
+		if susp.Payload == nil {
+			t.Fatal("payload = nil, want the lifecycle-built approval request")
 		}
 		if echo.ran != 2 {
 			t.Fatalf("read-only tool ran %d times, want 2", echo.ran)
@@ -501,9 +506,7 @@ func TestRuntimeBatchTurn(t *testing.T) {
 		}
 
 		// Resume with the approval in place: only the asked call executes.
-		evs, err = driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, sinkInto(&evs)), cfg, y)
-		})
+		evs, err = newNativeDrive(cfg, nil).drive(ctx)
 		if err != nil {
 			t.Fatalf("resume drive: %v", err)
 		}
@@ -517,20 +520,28 @@ func TestRuntimeBatchTurn(t *testing.T) {
 	})
 }
 
-// blockingTool is a SideEffect tool whose external call completes and then
-// observes the cancelled context, the way the injected cancel shield hands
-// the error back after the effect finished.
-type blockingTool struct {
-	finished chan struct{}
-	ran      int
+// shieldProbe is a SideEffect tool whose external call derives the
+// cancel-shield context, signals its start and settles only when the test
+// releases it, so the test proves an in-flight effect outlives the parent
+// cancellation and finishes before the drive returns.
+type shieldProbe struct {
+	started     chan struct{}
+	release     chan struct{}
+	settled     chan struct{}
+	ran         int
+	observedErr error
 }
 
-func (t *blockingTool) Spec() types.ToolSpec {
+func (t *shieldProbe) Spec() types.ToolSpec {
 	return types.ToolSpec{Name: "push", Effect: types.SideEffect}
 }
 
-func (t *blockingTool) Call(ctx context.Context, _ jsontext.Value) (types.ToolResult, error) {
+func (t *shieldProbe) Call(ctx context.Context, _ jsontext.Value) (types.ToolResult, error) {
 	t.ran++
-	t.finished <- struct{}{}
-	return types.ToolResult{}, ctx.Err()
+	cctx := context.WithoutCancel(ctx)
+	t.started <- struct{}{}
+	<-t.release
+	t.observedErr = cctx.Err()
+	t.settled <- struct{}{}
+	return types.ToolResult{Content: []types.Block{types.Text{Text: "pushed"}}, Outcome: types.Succeeded}, nil
 }

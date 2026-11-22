@@ -70,6 +70,26 @@ type Explanation struct {
 	// Warnings carries the build-time waivers Explain reports, such as a
 	// flow whose AllowCache opts out of the cache refusals.
 	Warnings []string
+	// Persistence reports the native driver's expected SessionLog.Append
+	// count per turn shape; zero for a foreign flow, whose runtime owns
+	// persistence.
+	Persistence PersistenceInfo
+}
+
+// PersistenceInfo is the native driver's expected SessionLog.Append count
+// per turn shape. A foreign flow reports the zero value: its runtime owns
+// persistence.
+type PersistenceInfo struct {
+	// TurnEnd is the single append carrying the assistant message and its
+	// results for a turn with no non-read-only calls.
+	TurnEnd int
+	// BeforeBatch is the two appends of a turn with Idempotent or
+	// SideEffect calls: the assistant message with pending calls before
+	// they execute, the results after.
+	BeforeBatch int
+	// RetryTurn is the append of a truncation retry or structured-output
+	// repair turn, written before the next model call.
+	RetryTurn int
 }
 
 // StrategyInfo is the resolved strategy plan as Explain reports it.

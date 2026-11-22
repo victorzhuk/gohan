@@ -37,7 +37,7 @@ func TestDriveTurnsMaxTurnsMetric(t *testing.T) {
 			tools:    turnToolset(&echoTool{}),
 			maxTurns: 2,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) }); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if n := sink.counts["gohan.max_turns.reached"]; n != 1 {
@@ -54,7 +54,7 @@ func TestDriveTurnsMaxTurnsMetric(t *testing.T) {
 			assemble: turnAssemble(nil),
 			maxTurns: 6,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(ctx, cfg, y) }); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if n := sink.counts["gohan.max_turns.reached"]; n != 0 {

@@ -45,7 +45,7 @@ Rules:
 
 1. **Taint computation (deterministic).** Before the permission gate, every string-valued argument (recursively, including array elements and object values) is compared against every block in the session's untrusted window — the blocks since the last `OriginUser` message whose `Origin.Kind` ∉ {`OriginSystem`, `OriginUser`} — capped at `TaintPolicy.MaxWindowBytes` (default 256 KiB, oldest blocks dropped first, reported by `gohan.taint.window_truncated`), never the projected view (`ClearToolResults` and compaction do not launder taint). Matching evaluates the post-redaction text the model receives: when a redactor and a detector policy are configured, the window is redacted under the session's redaction map before comparison, so a pseudonymized entity still matches and an active redactor cannot disable the check; a redaction error while building the window fails the turn. An argument is tainted with that block's `Origin` when its whole value, or any substring of at least `MinMatch` bytes, occurs verbatim in the block's text, tool-result content or document content. Numbers, booleans and strings shorter than `MinMatch` that are not whole-value matches are untainted. The result is `[]ArgTaint`, which also populates `ApprovalRequest.ArgOrigins`. Implementation rule: `std/taint` builds one rolling-hash index over the untrusted window per turn (invalidated when a new untrusted block is appended) and matches each argument against it; the window is `MaxWindowBytes` (oldest blocks dropped first, which only reduces taint sensitivity).
 2. **Enforcement.** Inside the permission gate, after hard blocks and before session grants and the decider: if any argument is tainted, the action is `TaintPolicy.ToExfil` when the tool has `Exfil`, else `ToSideEffect` when the effect is `SideEffect`/`Idempotent`, else `ToReadOnly`. `Deny` returns `ToolResult{Outcome: Failed, Error: TaintDenied{Arg, Origins}}` (`Permanent`) to the model without executing; `Ask` forces suspension with the tainted arguments listed in `ApprovalRequest.ArgOrigins` even when a session grant or decider would have allowed the call; `Allow` continues.
-3. **Trifecta check.** `Build` computes, per flow, whether it registers at least one `Exfil` tool, at least one `PrivateRead` tool or provider, and at least one untrusted content path (`Untrusted` tool, `Untrusted` skill, `Document` provider, `AwaitingInput`/frontend tools). A flow meeting all three fails `Build` unless it declares `agent.WithTaintPolicy(p)` explicitly (the default policy counts once declared); `gohan.build.trifecta{flow}` records the state.
+3. **Trifecta check.** `Build` computes, per flow, whether it registers at least one `Exfil` tool, at least one `PrivateRead` tool or provider, and at least one untrusted content path (`Untrusted` tool, `Untrusted` skill, `Document` provider, `AwaitingInput`/frontend tools). A flow meeting all three fails `Build` unless it declares `agent.WithTaintPolicy(p)` explicitly (the default policy counts once declared); `gohan.build.trifecta{flow}` records the state. The native conversation constructor applies the same rule to the combined base and per-request tool set after frontend options apply, and refuses with `types.ErrTaintTrifecta` under the same policy condition; no build metric is recorded there.
 4. **Taint survives extraction.** `std/flow.Quarantine[Out]` is `Extract` with no tools over untrusted content; its typed output values carry the origins of the blocks they were extracted from (attached as `Origin` on the resulting `ToolResult` blocks and honoured by rule 1). `FlowAsTool` and `MapReduce` outputs keep origins likewise; a value never becomes trusted by passing through a model.
 5. **Fixed control flow.** `flowdef` definitions are the tier where control flow is fixed before untrusted data enters; a definition step's `input` expression cannot select a tool by a tainted value (`languages`).
 6. **No laundering through notes.** `notes_write` and `memory_write` input is tainted like a tool result (`StageContext` already guards it); reading notes or memory back carries `OriginTool` with the stored origins (`working-state` subject memory).
@@ -174,3 +174,22 @@ ID: `taint.window-truncated-reported`
 ID: `taint.matches-post-redaction`
 - WHEN a Redactor pseudonymizes a tainted entity before assembly
 - THEN taint matching evaluates the post-redaction text the model receives and the exfil check still fires on the pseudonymized content
+
+### Requirement: Per-request tool admission
+
+The native conversation constructor SHALL apply the build trifecta rule to the combined base and per-request tool specs before it returns a conversation. It SHALL return `types.ErrTaintTrifecta` when the combined set has all three legs and no declared `TaintPolicy`.
+
+#### Scenario: Per-request tools complete the trifecta
+ID: `taint.per-request-tools-trifecta-checked`
+- WHEN a flow without a taint policy has a private-read tool and receives an untrusted exfiltration tool per request
+- THEN the constructor returns `types.ErrTaintTrifecta` and does not return a conversation
+
+#### Scenario: Per-request tools with a policy
+ID: `taint.per-request-tools-policy-admitted`
+- WHEN the same combined set belongs to a flow with an explicit taint policy
+- THEN the constructor admits the conversation
+
+#### Scenario: Per-request tool without exfiltration
+ID: `taint.per-request-tools-exfil-disabled`
+- WHEN the frontend tool's server-side options disable exfiltration and the combined set has no other exfiltration leg
+- THEN the constructor admits the conversation without a taint policy

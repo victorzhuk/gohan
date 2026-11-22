@@ -15,7 +15,6 @@ import (
 // children run at once or the guard elapses, so a test observes the real
 // peak instead of guessing at scheduling.
 type waveBarrier struct {
-	mu      sync.Mutex
 	counter fanCounter
 	release chan struct{}
 	once    sync.Once

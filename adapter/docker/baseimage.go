@@ -60,8 +60,9 @@ func (c *Client) pullBaseImage(ctx context.Context) error {
 func (c *Client) probeBaseImage(ctx context.Context) (int64, error) {
 	created, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
-			Image: c.baseImage,
-			Cmd:   []string{"sh", "-c", "command -v iptables && command -v capsh"},
+			Image:       c.baseImage,
+			Cmd:         []string{"sh", "-c", "command -v iptables && command -v capsh"},
+			StopTimeout: &immediateStop,
 		},
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode("none")},
 	})
@@ -81,9 +82,10 @@ func (c *Client) rebuildBaseImage(ctx context.Context, apkCacheDir string) error
 	defer cancel()
 	created, err := c.api.ContainerCreate(pctx, client.ContainerCreateOptions{
 		Config: &container.Config{
-			Image:  c.baseImage,
-			Cmd:    []string{"sh", "-c", "apk add --no-cache --allow-untrusted /pkgs/*.apk"},
-			Labels: map[string]string{LabelBaseImage: "true"},
+			Image:       c.baseImage,
+			Cmd:         []string{"sh", "-c", "apk add --no-cache --allow-untrusted /pkgs/*.apk"},
+			StopTimeout: &immediateStop,
+			Labels:      map[string]string{LabelBaseImage: "true"},
 		},
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode("none"),

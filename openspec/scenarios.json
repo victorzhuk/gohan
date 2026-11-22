@@ -39,6 +39,36 @@
     "origin": "repair-transport-fidelity",
     "title": "HTTP authenticator infrastructure failure"
   },
+  "tools.governed-error-outcome-failed": {
+    "capability": "tools",
+    "origin": "repair-turn-loop-fidelity",
+    "title": "governed execution errors produce failed outcomes"
+  },
+  "runtime.provider-error-kept-on-append-failure": {
+    "capability": "runtime",
+    "origin": "repair-turn-loop-fidelity",
+    "title": "provider and partial append errors remain visible"
+  },
+  "runtime.retry-turn-persisted": {
+    "capability": "runtime",
+    "origin": "repair-turn-loop-fidelity",
+    "title": "retry turn and progress survive a crash"
+  },
+  "runtime.retry-turn-append-interrupted": {
+    "capability": "runtime",
+    "origin": "repair-turn-loop-fidelity",
+    "title": "interrupted retry append does not commit progress"
+  },
+  "runtime.production-loop-witness": {
+    "capability": "runtime",
+    "origin": "repair-turn-loop-fidelity",
+    "title": "turn loop contracts use the production lifecycle"
+  },
+  "recovery.retry-turn-write-accounting": {
+    "capability": "recovery",
+    "origin": "repair-turn-loop-fidelity",
+    "title": "retry append has separate persistence accounting"
+  },
   "flow.route-selects-subflow": {
     "capability": "flow",
     "origin": "m4-flow-recipes",
@@ -3152,6 +3182,16 @@
     "origin": "R57",
     "title": "input on live run steers"
   },
+  "agui.host-authentication-boundary": {
+    "capability": "agui",
+    "origin": "repair-boundary-admission",
+    "title": "host denies a request"
+  },
+  "agui.server-principal-scope": {
+    "capability": "agui",
+    "origin": "repair-boundary-admission",
+    "title": "server principal is shared"
+  },
   "stores.retention-purge-by-tier": {
     "capability": "stores",
     "origin": "R58",
@@ -3211,6 +3251,11 @@
     "capability": "suspension",
     "origin": "R59",
     "title": "approval notice delivered"
+  },
+  "suspension.token-absent-from-store-errors": {
+    "capability": "suspension",
+    "origin": "repair-boundary-admission",
+    "title": "checkpoint errors omit token material"
   },
   "identity.notice-endpoint-per-tenant": {
     "capability": "identity",
@@ -4109,6 +4154,66 @@
     "origin": "repair-runtime-safety-contracts",
     "title": "recovered redaction continues the session tenant map"
   },
+  "recovery.native-definition-drives-recovery": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "a resolved native definition drives recovery"
+  },
+  "recovery.explicit-backend-overrides-native": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "an explicit recovery runtime overrides native derivation"
+  },
+  "recovery.chained-decision-routes-to-child": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "a consumed child decision survives a crash"
+  },
+  "recovery.chained-edit-head-only": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "an edit preserves the pending tail"
+  },
+  "recovery.chained-child-resuspends": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "a child suspends again during recovery"
+  },
+  "recovery.chained-settlement-idempotent": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "recovery repeats after child completion"
+  },
+  "recovery.sweep-continues-after-error": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "a failed candidate does not starve another"
+  },
+  "recovery.reclaim-error-counted": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "store acquisition failure is reported and counted"
+  },
+  "recovery.sweep-joins-discovery-failure": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "discovery and candidate failures are joined"
+  },
+  "recovery.sweep-cancellation": {
+    "capability": "recovery",
+    "origin": "repair-native-recovery",
+    "title": "cancellation stops new recovery work"
+  },
+  "runtime.cancel-shadow-with-primary-active": {
+    "capability": "runtime",
+    "origin": "repair-native-recovery",
+    "title": "a local shadow run is canceled without waiting"
+  },
+  "runtime.cancel-primary-waits-for-lease": {
+    "capability": "runtime",
+    "origin": "repair-native-recovery",
+    "title": "a primary run cancellation waits for its lease"
+  },
   "telemetry.export-acceptance": {
     "capability": "telemetry",
     "origin": "telemetry-export-contracts",
@@ -4218,6 +4323,21 @@
     "capability": "taint",
     "origin": "ADR-0188",
     "title": "matching runs over post-redaction text"
+  },
+  "taint.per-request-tools-trifecta-checked": {
+    "capability": "taint",
+    "origin": "repair-boundary-admission",
+    "title": "per-request tools complete the trifecta"
+  },
+  "taint.per-request-tools-policy-admitted": {
+    "capability": "taint",
+    "origin": "repair-boundary-admission",
+    "title": "per-request tools with a policy"
+  },
+  "taint.per-request-tools-exfil-disabled": {
+    "capability": "taint",
+    "origin": "repair-boundary-admission",
+    "title": "per-request tool without exfiltration"
   },
   "guards.guard-error-fails-closed": {
     "capability": "guards",

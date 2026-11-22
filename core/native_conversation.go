@@ -53,8 +53,14 @@ func NewNativeConversationWithTools(stack *Stack, name string, tools []types.Too
 	cfg := *base
 	cfg.tools = append(slices.Clone(base.tools), tools...)
 	extra := toolSpecs(tools)
+	for i := range extra {
+		extra[i].Capabilities.Exfil = types.DeriveExfil(extra[i])
+	}
 	cfg.specs = append(slices.Clone(base.specs), extra...)
 	cfg.request.Tools = append(slices.Clone(base.request.Tools), extra...)
+	if exfil, privateRead, untrusted := trifectaLegs(cfg.specs); exfil && privateRead && untrusted && base.taintPolicy == nil {
+		return nil, types.ErrTaintTrifecta{Flow: name, Exfil: true, PrivateRead: true, Untrusted: true}
+	}
 	return newNativeConversationWithConfig(stack, name, &cfg, opts...)
 }
 

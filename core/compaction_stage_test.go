@@ -113,7 +113,6 @@ func stageConfig(t *testing.T, ctx context.Context, msgs []types.Message, compac
 	return turnConfig{
 		model:            stageDoneModel(),
 		assemble:         collapseBeforeProjections(types.ModelProfile{Name: "stage-test"}, turnAssemble(nil)),
-		history:          msgs,
 		maxTurns:         3,
 		profile:          types.ModelProfile{Name: "stage-test", ContextWindow: 6},
 		compactor:        compactor,
@@ -247,9 +246,7 @@ func TestCompactionStage(t *testing.T) {
 		cfg, sessions, audit, events := stageConfig(t, ctx, msgs, stageCompactor{}, &stageGuard{action: guards.Pass}, nil, func(_ context.Context, req types.ModelRequest) (int, error) {
 			return blockCount(req), nil
 		})
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, sinkInto(new([]types.Event))), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, msgs).drive(types.WithSink(ctx, sinkInto(new([]types.Event)))); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		h, err := sessions.Load(ctx, "s1")
@@ -299,7 +296,7 @@ func TestCompactionStage(t *testing.T) {
 			return blockCount(req), nil
 		})
 		var evs []types.Event
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) { driveTurns(types.WithSink(ctx, sinkInto(&evs)), cfg, y) }); err != nil {
+		if _, err := newNativeDrive(cfg, msgs).drive(types.WithSink(ctx, sinkInto(&evs))); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if _, err := sessions.Load(ctx, "s1"); !errors.Is(err, stores.ErrSessionNotFound) {
@@ -324,9 +321,7 @@ func TestCompactionStage(t *testing.T) {
 		cfg, _, _, _ := stageConfig(t, ctx, msgs, stageCompactor{}, &stageGuard{action: guards.Block}, shrinkProjection{drop: 0}, func(_ context.Context, req types.ModelRequest) (int, error) {
 			return blockCount(req), nil
 		})
-		_, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, sinkInto(new([]types.Event))), cfg, y)
-		})
+		_, err := newNativeDrive(cfg, msgs).drive(types.WithSink(ctx, sinkInto(new([]types.Event))))
 		if !errors.Is(err, errCompactionOversized) {
 			t.Fatalf("err %v: want errCompactionOversized", err)
 		}
@@ -336,9 +331,7 @@ func TestCompactionStage(t *testing.T) {
 		msgs := stageTexts(8)
 		count := &flakyCount{}
 		cfg, sessions, audit, events := stageConfig(t, ctx, msgs, stageCompactor{}, &stageGuard{action: guards.Pass}, nil, count.count)
-		_, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, sinkInto(new([]types.Event))), cfg, y)
-		})
+		_, err := newNativeDrive(cfg, msgs).drive(types.WithSink(ctx, sinkInto(new([]types.Event))))
 		if !errors.Is(err, errCompactionMeasure) {
 			t.Fatalf("err %v: want errCompactionMeasure", err)
 		}
@@ -389,15 +382,12 @@ func TestCompactionStage(t *testing.T) {
 		cfg := turnConfig{
 			model:            stageDoneModel(),
 			assemble:         turnAssemble(nil),
-			history:          h.Messages,
 			maxTurns:         2,
 			profile:          types.ModelProfile{Name: "stage-test", ContextWindow: 6},
 			compactionAudit:  audit,
 			compactionEvents: events,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(stageContext(types.WithSink(ctx, sinkInto(new([]types.Event)))), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, h.Messages).drive(stageContext(types.WithSink(ctx, sinkInto(new([]types.Event))))); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		records := stageAuditRecords(t, audit)
@@ -429,9 +419,7 @@ func TestCompactionStageUndecidedVerdict(t *testing.T) {
 		return blockCount(req), nil
 	})
 	var evs []types.Event
-	if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-		driveTurns(types.WithSink(ctx, sinkInto(&evs)), cfg, y)
-	}); err != nil {
+	if _, err := newNativeDrive(cfg, msgs).drive(types.WithSink(ctx, sinkInto(&evs))); err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	if _, err := sessions.Load(ctx, "s1"); !errors.Is(err, stores.ErrSessionNotFound) {

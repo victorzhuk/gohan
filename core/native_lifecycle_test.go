@@ -94,7 +94,6 @@ func TestNativeLifecycleSteerDuringBatch(t *testing.T) {
 	tc := turnConfig{
 		model:    model,
 		assemble: nlAssembleCapture(&saw),
-		history:  history,
 		exec:     nlExecOK,
 	}
 	ag := nativeRun(tc, history, nil)
@@ -171,7 +170,6 @@ func TestNativeLifecycleResumeKeepsSpentCost(t *testing.T) {
 	tc := turnConfig{
 		model:    model,
 		assemble: assemble,
-		history:  history,
 		gate:     gate,
 	}
 	ag := nativeRun(tc, history, nil)
@@ -221,7 +219,6 @@ func TestNativeLifecycleResumeKeepsSpentCost(t *testing.T) {
 	tc2 := turnConfig{
 		model:    nlFinalModel("done", charge),
 		assemble: assemble,
-		history:  history,
 	}
 	ag2 := nativeRun(tc2, history, nil)
 	ag2.Save = ag.Save
@@ -256,7 +253,6 @@ func TestNativeLifecycleNoLedgerDoneUnchanged(t *testing.T) {
 	tc := turnConfig{
 		model:    nlFinalModel("done", nil),
 		assemble: nlAssembleCapture(&[][]types.Message{}),
-		history:  history,
 	}
 	ag := nativeRun(tc, history, nil)
 	var dones []types.Done

@@ -29,14 +29,6 @@ func (t *argsRecorder) Call(_ context.Context, args jsontext.Value) (types.ToolR
 	return types.ToolResult{Content: []types.Block{types.Text{Text: "ok"}}, Outcome: types.Succeeded}, nil
 }
 
-func allSink(dst *[]types.Event) types.Sink {
-	return sinkFunc(func(_ context.Context, e types.Event) { *dst = append(*dst, e) })
-}
-
-func noopSink() types.Sink {
-	return sinkFunc(func(context.Context, types.Event) {})
-}
-
 // argFragments builds n DeltaToolArgs fragment chunks for one call: the
 // call identity rides on every fragment, the complete block arrives after.
 func argFragments(id, name string, n int) []types.ModelChunk {
@@ -60,7 +52,6 @@ func TestStreamPreviews(t *testing.T) {
 				types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "record", Args: jsontext.Value(`{}`)}, Finish: types.FinishToolUse}),
 			{turnTextChunk("done")},
 		}}
-		var evs []types.Event
 		tool := &argsRecorder{}
 		cfg := turnConfig{
 			model:    m.model(),
@@ -68,9 +59,8 @@ func TestStreamPreviews(t *testing.T) {
 			tools:    turnToolset(tool),
 			maxTurns: 4,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, allSink(&evs)), cfg, y)
-		}); err != nil {
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
+		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		var argDeltas []types.ToolArgsDelta
@@ -113,7 +103,6 @@ func TestStreamPreviews(t *testing.T) {
 				types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "record", Args: jsontext.Value(`{"y":2}`)}, Finish: types.FinishToolUse}),
 			{turnTextChunk("done")},
 		}}
-		var evs []types.Event
 		tool := &argsRecorder{}
 		cfg := turnConfig{
 			model:    m.model(),
@@ -121,9 +110,8 @@ func TestStreamPreviews(t *testing.T) {
 			tools:    turnToolset(tool),
 			maxTurns: 4,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, allSink(&evs)), cfg, y)
-		}); err != nil {
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
+		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		var started bool
@@ -160,9 +148,7 @@ func TestStreamPreviews(t *testing.T) {
 			tools:    turnToolset(tool),
 			maxTurns: 4,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, noopSink()), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(ctx); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if tool.ran != 1 {
@@ -180,7 +166,6 @@ func TestStreamPreviews(t *testing.T) {
 				types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "record", Args: jsontext.Value(`{"a":1,"a":2}`)}, Finish: types.FinishToolUse}),
 			{turnTextChunk("ok")},
 		}}
-		var evs []types.Event
 		tool := &argsRecorder{}
 		cfg := turnConfig{
 			model:    m.model(),
@@ -188,9 +173,8 @@ func TestStreamPreviews(t *testing.T) {
 			tools:    turnToolset(tool),
 			maxTurns: 4,
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, allSink(&evs)), cfg, y)
-		}); err != nil {
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
+		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		if tool.ran != 0 {
@@ -260,9 +244,7 @@ func TestStreamPreviews(t *testing.T) {
 			maxTurns: 4,
 			coalesce: NewDeltaCoalescer(0, clock),
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, logSink), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(types.WithSink(ctx, logSink)); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		var seqs []int64
@@ -311,9 +293,7 @@ func TestStreamPreviews(t *testing.T) {
 			maxTurns: 4,
 			coalesce: NewDeltaCoalescer(0, clock),
 		}
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, logSink), cfg, y)
-		}); err != nil {
+		if _, err := newNativeDrive(cfg, nil).drive(types.WithSink(ctx, logSink)); err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		perCall := map[string]int{}
@@ -334,7 +314,6 @@ func TestStreamPreviews(t *testing.T) {
 		m := &scriptTurns{turns: [][]types.ModelChunk{
 			{turnTextChunk("hi")},
 		}}
-		var evs []types.Event
 		cfg := turnConfig{
 			model:    m.model(),
 			assemble: turnAssemble(nil),
@@ -344,9 +323,8 @@ func TestStreamPreviews(t *testing.T) {
 			},
 		}
 		doneAt := -1
-		if _, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(ctx, allSink(&evs)), cfg, y)
-		}); err != nil {
+		evs, err := newNativeDrive(cfg, nil).drive(ctx)
+		if err != nil {
 			t.Fatalf("drive: %v", err)
 		}
 		var deltas []types.ResultDelta

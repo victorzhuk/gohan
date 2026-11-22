@@ -23,10 +23,20 @@ The harness is stateless; every run is recoverable from `SessionLog` + `Journal`
 5. `Recover` is idempotent and safe to run on every pod.
 6. `stack.Inspect(ctx, runID) (RunView, error)` returns `RunView{Run, Input}`: the stored `Run` — current `Turn`, last `Seq`, pending tool calls and `Cost` so far — plus the `*ResumeInput` a suspended run waits for, from stores only, so any pod can answer it. No limits-remaining value is returned. `RunView` is declared by the driver package, which imports both leaves: `type RunView struct { stores.Run; Input *stores.ResumeInput }`.
 
-Persistence per turn: one `SessionLog.Append` carrying the assistant message and its tool results when the turn has no or only `ReadOnly` calls; two when it has `Idempotent`/`SideEffect` calls (the assistant message with pending calls *before* they execute, the results after), which is what step 1 requires for recovery. `Runs.Heartbeat` is folded into those writes where the store supports it (postgres does). Journal writes only for non-`ReadOnly` calls. `Explain` reports the expected count per turn shape.
+Persistence per turn: one `SessionLog.Append` carrying the assistant message and its tool results when the turn has no or only `ReadOnly` calls; two when it has `Idempotent`/`SideEffect` calls (the assistant message with pending calls *before* they execute, the results after), which is what step 1 requires for recovery. A truncation retry or structured-output repair turn has a separate retry-specific append before the next model call. `Runs.Heartbeat` is folded into those writes where the store supports it (postgres does). Journal writes only for non-`ReadOnly` calls. `Explain` reports the expected count per turn shape and identifies the retry-specific append separately.
 
 
 ## Requirements
+
+### Requirement: Retry-turn persistence is accounted separately
+
+Persistence of a truncation retry turn or structured-output repair turn SHALL occur before the next model call. This retry-specific append is separate from the ordinary per-turn write counts for tool batches. `Explain` SHALL report the expected retry-specific persistence writes.
+
+#### Scenario: Explain includes a retry append
+ID: `recovery.retry-turn-write-accounting`
+- WHEN `Explain` reports expected persistence writes for a flow that can retry a truncated or invalid output
+- THEN its projection identifies the retry-specific append separately from ordinary batch writes
+
 
 ### Requirement: Crash recovery
 
@@ -117,3 +127,67 @@ A governed external resume without token-fenced store support MUST return `ErrCh
 ID: `recovery.optional-token-surface-absent`
 - WHEN a custom store implements the frozen run port without the optional token-fenced surface
 - THEN external resume refuses without consuming its token and automatic recovery does not use that unsupported path
+
+### Requirement: Recovery selects one backend consistently
+
+Recovery SHALL use an explicit recovery runtime when one is registered for the flow. Otherwise, it SHALL use the native runtime for a resolved native definition. Recovery SHALL use the selected runtime for checkpoint decoding and recovered execution. A foreign or unknown flow without a recovery runtime SHALL retain the existing abandonment behavior.
+
+#### Scenario: Native recovery without explicit registration
+ID: `recovery.native-definition-drives-recovery`
+- WHEN a stale native run has a resolved definition and valid limits but no explicit recovery runtime
+- THEN recovery reclaims and drives it with the native runtime
+
+#### Scenario: Explicit backend overrides native derivation
+ID: `recovery.explicit-backend-overrides-native`
+- WHEN a native flow has an explicit recovery runtime and recovery decodes and drives its checkpoint
+- THEN both operations use the explicit runtime
+
+### Requirement: Consumed decisions retain live resume semantics
+
+Recovery SHALL route a consumed chained decision to the child using live resume semantics. It SHALL preserve child re-suspension, parent settlement, authorization, approval lineage and token fencing. Recovery SHALL apply an edit to the active request only, with the live approval generation and invalidation rules. Recovery SHALL preserve the pending queue tail.
+
+#### Scenario: A consumed child decision survives a crash
+ID: `recovery.chained-decision-routes-to-child`
+- WHEN a child delivery is consumed and the process dies before the resume lease
+- THEN recovery delivers the input to the child and settles the parent with the child outcome rather than the raw input
+
+#### Scenario: An edit preserves the pending tail
+ID: `recovery.chained-edit-head-only`
+- WHEN recovery applies an edit to the active request with other requests pending
+- THEN only the active request changes and its previous approvals are invalidated
+- AND the pending tail retains its arguments and decisions
+
+#### Scenario: A child suspends again during recovery
+ID: `recovery.chained-child-resuspends`
+- WHEN the resumed child suspends again during recovery
+- THEN the parent remains suspended with the new child suspension and does not settle the pending call prematurely
+
+#### Scenario: Recovery repeats after child completion
+ID: `recovery.chained-settlement-idempotent`
+- WHEN recovery is interrupted after child completion and runs again before or after parent settlement
+- THEN no child effect or parent result is duplicated
+- AND recovery fails closed if the durable state cannot establish the outcome
+
+### Requirement: Recovery isolates candidate failures
+
+Recovery SHALL continue independent preempted, stale and consumed candidates after a run fails. It SHALL join candidate, discovery and cleanup errors. On cancellation it SHALL start no more work and return the context error with earlier failures. Expected lease or token-fence contention is benign. Recovery SHALL report and count each other failed reclaim or resume-lease operation once.
+
+#### Scenario: A failed candidate does not starve another
+ID: `recovery.sweep-continues-after-error`
+- WHEN one candidate fails and another candidate is recoverable in the same sweep
+- THEN recovery attempts the second candidate and returns the first failure
+
+#### Scenario: Store acquisition fails
+ID: `recovery.reclaim-error-counted`
+- WHEN reclaim fails with a store outage rather than an expected contention refusal
+- THEN recovery reports the cause and records one failure for that operation
+
+#### Scenario: Discovery and candidate failures coexist
+ID: `recovery.sweep-joins-discovery-failure`
+- WHEN a stale candidate fails and consumed-checkpoint discovery fails during the same sweep
+- THEN the returned error exposes both causes
+
+#### Scenario: Cancellation stops new recovery work
+ID: `recovery.sweep-cancellation`
+- WHEN the context is canceled after a candidate failure
+- THEN recovery starts no further candidate and returns both the cancellation and the collected failure

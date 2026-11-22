@@ -40,6 +40,11 @@ type Entry struct {
 	// Endpoint names the winning endpoint of a model step. Empty for a
 	// tool entry.
 	Endpoint string
+	// Finish records the finish reason the model step completed with.
+	// Empty for a tool entry and for an entry written before the field
+	// existed; replay applies the retry decisions only to an entry that
+	// carries it.
+	Finish types.FinishReason
 }
 
 // ErrJournalFingerprintMismatch reports that a call key was presented with

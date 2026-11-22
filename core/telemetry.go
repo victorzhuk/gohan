@@ -24,6 +24,7 @@ const (
 const (
 	MetricRunRecovered     = "gohan.run.recovered"
 	MetricRunAbandoned     = "gohan.run.abandoned"
+	metricRecoveryFailed   = "gohan.recovery.failed"
 	MetricToolUnknown      = "gohan.tool.unknown"
 	MetricToolInvalidArgs  = "gohan.tool.invalid_args"
 	MetricShadowRuns       = "gohan.shadow.runs"
@@ -184,5 +185,21 @@ func countAbandoned(ctx context.Context, tel types.Telemetry, run stores.Run) {
 	}
 	tel.Count(ctx, MetricRunAbandoned, 1,
 		types.String(types.KeyFlow, run.Flow),
+	)
+}
+
+// keyRecoveryOp names the recovery pass a gohan.recovery.failed count
+// came from.
+const keyRecoveryOp = "op"
+
+// countRecoveryFailed records one reclaim or resume-lease refusal the
+// expected contention set cannot explain.
+func countRecoveryFailed(ctx context.Context, tel types.Telemetry, run stores.Run, op string) {
+	if tel == nil {
+		return
+	}
+	tel.Count(ctx, metricRecoveryFailed, 1,
+		types.String(types.KeyFlow, run.Flow),
+		types.String(keyRecoveryOp, op),
 	)
 }

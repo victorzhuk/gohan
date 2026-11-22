@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -26,8 +25,6 @@ import (
 type turnConfig struct {
 	model     types.ModelFunc
 	assemble  func(context.Context, types.AssembleInput) (types.ModelRequest, error)
-	history   []types.Message
-	input     []types.Message
 	tools     ToolSet
 	maxTurns  int
 	maxTokens int
@@ -118,8 +115,8 @@ type turnConfig struct {
 // turnEnv carries the per-run state the two effects share across their
 // boundaries: the loop position, the working history and the pending batch
 // the model effect hands to the batch effect. The runtime State only
-// carries what resume needs; this scope lives for one driveTurns call and
-// travels in the context.
+// carries what resume needs; this scope lives for one run and travels in
+// the context.
 type turnEnv struct {
 	c          turnConfig
 	sink       types.Sink
@@ -256,77 +253,6 @@ func (env *turnEnv) flushDeltas(ctx context.Context) {
 	}
 }
 
-// driveTurns runs one model call per turn, executes the turn's tool calls
-// in call order, appends the results in call order and counts MaxTurns over
-// model calls. A steer-drain turn counts too, because it is one more model
-// call after a drain. Deltas and tool events stream through the sink; the
-// iterator carries the final assistant message, Done and errors.
-func driveTurns(ctx context.Context, c turnConfig, yield func(types.Event, error) bool) {
-	sink, _ := types.SinkFrom(ctx)
-	env := &turnEnv{
-		c:         c,
-		sink:      sink,
-		msgs:      slices.Clone(c.history),
-		maxTokens: c.maxTokens,
-	}
-	if len(c.input) > 0 {
-		env.msgs = append(env.msgs, c.input...)
-	}
-	ctx = withTurnEnv(ctx, env)
-	var st runtime.State
-	for {
-		if env.turn >= c.maxTurns {
-			env.flushDeltas(ctx)
-			if tel := telemetryFrom(ctx); tel != nil {
-				tel.Count(ctx, "gohan.max_turns.reached", 1)
-			}
-			yield(types.Done{Reason: types.StopLimit}, nil)
-			return
-		}
-		if err := ctx.Err(); err != nil {
-			env.flushDeltas(ctx)
-			yield(nil, err)
-			return
-		}
-		var events []types.Event
-		var status runtime.Status
-		var err error
-		st, events, status, err = modelEffect(ctx, st)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		if status == runtime.DoneStatus {
-			terminated := false
-			for _, ev := range events {
-				if _, ok := ev.(types.Done); ok {
-					terminated = true
-				}
-				yield(ev, nil)
-			}
-			if !terminated {
-				// The loop owns the terminal transition: the model effect
-				// returns the assistant message only.
-				yield(types.Done{Reason: types.StopCompleted}, nil)
-			}
-			return
-		}
-		if len(env.calls) > 0 {
-			_, events, status, err = batchEffect(ctx, st)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if status == runtime.DoneStatus {
-				for _, ev := range events {
-					yield(ev, nil)
-				}
-				return
-			}
-		}
-	}
-}
-
 // modelEffect performs exactly one governed model invocation: assembly,
 // request preparation, streaming through the sink, parsing, truncated-call
 // repair and truncation handling. It advances the turn counter once and,
@@ -350,14 +276,16 @@ func appendFailedPartial(ctx context.Context, st runtime.State, env *turnEnv, re
 		asst.Blocks = append(asst.Blocks, call)
 	}
 	retainReasoning(&asst, reasoning)
-	env.msgs = append(env.msgs, asst)
 	if h, ok := historyAppenderFrom(ctx); ok {
-		v, err := h.Append(ctx, st.HistoryVersion, asst)
+		appended := []types.Message{asst}
+		v, err := h.Append(ctx, st.HistoryVersion, appended...)
 		if err != nil {
 			return err
 		}
 		st.HistoryVersion = v
+		asst = appended[0]
 	}
+	env.msgs = append(env.msgs, asst)
 	return nil
 }
 
@@ -436,6 +364,9 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	c := env.c
 	if !env.turnSeeded {
 		env.turn = st.Turn
+		if err := env.restoreRetry(ctx, st); err != nil {
+			return st, nil, runtime.Continue, err
+		}
 		env.turnSeeded = true
 	}
 	if c.maxTurns > 0 && env.turn >= c.maxTurns {
@@ -480,6 +411,14 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	k, journalling := modelStepKey(ctx, env.turn)
 	if c.journal == nil || !c.modelJournal || shadowRun(ctx) {
 		journalling = false
+	}
+	if journalling && (c.onTruncated != nil || c.repair != nil) {
+		if _, completer := c.journal.(stores.ModelCompleter); !completer {
+			// A base-only journal records no finish reason, so a replay
+			// cannot re-apply the truncation or repair decision and would
+			// re-enter the batch with the truncated response.
+			journalling = false
+		}
 	}
 
 	var sb strings.Builder
@@ -561,7 +500,7 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 					break
 				}
 				if aerr := appendFailedPartial(ctx, st, env, sb.String(), reasoning.String(), calls); aerr != nil {
-					err = aerr
+					err = errors.Join(err, fmt.Errorf("append failed partial turn: %w", aerr))
 				}
 				return st, nil, runtime.Continue, err
 			}
@@ -626,10 +565,18 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	}
 	calibrateFromUsage(ctx, &st, c, req, usage)
 	if journalling {
-		if err := completeModelStep(ctx, c.journal, k, hsink, sb.String(), reasoning.String(), calls); err != nil {
+		if err := completeModelStep(ctx, c.journal, k, hsink, sb.String(), reasoning.String(), calls, finish); err != nil {
 			env.flushDeltas(ctx)
 			return st, nil, runtime.Continue, err
 		}
+	}
+
+	// A durable retry turn for this decision makes any re-issued response
+	// redundant whatever its shape: the fresh response appends nothing
+	// and the drive continues from the persisted turn.
+	if _, dup := persistedRetryFor(env.msgs, runIDFrom(ctx), env.turn); dup {
+		env.flushDeltas(ctx)
+		return st, nil, runtime.Continue, nil
 	}
 
 	// A truncated finish earns a retry turn before anything executes:
@@ -640,14 +587,16 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		if len(calls) > 0 {
 			tu = calls[len(calls)-1]
 		}
-		env.truncated++
-		retry, result, err := c.onTruncated(tu, finish, env.truncated)
+		attempt := env.truncated + 1
+		retry, result, err := c.onTruncated(tu, finish, attempt)
 		if err != nil {
 			return st, nil, runtime.Continue, err
 		}
 		if retry > 0 {
-			env.maxTokens = retry
-			env.msgs = append(env.msgs, truncatedTurn(tu, *result, env.turn))
+			st, err = persistTruncatedTurn(ctx, st, env, tu, *result, attempt, retry)
+			if err != nil {
+				return st, nil, runtime.Continue, err
+			}
 			env.flushDeltas(ctx)
 			return st, nil, runtime.Continue, nil
 		}
@@ -679,18 +628,18 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 
 	reply := sb.String()
 	if c.repair != nil {
-		env.repaired++
-		prompt, ok, err := c.repair(reply, env.repaired)
+		attempt := env.repaired + 1
+		prompt, ok, err := c.repair(reply, attempt)
 		if err != nil {
 			env.flushDeltas(ctx)
 			return st, nil, runtime.Continue, err
 		}
 		if ok {
-			asst := types.Message{ID: assistantID(env.turn), Role: types.RoleAssistant, Blocks: []types.Block{modelText(reply)}}
-			retainReasoning(&asst, reasoning.String())
-			env.msgs = append(env.msgs,
-				asst,
-				prompt)
+			st, err = persistRepairedTurn(ctx, st, env, reply, reasoning.String(), prompt, attempt)
+			if err != nil {
+				env.flushDeltas(ctx)
+				return st, nil, runtime.Continue, err
+			}
 			env.flushDeltas(ctx)
 			return st, nil, runtime.Continue, nil
 		}
@@ -726,17 +675,29 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 
 // nativeProgressVersion is the driver record format the batch effect
 // writes; a decode refusing unknown versions lets newer records fail
-// closed instead of misreading older accounting.
-const nativeProgressVersion = 1
+// closed instead of misreading older accounting. Version 2 adds the
+// retry progress; version 1 records stay readable and never carry it.
+const nativeProgressVersion = 2
 
 // nativeProgress is the durable driver record. Calls holds the original
 // batch in original order; Results is index-aligned with Calls, so an
 // empty Results[i].ID means the call at that index is still unresolved.
-// ToolCalls is the admitted total the reservations restore from.
+// ToolCalls is the admitted total the reservations restore from. Retry
+// carries the retry attempts the retry turns already spent.
 type nativeProgress struct {
 	Version   int                      `json:"version"`
 	ToolCalls int                      `json:"tool_calls"`
 	Batch     *nativeBatchContinuation `json:"batch,omitempty"`
+	Retry     *nativeRetry             `json:"retry,omitempty"`
+}
+
+// nativeRetry is the durable retry-progress accounting: the truncation
+// and repair attempts the persisted retry turns consumed and the output
+// allowance the next request runs with.
+type nativeRetry struct {
+	Truncated int `json:"truncated"`
+	Repaired  int `json:"repaired"`
+	MaxTokens int `json:"max_tokens"`
 }
 
 type nativeBatchContinuation struct {
@@ -753,7 +714,8 @@ type nativeBackend struct {
 
 // decodeNativeBackend parses the durable native record. An empty backend
 // yields a zero record, because a state from before any batch ran carries
-// no driver evidence; malformed bytes refuse rather than invent progress.
+// no driver evidence; malformed bytes and a driver record outside the
+// known versions refuse rather than invent progress.
 func decodeNativeBackend(st runtime.State) (nativeBackend, error) {
 	if len(st.Backend) == 0 {
 		return nativeBackend{}, nil
@@ -762,7 +724,31 @@ func decodeNativeBackend(st runtime.State) (nativeBackend, error) {
 	if err := json.Unmarshal(st.Backend, &b); err != nil {
 		return nativeBackend{}, fmt.Errorf("%w: malformed native backend record: %s", types.ErrCheckpointIncompatible, err)
 	}
+	if d := b.Driver; d != nil {
+		if d.Version < 1 || d.Version > nativeProgressVersion {
+			return nativeBackend{}, fmt.Errorf("%w: unsupported native driver record version %d", types.ErrCheckpointIncompatible, d.Version)
+		}
+	}
+	if err := validateRetryProgress(b.Driver); err != nil {
+		return nativeBackend{}, err
+	}
 	return b, nil
+}
+
+// validateRetryProgress refuses a retry record the run cannot resume
+// from: a version-1 record carrying retry progress, or a negative
+// attempt counter or allowance.
+func validateRetryProgress(p *nativeProgress) error {
+	if p == nil || p.Retry == nil {
+		return nil
+	}
+	if p.Version < nativeProgressVersion {
+		return fmt.Errorf("%w: retry progress on driver record version %d", types.ErrCheckpointIncompatible, p.Version)
+	}
+	if p.Retry.Truncated < 0 || p.Retry.Repaired < 0 || p.Retry.MaxTokens < 0 {
+		return fmt.Errorf("%w: negative native retry progress counter", types.ErrCheckpointIncompatible)
+	}
+	return nil
 }
 
 func encodeNativeBackend(b nativeBackend) (json.RawMessage, error) {
@@ -782,8 +768,11 @@ func validateNativeContinuation(p *nativeProgress, pending []types.ToolUse) erro
 	if p == nil {
 		return nil
 	}
-	if p.Version != nativeProgressVersion {
+	if p.Version < 1 || p.Version > nativeProgressVersion {
 		return fmt.Errorf("%w: unsupported native driver record version %d", types.ErrCheckpointIncompatible, p.Version)
+	}
+	if err := validateRetryProgress(p); err != nil {
+		return err
 	}
 	if p.ToolCalls < 0 {
 		return fmt.Errorf("%w: negative native driver tool call total", types.ErrCheckpointIncompatible)
@@ -954,9 +943,15 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		}
 	}
 
+	rec, derr := decodeNativeBackend(st)
+	if derr != nil {
+		return st, nil, runtime.Continue, derr
+	}
 	admitted := 0
-	if b, derr := decodeNativeBackend(st); derr == nil && b.Driver != nil {
-		admitted = b.Driver.ToolCalls
+	var priorRetry *nativeRetry
+	if rec.Driver != nil {
+		admitted = rec.Driver.ToolCalls
+		priorRetry = rec.Driver.Retry
 	}
 	refund := func() {}
 	if c.reserve != nil {
@@ -1007,6 +1002,7 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 					Version:   nativeProgressVersion,
 					ToolCalls: admitted + len(calls),
 					Batch:     &nativeBatchContinuation{Calls: calls, Results: make([]types.ToolResult, len(calls))},
+					Retry:     priorRetry,
 				},
 			}
 			if enc, encErr := encodeNativeBackend(b); encErr == nil {
@@ -1202,6 +1198,7 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			Version:   nativeProgressVersion,
 			ToolCalls: admitted + len(calls),
 			Batch:     &nativeBatchContinuation{Calls: calls, Results: aligned},
+			Retry:     priorRetry,
 		},
 	}
 	enc, err := encodeNativeBackend(b)
@@ -1381,19 +1378,22 @@ func governedAskExec(ctx context.Context, env *turnEnv, exec func(context.Contex
 		types.String(types.KeyToolName, call.Name),
 	)
 	res, err := exec(tctx, call)
-	endTool(types.String(types.KeyToolOutcome, outcomeName(res)))
 	if err != nil {
 		if ctx.Err() != nil {
+			endTool(types.String(types.KeyToolOutcome, outcomeName(res)))
 			return types.ToolResult{}, ctx.Err()
 		}
 		if isControlError(err) {
+			endTool(types.String(types.KeyToolOutcome, outcomeName(res)))
 			return types.ToolResult{}, err
 		}
 		res = types.ToolResult{
-			ID:    call.ID,
-			Error: &types.ToolError{Kind: types.Permanent, Message: runtime.NotExecutedPrefix + err.Error()},
+			ID:      call.ID,
+			Outcome: types.Failed,
+			Error:   &types.ToolError{Kind: types.Permanent, Message: runtime.NotExecutedPrefix + err.Error()},
 		}
 	}
+	endTool(types.String(types.KeyToolOutcome, outcomeName(res)))
 	res.ID = call.ID
 	// A tool author does not set provenance: the call path does, or the
 	// result reads as system content downstream and taint and fencing skip it.
@@ -1582,4 +1582,154 @@ func modelText(text string) types.Text {
 		BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginModel}},
 		Text:      text,
 	}
+}
+
+// metaRetry carries the run-scoped retry record on the message a retry
+// turn appends, so recovery reads a durable attempt instead of guessing
+// from arbitrary history text.
+const metaRetry = "gohan.retry"
+
+// retryRecord is the durable per-turn retry progress a retry turn carries
+// in its metadata: the run and turn it belongs to, the attempts it
+// consumed and the output allowance the next request runs with.
+type retryRecord struct {
+	Version   int    `json:"version"`
+	RunID     string `json:"run_id"`
+	Turn      int    `json:"turn"`
+	Truncated int    `json:"truncated"`
+	Repaired  int    `json:"repaired"`
+	MaxTokens int    `json:"max_tokens"`
+}
+
+// retryRecordVersion gates the retry meta record shape; version 0 stays
+// the legacy in-tree records that predate the field.
+const retryRecordVersion = 1
+
+// runIDFrom reports the run identity the retry records scope to; an
+// unidentified run scopes to the empty run id.
+func runIDFrom(ctx context.Context) string {
+	info, _ := types.RunInfoFrom(ctx)
+	return info.RunID
+}
+
+// restoreRetry lazily restores the durable retry progress at run seed:
+// the backend record is decoded first, so a driver record the run cannot
+// resume from fails the seed before any progress is trusted; the newest
+// run-scoped retry meta in the loaded history then wins, because the
+// retry turn appends its meta-bearing history message before the backend
+// record lands and a crash between the two leaves the newest counters
+// only in the meta; a run without an appender carries no meta and falls
+// back to the validated backend record. The configured allowance is the
+// baseline, and a positive allowance from the chosen record replaces it,
+// so a zero-allowance record keeps the configured value. A meta record
+// whose version the seed cannot honour fails closed instead of reading
+// as no progress.
+func (env *turnEnv) restoreRetry(ctx context.Context, st runtime.State) error {
+	env.maxTokens = env.c.maxTokens
+	apply := func(truncated, repaired, maxTokens int) {
+		env.truncated, env.repaired = truncated, repaired
+		if maxTokens > 0 {
+			env.maxTokens = maxTokens
+		}
+	}
+	b, err := decodeNativeBackend(st)
+	if err != nil {
+		return err
+	}
+	r, ok, err := newestRetryRecord(env.msgs, runIDFrom(ctx))
+	if err != nil {
+		return err
+	}
+	if ok {
+		apply(r.Truncated, r.Repaired, r.MaxTokens)
+		return nil
+	}
+	if r := b.Driver; r != nil && r.Retry != nil {
+		apply(r.Retry.Truncated, r.Retry.Repaired, r.Retry.MaxTokens)
+	}
+	return nil
+}
+
+// newestRetryRecord returns the newest retry record of the run in the
+// loaded history; ordinary history text never counts as an attempt. A
+// run-scoped record whose version the seed cannot honour fails the seed
+// with ErrCheckpointIncompatible instead of reading as no progress.
+func newestRetryRecord(msgs []types.Message, runID string) (retryRecord, bool, error) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		raw, ok := msgs[i].Meta[metaRetry]
+		if !ok {
+			continue
+		}
+		r, ok := decodeRetryRecord(raw)
+		if !ok {
+			continue
+		}
+		if r.RunID != runID {
+			continue
+		}
+		if r.Version != 0 && r.Version != retryRecordVersion {
+			return retryRecord{}, false, fmt.Errorf("%w: unsupported retry meta version %d", types.ErrCheckpointIncompatible, r.Version)
+		}
+		return r, true, nil
+	}
+	return retryRecord{}, false, nil
+}
+
+// persistedRetryFor reports the durable retry record for the run and
+// turn: a retry turn already in the working history is never decided or
+// appended twice, and a re-issued response for its turn is discarded.
+func persistedRetryFor(msgs []types.Message, runID string, turn int) (retryRecord, bool) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if raw, ok := msgs[i].Meta[metaRetry]; ok {
+			if r, ok := retryRecordFrom(raw); ok && r.RunID == runID && r.Turn == turn {
+				return r, true
+			}
+		}
+	}
+	return retryRecord{}, false
+}
+
+// retryRecordFrom decodes a retry record from its in-memory value or its
+// metadata round-trip shape, refusing a version the seed cannot honour.
+func retryRecordFrom(v any) (retryRecord, bool) {
+	r, ok := decodeRetryRecord(v)
+	if !ok || (r.Version != 0 && r.Version != retryRecordVersion) {
+		return retryRecord{}, false
+	}
+	return r, true
+}
+
+// decodeRetryRecord decodes the record shape; the version gate stays
+// with each consumer, because the seed refuses an unsupported record
+// while the turn lookup reads it as absent.
+func decodeRetryRecord(v any) (retryRecord, bool) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return retryRecord{}, false
+	}
+	var r retryRecord
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return retryRecord{}, false
+	}
+	return r, true
+}
+
+// writeRetryProgress records the retry accounting in the state's durable
+// driver record; every later backend rewrite carries it through.
+func writeRetryProgress(st *runtime.State, r nativeRetry) error {
+	b, err := decodeNativeBackend(*st)
+	if err != nil {
+		return err
+	}
+	if b.Driver == nil {
+		b.Driver = &nativeProgress{}
+	}
+	b.Driver.Version = nativeProgressVersion
+	b.Driver.Retry = &r
+	enc, err := encodeNativeBackend(b)
+	if err != nil {
+		return err
+	}
+	st.Backend = enc
+	return nil
 }

@@ -88,7 +88,7 @@ Sources of suspension:
 - `Preempted` → the harness suspended the run during `Stack.Shutdown` (`runtime`); the client or `Recover` calls `Resume(token, Continue())`; `Continue()` is valid only for this reason.
 - Emergency-control state stale or unavailable before a new effect → `AwaitingControl` (ADR-0079); resumed automatically by the flags provider's freshness watcher or by `Waker` at the maximum wait, after which the effect is denied.
 
-Rules: a token is single-use and is consumed by the first `Resume` that decides the suspension — `Approve` reaching quorum, `Reject`, `EditArgs`, `Deliver` or `Continue`; a `Resume` refused for approver eligibility or recorded as a partial approval while `Quorum > 1` does not consume it and the run stays suspended (`permission`); a suspension inside a sub-flow surfaces as the parent's suspension with a chained token (`subflows`); resume on another pod works; `Resume` with a token from a different flow or runtime returns `ErrTokenMismatch` before any component runs.
+Rules: a token is single-use and is consumed by the first `Resume` that decides the suspension — `Approve` reaching quorum, `Reject`, `EditArgs`, `Deliver` or `Continue`; a `Resume` refused for approver eligibility or recorded as a partial approval while `Quorum > 1` does not consume it and the run stays suspended (`permission`); a suspension inside a sub-flow surfaces as the parent's suspension with a chained token (`subflows`); resume on another pod works; `Resume` with a token from a different flow or runtime returns `ErrTokenMismatch` before any component runs. A checkpoint consumption error carries the applicable token sentinel and never the supplied token or a substring of it.
 
 
 ## Requirements
@@ -135,3 +135,12 @@ ID: `suspension.scheduled`
 ID: `suspension.mismatch`
 - WHEN a token from flow A is resumed on flow B
 - THEN `ErrTokenMismatch` before any component runs
+
+### Requirement: Checkpoint errors omit resume tokens
+
+Memory and PostgreSQL checkpoint consumption errors SHALL omit the supplied resume token and every substring derived from it. Their error chains SHALL retain the applicable token sentinel.
+
+#### Scenario: Checkpoint errors omit token material
+ID: `suspension.token-absent-from-store-errors`
+- WHEN checkpoint consumption fails for a mismatched, consumed or expired resume token
+- THEN the error chain contains the applicable sentinel and no token material

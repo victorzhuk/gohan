@@ -477,9 +477,7 @@ func TestCompactionForbidden(t *testing.T) {
 		msgs := stageTexts(8)
 		count := &flakyCount{}
 		cfg, sessions, audit, events := stageConfig(t, sctx, msgs, stageCompactor{}, &stageGuard{action: guards.Pass}, nil, count.count)
-		_, err := driveTurnCollect(func(y func(types.Event, error) bool) {
-			driveTurns(types.WithSink(sctx, sinkInto(new([]types.Event))), cfg, y)
-		})
+		_, err := newNativeDrive(cfg, msgs).drive(types.WithSink(sctx, sinkInto(new([]types.Event))))
 		if !errors.Is(err, errCompactionMeasure) {
 			t.Fatalf("err %v: want errCompactionMeasure", err)
 		}

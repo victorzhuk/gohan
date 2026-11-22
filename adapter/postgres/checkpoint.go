@@ -62,10 +62,10 @@ func (s *Checkpoints) load(ctx context.Context, q executor, t types.ResumeToken)
 	err := q.QueryRow(ctx, `SELECT `+checkpointColumns+` FROM checkpoint_record WHERE token = $1 FOR UPDATE`, string(t)).
 		Scan(&r.token, &r.consumed, &r.expiresAt, &r.payload, &r.input)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenMismatch)
+		return nil, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenMismatch)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load checkpoint %s: %w", t, err)
+		return nil, fmt.Errorf("load checkpoint: %w", err)
 	}
 	return &r, nil
 }
@@ -80,14 +80,14 @@ func (s *Checkpoints) live(ctx context.Context, q executor, t types.ResumeToken)
 		return nil, err
 	}
 	if r.consumed {
-		return nil, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenConsumed)
+		return nil, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenConsumed)
 	}
 	now, err := s.db.now(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	if r.expired(now) {
-		return nil, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenExpired)
+		return nil, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenExpired)
 	}
 	return r, nil
 }
@@ -189,7 +189,7 @@ func (s *Checkpoints) Consume(ctx context.Context, t types.ResumeToken, in store
 		return stores.Checkpoint{}, fmt.Errorf("encode resume input: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE checkpoint_record SET consumed = true, input = $1 WHERE token = $2`, input, string(t)); err != nil {
-		return stores.Checkpoint{}, fmt.Errorf("consume checkpoint %s: %w", t, err)
+		return stores.Checkpoint{}, fmt.Errorf("consume checkpoint: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return stores.Checkpoint{}, fmt.Errorf("consume checkpoint: %w", err)
@@ -274,7 +274,7 @@ func (s *Checkpoints) ConsumeIf(ctx context.Context, t types.ResumeToken, expect
 		return stores.Checkpoint{}, fmt.Errorf("encode resume input: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE checkpoint_record SET consumed = true, input = $1 WHERE token = $2`, input, string(t)); err != nil {
-		return stores.Checkpoint{}, fmt.Errorf("consume if %s: %w", t, err)
+		return stores.Checkpoint{}, fmt.Errorf("consume if: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return stores.Checkpoint{}, fmt.Errorf("consume if: %w", err)
@@ -317,7 +317,7 @@ func (s *Checkpoints) UpdatePending(ctx context.Context, t types.ResumeToken, ex
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE checkpoint_record SET payload = $1 WHERE token = $2`, payload, string(t)); err != nil {
-		return fmt.Errorf("update pending %s: %w", t, err)
+		return fmt.Errorf("update pending: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("update pending: %w", err)

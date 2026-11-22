@@ -105,7 +105,7 @@ Resume strategies:
 **Per step** (inside `Drive`, one effect boundary for `native`):
 
 1. Build `AssembleInput` (run info, profile, system blocks, tools after `ToolFilter`, history at `State.HistoryVersion`, providers by slot); apply `ContextPolicy` projections; `Assemble`.
-2. Model chain call; deltas stream through the sink; on completion pick the turn's append shape (`recovery`): a turn with no tool calls or only `ReadOnly` calls appends the assistant message and its results in one `Append` at step end; a turn carrying `Idempotent`/`SideEffect` calls appends the assistant message with its pending calls before the batch executes. Either way the `expectedVersion` check applies and `HistoryVersion` advances per `Append`.
+2. Model chain call; deltas stream through the sink; on completion pick the turn's append shape (`recovery`): a turn with no tool calls or only `ReadOnly` calls appends the assistant message and its results in one `Append` at step end; a turn carrying `Idempotent`/`SideEffect` calls appends the assistant message with its pending calls before the batch executes. A truncation retry or structured-output repair turn uses a separate retry-specific append before the next model call. `Explain` reports that append separately. The `expectedVersion` check applies and `HistoryVersion` advances per successful `Append`.
 3. The turn's `ToolUse` blocks form one **batch** executed by the batch protocol below; results for the batch are appended in one `Append` at step end, merged with the assistant message when the turn carried no or only `ReadOnly` calls; a crash before that append is recovered from the journal (`recovery.pod-dies-inside-a-side-effect`).
 
    **Batch protocol** (native runtime; behaviour derives from `Effect`, there is no scheduling option):
@@ -223,6 +223,40 @@ A foreign tool bridge MUST validate its declared spec before execution and MUST 
 A message bridge MUST carry each block's `Origin` and `Seq` and any blob the source held.
 
 ## Requirements
+
+### Requirement: Provider and partial-persistence failures remain visible
+
+When a provider fails during streaming and persistence of the partial turn also fails, the driver SHALL return both causes. A persistence failure SHALL NOT be masked by provider classification or reported as terminal success. Controlled cancellation SHALL retain its existing no-partial-append behavior.
+
+#### Scenario: Partial append fails after a provider error
+ID: `runtime.provider-error-kept-on-append-failure`
+- WHEN the provider fails mid-stream and the partial-history append fails
+- THEN the returned error exposes both the model error and the append cause
+- AND the driver does not report a successful terminal result
+
+### Requirement: Retry turns and attempt state survive recovery
+
+The native driver SHALL persist a truncation retry turn or structured-output repair turn before the next model call. It SHALL persist enough run-scoped progress to restore attempt counts and retry allowance without interpreting arbitrary user history as retry state. Recovery SHALL preserve append ordering and SHALL NOT duplicate the turn or execute a truncated call. Unsupported future progress representations SHALL be rejected.
+
+#### Scenario: A crash follows a retry append
+ID: `runtime.retry-turn-persisted`
+- WHEN a process crashes after persisting a repair or truncation retry turn but before the next model call
+- THEN recovery supplies that turn once and retains the consumed attempt budget and retry allowance
+
+#### Scenario: A crash precedes a retry append
+ID: `runtime.retry-turn-append-interrupted`
+- WHEN a process crashes before a retry turn is durably appended
+- THEN recovery does not treat the uncommitted turn as persisted or execute its truncated call
+
+### Requirement: Native loop tests exercise the production lifecycle
+
+Tests that witness native turn-loop contracts SHALL exercise the production native effects through the lifecycle. Rebinding a test SHALL preserve its contract assertions and scenario coverage.
+
+#### Scenario: A native turn scenario is rebound
+ID: `runtime.production-loop-witness`
+- WHEN an existing native turn-loop scenario is rebound from a non-production loop
+- THEN its production lifecycle witness asserts the same contract
+
 
 ### Requirement: Run lifecycle ordering
 
@@ -641,3 +675,17 @@ This exception MUST NOT modify tags, hide the published defect or substitute a l
 #### Scenario: Another dependency or unrelated load fails
 - WHEN a baseline needs a different correction or has an unrelated load error
 - THEN comparison fails without applying the historical exception
+
+### Requirement: Shadow cancellation does not wait on the primary lease
+
+Cancellation SHALL authorize and signal the located run. It SHALL NOT wait for the primary session lease when that run is a shadow run. Cancellation of a primary run SHALL retain its existing lease-wait behavior.
+
+#### Scenario: A local shadow run is canceled
+ID: `runtime.cancel-shadow-with-primary-active`
+- WHEN a caller cancels its local shadow run while the primary session lease is active
+- THEN cancellation signals the shadow run and returns without waiting for the primary lease
+
+#### Scenario: A primary run is canceled
+ID: `runtime.cancel-primary-waits-for-lease`
+- WHEN an authorized caller cancels a primary run and the run store exposes lease status
+- THEN cancellation signals that run and waits for its lease to drop or the existing wait bound to expire

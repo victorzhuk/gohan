@@ -293,7 +293,7 @@ func TestCalibrationCheckpointRoundTrip(t *testing.T) {
 	}
 }
 
-func overflowStageConfig(t *testing.T, ctx context.Context, model types.ModelFunc) (turnConfig, *stores.MemorySessionLog, *stores.MemoryAuditLog) {
+func overflowStageConfig(t *testing.T, ctx context.Context, model types.ModelFunc) (turnConfig, []types.Message, *stores.MemorySessionLog, *stores.MemoryAuditLog) {
 	t.Helper()
 	msgs := stageTexts(90)
 	count := func(_ context.Context, req types.ModelRequest) (int, error) {
@@ -302,7 +302,7 @@ func overflowStageConfig(t *testing.T, ctx context.Context, model types.ModelFun
 	cfg, sessions, audit, _ := stageConfig(t, ctx, msgs, stageCompactor{}, &stageGuard{action: guards.Pass}, shrinkProjection{drop: 4}, count)
 	cfg.profile.ContextWindow = 100
 	cfg.model = model
-	return cfg, sessions, audit
+	return cfg, msgs, sessions, audit
 }
 
 func TestOverflowRetryOnce(t *testing.T) {
@@ -313,18 +313,10 @@ func TestOverflowRetryOnce(t *testing.T) {
 			0: &types.ModelError{Class: types.ClassContextOverflow, Provider: "overflow-test", Err: errors.New("prompt too long")},
 		},
 	}
-	cfg, sessions, audit := overflowStageConfig(t, ctx, m.model())
+	cfg, msgs, sessions, audit := overflowStageConfig(t, ctx, m.model())
 	tel := &calibrationTelemetry{}
-	var driveErr error
-	driveTurns(types.WithTelemetry(types.WithSink(ctx, sinkInto(new([]types.Event))), tel), cfg, func(e types.Event, err error) bool {
-		if err != nil {
-			driveErr = err
-			return false
-		}
-		return true
-	})
-	if driveErr != nil {
-		t.Fatalf("drive: %v", driveErr)
+	if _, err := newNativeDrive(cfg, msgs).drive(types.WithTelemetry(types.WithSink(ctx, sinkInto(new([]types.Event))), tel)); err != nil {
+		t.Fatalf("drive: %v", err)
 	}
 	if m.n != 2 {
 		t.Fatalf("model calls %d: want 2, the overflowed attempt and the single retry", m.n)
@@ -351,22 +343,15 @@ func TestOverflowSecondFailsPermanent(t *testing.T) {
 	ctx := stageContext(context.Background())
 	overflow := &types.ModelError{Class: types.ClassContextOverflow, Provider: "overflow-test", Err: errors.New("prompt too long")}
 	m := &scriptedOverflowModel{errs: map[int]error{0: overflow, 1: overflow}}
-	cfg, _, _ := overflowStageConfig(t, ctx, m.model())
+	cfg, msgs, _, _ := overflowStageConfig(t, ctx, m.model())
 	tel := &calibrationTelemetry{}
-	var driveErr error
-	driveTurns(types.WithTelemetry(types.WithSink(ctx, sinkInto(new([]types.Event))), tel), cfg, func(_ types.Event, err error) bool {
-		if err != nil {
-			driveErr = err
-			return false
-		}
-		return true
-	})
-	if driveErr == nil {
+	_, err := newNativeDrive(cfg, msgs).drive(types.WithTelemetry(types.WithSink(ctx, sinkInto(new([]types.Event))), tel))
+	if err == nil {
 		t.Fatal("a second overflow must fail the drive")
 	}
 	var me *types.ModelError
-	if !errors.As(driveErr, &me) || me.Class != types.ClassPermanent {
-		t.Fatalf("err %v: want a ClassPermanent ModelError after exactly two attempts", driveErr)
+	if !errors.As(err, &me) || me.Class != types.ClassPermanent {
+		t.Fatalf("err %v: want a ClassPermanent ModelError after exactly two attempts", err)
 	}
 	if m.n != 2 {
 		t.Fatalf("model calls %d: want exactly 2, no third attempt", m.n)

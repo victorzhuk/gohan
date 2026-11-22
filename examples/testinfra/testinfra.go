@@ -7,6 +7,10 @@ package testinfra
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,10 +23,10 @@ import (
 )
 
 var (
-	once       sync.Once
-	container  *tcpostgres.PostgresContainer
-	dsnCache   string
-	startErr   error
+	once      sync.Once
+	container *tcpostgres.PostgresContainer
+	dsnCache  string
+	startErr  error
 )
 
 func waitReady(ctx context.Context, dsn string) error {
@@ -43,10 +47,44 @@ func waitReady(ctx context.Context, dsn string) error {
 	return fmt.Errorf("postgres container never accepted connections: %w", last)
 }
 
+// configureContainerRuntime mirrors adapter/postgres/internal/testctr;
+// the examples module cannot import it before the published root ships
+// the helper.
+func configureContainerRuntime(t *testing.T) {
+	t.Helper()
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("TESTS_USE_PODMAN"))) {
+	case "1", "true", "yes", "on":
+	default:
+		return
+	}
+	socket := strings.TrimSpace(os.Getenv("PODMAN_SOCKET"))
+	if socket == "" {
+		if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+			socket = filepath.Join(dir, "podman", "podman.sock")
+		} else {
+			socket = filepath.Join("/run", "user", strconv.Itoa(os.Getuid()), "podman", "podman.sock")
+		}
+	}
+	if _, err := os.Stat(socket); err != nil {
+		t.Fatalf("podman socket not found at %s (hint: systemctl --user enable --now podman.socket): %v", socket, err)
+	}
+	if os.Getenv("DOCKER_HOST") == "" {
+		if err := os.Setenv("DOCKER_HOST", "unix://"+socket); err != nil {
+			t.Fatalf("set DOCKER_HOST: %v", err)
+		}
+	}
+	if os.Getenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE") == "" {
+		if err := os.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", socket); err != nil {
+			t.Fatalf("set TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE: %v", err)
+		}
+	}
+}
+
 // DSN returns the shared container's connection string, starting it on
 // first use and terminating it when the starting test ends.
 func DSN(t *testing.T) string {
 	t.Helper()
+	configureContainerRuntime(t)
 	once.Do(func() {
 		ctx := context.Background()
 		ctr, err := tcpostgres.Run(ctx, "postgres:16-alpine",
@@ -117,8 +155,8 @@ func NewStores(t *testing.T, schema string) Stores {
 	checkpoints := postgres.NewCheckpoints(db)
 	outputs := postgres.NewOutputs(db)
 	return Stores{
-		DB:          db,
-		SessionLog:  postgres.NewSessionLog(db,
+		DB: db,
+		SessionLog: postgres.NewSessionLog(db,
 			postgres.WithSessionPrincipals(types.PrincipalFrom),
 			postgres.WithSessionDependents(runs, notes, checkpoints, outputs),
 		),

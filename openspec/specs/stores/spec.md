@@ -129,6 +129,7 @@ type Entry struct {
 	At          time.Time
 	Attempts    int
 	Endpoint    string
+	Finish      FinishReason
 }
 
 type Journal interface {
@@ -485,7 +486,7 @@ After the final down sweep, the only ordinary table MUST be `schema_migrations`.
 
 ### Requirement: Store contracts
 
-`storetest.SessionLog`, `storetest.Checkpoints`, `storetest.Journal`, `storetest.Runs`, `storetest.AuditLog` SHALL pass for the core memory implementations and `adapter/postgres` (testcontainers). The journal `Entry` carries `Attempts int` and `Endpoint string` in addition to its tool fields: a model step records the attempts that started and the winner's endpoint, and both fields are zero-valued for a tool entry.
+`storetest.SessionLog`, `storetest.Checkpoints`, `storetest.Journal`, `storetest.Runs`, `storetest.AuditLog` SHALL pass for the core memory implementations and `adapter/postgres` (testcontainers). The journal `Entry` carries `Attempts int`, `Endpoint string` and `Finish FinishReason` in addition to its tool fields: a model step records the attempts that started, the winner's endpoint and the finish reason, and all three are zero-valued for a tool entry. An empty `Finish` on a completed model entry is a legacy record: replay applies no truncation or repair decision for it.
 
 #### Scenario: append conflict
 ID: `stores.append-conflict`

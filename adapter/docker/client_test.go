@@ -6,6 +6,7 @@ import (
 )
 
 func TestClientConnect(t *testing.T) {
+	configureContainerRuntime(t)
 	c, err := NewClient("")
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)

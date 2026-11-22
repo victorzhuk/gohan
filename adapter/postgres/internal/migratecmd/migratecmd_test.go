@@ -13,6 +13,7 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	"github.com/victorzhuk/gohan/adapter/postgres/internal/migratecmd"
+	"github.com/victorzhuk/gohan/adapter/postgres/internal/testctr"
 )
 
 var (
@@ -24,6 +25,9 @@ var (
 
 func dsn(t *testing.T) string {
 	t.Helper()
+	if err := testctr.Configure(); err != nil {
+		t.Fatalf("configure container runtime: %v", err)
+	}
 	containerOnce.Do(func() {
 		ctx := context.Background()
 		ctr, err := tcpostgres.Run(ctx, "postgres:16-alpine",

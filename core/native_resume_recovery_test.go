@@ -514,11 +514,11 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 			t.Fatalf("encode phase: %v", err)
 		}
 		st := runtime.State{Backend: backend, Turn: 1, Pending: []types.ToolUse{nrrNote("n1")}, HistoryVersion: ver}
-		rctx, p, err := stack.recoveryContext(nrrScopedCtx(owner), run, st, cp)
+		rctx, cctx, p, err := stack.recoveryContext(nrrScopedCtx(owner), run, st, cp)
 		if err != nil {
 			t.Fatalf("recovery context: %v", err)
 		}
-		if err := stack.driveRecovered(rctx, lease, run, runtime.NewNative(), st, cp, stores.ResumeInput{}, p); err != nil {
+		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, stores.ResumeInput{}, p); err != nil {
 			t.Fatalf("driveRecovered: %v", err)
 		}
 		if ran := note.ran(); len(ran) != 1 || ran[0] != "n1" {
@@ -537,11 +537,11 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 			t.Fatalf("encode phase: %v", err)
 		}
 		st := runtime.State{Backend: backend, Turn: 1, Pending: []types.ToolUse{nrrNote("n1")}, HistoryVersion: ver}
-		rctx, p, err := stack.recoveryContext(nrrScopedCtx(owner), run, st, cp)
+		rctx, cctx, p, err := stack.recoveryContext(nrrScopedCtx(owner), run, st, cp)
 		if err != nil {
 			t.Fatalf("recovery context: %v", err)
 		}
-		if err := stack.driveRecovered(rctx, lease, run, runtime.NewNative(), st, cp, stores.ResumeInput{}, p); err != nil {
+		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, stores.ResumeInput{}, p); err != nil {
 			t.Fatalf("driveRecovered: %v", err)
 		}
 		if ran := note.ran(); len(ran) != 0 {

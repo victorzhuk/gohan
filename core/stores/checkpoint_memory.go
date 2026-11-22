@@ -231,13 +231,13 @@ func (s *MemoryCheckpoints) Consume(ctx context.Context, t types.ResumeToken, in
 	defer s.mu.Unlock()
 	rec, ok := s.toks[t]
 	if !ok {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenMismatch)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenMismatch)
 	}
 	if rec.consumed {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenConsumed)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenConsumed)
 	}
 	if !rec.cp.ExpiresAt.IsZero() && !s.now().Before(rec.cp.ExpiresAt) {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenExpired)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenExpired)
 	}
 	cp, err := s.decode(ctx, rec)
 	if err != nil {
@@ -311,13 +311,13 @@ func (s *MemoryCheckpoints) Peek(ctx context.Context, t types.ResumeToken) (Chec
 	defer s.mu.Unlock()
 	rec, ok := s.toks[t]
 	if !ok {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenMismatch)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenMismatch)
 	}
 	if rec.consumed {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenConsumed)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenConsumed)
 	}
 	if !rec.cp.ExpiresAt.IsZero() && !s.now().Before(rec.cp.ExpiresAt) {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenExpired)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenExpired)
 	}
 	return s.decode(ctx, rec)
 }
@@ -327,13 +327,13 @@ func (s *MemoryCheckpoints) ConsumeIf(ctx context.Context, t types.ResumeToken, 
 	defer s.mu.Unlock()
 	rec, ok := s.toks[t]
 	if !ok {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenMismatch)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenMismatch)
 	}
 	if rec.consumed {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenConsumed)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenConsumed)
 	}
 	if !rec.cp.ExpiresAt.IsZero() && !s.now().Before(rec.cp.ExpiresAt) {
-		return Checkpoint{}, fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenExpired)
+		return Checkpoint{}, fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenExpired)
 	}
 	cp, err := s.decode(ctx, rec)
 	if err != nil {
@@ -352,13 +352,13 @@ func (s *MemoryCheckpoints) UpdatePending(ctx context.Context, t types.ResumeTok
 	defer s.mu.Unlock()
 	rec, ok := s.toks[t]
 	if !ok {
-		return fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenMismatch)
+		return fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenMismatch)
 	}
 	if rec.consumed {
-		return fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenConsumed)
+		return fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenConsumed)
 	}
 	if !rec.cp.ExpiresAt.IsZero() && !s.now().Before(rec.cp.ExpiresAt) {
-		return fmt.Errorf("gohan: resume token %s: %w", t, types.ErrTokenExpired)
+		return fmt.Errorf("gohan: resume checkpoint: %w", types.ErrTokenExpired)
 	}
 	candidate, err := s.decode(ctx, rec)
 	if err != nil {

@@ -14,7 +14,6 @@ import (
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/permission"
-	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/examples/testinfra"
@@ -131,7 +130,6 @@ func s2ExcursionStack(t *testing.T, st testinfra.Stores, model types.Model, deci
 		gohan.WithModels(model),
 		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(spec),
-		gohan.WithRecoveryRuntime("excursions", runtime.NewNative()),
 	)
 	if err != nil {
 		t.Fatalf("Build: %v", err)

@@ -15,7 +15,6 @@ import (
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/permission"
-	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std"
@@ -411,7 +410,6 @@ func newIncident() (*incident, error) {
 			LiveControl: killSeam(control, audit),
 			Decider:     auditDecider{audit: audit},
 		}),
-		gohan.WithRecoveryRuntime(flowName, runtime.NewNative()),
 	)...)
 	if err != nil {
 		return nil, err

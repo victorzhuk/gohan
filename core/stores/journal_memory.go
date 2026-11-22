@@ -164,10 +164,15 @@ func (s *MemoryJournal) Complete(ctx context.Context, k types.CallKey, res types
 }
 
 // ModelCompletion carries the extended fields a model step records on its
-// journal entry: the attempts that started and the winner's endpoint.
+// journal entry: the attempts that started, the winner's endpoint and the
+// model finish reason.
 type ModelCompletion struct {
 	Attempts int
 	Endpoint string
+	// Finish lets replay apply the truncation and repair decisions to a
+	// stale entry; an empty Finish is a legacy entry replay treats
+	// without them.
+	Finish types.FinishReason
 }
 
 // ModelCompleter is implemented by journals that carry the model step's
@@ -190,6 +195,7 @@ func (s *MemoryJournal) CompleteModel(ctx context.Context, k types.CallKey, res 
 	rec.entry.Result = copyToolResult(res)
 	rec.entry.Attempts = mc.Attempts
 	rec.entry.Endpoint = mc.Endpoint
+	rec.entry.Finish = mc.Finish
 	rec.entry.At = s.now()
 	raw, err := encodeEnvelope("Entry", rec.entry)
 	if err != nil {

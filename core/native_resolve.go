@@ -222,19 +222,7 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			}
 		}
 		modelChain := modelChainWithMiddleware(spec.ModelChain, s.middleware)
-		var exfil, privateRead, untrusted bool
-		for _, toolSpec := range req.Tools {
-			exfil = exfil || toolSpec.Capabilities.Exfil
-			privateRead = privateRead || toolSpec.Capabilities.PrivateRead
-			// Until provider assembly can declare trust, untrusted tools are the untrusted path.
-			untrusted = untrusted || toolSpec.Trust == types.Untrusted
-			// A provider tool with Exfil is both the exfiltration and the
-			// untrusted-content leg: the provider sees the network and the
-			// model-supplied input in one hop.
-			if toolSpec.Executor == types.ByProvider && toolSpec.Capabilities.Exfil {
-				untrusted = true
-			}
-		}
+		exfil, privateRead, untrusted := trifectaLegs(req.Tools)
 		if s.telemetry != nil {
 			state := int64(0)
 			if exfil && privateRead && untrusted {
@@ -308,6 +296,23 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 		s.native[name] = cfg
 	}
 	return nil
+}
+
+// trifectaLegs computes the build trifecta over tool specs: any exfil
+// capability, any private-read capability, any untrusted trust. A provider
+// tool with Exfil is both the exfiltration and the untrusted-content leg:
+// the provider sees the network and the model-supplied input in one hop.
+func trifectaLegs(specs []types.ToolSpec) (exfil, privateRead, untrusted bool) {
+	for _, spec := range specs {
+		exfil = exfil || spec.Capabilities.Exfil
+		privateRead = privateRead || spec.Capabilities.PrivateRead
+		// Until provider assembly can declare trust, untrusted tools are the untrusted path.
+		untrusted = untrusted || spec.Trust == types.Untrusted
+		if spec.Executor == types.ByProvider && spec.Capabilities.Exfil {
+			untrusted = true
+		}
+	}
+	return exfil, privateRead, untrusted
 }
 
 // cacheStep names the first cache step of a chain: the outer slot the

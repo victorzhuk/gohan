@@ -215,6 +215,17 @@ Tools the provider runs inside the model call (web search, code execution, hoste
 
 ## Requirements
 
+### Requirement: Governed execution errors produce failed results
+
+An ordinary governed execution error SHALL produce a tool result with `Outcome: Failed`. The persisted result, journal, public event and tool span SHALL agree on that outcome. Cancellation and control errors SHALL retain their existing propagation semantics.
+
+#### Scenario: A governed call fails
+ID: `tools.governed-error-outcome-failed`
+- WHEN a governed tool execution returns an ordinary non-control error
+- THEN its result is `Failed` in history, the journal and `ToolFinished`
+- AND the tool span reports the same outcome
+
+
 ### Requirement: Egress
 
 `EgressPolicy` MUST govern tool destinations. `Allow` lists host globs with optional ports. `Schemes` defaults to `https`. `PrivateRanges` defaults to `DenyPrivate` for RFC 1918, loopback, link-local including cloud metadata, IPv6 ULA and CGNAT. `MaxRedirects` defaults to 3. `MaxBytes` defaults to 8 MiB. `Timeout` defaults to `ToolSpec.Timeout`.

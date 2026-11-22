@@ -18,7 +18,6 @@ import (
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/permission"
-	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std"
@@ -125,7 +124,6 @@ func (t *Trip) start() error {
 		gohan.WithModels(&travelModel{trip: t}),
 		gohan.WithLimitBaseline(types.InteractiveLimits),
 		gohan.WithCredentialSource(offlineCredentials{}),
-		gohan.WithRecoveryRuntime(flowName, runtime.NewNative()),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request:   gohan.FlowRequest{Name: flowName},
 			Profile:   "scripted",

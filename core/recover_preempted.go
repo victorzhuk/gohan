@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/victorzhuk/gohan/core/stores"
@@ -22,12 +23,16 @@ func (s *Stack) recoverPreempted(ctx context.Context, limit int) error {
 	if err != nil {
 		return fmt.Errorf("recover run: %w", err)
 	}
+	var errs []error
 	for _, run := range orderTreeRootsFirst(parked) {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := s.recoverPreemptedRun(ctx, run); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
@@ -66,12 +71,15 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	}
 	lease, err := cr.ResumingCheckpoint(ctx, run.RunID, tok, stores.LeaseTTL)
 	if err != nil {
-		// A racing reaper or client flipped the run, or a newer
-		// suspension replaced this token: the recorded consumption stays
-		// recoverable, and the newer suspension stays untouched.
-		return nil
+		if recoveryContention(err) {
+			// A racing reaper or client flipped the run, or a newer
+			// suspension replaced this token: the recorded consumption
+			// stays recoverable, and the newer suspension stays untouched.
+			return nil
+		}
+		return s.recoverStepFailed(ctx, opResumeLease, run, err)
 	}
-	rt, ok := s.recovery[run.Flow]
+	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
 		return s.abandonRun(ctx, lease, run)
 	}
@@ -80,9 +88,9 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	if err != nil {
 		return s.abandonRun(ctx, lease, run)
 	}
-	rctx, p, err := s.recoveryContext(ctx, run, st, &cp)
+	rctx, cctx, p, err := s.recoveryContext(ctx, run, st, &cp)
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, lease, run, rt, st, &cp, in, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, &cp, in, p)
 }

@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -184,6 +186,27 @@ func Journal(j stores.Journal, opts ...JournalOption) chains.ToolMiddleware {
 			ctx = gohan.WithIdempotencyKey(ctx, entry.Key)
 			res, err := next(ctx, call)
 			if err != nil {
+				// A dead run context and the control errors —
+				// cancellation, suspension, abort, handoff, limit
+				// termination, guard blocking — steer the run: the driver
+				// settles them outside the ordinary result path, so the
+				// reservation stays open for Verify.
+				if ctx.Err() != nil || isControlError(err) {
+					return res, err
+				}
+				// An ordinary execution error is a settled failure, not a
+				// lost outcome: the driver renders Failed(Permanent,
+				// not_executed: ...) into history, ToolFinished and the
+				// span, so the reserved entry records the same result and
+				// the views agree.
+				failed := types.ToolResult{
+					ID:      entry.Key,
+					Outcome: types.Failed,
+					Error:   &types.ToolError{Kind: types.Permanent, Message: runtime.NotExecutedPrefix + err.Error()},
+				}
+				// A failed completion leaves the reservation for Verify;
+				// the tool error must reach the caller unmasked.
+				_ = j.Complete(ctx, key, failed)
 				return res, err
 			}
 			if res.Outcome == types.Unknown {
@@ -213,4 +236,20 @@ func ReadBackResult(spec types.ToolSpec, prompts chains.PromptSet, r types.ToolR
 	text := fmt.Sprintf("%s Read back the effect with %s.", prompts.OutcomeUnknown, spec.ReadBack)
 	r.Content = append(r.Content, types.Text{Text: text})
 	return r
+}
+
+// isControlError mirrors the driver's control-error classification: the
+// errors that steer the run — cancellation, suspension, abort, handoff,
+// limit termination and guard blocking — must never render as an ordinary
+// tool failure.
+func isControlError(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	var suspend *types.SuspendError
+	var abort *types.AbortError
+	var handoff *types.HandoffError
+	var limit *types.LimitExceededError
+	var blocked *types.GuardBlockedError
+	return errors.As(err, &suspend) || errors.As(err, &abort) || errors.As(err, &handoff) || errors.As(err, &limit) || errors.As(err, &blocked)
 }

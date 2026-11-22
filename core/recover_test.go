@@ -428,8 +428,8 @@ func TestRecover(t *testing.T) {
 		<-f.rt.entered
 		cancel()
 		close(f.rt.block)
-		if err := <-done; err != nil {
-			t.Fatalf("recover: %v", err)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("recover error = %v, want context.Canceled", err)
 		}
 		final, err := f.runs.ByID(t.Context(), "r1")
 		if err != nil {

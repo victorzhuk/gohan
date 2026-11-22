@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -307,6 +308,90 @@ func TestSessions(t *testing.T) {
 
 func encodeTestCursor(cursorID string, ordinal int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%d", cursorID, ordinal)))
+}
+
+func TestSessionRemediation(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("cursor-format-continuation", func(t *testing.T) {
+		s, db := newRemediationSessions(t, "sessformat", nil)
+		remediationAppend(t, ctx, s, "sf-1")
+		remediationAppend(t, ctx, s, "sf-2")
+		remediationAppend(t, ctx, s, "sf-3")
+		page1, cursor, err := s.Sessions(ctx, remediationOwner(), stores.SessionQuery{Limit: 1})
+		if err != nil {
+			t.Fatalf("page 1: %v", err)
+		}
+		if len(page1) != 1 || page1[0].ID != "sf-3" || cursor == "" {
+			t.Fatalf("page 1 = %+v cursor %q, want [sf-3] with a cursor", page1, cursor)
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil {
+			t.Fatalf("cursor is not base64 RawURLEncoding: %v", err)
+		}
+		id, ord, ok := strings.Cut(string(raw), ":")
+		if !ok || !strings.HasPrefix(id, "c") || ord != "1" {
+			t.Fatalf("cursor payload %q, want <cursor-id>:<ordinal> with the first ordinal", raw)
+		}
+		if n := count(t, db, `SELECT count(*) FROM session_cursor WHERE cursor_id = $1`, id); n != 1 {
+			t.Fatalf("cursor id %q matches %d session_cursor rows, want 1", id, n)
+		}
+		if encodeTestCursor(id, 1) != cursor {
+			t.Fatalf("re-encoded cursor %q differs from the returned one", cursor)
+		}
+		page2, cursor2, err := s.Sessions(ctx, remediationOwner(), stores.SessionQuery{After: cursor, Limit: 1})
+		if err != nil {
+			t.Fatalf("page 2: %v", err)
+		}
+		if len(page2) != 1 || page2[0].ID != "sf-2" || cursor2 == "" {
+			t.Fatalf("page 2 = %+v cursor %q, want [sf-2] with a cursor", page2, cursor2)
+		}
+		page3, cursor3, err := s.Sessions(ctx, remediationOwner(), stores.SessionQuery{After: cursor2, Limit: 1})
+		if err != nil {
+			t.Fatalf("page 3: %v", err)
+		}
+		if len(page3) != 1 || page3[0].ID != "sf-1" || cursor3 != "" {
+			t.Fatalf("page 3 = %+v cursor %q, want [sf-1] without a cursor", page3, cursor3)
+		}
+	})
+
+	t.Run("cursor-untrusted-ordinal", func(t *testing.T) {
+		s, _ := newRemediationSessions(t, "sessordinal", nil)
+		remediationAppend(t, ctx, s, "su-1")
+		remediationAppend(t, ctx, s, "su-2")
+		_, cursor, err := s.Sessions(ctx, remediationOwner(), stores.SessionQuery{Limit: 1})
+		if err != nil {
+			t.Fatalf("page 1: %v", err)
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil {
+			t.Fatalf("decode cursor: %v", err)
+		}
+		id, _, _ := strings.Cut(string(raw), ":")
+		// A session appended after materialization stays outside the frozen membership.
+		remediationAppend(t, ctx, s, "su-late")
+
+		negative := encodeTestCursor(id, -1)
+		page, next, err := s.Sessions(ctx, remediationOwner(), stores.SessionQuery{After: negative})
+		if !invalidCursorPrefix(err) {
+			t.Fatalf("negative ordinal err = %v, want invalid cursor", err)
+		}
+		if errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatal("negative ordinal treated as an integrity violation, want a page position error")
+		}
+		if len(page) != 0 || next != "" {
+			t.Fatalf("negative ordinal returned %+v cursor %q, want no sessions", page, next)
+		}
+
+		huge := encodeTestCursor(id, math.MaxInt64)
+		page, next, err = s.Sessions(ctx, remediationOwner(), stores.SessionQuery{After: huge})
+		if err != nil {
+			t.Fatalf("huge ordinal: %v", err)
+		}
+		if len(page) != 0 || next != "" {
+			t.Fatalf("huge ordinal returned %+v cursor %q, want an empty page without a cursor", page, next)
+		}
+	})
 }
 
 func TestSessionCascadeRemediation(t *testing.T) {
