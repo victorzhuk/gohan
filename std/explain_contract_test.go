@@ -51,6 +51,9 @@ func explainInteractive(t *testing.T, prompts chains.PromptSet) (chains.Explanat
 			Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 				return types.ModelRequest{System: in.System, Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 			},
+			Preview: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+				return types.ModelRequest{System: in.System, Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
+			},
 		}),
 	)
 	stack, err := testBuild(opts...)

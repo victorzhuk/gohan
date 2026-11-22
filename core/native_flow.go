@@ -28,10 +28,34 @@ func (s *Stack) RecipeModel(profile string) (RecipeCall, error) {
 		return RecipeCall{}, fmt.Errorf("gohan: recipe profile %q not configured", profile)
 	}
 	return RecipeCall{
-		Call:        deprecatedRoute(s.telemetry, m.Profile(), runModelChain(modelChainWithMiddleware(nil, s.middleware), m.Generate), s.successorModelFunc(m.Profile())),
+		Call:        deprecatedRoute(s.telemetry, m.Profile(), runModelChain(modelChainWithMiddleware(nil, s.middleware), s.admittedAttempt(m)), s.successorModelFunc(m.Profile())),
 		Provider:    m.Profile().Name,
 		Constrained: m.Profile().Caps.Constrained,
 	}, nil
+}
+
+// admittedAttempt builds one provider attempt: the stack's stream
+// supervision around the model, wrapped with the installed attempt
+// admission. Admission sits outside supervision and inside the flow's
+// model chain, so a queued wait is never classified as a provider timeout
+// and every retry, fallback and hedge attempt re-enters it.
+func (s *Stack) admittedAttempt(m types.Model) types.ModelFunc {
+	gen := newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
+	if s.attemptAdmission == nil {
+		return gen
+	}
+	return s.attemptAdmission(m.Profile(), providerKeyID(m), gen)
+}
+
+// providerKeyID names the credential identity the model declares for its
+// attempts; a model without the port shares its profile's anonymous key.
+// The identity never carries the token.
+func providerKeyID(m types.Model) string {
+	pki, ok := m.(types.ProviderKeyIdentity)
+	if !ok {
+		return ""
+	}
+	return pki.ProviderKeyID()
 }
 
 // successorModelFunc resolves the successor profile's model stream when the
@@ -45,7 +69,7 @@ func (s *Stack) successorModelFunc(profile types.ModelProfile) types.ModelFunc {
 	if !ok {
 		return nil
 	}
-	return newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
+	return s.admittedAttempt(m)
 }
 
 // RequirePrompts refuses a declared prompt consumer when one of its

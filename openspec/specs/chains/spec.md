@@ -160,7 +160,7 @@ func (s *Stack) Explain(f any) Explanation
 
 Core has no default `PromptSet`; `std.DefaultPrompts` is an exported value. `Build` requires a `PromptSet` whenever any step or provider uses one (validated at startup, named per consumer), and the manifest records its hash and `Version`. No other string authored by gohan ever reaches a model.
 
-`Explain` returns, for a flow: the resolved tool and model chains step by step with `Applies` outcomes for each registered tool; the fully assembled first request for a sample input with every `PromptSet` string in place and origins marked; the profile, strategy and fallback resolution; guards per stage; limits; and the persistence writes expected per turn. `std.ExplainHandler` serves it over HTTP on a debug port; a service may also wire it as its own `explain` subcommand (JSON when stdout is not a TTY).
+`Explain` returns the resolved tool and model chains with `Applies` outcomes for each registered tool, profile and fallback resolution, strategies, guards, limits and expected persistence writes per turn. It renders a sample from the resolved profile, instructions, tools and sample history through the flow's explicit safe preview. A supported sample contains every applicable `PromptSet` string with its origin marked and matches execution preparation for the same pure input. Without a safe preview, `Explain` reports the sample unavailable instead of invoking an arbitrary assembler. A supported preview performs no provider, upload, store or budget operation and represents unresolved blobs deterministically. `std.ExplainHandler` serves the explanation over HTTP on a debug port. A service may also expose it as its own `explain` subcommand, with JSON when stdout is not a TTY.
 
 
 ## Requirements
@@ -198,6 +198,25 @@ ID: `chains.cache-replace-is-free`
 ID: `chains.per-endpoint-limits`
 - WHEN endpoint A is at `MaxInFlight`
 - THEN calls routed to endpoint B are not delayed by A's limiter
+
+### Requirement: Side-effect-free Explain sample
+
+`Explain` SHALL use resolved profile, instructions, tool specs and sample history with the same prompt insertion and pure transforms as execution. Preview SHALL NOT call providers, uploads, stores or budgets. It SHALL represent unresolved blobs deterministically without loading them. Invoke user assembly only through an explicit safe preview contract. Without one, report the sample unavailable, not empty or successful.
+
+#### Scenario: preview matches pure execution preparation
+ID: `chains.preview-pure-match`
+- **WHEN** a flow supplies a safe preview and execution receives the same pure assembly input
+- **THEN** the sample matches the prepared execution request and retains prompt origins
+
+#### Scenario: blob preview has no effects
+ID: `chains.preview-blob-no-effects`
+- **WHEN** resolved instructions contain a blob reference and `Explain` renders a supported preview
+- **THEN** the sample represents the reference and no uploader, provider, store, or budget operation occurs
+
+#### Scenario: effectful assembler has no preview contract
+ID: `chains.preview-unavailable`
+- **WHEN** a flow supplies an execution assembler without an explicit safe preview
+- **THEN** `Explain` reports the sample unavailable and does not invoke that assembler
 
 ### Requirement: No hidden behavior
 

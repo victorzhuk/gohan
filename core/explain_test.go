@@ -42,8 +42,12 @@ func explainStack(t *testing.T, prompts chains.PromptSet, calls *atomic.Int64) *
 	spec := nativeSpec("agent", "primary")
 	spec.Tools = []types.Tool{tool}
 	spec.Assemble = func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
-		return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
+		var msgs []types.Message
+		msgs = append(msgs, in.History...)
+		msgs = append(msgs, in.Input...)
+		return types.ModelRequest{Messages: msgs}, nil
 	}
+	spec.Preview = spec.Assemble
 	s, err := testBuild(
 		WithModels(&explainModel{profile: profile("primary", true), calls: calls}),
 		WithModelMiddleware(passThroughMW),
@@ -285,6 +289,20 @@ func TestExplainEmptyChains(t *testing.T) {
 		}
 		if len(ex.ToolSteps) != 0 {
 			t.Fatalf("tool steps = %d, want zero for an empty chain", len(ex.ToolSteps))
+		}
+		if ex.SampleUnavailable != "" {
+			t.Fatalf("sample unavailable = %q, want empty for the pure assembler", ex.SampleUnavailable)
+		}
+		cfg, ok := stack.resolvedNative("chat")
+		if !ok {
+			t.Fatal("flow not resolved")
+		}
+		exec, err := stack.nativeTurnConfig(cfg).assemble(context.Background(), types.AssembleInput{})
+		if err != nil {
+			t.Fatalf("execution assemble: %v", err)
+		}
+		if !reflect.DeepEqual(ex.Sample, exec) {
+			t.Errorf("sample = %+v, want the execution request %+v", ex.Sample, exec)
 		}
 		for _, b := range ex.Sample.System {
 			if txt, ok := b.(types.Text); ok && txt.Text != "" {

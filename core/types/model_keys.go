@@ -24,3 +24,10 @@ type ProviderKeySource interface {
 type ProviderKeyValidator interface {
 	Validate(ctx context.Context, profile string, c ProviderCredential) error
 }
+
+// ProviderKeyIdentity is the optional port a model implements when it can
+// name the provider credential its attempts use. The identity names the
+// credential; it never carries the token.
+type ProviderKeyIdentity interface {
+	ProviderKeyID() string
+}

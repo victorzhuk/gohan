@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
@@ -336,4 +338,113 @@ func TestPromptMiddleware(t *testing.T) {
 	if block.Text != want {
 		t.Fatalf("prompt round trip lost strings:\ngot  %q\nwant %q", block.Text, want)
 	}
+}
+
+// presetBulkModel scripts one recipe provider stream with an entry counter.
+type presetBulkModel struct {
+	profile types.ModelProfile
+	gen     func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool
+
+	mu      sync.Mutex
+	entered int
+}
+
+func (m *presetBulkModel) Profile() types.ModelProfile { return m.profile }
+
+func (m *presetBulkModel) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	m.mu.Lock()
+	m.entered++
+	m.mu.Unlock()
+	return func(yield func(types.ModelChunk, error) bool) {
+		m.gen(ctx, yield)
+	}
+}
+
+func (m *presetBulkModel) entries() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.entered
+}
+
+func drainRecipeCall(call types.ModelFunc, onChunk func()) <-chan error {
+	errc := make(chan error, 1)
+	go func() {
+		var last error
+		for _, err := range call(context.Background(), types.ModelRequest{}) {
+			if err != nil {
+				last = err
+				continue
+			}
+			if onChunk != nil {
+				onChunk()
+			}
+		}
+		errc <- last
+	}()
+	return errc
+}
+
+func TestPresetBulkheadFollowsLimitOptOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prof := types.ModelProfile{Name: "p", MaxInFlight: 1}
+		release := make(chan struct{})
+		m := &presetBulkModel{profile: prof, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+			if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "x"}, nil) {
+				return false
+			}
+			<-release
+			return true
+		}}
+		opts := append([]gohan.Option{gohan.WithModels(m)}, std.Interactive().Options()...)
+		s, err := gohan.Build(opts...)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		rc, err := s.RecipeModel("p")
+		if err != nil {
+			t.Fatalf("RecipeModel: %v", err)
+		}
+		firstChunk := make(chan struct{})
+		firstErr := drainRecipeCall(rc.Call, sync.OnceFunc(func() { close(firstChunk) }))
+		<-firstChunk
+		secondErr := drainRecipeCall(rc.Call, nil)
+		synctest.Wait()
+		if n := m.entries(); n != 1 {
+			t.Fatalf("provider entries while the first stream is open = %d, want 1", n)
+		}
+		close(release)
+		if err := <-firstErr; err != nil {
+			t.Fatalf("first call: %v", err)
+		}
+		if err := <-secondErr; err != nil {
+			t.Fatalf("second call: %v", err)
+		}
+		if n := m.entries(); n != 2 {
+			t.Fatalf("provider entries = %d, want 2", n)
+		}
+
+		m2 := &presetBulkModel{profile: prof, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+			return yield(types.ModelChunk{Kind: types.DeltaText, Delta: "x"}, nil)
+		}}
+		opts2 := append([]gohan.Option{gohan.WithModels(m2)}, std.Interactive().WithoutLimits().Options()...)
+		s2, err := gohan.Build(opts2...)
+		if err != nil {
+			t.Fatalf("Build without limits: %v", err)
+		}
+		rc2, err := s2.RecipeModel("p")
+		if err != nil {
+			t.Fatalf("RecipeModel: %v", err)
+		}
+		e1 := drainRecipeCall(rc2.Call, nil)
+		e2 := drainRecipeCall(rc2.Call, nil)
+		if err := <-e1; err != nil {
+			t.Fatalf("first call without limits: %v", err)
+		}
+		if err := <-e2; err != nil {
+			t.Fatalf("second call without limits: %v", err)
+		}
+		if n := m2.entries(); n != 2 {
+			t.Fatalf("provider entries without limits = %d, want both attempts admitted", n)
+		}
+	})
 }

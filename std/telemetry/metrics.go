@@ -19,6 +19,11 @@ const (
 	MetricToolUnsupported = "gohan.tool.provider_unsupported"
 	MetricTaintPostHoc    = "gohan.taint.post_hoc"
 
+	// Local per-attempt bulkhead: the endpoint occupancy gauge and the
+	// admission queue-wait histogram in seconds.
+	MetricModelInFlight  = "gohan.model.inflight"
+	MetricModelQueueWait = "gohan.model.queue_wait"
+
 	MetricCacheHit  = "gohan.cache.hit"
 	MetricCacheMiss = "gohan.cache.miss"
 
@@ -48,6 +53,8 @@ const (
 // consumer passes them to Build so the emission sites in this package and
 // in core are validated against one list.
 var DefaultMetrics = []Metric{
+	{Name: MetricModelInFlight, Labels: []string{"profile"}},
+	{Name: MetricModelQueueWait, Labels: []string{"profile"}},
 	{Name: MetricFeedback, Labels: []string{"name", "flow"}},
 	{Name: MetricShadowRuns, Labels: []string{"flow", "release", "variant"}},
 	{Name: MetricShadowSuppressed, Labels: []string{"tool", "release", "variant"}},

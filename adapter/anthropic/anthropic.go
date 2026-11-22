@@ -66,6 +66,10 @@ func New(cfg Config) (*Model, error) {
 	return &Model{cfg: cfg, hc: servedClient(cfg), keys: keys}, nil
 }
 
+// ProviderKeyID names the configured credential identity admission keys
+// by. It never carries the token.
+func (m *Model) ProviderKeyID() string { return m.cfg.KeyID }
+
 // credentialSource picks the key source: an explicit KeySource wins, the
 // deprecated static APIKey seeds one, and no credential refuses construction
 // instead of serving unauthenticated calls.

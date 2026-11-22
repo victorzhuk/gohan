@@ -25,8 +25,13 @@ type NativeSpec struct {
 	Tools        []types.Tool
 	ModelOptions types.ModelOptions
 	Assemble     func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error)
-	ModelChain   chains.ModelChain
-	ToolChain    chains.ToolChain
+	// Preview is the explicit safe preview of Assemble: Explain calls it to
+	// render the sample request and never calls Assemble for that purpose.
+	// Preview must not call providers, uploaders, stores or budgets. A nil
+	// Preview reports the sample unavailable.
+	Preview    func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error)
+	ModelChain chains.ModelChain
+	ToolChain  chains.ToolChain
 	// TaintPolicy declares this flow's taint hook. A nil hook disables taint enforcement.
 	TaintPolicy types.TaintHook
 	// Verifier reconciles this flow's Unknown journal entries at the

@@ -75,9 +75,17 @@ func (s *Stack) Explain(f any) chains.Explanation {
 			fmt.Sprintf("flow %q: cache step %q runs under AllowCache: the conversation and read-only refusals are waived", cfg.flow, step))
 	}
 	ex.Tools = toolInfos(cfg.specs)
-	if req, err := s.nativeTurnConfig(cfg).assemble(context.Background(), types.AssembleInput{}); err == nil {
-		ex.Sample = req
+	if cfg.preview == nil {
+		ex.SampleUnavailable = "the flow declares no safe preview"
+		return ex
 	}
+	in := types.AssembleInput{Profile: cfg.profile, System: cfg.instruction, Tools: cfg.specs}
+	req, err := previewAssemble(cfg.preview, context.Background(), in, s.prompts)
+	if err != nil {
+		ex.SampleUnavailable = "the safe preview failed"
+		return ex
+	}
+	ex.Sample = req
 	return ex
 }
 

@@ -58,6 +58,9 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 ### Fixed
 
 - Governed execution errors report `Failed` consistently in history, journal, event and span.
+- Recipe primary and successor streams receive the same first-chunk and idle supervision.
+- Presets enforce `MaxInFlight` per provider attempt and report `gohan.model.inflight` and `gohan.model.queue_wait` per profile.
+- `Explain` uses a side-effect-free sample preview and reports unavailable samples when a flow has no safe preview.
 - Provider and partial-append failures retain both causes without masking the failed write.
 - Truncation and structured-output retry turns preserve attempt counts and allowance across recovery.
 - A journalled `max_tokens` model response is re-decided on replay instead of executing its truncated calls; a legacy entry without a recorded finish replays unchanged.

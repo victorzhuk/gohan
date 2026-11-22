@@ -29,6 +29,7 @@ type resolvedNativeConfig struct {
 	specs           []types.ToolSpec
 	clients         map[string]*http.Client
 	assemble        func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error)
+	preview         func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error)
 	modelChain      chains.ModelChain
 	toolChain       chains.ToolChain
 	limits          types.RunLimits
@@ -195,6 +196,18 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 				return req, nil
 			}
 		}
+		preview := spec.Preview
+		if preview != nil && staticOptionsSet(spec.ModelOptions) {
+			opts := spec.ModelOptions
+			preview = func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+				req, err := spec.Preview(ctx, in)
+				if err != nil {
+					return types.ModelRequest{}, err
+				}
+				mergeStaticOptions(&req.Options, opts)
+				return req, nil
+			}
+		}
 		if err := chains.ValidateModelChain(spec.ModelChain); err != nil {
 			return fmt.Errorf("flow %q: model chain: %w", name, err)
 		}
@@ -269,6 +282,7 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			specs:              req.Tools,
 			clients:            clients,
 			assemble:           assemble,
+			preview:            preview,
 			modelChain:         cloneModelChain(modelChain),
 			toolChain:          cloneToolChain(spec.ToolChain),
 			limits:             limits,

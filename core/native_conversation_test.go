@@ -91,16 +91,21 @@ func nativeConvLimits(maxToolCalls int) types.RunLimits {
 
 func nativeConvStack(t *testing.T, gen types.ModelFunc, mw types.ModelMiddleware, limits types.RunLimits) *Stack {
 	t.Helper()
+	pure := func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+		var msgs []types.Message
+		msgs = append(msgs, in.History...)
+		msgs = append(msgs, in.Input...)
+		return types.ModelRequest{Messages: msgs}, nil
+	}
 	opts := []Option{
 		WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
 		WithModels(&funcModel{fn: gen}),
 		WithNativeAgent(NativeSpec{
-			Request: FlowRequest{Name: "chat"},
-			Profile: "native",
-			Tools:   []types.Tool{noopTool{}},
-			Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
-				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
-			},
+			Request:  FlowRequest{Name: "chat"},
+			Profile:  "native",
+			Tools:    []types.Tool{noopTool{}},
+			Assemble: pure,
+			Preview:  pure,
 		}),
 	}
 	if mw != nil {

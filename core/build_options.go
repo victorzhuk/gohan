@@ -139,6 +139,7 @@ type config struct {
 	foreign            []ForeignSpec
 	models             []types.Model
 	middleware         []types.ModelMiddleware
+	attemptAdmission   AttemptAdmission
 	estimator          types.TokenEstimator
 	contextGuard       guards.Guard
 	compactionFallback stores.CompactionFallback
@@ -310,6 +311,21 @@ func WithEgressClient(fn func(p types.EgressPolicy) *http.Client) Option {
 func WithModelMiddleware(mw ...types.ModelMiddleware) Option {
 	return func(c *config) error {
 		c.middleware = append(c.middleware, mw...)
+		return nil
+	}
+}
+
+// AttemptAdmission wraps one provider attempt: the selected profile, the
+// provider credential identity the attempt uses (empty when the adapter
+// declares none) and the provider's own stream.
+type AttemptAdmission func(profile types.ModelProfile, credentialID string, next types.ModelFunc) types.ModelFunc
+
+// WithAttemptAdmission installs admission over every provider attempt the
+// stack constructs: each resolved flow's primary endpoint and its declared
+// successor, and each recipe call's primary and successor.
+func WithAttemptAdmission(a AttemptAdmission) Option {
+	return func(c *config) error {
+		c.attemptAdmission = a
 		return nil
 	}
 }

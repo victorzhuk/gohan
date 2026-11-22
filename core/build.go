@@ -81,6 +81,7 @@ type Stack struct {
 	sandboxPolicy      types.SandboxPolicy
 	models             []types.Model
 	middleware         []types.ModelMiddleware
+	attemptAdmission   AttemptAdmission
 	estimator          types.TokenEstimator
 	contextGuard       guards.Guard
 	compactionFallback stores.CompactionFallback
@@ -259,6 +260,7 @@ func Build(opts ...Option) (*Stack, error) {
 		promptSource:       cfg.promptSource,
 		models:             cfg.models,
 		middleware:         cfg.middleware,
+		attemptAdmission:   cfg.attemptAdmission,
 		estimator:          cfg.estimator,
 		contextGuard:       cfg.contextGuard,
 		compactionFallback: cfg.compactionFallback,

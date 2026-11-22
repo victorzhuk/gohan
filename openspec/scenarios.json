@@ -4393,5 +4393,65 @@
     "capability": "subflows",
     "origin": "repair-native-run-limits",
     "title": "bare recipe keeps its default"
+  },
+  "model.recipe-primary-supervision": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "recipe primary stalls before first chunk"
+  },
+  "model.recipe-successor-idle": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "recipe successor stalls after a chunk"
+  },
+  "model.bulkhead-stream-lifetime": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "active stream holds the slot"
+  },
+  "model.bulkhead-fallback-isolation": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "fallback uses the selected endpoint cap"
+  },
+  "model.bulkhead-cancelled-queue": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "cancelled queue does not call provider"
+  },
+  "model.bulkhead-retry-readmission": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "retries reacquire admission"
+  },
+  "model.bulkhead-hedge-admission": {
+    "capability": "model",
+    "origin": "repair-model-call-supervision",
+    "title": "hedge attempts use their own admission"
+  },
+  "telemetry.bulkhead-occupancy": {
+    "capability": "telemetry",
+    "origin": "repair-model-call-supervision",
+    "title": "bulkhead occupancy and wait are observable"
+  },
+  "telemetry.bulkhead-cancelled-wait": {
+    "capability": "telemetry",
+    "origin": "repair-model-call-supervision",
+    "title": "cancelled wait is recorded without credential labels"
+  },
+  "chains.preview-pure-match": {
+    "capability": "chains",
+    "origin": "repair-model-call-supervision",
+    "title": "preview matches pure execution preparation"
+  },
+  "chains.preview-blob-no-effects": {
+    "capability": "chains",
+    "origin": "repair-model-call-supervision",
+    "title": "blob preview has no effects"
+  },
+  "chains.preview-unavailable": {
+    "capability": "chains",
+    "origin": "repair-model-call-supervision",
+    "title": "effectful assembler has no preview contract"
   }
 }

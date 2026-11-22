@@ -49,6 +49,13 @@ func explainHandlerStack(t *testing.T, tools ...types.Tool) (*gohan.Stack, *goha
 				}
 				return types.ModelRequest{System: in.System, Messages: in.Input, Tools: tools}, nil
 			},
+			Preview: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+				tools := in.Tools
+				if len(tools) == 0 {
+					tools = specs
+				}
+				return types.ModelRequest{System: in.System, Messages: in.Input, Tools: tools}, nil
+			},
 		}),
 	)
 	stack, err := testBuild(opts...)
@@ -250,6 +257,57 @@ func TestExplainHandler(t *testing.T) {
 		}
 		if !reflect.DeepEqual(infos[0].Egress.Schemes, []string{"https"}) {
 			t.Errorf("rendered egress schemes = %v, want [https]", infos[0].Egress.Schemes)
+		}
+	})
+
+	t.Run("unavailable-preview-is-reported", func(t *testing.T) {
+		model := gohantest.NewScriptedModel(types.ModelProfile{Name: "interactive", Caps: types.Caps{Tools: true}})
+		preset := std.Interactive()
+		opts := append(preset.Options(),
+			gohan.WithModels(model),
+			gohan.WithLimits("interactive", types.InteractiveLimits),
+			gohan.WithEgressClient(func(types.EgressPolicy) *http.Client { return &http.Client{} }),
+			gohan.WithNativeAgent(gohan.NativeSpec{
+				Request:   gohan.FlowRequest{Name: "interactive"},
+				Profile:   "interactive",
+				ToolChain: preset.ToolChain,
+				Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+					return types.ModelRequest{System: in.System, Messages: in.Input}, nil
+				},
+			}),
+		)
+		stack, err := testBuild(opts...)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		srv := httptest.NewServer(std.ExplainHandler(stack))
+		t.Cleanup(srv.Close)
+
+		resp, err := http.Get(srv.URL + "/explain?flow=interactive")
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("status = %d, want 200: body=%s", resp.StatusCode, b)
+		}
+		var body struct {
+			Sample            json.RawMessage `json:"Sample"`
+			SampleUnavailable string          `json:"sample_unavailable"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if body.SampleUnavailable == "" {
+			t.Fatal("sample_unavailable = empty, want the reason for a flow without a safe preview")
+		}
+		var sample types.ModelRequest
+		if err := json.Unmarshal(body.Sample, &sample); err != nil {
+			t.Fatalf("decode sample: %v", err)
+		}
+		if len(sample.System) != 0 || len(sample.Tools) != 0 || len(sample.Messages) != 0 {
+			t.Errorf("sample = %+v, want the zero request", sample)
 		}
 	})
 }

@@ -63,7 +63,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `assembly` | Context assembly | 3 |
 | `build` | Strategies and Build | 8 |
 | `cache` | Cache contract | 9 |
-| `chains` | Chains, prompts and Explain | 17 |
+| `chains` | Chains, prompts and Explain | 20 |
 | `context` | Context management | 47 |
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
@@ -76,7 +76,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
 | `limits` | Run limits and uncertainty | 13 |
 | `messages` | Messages and blocks | 15 |
-| `model` | Model and profiles | 50 |
+| `model` | Model and profiles | 57 |
 | `performance` | Harness performance budgets | 9 |
 | `permission` | Permission gate and approvals | 25 |
 | `recovery` | Crash recovery | 25 |
@@ -93,7 +93,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `subflows` | Sub-flows | 29 |
 | `suspension` | Suspension and resume | 8 |
 | `taint` | Information-flow control (taint) | 21 |
-| `telemetry` | Telemetry and prompt sources | 20 |
+| `telemetry` | Telemetry and prompt sources | 22 |
 | `tools` | Tools | 61 |
 | `working-state` | Durable working state | 15 |
 <!-- scenario-counts:end -->
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 877 scenarios in `openspec/scenarios.json`.
+Total: 889 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

@@ -45,6 +45,7 @@ func ExplainHandler(stack *gohan.Stack) http.Handler {
 			Limits            types.RunLimits
 			Granularity       string
 			Sample            json.RawMessage
+			SampleUnavailable string `json:"sample_unavailable,omitempty"`
 			Prompts           map[string]string
 			Skills            map[string]string
 			Release           string
@@ -62,6 +63,7 @@ func ExplainHandler(stack *gohan.Stack) http.Handler {
 			Limits:            ex.Limits,
 			Granularity:       ex.Granularity,
 			Sample:            sample,
+			SampleUnavailable: ex.SampleUnavailable,
 			Prompts:           ex.Prompts,
 			Skills:            ex.Skills,
 			Release:           ex.Release,

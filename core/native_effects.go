@@ -27,7 +27,7 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 	tc := turnConfig{
 		// Supervision wraps only the provider, so the chain steps and
 		// the middleware above it keep running on the caller's goroutine.
-		model:              recordRunCost(runModelChain(cfg.modelChain, deprecatedRoute(s.telemetry, cfg.profile, newModelStream(cfg.model, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate, s.successorModelFunc(cfg.profile)))),
+		model:              recordRunCost(runModelChain(cfg.modelChain, deprecatedRoute(s.telemetry, cfg.profile, s.admittedAttempt(cfg.model), s.successorModelFunc(cfg.profile)))),
 		assemble:           collapseBeforeProjections(cfg.profile, withProjections(cfg.contextPolicy, cfg.profile, nativeAssemble(cfg.flow, s.prompts, cfg.assemble, cfg.redactor, cfg.redactionPolicy, s.stores.RedactionMaps, newBlobAssembly(cfg.profile.Name, cfg.model, s.stores)))),
 		providerGate:       providerDeclarationGate(cfg),
 		compactionFallback: cfg.compactionFallback,
@@ -342,12 +342,21 @@ func nativeAssemble(
 				return types.ModelRequest{}, err
 			}
 		}
-		req.Messages = ProjectOperatorTurns(req.Messages, ps.OperatorTurn)
-		if block, ok := promptBlock(ps); ok {
-			req.System = append([]types.Block{block}, req.System...)
-		}
-		return req, nil
+		return insertPrompts(req, ps), nil
 	}
+}
+
+// insertPrompts applies the resolved PromptSet to an assembled request:
+// the operator turns are projected and the prompt block is prepended to
+// the system blocks. This is the single prompt insertion point of the
+// native path, shared with the preview; a set without one model-facing
+// string inserts nothing.
+func insertPrompts(req types.ModelRequest, ps chains.PromptSet) types.ModelRequest {
+	req.Messages = ProjectOperatorTurns(req.Messages, ps.OperatorTurn)
+	if block, ok := promptBlock(ps); ok {
+		req.System = append([]types.Block{block}, req.System...)
+	}
+	return req
 }
 
 // historyVersionKey carries the assembled history's store version through

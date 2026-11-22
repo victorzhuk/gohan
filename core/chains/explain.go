@@ -74,6 +74,9 @@ type Explanation struct {
 	// count per turn shape; zero for a foreign flow, whose runtime owns
 	// persistence.
 	Persistence PersistenceInfo
+	// SampleUnavailable states why Explain could not render a sample; it is
+	// empty when Sample is meaningful.
+	SampleUnavailable string
 }
 
 // PersistenceInfo is the native driver's expected SessionLog.Append count
