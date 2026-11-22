@@ -79,6 +79,60 @@ OpenAI validates the whole pending `tool_calls` batch before emitting any comple
 - Schema ownership, embedded goose migrations (`postgres.Migrate`, `gohan-postgres migrate`), the expand/contract skew rule, partition maintenance and `storetest.Migrations`: `stores` *Postgres schema* (ADR-0125).
 - `storetest.Bloat`: 1 M reserve/complete cycles with autovacuum enabled must keep p99 `Reserve` latency under a configurable bound and dead tuples bounded.
 
+#### Session-history transition
+
+See [ADR-0213](../adr/0213-postgres-session-history-row-transition.md) for the deployment decision. The following commands use `DATABASE_URL` when `-dsn` is omitted. Pass `-schema` when the tables are not in the default schema.
+
+1. **Inventory and barrier.** Inventory every reader and writer, including jobs and rollback targets. Prove that all legacy-only readers and writers have stopped before backfill, and prove it again before row-only writes. The migration marker checks a declared reader floor, not fleet membership or writer compatibility. Keep incompatible processes stopped throughout the transition.
+2. **Expand.** Apply migration 10 with a reader floor that permits every pending contract migration:
+
+   ```sh
+   gohan-postgres migrate -target 10 -min-reader <oldest-serving-reader-version>
+   ```
+
+   Migration 10 creates the row and progress tables and retains `session_record.history`. The bridge release maintains both representations. Backfill may run while bridge writes continue.
+3. **Backfill.** Start with a small batch and repeat bounded invocations:
+
+   ```sh
+   gohan-postgres history-backfill -batch 100 -max-batches 10
+   ```
+
+   `-batch` bounds the ordinals in each committed step. `-max-batches` bounds committed steps across the whole run; `-max-batches 0` removes the run limit. Progress in `session_message_backfill` survives interruption. Restart the command to resume committed work. Incomplete sessions reset old rows before copying, then persist the copy phase so retries do not erase copied rows.
+
+   A divergent envelope or conflicting ordinal means the row and legacy copies disagree. A gap or count error means the rows are not contiguous or complete. A history length/version error means the legacy source is inconsistent. Stop and investigate the named session before retrying. Do not force cutover.
+4. **Reconcile.** Reconcile may run during bridge writes, but separate queries do not share a snapshot and can observe concurrent changes. Stop session writes and creation before the final reconcile and keep them stopped through cutover.
+
+   ```sh
+   gohan-postgres history-reconcile
+   ```
+
+   This read-only command reports mismatches across all sessions and exits non-zero if any exist. It checks progress, history length, version, row count, ordinal continuity and envelopes. Use `-session <id>` for diagnosis, not for the final fleet-wide check. Resolve every mismatch before cutover.
+5. **Cut over.** Repeat the fleet inventory and confirm that incompatible readers and writers remain stopped:
+
+   ```sh
+   gohan-postgres history-cutover -confirm-legacy-stopped
+   ```
+
+   Cutover refuses a mismatch and writes no barrier. On success it writes `session_message_barrier` with verified row and session counts. Repeating the command requires confirmation and returns the existing barrier unchanged. The barrier alone does not change a binary's mode. After the barrier, restart the service with `WithHistoryRows()` and `WithRowOnlyWrites()` to activate row reads and row-only writes. Row-only writes without the barrier fail with `ErrHistoryCutoverRequired`. Resume compatible traffic after restart.
+6. **Roll back.** Stop session writes before reconstruction and keep them stopped until the legacy binary is restored. After row-only writes, rebuild the legacy array and verify envelopes, order and version:
+
+   ```sh
+   gohan-postgres history-reconstruct -verify
+   ```
+
+   Reconstruction commits per session. On error, investigate the named session and repeat after repair. Alternatively restore a consistent backup and account for subsequent writes. A downgrade without reconstruction or a consistent backup loses post-cutover writes.
+7. **Retire.** `adapter/postgres/migrations-retire/00011_session_history_retire.sql` is staged outside `migrations/` and is not embedded in the current head. Promotion requires a later release, a declared reader floor of 11, a fresh backup, a final reconcile and proof that all processes referencing `history` have stopped. After row-only writes, stop writes and reconstruct before that reconcile, since the legacy array no longer receives those writes. The down section restores the column with `DEFAULT '[]'`, not its dropped data. Recover data from a backup or reconstruct it from rows after restoring the column.
+
+Successful history commands print summary lines on a TTY and one JSON object per run otherwise. Errors go to stderr and exit non-zero. Backfill output reports work observed in that invocation, not a fleet-wide completion proof. Use repeated small batches and the full reconcile to establish completion.
+
+#### Migration markers
+
+Every new migration file requires `-- +goose Up`. The exact bytes of `migrations/00003_checkpoint_input_bytea.sql` are the only historical exception. The migrator refuses altered 00003 bytes whether or not they contain the marker. Adding the marker changes the checksum and is refused.
+
+Each contract migration must declare `-- +gohan contract after-reader N` in its Up section. The migrator refuses a declared floor above `-min-reader` and refuses a malformed marker. An absent contract marker is a review failure, not a SQL property the migrator detects. Independently verify the fleet before declaring a floor.
+
+Do not edit or convert the pinned 00003 file in place. Any change needs a new migration version and a fleet barrier. Review any eventual replacement procedure against the immutable history and deployed binaries. Drain or stop every process holding the old bytes before relying on a conversion. Restarting readers after conversion does not protect against old writers.
+
 ### 7.7 Interop adapters
 
 - `adapter/mcp` (targets MCP 2026-07-28, contract in `openspec/specs/interop/`): client registers server tools as `Untrusted` + `Deferred`, catalog `ttlMs` drives manifest refresh, `input_required` becomes `HumanApproval`/`AwaitingInput` and is replayed with `inputResponses` on resume, Tasks extension becomes `AwaitingTool`; server exposes one `Flow` as one MCP tool, suspensions become `input_required` with the token in `_meta`, long flows go through Tasks. Roots, sampling and logging RPCs are not used.

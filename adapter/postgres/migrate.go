@@ -2,7 +2,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,6 +30,9 @@ var postUp = map[int64]func(context.Context, pgx.Tx, string, time.Time) error{
 var headVersion = mustHeadVersion()
 
 var versionRe = regexp.MustCompile(`^0*(\d+)_`)
+
+// gooseUpMarker delimits the up section every migration file must carry.
+const gooseUpMarker = "-- +goose Up"
 
 func mustHeadVersion() int64 {
 	names, err := fs.Glob(migrationsFS, "migrations/*.sql")
@@ -67,6 +72,28 @@ func HeadVersion() int64 { return headVersion }
 // ErrContractMigrationBlocked reports a migration whose up section carries
 // a contract marker that the declared oldest reader does not satisfy.
 var ErrContractMigrationBlocked = errors.New("gohan: contract migration blocked: readers older than required may still serve")
+
+// errMissingUpMarker refuses a migration file without the goose marker,
+// so free-form SQL cannot run outside the sections the runner parses.
+var errMissingUpMarker = errors.New("missing goose Up marker")
+
+// errImmutableHistory refuses any change to the pinned 00003 bytes,
+// marked or not: the historical file is frozen.
+var errImmutableHistory = errors.New("immutable historical migration")
+
+// historicalV3Checksum pins migration 00003 byte for byte: those exact
+// bytes alone may run unmarked, and any deviation is refused.
+var historicalV3Checksum = mustChecksum("87d60f0798095bac0d76156b117f67b0a77e0dc18803256fc101b1555e593ed8")
+
+func mustChecksum(hexSum string) [32]byte {
+	raw, err := hex.DecodeString(hexSum)
+	if err != nil || len(raw) != 32 {
+		panic("postgres: bad historical checksum constant")
+	}
+	var sum [32]byte
+	copy(sum[:], raw)
+	return sum
+}
 
 // MigrateOptions select the target of a Migrate run.
 type MigrateOptions struct {
@@ -129,6 +156,15 @@ func migrateFS(ctx context.Context, pool *pgxpool.Pool, src fs.FS, opts MigrateO
 	var applied []int64
 	for _, name := range files {
 		v := fileVersion(name)
+		if v == 3 {
+			sql, err := fs.ReadFile(src, name)
+			if err != nil {
+				return nil, fmt.Errorf("postgres migrate: %w", err)
+			}
+			if sha256.Sum256(sql) != historicalV3Checksum {
+				return nil, fmt.Errorf("postgres migrate: version %d: immutable historical migration: %w", v, errImmutableHistory)
+			}
+		}
 		if v <= current || v > target {
 			continue
 		}
@@ -136,7 +172,11 @@ func migrateFS(ctx context.Context, pool *pgxpool.Pool, src fs.FS, opts MigrateO
 		if err != nil {
 			return nil, fmt.Errorf("postgres migrate: %w", err)
 		}
-		need, marked, err := contractAfterReader(string(sql))
+		text := string(sql)
+		if v != 3 && indexOf(text, gooseUpMarker) < 0 {
+			return nil, fmt.Errorf("postgres migrate: version %d: %w", v, errMissingUpMarker)
+		}
+		need, marked, err := contractAfterReader(text)
 		if err != nil {
 			return nil, fmt.Errorf("postgres migrate: version %d: %w", v, err)
 		}
@@ -146,7 +186,7 @@ func migrateFS(ctx context.Context, pool *pgxpool.Pool, src fs.FS, opts MigrateO
 		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+quoteIdent(schema)); err != nil {
 			return nil, fmt.Errorf("postgres migrate: search_path: %w", err)
 		}
-		if _, err := tx.Exec(ctx, upSection(string(sql))); err != nil {
+		if _, err := tx.Exec(ctx, upSection(text)); err != nil {
 			return nil, fmt.Errorf("postgres migrate: version %d: %w", v, err)
 		}
 		if hook := postUp[v]; hook != nil {

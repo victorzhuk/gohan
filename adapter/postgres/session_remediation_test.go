@@ -304,6 +304,101 @@ func TestSessions(t *testing.T) {
 			t.Fatalf("filter-mismatched cursor err = %v, want invalid cursor", err)
 		}
 	})
+
+	t.Run("stores.purge-reads-candidates-only", func(t *testing.T) {
+		clk := &advClock{now: time.Now()}
+		s, db := newRemediationSessions(t, "purgecand", clk)
+		remediationAppend(t, ctx, s, "pc-pin")
+		remediationAppend(t, ctx, s, "pc-gone")
+		if _, err := db.Pool().Exec(ctx, `ALTER TABLE `+histQuote(db.Schema())+`.session_record DROP COLUMN history`); err != nil {
+			t.Fatalf("drop history column: %v", err)
+		}
+		clk.Advance(48 * time.Hour)
+		tx, err := db.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin tx: %v", err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+histQuote(db.Schema())+`.session_record WHERE session_id = 'pc-pin' FOR UPDATE`); err != nil {
+			t.Fatalf("lock pc-pin: %v", err)
+		}
+		type purgeResult struct {
+			n   int
+			err error
+		}
+		ch := make(chan purgeResult, 1)
+		go func() {
+			n, err := s.Purge(ctx, clk.Now())
+			ch <- purgeResult{n: n, err: err}
+		}()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			// A row-lock wait is a transactionid lock with no relation, so
+			// the waiter is the backend that waits on a lock and queries
+			// the locked table.
+			waiting := count(t, db, `SELECT count(*)
+				FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+				WHERE NOT l.granted AND l.locktype = 'transactionid'
+				  AND a.wait_event_type = 'Lock'
+				  AND a.query LIKE '%session_record%' AND a.query LIKE '%FOR UPDATE%'`)
+			if waiting > 0 {
+				break
+			}
+			select {
+			case res := <-ch:
+				t.Fatalf("Purge returned before blocking: n=%d err=%v", res.n, res.err)
+			default:
+			}
+			if time.Now().After(deadline) {
+				rows, qerr := db.Pool().Query(ctx,
+					`SELECT a.pid, a.state, a.wait_event_type, a.wait_event, l.granted, l.mode, left(a.query, 120)
+					 FROM pg_stat_activity a LEFT JOIN pg_locks l ON l.pid = a.pid
+					 WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()`)
+				if qerr != nil {
+					t.Fatalf("Purge never blocked on the locked candidate; activity query failed: %v", qerr)
+				}
+				var snapshot []string
+				for rows.Next() {
+					var pid int
+					var state, waitEventType, waitEvent, query string
+					var granted *bool
+					var mode *string
+					if err := rows.Scan(&pid, &state, &waitEventType, &waitEvent, &granted, &mode, &query); err != nil {
+						rows.Close()
+						t.Fatalf("Purge never blocked on the locked candidate; activity scan failed: %v", err)
+					}
+					snapshot = append(snapshot, fmt.Sprintf("pid=%d state=%s wait=%s/%s granted=%v mode=%v query=%q",
+						pid, state, waitEventType, waitEvent, granted, mode, query))
+				}
+				rows.Close()
+				t.Fatalf("Purge never blocked on the locked candidate; activity: %s", strings.Join(snapshot, " | "))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE `+histQuote(db.Schema())+`.session_record SET payload = convert_to(jsonb_set(convert_from(payload,'utf8')::jsonb, '{payload,pinned}', 'true'::jsonb)::text, 'UTF8') WHERE session_id = 'pc-pin'`); err != nil {
+			t.Fatalf("pin pc-pin: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				t.Fatalf("Purge: %v", res.err)
+			}
+			if res.n != 1 {
+				t.Fatalf("Purge removed %d sessions, want 1", res.n)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("Purge did not finish after the lock was released")
+		}
+		if n := count(t, db, `SELECT count(*) FROM session_record WHERE session_id = 'pc-pin'`); n != 1 {
+			t.Fatalf("Purge removed pinned pc-pin, want it alive")
+		}
+		if n := count(t, db, `SELECT count(*) FROM session_record WHERE session_id = 'pc-gone'`); n != 0 {
+			t.Fatalf("Purge left pc-gone alive, want it purged")
+		}
+	})
 }
 
 func encodeTestCursor(cursorID string, ordinal int) string {
@@ -474,16 +569,18 @@ func TestSessionCascadeRemediation(t *testing.T) {
 		}
 		assertCounts(t, db, alive)
 
-		// Purge rides the same transaction: a failing dependent rolls the
-		// purge back and the candidate session survives.
-		if _, err := cs.sessions.Purge(ctx, time.Now().Add(time.Hour)); err == nil {
-			t.Fatal("Purge with a failing dependent returned nil error, want error")
-		}
-		assertCounts(t, db, alive)
-
 		// EraseSessions rides the same transaction too.
 		if _, err := cs.sessions.EraseSessions(ctx, bindPrincipal.Tenant, bindPrincipal.Subject); err == nil {
 			t.Fatal("EraseSessions with a failing dependent returned nil error, want error")
+		}
+		assertCounts(t, db, alive)
+	})
+
+	t.Run("stores.pg-purge-rollback", func(t *testing.T) {
+		db, cs := build(t, "cascadepurge", true)
+		seed(t, ctx, cs)
+		if _, err := cs.sessions.Purge(ctx, time.Now().Add(time.Hour)); err == nil {
+			t.Fatal("Purge with a failing dependent returned nil error, want error")
 		}
 		assertCounts(t, db, alive)
 	})

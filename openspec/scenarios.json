@@ -4453,5 +4453,50 @@
     "capability": "chains",
     "origin": "repair-model-call-supervision",
     "title": "effectful assembler has no preview contract"
+  },
+  "stores.pg-history-bridge-skew": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "legacy writer during bridge deployment"
+  },
+  "stores.pg-history-backfill-resume": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "backfill interrupted during concurrent bridge writes"
+  },
+  "stores.pg-history-retirement-barrier": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "retirement floor and fleet barrier"
+  },
+  "stores.pg-history-rollback": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "rollback after row-only writes"
+  },
+  "stores.session-append-cost-bounded": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "append to histories of different lengths"
+  },
+  "stores.pg-row-append-conflict": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "concurrent stale append"
+  },
+  "stores.purge-reads-candidates-only": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "eligibility changes during purge"
+  },
+  "stores.pg-purge-rollback": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "dependent deletion fails"
+  },
+  "stores.migration-requires-up-marker": {
+    "capability": "stores",
+    "origin": "repair-postgres-storage-bounds",
+    "title": "historical and new unmarked migrations"
   }
 }

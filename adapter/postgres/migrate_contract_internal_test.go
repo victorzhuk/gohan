@@ -123,7 +123,7 @@ func TestMigrateContract(t *testing.T) {
 				}
 				realFS["migrations/"+e.Name()] = &fstest.MapFile{Data: data}
 			}
-			realFS["migrations/00010_contract.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\n-- +gohan contract after-reader 10\nALTER TABLE journal_record DROP COLUMN IF EXISTS endpoint;\n-- +goose Down\nALTER TABLE journal_record ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '';")}
+			realFS["migrations/00011_contract.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\n-- +gohan contract after-reader 10\nALTER TABLE journal_record DROP COLUMN IF EXISTS endpoint;\n-- +goose Down\nALTER TABLE journal_record ADD COLUMN IF NOT EXISTS endpoint text NOT NULL DEFAULT '';")}
 
 			schema := fmt.Sprintf("contract_roll_%d", time.Now().UnixNano())
 			pool := poolFor(t, schema)
@@ -187,7 +187,7 @@ func TestMigrateContract(t *testing.T) {
 			useStack(t)
 
 			// (c) The contract migration holds while the reader sits below 10.
-			_, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 9, TargetVersion: 10})
+			_, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 9, TargetVersion: 11})
 			if !errors.Is(err, ErrContractMigrationBlocked) {
 				t.Fatalf("migrateFS with MinReaderVersion 9 = %v, want ErrContractMigrationBlocked", err)
 			}
@@ -210,12 +210,12 @@ func TestMigrateContract(t *testing.T) {
 			useStack(t)
 
 			// (e) Once the reader declares 10 the contract migration applies.
-			applied, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 10, TargetVersion: 10})
+			applied, err = migrateFS(ctx, pool, realFS, MigrateOptions{Schema: schema, MinReaderVersion: 10, TargetVersion: 11})
 			if err != nil {
 				t.Fatalf("migrateFS with MinReaderVersion 10: %v", err)
 			}
-			if len(applied) != 1 || applied[0] != 10 {
-				t.Fatalf("applied %v, want [10]", applied)
+			if !slices.Equal(applied, []int64{10, 11}) {
+				t.Fatalf("applied %v, want [10 11]", applied)
 			}
 			if qerr := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'journal_record' AND column_name = 'endpoint'`, schema).Scan(&cols); qerr != nil {
 				t.Fatalf("check endpoint column: %v", qerr)

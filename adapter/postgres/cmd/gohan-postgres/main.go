@@ -6,13 +6,18 @@ import (
 	"io"
 	"os"
 
+	"github.com/victorzhuk/gohan/adapter/postgres/internal/historycmd"
 	"github.com/victorzhuk/gohan/adapter/postgres/internal/maintaincmd"
 	"github.com/victorzhuk/gohan/adapter/postgres/internal/migratecmd"
 )
 
 var verbs = map[string]func(context.Context, []string, io.Writer, io.Writer) error{
-	"migrate":  migratecmd.Run,
-	"maintain": maintaincmd.Run,
+	"migrate":             migratecmd.Run,
+	"maintain":            maintaincmd.Run,
+	"history-backfill":    historycmd.RunBackfill,
+	"history-reconcile":   historycmd.RunReconcile,
+	"history-cutover":     historycmd.RunCutover,
+	"history-reconstruct": historycmd.RunReconstruct,
 }
 
 func main() {
@@ -37,4 +42,8 @@ func verb() string {
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: gohan-postgres migrate -dsn <url> [-schema <name>] [-target <version>] [-min-reader <version>]")
 	fmt.Fprintln(w, "usage: gohan-postgres maintain -dsn <url> [-schema <name>] [-window <days>] [-retention <duration>] [-reap-batch <n>] [-max-reap-batches <n>]")
+	fmt.Fprintln(w, "usage: gohan-postgres history-backfill -dsn <url> [-schema <name>] [-batch <n>] [-max-batches <n>] [-session <id>]")
+	fmt.Fprintln(w, "usage: gohan-postgres history-reconcile -dsn <url> [-schema <name>] [-session <id>]")
+	fmt.Fprintln(w, "usage: gohan-postgres history-cutover -dsn <url> [-schema <name>] -confirm-legacy-stopped")
+	fmt.Fprintln(w, "usage: gohan-postgres history-reconstruct -dsn <url> [-schema <name>] [-session <id>] [-verify]")
 }

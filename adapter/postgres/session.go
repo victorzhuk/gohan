@@ -36,6 +36,9 @@ type SessionLog struct {
 	principals stores.PrincipalSource
 	dependents []stores.SessionDependent
 	leases     stores.SessionLeaseHolder
+
+	historyRows  bool
+	rowOnlyWrite bool
 }
 
 // SessionLogOption configures NewSessionLog.
@@ -55,6 +58,21 @@ func WithSessionDependents(d ...stores.SessionDependent) SessionLogOption {
 // WithSessionLeases injects the lease holder consulted before a delete.
 func WithSessionLeases(l stores.SessionLeaseHolder) SessionLogOption {
 	return func(s *SessionLog) { s.leases = l }
+}
+
+// WithHistoryRows reads session history from the session_message row
+// mirror once the schema's cutover barrier exists; without a barrier the
+// legacy history column stays the authority.
+func WithHistoryRows() SessionLogOption {
+	return func(s *SessionLog) { s.historyRows = true }
+}
+
+// WithRowOnlyWrites writes appended envelopes only to the session_message
+// row mirror and the session metadata, never to the legacy history column.
+// The schema's cutover barrier must exist before the first write, and
+// history reads follow the row mirror once it does.
+func WithRowOnlyWrites() SessionLogOption {
+	return func(s *SessionLog) { s.rowOnlyWrite = true }
 }
 
 // NewSessionLog builds the session store on db.
@@ -104,6 +122,35 @@ func scanSessionRow(row pgx.Row) (*sessionRow, error) {
 }
 
 const sessionColumns = `session_id, owner, kind, archived, version, forked_from, history, payload`
+
+const sessionMetaColumns = `session_id, owner, kind, archived, version, forked_from, payload`
+
+func scanSessionMetaRow(row pgx.Row) (*sessionRow, error) {
+	var r sessionRow
+	var owner []byte
+	err := row.Scan(&r.id, &owner, &r.kind, &r.archived, &r.version, &r.forked, &r.payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(owner, &r.owner); err != nil {
+		return nil, fmt.Errorf("decode session owner: %w", err)
+	}
+	return &r, nil
+}
+
+func scanSessionMetaRowStamp(row pgx.Row) (*sessionRow, time.Time, error) {
+	var r sessionRow
+	var owner []byte
+	var now time.Time
+	err := row.Scan(&r.id, &owner, &r.kind, &r.archived, &r.version, &r.forked, &r.payload, &now)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := json.Unmarshal(owner, &r.owner); err != nil {
+		return nil, time.Time{}, fmt.Errorf("decode session owner: %w", err)
+	}
+	return &r, now, nil
+}
 
 // scanSessionRowStamp scans the session columns plus the statement's
 // trailing store-instant column, so the caller reads one clock evaluation
@@ -164,16 +211,29 @@ func (s *SessionLog) getSession(ctx context.Context, q executor, sessionID, scop
 	return r, p, now, nil
 }
 
-func (s *SessionLog) meta(ctx context.Context, r *sessionRow) (sessionMetaRecord, error) {
-	env, err := envelope(r.payload)
+func (s *SessionLog) getSessionMeta(ctx context.Context, q executor, sessionID, scope string) (*sessionRow, types.Principal, time.Time, error) {
+	p, err := s.principal(ctx)
 	if err != nil {
-		return sessionMetaRecord{}, err
+		return nil, types.Principal{}, time.Time{}, err
 	}
-	var meta sessionMetaRecord
-	if err := json.Unmarshal(env.Payload, &meta); err != nil {
-		return sessionMetaRecord{}, fmt.Errorf("decode session meta: %w", err)
+	tsExpr, tsArgs := s.db.clockExpr(2)
+	r, now, err := scanSessionMetaRowStamp(q.QueryRow(ctx,
+		`SELECT `+sessionMetaColumns+`, `+tsExpr+` FROM session_record WHERE session_id = $1 FOR UPDATE`,
+		append([]any{sessionID}, tsArgs...)...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, p, time.Time{}, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
 	}
-	return meta, nil
+	if err != nil {
+		return nil, types.Principal{}, time.Time{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	if err := checkSessionAccess(p, r.owner, scope); err != nil {
+		return nil, types.Principal{}, time.Time{}, fmt.Errorf("session %s: %w", sessionID, err)
+	}
+	return r, p, now, nil
+}
+
+func (s *SessionLog) meta(ctx context.Context, r *sessionRow) (sessionMetaRecord, error) {
+	return decodeSessionMeta(r.payload)
 }
 
 func messageID() (string, error) {
@@ -185,8 +245,14 @@ func messageID() (string, error) {
 }
 
 // Load replays the recorded history, decoding every message envelope
-// through the schema registry.
+// through the schema registry. A row-read mode reads the session row, the
+// cutover barrier and the row mirror in one read-only repeatable-read
+// transaction; a barrier makes the mirror the authority, a missing barrier
+// falls back to the legacy history column.
 func (s *SessionLog) Load(ctx context.Context, sessionID string) (stores.History, error) {
+	if s.historyRows || s.rowOnlyWrite {
+		return s.loadRows(ctx, sessionID)
+	}
 	r, _, _, err := s.getSession(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead)
 	if err != nil {
 		return stores.History{}, err
@@ -195,6 +261,56 @@ func (s *SessionLog) Load(ctx context.Context, sessionID string) (stores.History
 	if err := json.Unmarshal(r.history, &envelopes); err != nil {
 		return stores.History{}, fmt.Errorf("decode session %s history: %w", sessionID, err)
 	}
+	return s.decodeHistory(ctx, sessionID, r, envelopes)
+}
+
+func (s *SessionLog) loadRows(ctx context.Context, sessionID string) (stores.History, error) {
+	p, err := s.principal(ctx)
+	if err != nil {
+		return stores.History{}, err
+	}
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`); err != nil {
+		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	present, err := historyBarrierPresent(ctx, txConn{tx})
+	if err != nil {
+		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	columns, scan := sessionColumns, scanSessionRow
+	if present {
+		columns, scan = sessionMetaColumns, scanSessionMetaRow
+	}
+	r, err := scan(tx.QueryRow(ctx,
+		`SELECT `+columns+` FROM session_record WHERE session_id = $1`, sessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return stores.History{}, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
+	}
+	if err != nil {
+		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	if err := checkSessionAccess(p, r.owner, scopeSessionRead); err != nil {
+		return stores.History{}, fmt.Errorf("session %s: %w", sessionID, err)
+	}
+	if !present {
+		var envelopes []stores.RecordEnvelope
+		if err := json.Unmarshal(r.history, &envelopes); err != nil {
+			return stores.History{}, fmt.Errorf("decode session %s history: %w", sessionID, err)
+		}
+		return s.decodeHistory(ctx, sessionID, r, envelopes)
+	}
+	rows, err := loadSessionRows(ctx, tx, sessionID, r.version)
+	if err != nil {
+		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	return s.decodeHistory(ctx, sessionID, r, rows)
+}
+
+func (s *SessionLog) decodeHistory(ctx context.Context, sessionID string, r *sessionRow, envelopes []stores.RecordEnvelope) (stores.History, error) {
 	msgs := make([]types.Message, len(envelopes))
 	for i, env := range envelopes {
 		msg, err := stores.DecodeRecord[types.Message](ctx, s.reg, env)
@@ -208,7 +324,7 @@ func (s *SessionLog) Load(ctx context.Context, sessionID string) (stores.History
 
 // Meta reads one row of the session index for an authorized principal.
 func (s *SessionLog) Meta(ctx context.Context, sessionID string) (stores.SessionMeta, error) {
-	r, _, _, err := s.getSession(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead)
+	r, _, _, err := s.getSessionMeta(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead)
 	if err != nil {
 		return stores.SessionMeta{}, err
 	}
@@ -236,37 +352,46 @@ func (s *SessionLog) Append(ctx context.Context, sessionID string, expectedVersi
 	}
 	defer tx.Rollback(ctx)
 
-	version, history, meta, owner, now, err := s.appendLocked(ctx, tx, sessionID, expectedVersion, msgs)
+	plan, err := s.appendLocked(ctx, tx, sessionID, expectedVersion, msgs)
 	if err != nil {
 		return 0, err
 	}
-	payload, err := encodeRecord("SessionMeta", meta)
+	payload, err := encodeRecord("SessionMeta", plan.meta)
 	if err != nil {
 		return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 	}
 	var ownerRaw []byte
-	if owner != nil {
-		if ownerRaw, err = json.Marshal(*owner); err != nil {
+	if plan.owner != nil {
+		if ownerRaw, err = json.Marshal(*plan.owner); err != nil {
 			return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 		}
 	}
-	if owner == nil {
-		_, err = tx.Exec(ctx,
-			`UPDATE session_record SET version = $1, history = $2, payload = $3, updated_at = $4 WHERE session_id = $5`,
-			version, history, payload, now, sessionID)
+	if plan.owner == nil {
+		if plan.rowsOnly {
+			_, err = tx.Exec(ctx,
+				`UPDATE session_record SET version = $1, payload = $2, updated_at = $3 WHERE session_id = $4`,
+				plan.version, payload, plan.now, sessionID)
+		} else {
+			_, err = tx.Exec(ctx,
+				`UPDATE session_record SET version = $1, history = $2, payload = $3, updated_at = $4 WHERE session_id = $5`,
+				plan.version, plan.history, payload, plan.now, sessionID)
+		}
 	} else {
 		_, err = tx.Exec(ctx,
 			`INSERT INTO session_record (session_id, owner, kind, archived, version, history, payload, updated_at)
 			 VALUES ($1, $2, 0, false, $3, $4, $5, $6)`,
-			sessionID, ownerRaw, version, history, payload, now)
+			sessionID, ownerRaw, plan.version, plan.history, payload, plan.now)
 	}
 	if err != nil {
+		return 0, fmt.Errorf("append session %s: %w", sessionID, err)
+	}
+	if err := insertSessionMessageRows(ctx, tx, sessionID, plan.firstRow, plan.rows); err != nil {
 		return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 	}
-	return version, nil
+	return plan.version, nil
 }
 
 // compactionPublicationPayload validates the durable payload, the message
@@ -336,6 +461,37 @@ func compactionMessageSummary(message types.Message) ([]types.Block, error) {
 	return summary, nil
 }
 
+// compactionPublicationEnvelope resolves a stored envelope's payload against
+// the incoming publication: an identical identity reports the version its
+// original append committed, a conflicting payload is refused.
+func compactionPublicationEnvelope(env stores.RecordEnvelope, payload stores.CompactionPublication) (int64, bool, error) {
+	var msg types.Message
+	if err := json.Unmarshal(env.Payload, &msg); err != nil {
+		return 0, false, fmt.Errorf("decode message: %w", err)
+	}
+	raw, ok := msg.Meta[stores.MetadataPayloadKey]
+	if !ok {
+		return 0, false, nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return 0, false, fmt.Errorf("decode publication: %w", err)
+	}
+	var stored stores.CompactionPublication
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		return 0, false, fmt.Errorf("decode publication: %w", err)
+	}
+	if stored.PublicationID != payload.PublicationID {
+		return 0, false, nil
+	}
+	if stored != payload {
+		return 0, false, fmt.Errorf("compaction publication %s: %w", payload.PublicationID, errCompactionConflict)
+	}
+	// ToVersion is FromVersion + 1, the append version the original
+	// insert committed.
+	return stored.ToVersion, true, nil
+}
+
 // compactionPublicationVersion resolves payload's identity against the
 // session's stored history inside the caller's transaction. An existing
 // identical identity reports the version its original append committed; a
@@ -346,31 +502,36 @@ func compactionPublicationVersion(ctx context.Context, tx pgx.Tx, history json.R
 		return 0, false, fmt.Errorf("decode history: %w", err)
 	}
 	for _, env := range envelopes {
-		var msg types.Message
-		if err := json.Unmarshal(env.Payload, &msg); err != nil {
-			return 0, false, fmt.Errorf("decode message: %w", err)
+		version, found, err := compactionPublicationEnvelope(env, payload)
+		if found || err != nil {
+			return version, found, err
 		}
-		raw, ok := msg.Meta[stores.MetadataPayloadKey]
-		if !ok {
-			continue
+	}
+	return 0, false, nil
+}
+
+// compactionPublicationRowVersion resolves payload's identity against the
+// session_message mirror inside the caller's transaction, so a row-only
+// store never reads the legacy history column.
+func compactionPublicationRowVersion(ctx context.Context, tx pgx.Tx, sessionID string, payload stores.CompactionPublication) (int64, bool, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT envelope FROM session_message WHERE session_id = $1 ORDER BY ordinal`, sessionID)
+	if err != nil {
+		return 0, false, fmt.Errorf("read session %s messages: %w", sessionID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var env stores.RecordEnvelope
+		if err := rows.Scan(&env); err != nil {
+			return 0, false, fmt.Errorf("scan session %s message: %w", sessionID, err)
 		}
-		encoded, err := json.Marshal(raw)
-		if err != nil {
-			return 0, false, fmt.Errorf("decode publication: %w", err)
+		version, found, err := compactionPublicationEnvelope(env, payload)
+		if found || err != nil {
+			return version, found, err
 		}
-		var stored stores.CompactionPublication
-		if err := json.Unmarshal(encoded, &stored); err != nil {
-			return 0, false, fmt.Errorf("decode publication: %w", err)
-		}
-		if stored.PublicationID != payload.PublicationID {
-			continue
-		}
-		if stored != payload {
-			return 0, false, fmt.Errorf("compaction publication %s: %w", payload.PublicationID, errCompactionConflict)
-		}
-		// ToVersion is FromVersion + 1, the append version the original
-		// insert committed.
-		return stored.ToVersion, true, nil
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, fmt.Errorf("read session %s messages: %w", sessionID, err)
 	}
 	return 0, false, nil
 }
@@ -393,15 +554,40 @@ func (s *SessionLog) AppendCompaction(ctx context.Context, sessionID string, exp
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	r, _, _, err := s.getSession(ctx, txConn{tx}, sessionID, scopeSessionWrite)
+	load := s.getSession
+	if s.rowOnlyWrite {
+		if barrier, err := historyBarrierPresent(ctx, txConn{tx}); err != nil {
+			return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+		} else if !barrier {
+			return 0, fmt.Errorf("compaction session %s: %w", sessionID, ErrHistoryCutoverRequired)
+		}
+		load = s.getSessionMeta
+	}
+
+	r, _, _, err := load(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
 		return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
 	}
-	if committed, ok, err := compactionPublicationVersion(ctx, tx, r.history, payload); ok || err != nil {
-		return committed, err
+	var committed int64
+	var found bool
+	if s.rowOnlyWrite {
+		committed, found, err = compactionPublicationRowVersion(ctx, tx, sessionID, payload)
+	} else {
+		committed, found, err = compactionPublicationVersion(ctx, tx, r.history, payload)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+	}
+	if found {
+		return committed, nil
 	}
 	if expectedVersion != r.version {
 		return 0, fmt.Errorf("compaction session %s at version %d: %w", sessionID, expectedVersion, types.ErrVersionConflict)
+	}
+	if !s.rowOnlyWrite {
+		if err := checkBridgeHistory(sessionID, r.history, r.version); err != nil {
+			return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+		}
 	}
 	stored := message
 	stored.ID = payload.PublicationID
@@ -411,17 +597,17 @@ func (s *SessionLog) AppendCompaction(ctx context.Context, sessionID string, exp
 	}
 	// The stored history is a JSON array of envelopes, so the publication is
 	// appended as a one-element array, not a bare object.
-	envelope, err := json.Marshal([]stores.RecordEnvelope{{
-		Shape:         "Message",
-		SchemaVersion: int(stores.CurrentSchemaVersion),
-		Payload:       raw,
-	}})
-	if err != nil {
-		return 0, fmt.Errorf("compaction message: %w", err)
-	}
-	history, err := concatHistory(r.history, envelope)
-	if err != nil {
-		return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+	rows := []stores.RecordEnvelope{{Shape: "Message", SchemaVersion: int(stores.CurrentSchemaVersion), Payload: raw}}
+	history := r.history
+	if !s.rowOnlyWrite {
+		envelope, err := historyJSON(rows)
+		if err != nil {
+			return 0, fmt.Errorf("compaction message: %w", err)
+		}
+		history, err = concatHistory(r.history, envelope)
+		if err != nil {
+			return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+		}
 	}
 	meta, err := s.meta(ctx, r)
 	if err != nil {
@@ -438,9 +624,20 @@ func (s *SessionLog) AppendCompaction(ctx context.Context, sessionID string, exp
 	if err != nil {
 		return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
 	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE session_record SET version = $1, history = $2, payload = $3, updated_at = $4 WHERE session_id = $5`,
-		version, history, payloadBytes, now, sessionID); err != nil {
+	if s.rowOnlyWrite {
+		if _, err := tx.Exec(ctx,
+			`UPDATE session_record SET version = $1, payload = $2, updated_at = $3 WHERE session_id = $4`,
+			version, payloadBytes, now, sessionID); err != nil {
+			return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx,
+			`UPDATE session_record SET version = $1, history = $2, payload = $3, updated_at = $4 WHERE session_id = $5`,
+			version, history, payloadBytes, now, sessionID); err != nil {
+			return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
+		}
+	}
+	if err := insertSessionMessageRows(ctx, tx, sessionID, version, rows); err != nil {
 		return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -449,22 +646,61 @@ func (s *SessionLog) AppendCompaction(ctx context.Context, sessionID string, exp
 	return version, nil
 }
 
+// sessionAppendPlan carries one computed append: the new history document,
+// the record envelopes the row mirror stores and the ordinal the first new
+// row lands at.
+type sessionAppendPlan struct {
+	version  int64
+	history  json.RawMessage
+	meta     sessionMetaRecord
+	owner    *types.SessionOwner
+	now      time.Time
+	rows     []stores.RecordEnvelope
+	firstRow int64
+	rowsOnly bool
+}
+
 // appendLocked reads the session row and its store instant in one locked
 // statement, so the append stamps the same database instant it read under
 // the row lock. A missing session has no row to stamp from, so the create
 // path falls back to one explicit clock read.
-func (s *SessionLog) appendLocked(ctx context.Context, tx pgx.Tx, sessionID string, expectedVersion int64, msgs []types.Message) (int64, json.RawMessage, sessionMetaRecord, *types.SessionOwner, time.Time, error) {
-	r, p, now, err := s.getSession(ctx, txConn{tx}, sessionID, scopeSessionWrite)
+func (s *SessionLog) appendLocked(ctx context.Context, tx pgx.Tx, sessionID string, expectedVersion int64, msgs []types.Message) (sessionAppendPlan, error) {
+	load := s.getSession
+	if s.rowOnlyWrite {
+		load = s.getSessionMeta
+	}
+	r, p, now, err := load(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	switch {
 	case errors.Is(err, stores.ErrSessionNotFound):
 		if expectedVersion != 0 {
-			return 0, nil, sessionMetaRecord{}, nil, time.Time{}, fmt.Errorf("append session %s: %w", sessionID, types.ErrVersionConflict)
+			return sessionAppendPlan{}, fmt.Errorf("append session %s: %w", sessionID, types.ErrVersionConflict)
+		}
+		if s.rowOnlyWrite {
+			barrier, err := historyBarrierPresent(ctx, txConn{tx})
+			if err != nil {
+				return sessionAppendPlan{}, fmt.Errorf("append session %s: %w", sessionID, err)
+			}
+			if !barrier {
+				return sessionAppendPlan{}, fmt.Errorf("append session %s: %w", sessionID, ErrHistoryCutoverRequired)
+			}
 		}
 		if now.IsZero() {
 			now, err = s.db.now(ctx, txConn{tx})
 			if err != nil {
-				return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
+				return sessionAppendPlan{}, err
 			}
+		}
+		rows, err := envelopeList(ctx, msgs)
+		if err != nil {
+			return sessionAppendPlan{}, err
+		}
+		history, err := historyJSON(rows)
+		if err != nil {
+			return sessionAppendPlan{}, err
+		}
+		rowsOnly := s.rowOnlyWrite
+		if rowsOnly {
+			history = json.RawMessage("[]")
 		}
 		meta := sessionMetaRecord{CreatedAt: now, LastActivity: now, Messages: len(msgs)}
 		if meta.Flow == "" {
@@ -472,54 +708,73 @@ func (s *SessionLog) appendLocked(ctx context.Context, tx pgx.Tx, sessionID stri
 				meta.Flow = info.Flow
 			}
 		}
-		history, err := s.envelopes(ctx, msgs)
-		if err != nil {
-			return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
-		}
 		owner := types.SessionOwner{Tenant: p.Tenant, Subject: p.Subject}
-		return int64(len(msgs)), history, meta, &owner, now, nil
+		return sessionAppendPlan{
+			version:  int64(len(msgs)),
+			history:  history,
+			meta:     meta,
+			owner:    &owner,
+			now:      now,
+			rows:     rows,
+			firstRow: 1,
+			rowsOnly: rowsOnly,
+		}, nil
 	case err != nil:
-		return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
+		return sessionAppendPlan{}, err
+	}
+	if s.rowOnlyWrite {
+		barrier, err := historyBarrierPresent(ctx, txConn{tx})
+		if err != nil {
+			return sessionAppendPlan{}, fmt.Errorf("append session %s: %w", sessionID, err)
+		}
+		if !barrier {
+			return sessionAppendPlan{}, fmt.Errorf("append session %s: %w", sessionID, ErrHistoryCutoverRequired)
+		}
 	}
 	if expectedVersion != r.version {
-		return 0, nil, sessionMetaRecord{}, nil, time.Time{}, fmt.Errorf("append session %s at version %d: %w", sessionID, expectedVersion, types.ErrVersionConflict)
+		return sessionAppendPlan{}, fmt.Errorf("append session %s at version %d: %w", sessionID, expectedVersion, types.ErrVersionConflict)
+	}
+	if !s.rowOnlyWrite {
+		if err := checkBridgeHistory(sessionID, r.history, r.version); err != nil {
+			return sessionAppendPlan{}, fmt.Errorf("append session %s: %w", sessionID, err)
+		}
 	}
 	meta, err := s.meta(ctx, r)
 	if err != nil {
-		return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
+		return sessionAppendPlan{}, err
 	}
-	fresh, err := s.envelopes(ctx, msgs)
+	rows, err := envelopeList(ctx, msgs)
 	if err != nil {
-		return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
-	}
-	history, err := concatHistory(r.history, fresh)
-	if err != nil {
-		return 0, nil, sessionMetaRecord{}, nil, time.Time{}, err
+		return sessionAppendPlan{}, err
 	}
 	meta.LastActivity = now
 	meta.Messages += len(msgs)
-	return r.version + int64(len(msgs)), history, meta, nil, now, nil
-}
-
-func (s *SessionLog) envelopes(ctx context.Context, msgs []types.Message) (json.RawMessage, error) {
-	out := make([]stores.RecordEnvelope, len(msgs))
-	for i := range msgs {
-		id, err := messageID()
-		if err != nil {
-			return nil, err
-		}
-		msgs[i].ID = id
-		raw, err := json.Marshal(msgs[i])
-		if err != nil {
-			return nil, fmt.Errorf("append message: %w", err)
-		}
-		out[i] = stores.RecordEnvelope{Shape: "Message", SchemaVersion: int(stores.CurrentSchemaVersion), Payload: raw}
+	if s.rowOnlyWrite {
+		return sessionAppendPlan{
+			version:  r.version + int64(len(msgs)),
+			meta:     meta,
+			now:      now,
+			rows:     rows,
+			firstRow: r.version + 1,
+			rowsOnly: true,
+		}, nil
 	}
-	history, err := json.Marshal(out)
+	fresh, err := historyJSON(rows)
 	if err != nil {
-		return nil, fmt.Errorf("encode history: %w", err)
+		return sessionAppendPlan{}, err
 	}
-	return history, nil
+	history, err := concatHistory(r.history, fresh)
+	if err != nil {
+		return sessionAppendPlan{}, err
+	}
+	return sessionAppendPlan{
+		version:  r.version + int64(len(msgs)),
+		history:  history,
+		meta:     meta,
+		now:      now,
+		rows:     rows,
+		firstRow: r.version + 1,
+	}, nil
 }
 
 func concatHistory(existing json.RawMessage, fresh json.RawMessage) (json.RawMessage, error) {
@@ -550,7 +805,7 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	}
 	defer tx.Rollback(ctx)
 
-	r, _, _, err := s.getSession(ctx, txConn{tx}, sessionID, scopeSessionWrite)
+	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
 		return fmt.Errorf("delete session: %w", err)
 	}
@@ -634,25 +889,36 @@ func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID str
 
 // Purge removes unpinned sessions past their age rule; a legal hold blocks
 // the purge and archived sessions follow the archive retention first.
+// Candidates are selected from metadata only; each candidate's row is then
+// locked and its archived, activity, pin, hold and lease state is rechecked
+// under that lock before deletion.
 func (s *SessionLog) Purge(ctx context.Context, olderThan time.Time) (int, error) {
-	tx, err := s.db.pool.Begin(ctx)
+	now, err := s.db.now(ctx, poolConn{s.db.pool})
 	if err != nil {
 		return 0, fmt.Errorf("purge sessions: %w", err)
 	}
-	defer tx.Rollback(ctx)
-
-	rows, err := tx.Query(ctx, `SELECT `+sessionColumns+` FROM session_record`)
+	archivedCutoff := now.Add(-archivedRetention)
+	if err := s.pruneSessionCursors(ctx, now); err != nil {
+		return 0, fmt.Errorf("purge sessions: %w", err)
+	}
+	rows, err := s.db.pool.Query(ctx,
+		`SELECT session_id, archived, payload FROM session_record`)
 	if err != nil {
 		return 0, fmt.Errorf("purge sessions: %w", err)
 	}
-	var candidates []string
+	type candidate struct {
+		id       string
+		archived bool
+	}
+	var candidates []candidate
 	for rows.Next() {
-		r, err := scanSessionRow(rows)
-		if err != nil {
+		var c candidate
+		var payload []byte
+		if err := rows.Scan(&c.id, &c.archived, &payload); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("purge sessions: %w", err)
 		}
-		meta, err := s.meta(ctx, r)
+		meta, err := decodeSessionMeta(payload)
 		if err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("purge sessions: %w", err)
@@ -660,41 +926,101 @@ func (s *SessionLog) Purge(ctx context.Context, olderThan time.Time) (int, error
 		if meta.Pinned || meta.Hold != "" {
 			continue
 		}
-		if r.archived {
-			archivedNow, aerr := s.db.now(ctx, poolConn{s.db.pool})
-			if aerr != nil {
-				rows.Close()
-				return 0, aerr
-			}
-			if meta.LastActivity.Before(archivedNow.Add(-archivedRetention)) {
-				candidates = append(candidates, r.id)
+		if c.archived {
+			if meta.LastActivity.Before(archivedCutoff) {
+				candidates = append(candidates, c)
 			}
 			continue
 		}
 		if meta.LastActivity.Before(olderThan) {
-			candidates = append(candidates, r.id)
+			candidates = append(candidates, c)
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("purge sessions: %w", err)
 	}
-	purgeNow, err := s.db.now(ctx, txConn{tx})
-	if err != nil {
-		return 0, fmt.Errorf("purge sessions: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM session_cursor WHERE expires_at <= $1`, purgeNow); err != nil {
-		return 0, fmt.Errorf("purge sessions: %w", err)
-	}
-	for _, id := range candidates {
-		if err := s.removeSession(ctx, tx, id); err != nil {
-			return 0, fmt.Errorf("purge session %s: %w", id, err)
+	purged := 0
+	for _, c := range candidates {
+		eligible, err := s.purgeCandidate(ctx, c.id, c.archived, olderThan, archivedCutoff)
+		if err != nil {
+			return purged, fmt.Errorf("purge session %s: %w", c.id, err)
+		}
+		if eligible {
+			purged++
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("purge sessions: %w", err)
+	return purged, nil
+}
+
+func decodeSessionMeta(payload []byte) (sessionMetaRecord, error) {
+	env, err := envelope(payload)
+	if err != nil {
+		return sessionMetaRecord{}, err
 	}
-	return len(candidates), nil
+	var meta sessionMetaRecord
+	if err := json.Unmarshal(env.Payload, &meta); err != nil {
+		return sessionMetaRecord{}, fmt.Errorf("decode session meta: %w", err)
+	}
+	return meta, nil
+}
+
+func (s *SessionLog) pruneSessionCursors(ctx context.Context, now time.Time) error {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `DELETE FROM session_cursor WHERE expires_at <= $1`, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// purgeCandidate locks the candidate row and rechecks its archived, activity,
+// pin, hold and lease eligibility under that lock; only a still-eligible
+// session is deleted, with its cursor rows and dependents, in one
+// transaction.
+func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived bool, olderThan, archivedCutoff time.Time) (bool, error) {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	tsExpr, tsArgs := s.db.clockExpr(2)
+	r, _, err := scanSessionMetaRowStamp(tx.QueryRow(ctx,
+		`SELECT `+sessionMetaColumns+`, `+tsExpr+` FROM session_record WHERE session_id = $1 FOR UPDATE`,
+		append([]any{id}, tsArgs...)...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
+	if meta.Pinned || meta.Hold != "" {
+		return false, nil
+	}
+	if r.archived {
+		if !meta.LastActivity.Before(archivedCutoff) {
+			return false, nil
+		}
+	} else if !meta.LastActivity.Before(olderThan) {
+		return false, nil
+	}
+	if s.leases != nil && s.leases.SessionLeaseActive(ctx, id) {
+		return false, nil
+	}
+	if err := s.removeSession(ctx, tx, id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
+	return true, nil
 }
 
 // errInvalidSessionCursor refuses a malformed, missing, expired or
@@ -895,13 +1221,13 @@ func (s *SessionLog) readSessionCursorPage(ctx context.Context, cursorID string,
 	}
 	live := make(map[string]*sessionRow, len(ids))
 	rrows, err := s.db.pool.Query(ctx,
-		`SELECT `+sessionColumns+` FROM session_record WHERE session_id = ANY($1)`, ids)
+		`SELECT `+sessionMetaColumns+` FROM session_record WHERE session_id = ANY($1)`, ids)
 	if err != nil {
 		return nil, "", fmt.Errorf("list sessions: %w", err)
 	}
 	defer rrows.Close()
 	for rrows.Next() {
-		r, err := scanSessionRow(rrows)
+		r, err := scanSessionMetaRow(rrows)
 		if err != nil {
 			return nil, "", fmt.Errorf("list sessions: %w", err)
 		}
@@ -980,7 +1306,7 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 	}
 	defer tx.Rollback(ctx)
 
-	r, _, _, err := s.getSession(ctx, txConn{tx}, sessionID, scopeSessionWrite)
+	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
 		return fmt.Errorf("update session %s: %w", sessionID, err)
 	}
