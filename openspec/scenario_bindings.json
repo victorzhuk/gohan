@@ -2642,5 +2642,68 @@
         "reason": "memory store witness for the shared token contract; PostgreSQL keeps its own test without the ID"
       }
     ]
+  },
+  "identity.attach-requires-session-read": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestAttachAdmission/identity.attach-requires-session-read",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "identity.feedback-requires-owner": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestFeedbackAdmission/identity.feedback-requires-owner",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "flow.feedback-target-session-consistent": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestFeedbackAdmission/flow.feedback-target-session-consistent",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "sandbox.e2b-drain-bounded": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/e2b",
+        "test": "TestDrainBounded/sandbox.e2b-drain-bounded",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "sandbox.docker-cgnat-private-range": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/docker",
+        "test": "TestEgressRulesRanges/sandbox.docker-cgnat-private-range",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "sandbox.docker-link-local-denied": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/docker",
+        "test": "TestEgressRulesRanges/sandbox.docker-link-local-denied",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "tools.egress-host-wildcard-single-label": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/egress",
+        "test": "TestHostAllowed/tools.egress-host-wildcard-single-label",
+        "reason": "driver public path for the contract"
+      }
+    ]
   }
 }

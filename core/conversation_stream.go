@@ -2,10 +2,12 @@ package gohan
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/stores"
+	"github.com/victorzhuk/gohan/core/types"
 )
 
 // MetaStream is the optional meta-preserving attach surface on a
@@ -18,8 +20,13 @@ type MetaStream interface {
 // AttachStream mirrors Attach: it subscribes before replaying, follows live
 // events with the same cross-instance ticker, and stops at the run boundary.
 // It yields the full stores.Event so Meta.Seq and the tree fields survive.
+// A refused caller gets one error tuple and no event.
 func (c *conversation) AttachStream(ctx context.Context, runID string, afterSeq int64) iter.Seq2[stores.Event, error] {
 	return func(yield func(stores.Event, error) bool) {
+		if err := c.authorizeAttach(ctx, runID); err != nil {
+			yield(stores.Event{}, err)
+			return
+		}
 		seq := afterSeq
 		// Local wakeups only reach same-instance waiters; the ticker makes
 		// a second conversation over the shared event log catch up too.
@@ -57,6 +64,29 @@ func (c *conversation) AttachStream(ctx context.Context, runID string, afterSeq 
 			}
 		}
 	}
+}
+
+// authorizeAttach admits the caller to the run's session before the attach
+// subscribes or reads an event: an actual principal, the run row for its
+// session, then the session owner. A run whose row or session cannot be
+// read fails closed rather than streaming to an unverified caller.
+func (c *conversation) authorizeAttach(ctx context.Context, runID string) error {
+	p, ok := types.PrincipalFrom(ctx)
+	if !ok {
+		return types.ErrNoPrincipal
+	}
+	byID, ok := c.runs.(runByIDReader)
+	if !ok {
+		return fmt.Errorf("attach run %s: run lookup is not wired: %w", runID, types.ErrSessionForbidden)
+	}
+	run, err := byID.ByID(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("attach run %s: %w", runID, err)
+	}
+	if err := authorizeSession(ctx, sessionOwnerReader(c.log), p, run.SessionID, types.ScopeSessionRead); err != nil {
+		return fmt.Errorf("attach run %s: %w", runID, err)
+	}
+	return nil
 }
 
 // replayStream delivers the events the log holds past *seq, advancing it. It

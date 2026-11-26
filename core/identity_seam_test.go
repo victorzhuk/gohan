@@ -211,3 +211,35 @@ func TestPrincipalSeam(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthorizeSession(t *testing.T) {
+	log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+	owner := types.Principal{Tenant: "t1", Subject: "u1"}
+	if _, err := log.Append(types.WithPrincipal(context.Background(), owner), "s1", 0, types.Message{Role: types.RoleUser}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	cases := []struct {
+		name    string
+		reader  SessionOwnerReader
+		p       types.Principal
+		session string
+		scope   string
+		want    error
+	}{
+		{"missing session id", nil, owner, "", types.ScopeSessionRead, types.ErrSessionForbidden},
+		{"owner read not wired", nil, owner, "s1", types.ScopeSessionRead, types.ErrSessionForbidden},
+		{"owner store error", ownerFailLog{MemorySessionLog: log, err: errBoom}, owner, "s1", types.ScopeSessionRead, errBoom},
+		{"cross-tenant", log, types.Principal{Tenant: "t2", Subject: "u1"}, "s1", types.ScopeSessionRead, types.ErrSessionForbidden},
+		{"same-tenant nonowner", log, types.Principal{Tenant: "t1", Subject: "u2"}, "s1", types.ScopeSessionRead, types.ErrSessionForbidden},
+		{"owner", log, owner, "s1", types.ScopeSessionRead, nil},
+		{"scoped same-tenant", log, types.Principal{Tenant: "t1", Subject: "u2", Scopes: []string{types.ScopeSessionRead}}, "s1", types.ScopeSessionRead, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := authorizeSession(types.WithPrincipal(context.Background(), tc.p), tc.reader, tc.p, tc.session, tc.scope)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("authorizeSession err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

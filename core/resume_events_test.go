@@ -68,7 +68,7 @@ func TestResumeEventsRecorded(t *testing.T) {
 
 	// The run is marked ended, so Attach replays the log instead of
 	// waiting for a live producer.
-	attached := collectStream(conv.Attach(context.Background(), runID, 0))
+	attached := collectStream(conv.Attach(ctx, runID, 0))
 	if attached.err != nil {
 		t.Fatalf("attach: %v", attached.err)
 	}

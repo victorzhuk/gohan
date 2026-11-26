@@ -3,7 +3,6 @@ package gohan
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -31,7 +30,8 @@ var errInspectStoresRequired = fmt.Errorf("inspect stack: %w", types.ErrRunNotAc
 // reading the runs, session-log and checkpoint stores only. The caller's
 // principal must own the run's session — its tenant, and either its
 // subject or a session:read scope — or the run is refused with
-// ErrSessionForbidden; without a principal at all, ErrNoPrincipal.
+// ErrSessionForbidden; without a principal at all, ErrNoPrincipal,
+// anonymous invocation included.
 func (s *Stack) Inspect(ctx context.Context, runID string) (RunView, error) {
 	if s.stores.Runs == nil || s.stores.SessionLog == nil {
 		return RunView{}, errInspectStoresRequired
@@ -40,27 +40,16 @@ func (s *Stack) Inspect(ctx context.Context, runID string) (RunView, error) {
 	if !ok {
 		return RunView{}, errInspectStoresRequired
 	}
-	if err := requirePrincipal(ctx, s.allowAnonymous); err != nil {
-		return RunView{}, err
+	p, ok := types.PrincipalFrom(ctx)
+	if !ok {
+		return RunView{}, types.ErrNoPrincipal
 	}
-	p, _ := types.PrincipalFrom(ctx)
 	run, err := byID.ByID(ctx, runID)
 	if err != nil {
 		return RunView{}, fmt.Errorf("inspect run %s: %w", runID, err)
 	}
-	reader, ok := s.stores.SessionLog.(SessionOwnerReader)
-	if !ok {
-		return RunView{}, fmt.Errorf("inspect run %s: session owner lookup is not wired: %w", runID, types.ErrSessionForbidden)
-	}
-	owner, err := reader.Owner(ctx, run.SessionID)
-	if err != nil {
+	if err := authorizeSession(ctx, sessionOwnerReader(s.stores.SessionLog), p, run.SessionID, types.ScopeSessionRead); err != nil {
 		return RunView{}, fmt.Errorf("inspect run %s: %w", runID, err)
-	}
-	if p.Tenant != owner.Tenant {
-		return RunView{}, fmt.Errorf("inspect run %s: tenant %s: %w", runID, p.Tenant, types.ErrSessionForbidden)
-	}
-	if p.Subject != owner.Subject && !slices.Contains(p.Scopes, types.ScopeSessionRead) {
-		return RunView{}, fmt.Errorf("inspect run %s: subject %s: %w", runID, p.Subject, types.ErrSessionForbidden)
 	}
 	view := RunView{Run: run}
 	if s.stores.Checkpoints != nil {

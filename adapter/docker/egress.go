@@ -96,8 +96,9 @@ func (w *workspace) installEgressChain(ctx context.Context) error {
 }
 
 // egressRules returns the iptables commands building the chain for this
-// workspace's policy. The order is the match order: loopback, then the
-// private-range decision, then the allowlist, then the counted deny.
+// workspace's policy. The order is the match order: loopback, the IPv4
+// link-local denial, the private-range decision, the allowlist, the
+// resolvers, then the counted deny.
 func (w *workspace) egressRules() []string {
 	p := w.policy.Egress
 	cmds := []string{
@@ -105,7 +106,13 @@ func (w *workspace) egressRules() []string {
 		"iptables -F " + egressChain,
 		"iptables -C OUTPUT -j " + egressChain + " 2>/dev/null || iptables -I OUTPUT 1 -j " + egressChain,
 		"iptables -A " + egressChain + " -o lo -j ACCEPT",
+		"iptables -N " + egressDenyChain + " 2>/dev/null || true",
+		"iptables -F " + egressDenyChain,
+		"iptables -A " + egressDenyChain + " -j DROP",
 	}
+	// The counted deny chain exists before any rule jumps to it; IPv4
+	// link-local is the cloud metadata range and no policy reopens it.
+	cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j %s", egressChain, linkLocalCIDR, egressDenyChain))
 	if p.PrivateRanges == types.AllowPrivate {
 		for _, cidr := range privateCIDRs {
 			cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j ACCEPT", egressChain, cidr))
@@ -118,19 +125,18 @@ func (w *workspace) egressRules() []string {
 		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p udp --dport 53 -j ACCEPT", egressChain, ip))
 		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p tcp --dport 53 -j ACCEPT", egressChain, ip))
 	}
-	cmds = append(cmds,
-		"iptables -N "+egressDenyChain+" 2>/dev/null || true",
-		"iptables -F "+egressDenyChain,
-		"iptables -A "+egressDenyChain+" -j DROP",
-		fmt.Sprintf("iptables -A %s -j %s", egressChain, egressDenyChain),
-	)
+	cmds = append(cmds, fmt.Sprintf("iptables -A %s -j %s", egressChain, egressDenyChain))
 	return cmds
 }
 
-// privateCIDRs are the ranges DenyPrivate blocks, matching
-// std/egress's link-local and private rules.
+// linkLocalCIDR is the IPv4 link-local range, denied ahead of every ACCEPT.
+const linkLocalCIDR = "169.254.0.0/16"
+
+// privateCIDRs are the private ranges AllowPrivate admits, matching
+// std/egress's RFC 1918 and shared-address rules; link-local is denied
+// separately because no policy admits it.
 var privateCIDRs = []string{
-	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 }
 
 // resolveAllowInside resolves the literal allow entries with the

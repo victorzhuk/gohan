@@ -164,7 +164,7 @@ func TestStreamLifetime(t *testing.T) {
 		live := make(chan types.Event, 8)
 		done := make(chan error, 1)
 		go func() {
-			for e, err := range conv.Attach(ctx, runID, 2) {
+			for e, err := range conv.Attach(principalCtx(ctx), runID, 2) {
 				if err != nil {
 					done <- err
 					return

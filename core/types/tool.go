@@ -57,6 +57,10 @@ const (
 
 // EgressPolicy is the one vocabulary for where a tool may connect.
 type EgressPolicy struct {
+	// Allow lists host patterns: case-insensitive DNS labels where a
+	// whole-label `*` matches exactly one label, each with an optional
+	// exact port (`host:443`). A `*` inside a label and the
+	// metacharacters `?`, `[`, `]` and `\` match nothing.
 	Allow         []string
 	Schemes       []string
 	PrivateRanges PrivateRanges

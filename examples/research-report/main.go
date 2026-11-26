@@ -255,14 +255,13 @@ func hasDurableCompaction(history []types.Message) bool {
 // detached Send minted: a detached Send returns without streaming, so the
 // caller cannot read the id from the iterator.
 type capturingRuns struct {
-	stores.Runs
-	stores.CheckpointRuns
+	*stores.MemoryRuns
 	mu sync.Mutex
 	id string
 }
 
 func (r *capturingRuns) Start(ctx context.Context, run stores.Run, ttl time.Duration) (stores.Lease, error) {
-	l, err := r.Runs.Start(ctx, run, ttl)
+	l, err := r.MemoryRuns.Start(ctx, run, ttl)
 	if err == nil {
 		r.mu.Lock()
 		r.id = run.RunID
@@ -315,7 +314,7 @@ func ComposeDetached(ctx context.Context, topic string) (DetachedReport, error) 
 	sessions := storeStack.SessionLog
 	log := stores.NewMemoryEventLog()
 	memRuns := stores.NewMemoryRuns()
-	runs := &capturingRuns{Runs: memRuns, CheckpointRuns: memRuns}
+	runs := &capturingRuns{MemoryRuns: memRuns}
 	checkpoints := stores.NewMemoryCheckpoints()
 	conv, err := gohan.NewNativeConversation(stack, "research_report",
 		gohan.WithConversationRuns(runs),

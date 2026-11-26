@@ -397,6 +397,7 @@ func TestSessionMetadataHandoff(t *testing.T) {
 			t.Fatalf("build: %v", err)
 		}
 		stack.telemetry = m
+		stack.stores.SessionLog = log
 		stack.stores.Feedback = fb
 		seedFeedbackOwner(t, log, "sess-t", "u-1")
 		err = stack.Feedback(types.WithPrincipal(context.Background(), types.Principal{Tenant: "t-a", Subject: "u-1"}), "sess-t", stores.Feedback{

@@ -230,7 +230,7 @@ func TestRecoveryEventTail(t *testing.T) {
 		attach := func(afterSeq int64) []types.Event {
 			t.Helper()
 			var evs []types.Event
-			actx, cancel := context.WithCancel(context.Background())
+			actx, cancel := context.WithCancel(f.reaperCtx())
 			defer cancel()
 			for ev, err := range conv.Attach(actx, "r1", afterSeq) {
 				if err != nil {
@@ -354,7 +354,7 @@ func TestRecoveryEventBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("second conversation: %v", err)
 		}
-		actx, acancel := context.WithCancel(context.Background())
+		actx, acancel := context.WithCancel(f.reaperCtx())
 		defer acancel()
 		var attached []types.Event
 		for ev, err := range conv.Attach(actx, "r1", 1) {

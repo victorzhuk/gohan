@@ -62,7 +62,7 @@ func TestAttachObservesAnotherConversationWriter(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		for e, err := range observer.Attach(ctx, runID, 0) {
+		for e, err := range observer.Attach(principalCtx(ctx), runID, 0) {
 			if err != nil {
 				failed <- err
 				return

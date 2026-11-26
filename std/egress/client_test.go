@@ -684,3 +684,56 @@ func TestCheckURLGatePolicy(t *testing.T) {
 		t.Fatalf("dial count = %d, want zero", dials)
 	}
 }
+
+// TestHostAllowed pins the allow-list host grammar: patterns are
+// case-insensitive DNS labels where a whole-label `*` matches exactly one
+// label, an optional exact port gates the port, and any other pattern
+// syntax matches nothing.
+func TestHostAllowed(t *testing.T) {
+	t.Run("tools.egress-host-wildcard-single-label", func(t *testing.T) {
+		resetNetworkFuncs(t)
+		dials := 0
+		resolveHost = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("203.0.113.9")}}, nil
+		}
+		dialAddress = func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return nil, errors.New("unexpected dial")
+		}
+		for _, tc := range []struct {
+			patterns []string
+			host     string
+			port     string
+			want     bool
+		}{
+			{[]string{"*.example.com"}, "a.example.com", "443", true},
+			{[]string{"*.example.com"}, "a.b.example.com", "443", false},
+			{[]string{"*.example.com"}, "example.com", "443", false},
+			{[]string{"API.Example.COM"}, "api.example.com", "443", true},
+			{[]string{"*.example.com:8443"}, "a.example.com", "8443", true},
+			{[]string{"*.example.com:8443"}, "a.example.com", "443", false},
+			{[]string{"api.example.com:443"}, "api.example.com", "8443", false},
+			{[]string{"*"}, "localhost", "80", true},
+			{[]string{"*"}, "a.example.com", "80", false},
+			{[]string{"api?x.example.com", "api[0-9].example.com", "api].example.com", `api\.example.com`}, "api?x.example.com", "443", false},
+			{[]string{"api?x.example.com", "api[0-9].example.com", "api].example.com", `api\.example.com`}, "api[0-9].example.com", "443", false},
+			{[]string{"api?x.example.com", "api[0-9].example.com", "api].example.com", `api\.example.com`}, "api].example.com", "443", false},
+			{[]string{"api?x.example.com", "api[0-9].example.com", "api].example.com", `api\.example.com`}, `api\.example.com`, "443", false},
+			{[]string{"api?x.example.com", "api[0-9].example.com", "api].example.com", `api\.example.com`}, "apix.example.com", "443", false},
+			{[]string{"api-*.example.com", "*api.example.com"}, "api-1.example.com", "443", false},
+		} {
+			if got := hostAllowed(tc.host, tc.port, tc.patterns); got != tc.want {
+				t.Errorf("hostAllowed(%q, %q, %q) = %v, want %v", tc.host, tc.port, tc.patterns, got, tc.want)
+			}
+		}
+		p := types.EgressPolicy{Allow: []string{"*.example.com"}, Schemes: []string{"http"}}
+		if err := CheckURL(t.Context(), p, mustURL(t, "http://a.example.com/")); err != nil {
+			t.Fatalf("CheckURL wildcard single label: %v", err)
+		}
+		err := CheckURL(t.Context(), p, mustURL(t, "http://a.b.example.com/"))
+		assertDenied(t, err, "host not allowed")
+		if dials != 0 {
+			t.Fatalf("dial count = %d, want zero", dials)
+		}
+	})
+}

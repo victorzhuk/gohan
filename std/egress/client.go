@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -330,11 +329,33 @@ func hostAllowed(host, port string, patterns []string) bool {
 		if pPort != "" && pPort != port {
 			continue
 		}
-		if ok, _ := path.Match(strings.ToLower(pHost), host); ok {
+		if hostPatternMatches(strings.ToLower(pHost), host) {
 			return true
 		}
 	}
 	return false
+}
+
+// hostPatternMatches reports whether host equals the pattern label for
+// label, a `*` label standing for any one label. Any other pattern syntax
+// matches nothing, so a malformed pattern can never grant access.
+func hostPatternMatches(pattern, host string) bool {
+	if strings.ContainsAny(pattern, `?[]\`) {
+		return false
+	}
+	patternLabels, hostLabels := strings.Split(pattern, "."), strings.Split(host, ".")
+	if len(patternLabels) != len(hostLabels) {
+		return false
+	}
+	for i, label := range patternLabels {
+		if label == "*" {
+			continue
+		}
+		if strings.Contains(label, "*") || !strings.EqualFold(label, hostLabels[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *transport) denied(_ context.Context, u *url.URL, reason string) error {

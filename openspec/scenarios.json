@@ -4498,5 +4498,40 @@
     "capability": "stores",
     "origin": "repair-postgres-storage-bounds",
     "title": "historical and new unmarked migrations"
+  },
+  "identity.attach-requires-session-read": {
+    "capability": "identity",
+    "origin": "repair-identity-seams",
+    "title": "Attachment admission and replay"
+  },
+  "identity.feedback-requires-owner": {
+    "capability": "identity",
+    "origin": "repair-identity-seams",
+    "title": "Feedback admission"
+  },
+  "flow.feedback-target-session-consistent": {
+    "capability": "flow",
+    "origin": "repair-identity-seams",
+    "title": "Feedback target session consistency"
+  },
+  "sandbox.e2b-drain-bounded": {
+    "capability": "sandbox",
+    "origin": "repair-identity-seams",
+    "title": "Bound a response drain"
+  },
+  "sandbox.docker-cgnat-private-range": {
+    "capability": "sandbox",
+    "origin": "repair-identity-seams",
+    "title": "Classify shared IPv4 space"
+  },
+  "sandbox.docker-link-local-denied": {
+    "capability": "sandbox",
+    "origin": "repair-identity-seams",
+    "title": "Deny IPv4 link-local under private access"
+  },
+  "tools.egress-host-wildcard-single-label": {
+    "capability": "tools",
+    "origin": "repair-identity-seams",
+    "title": "Wildcard does not span labels"
   }
 }

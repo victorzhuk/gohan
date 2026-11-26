@@ -94,7 +94,7 @@ Rules:
 3. On resume, the originator principal is restored from the checkpoint and passed through `CredentialSource` (token exchange / on-behalf-of / service-issued) before any tool runs. The approver is available via `ApprovalFrom(ctx)` and recorded in journal and audit spans; tools never execute with approver rights.
 4. A sub-flow invoked from a tool (`FlowAsTool`) inherits `RootRunID` and sets `ParentRunID`; budget, `RunLimits`, spans and `Runs` recovery are keyed by the root. Sub-flow output enters the parent as a tool result and passes the tool-result guard. Isolation, effect derivation, nested suspension, child limits and fan-out failure policy are defined by `subflows`.
 5. Approval enters the system only through `Resume`; the harness sets `ResumeInput.Approver` from the verified transport principal in `ctx` and checks it against the `ApprovalPolicy` for the request's risk tier (`permission`) — `Approve()`, `Reject()`, `EditArgs()` and `ApproveScope()` take no principal. `Resume` fails with `ErrResumeInsideRun` when `ctx` carries a `RunInfo` (a tool, sub-flow, provider or decider cannot resume anything). No tool, model output, sub-flow or context provider can produce an approval; `ResumeInput` is not constructible from `ctx` inside a run.
-6. **Session ownership.** `SessionLog` records `SessionOwner{Tenant, Subject}` at the first append. `Send`, `Resume`, `Inspect`, `Sessions`/`UpdateSession`, `Feedback`, `SharedState`/`SetSharedState` and `evals.Import` require `PrincipalFrom(ctx)` to match the owner's tenant and either the subject or a `session:read` (read paths) / `session:write` (`Send`, `Resume`) scope; otherwise `ErrSessionForbidden` is returned before any store read. `SessionLog.Owner` (session metadata read by control and takeover paths) follows the same tenant rule and admits the owner or a session read, write or control scope — it is metadata and never grants history access. Child sessions (`subflows`) and shadow sessions (`release`) inherit the owner. `Recover` and the reaper are harness-internal and exempt.
+6. **Session ownership.** `SessionLog` records `SessionOwner{Tenant, Subject}` at the first append. `Attach`, `AttachStream`, `Inspect` and `Feedback` require an actual principal, anonymous invocation included, and MAY read only the run row when needed and the session owner metadata before authorization; they admit the owner or a same-tenant principal with `session:read` (`Attach`, `AttachStream`, `Inspect`) or `session:write` (`Feedback`) and fail closed when ownership metadata is missing. `Send`, `Resume`, `Sessions`/`UpdateSession`, `SharedState`/`SetSharedState` and `evals.Import` require `PrincipalFrom(ctx)` to match the owner's tenant and either the subject or a `session:read` (read paths) / `session:write` (`Send`, `Resume`) scope; otherwise `ErrSessionForbidden` is returned before any store read. `SessionLog.Owner` (session metadata read by control and takeover paths) follows the same tenant rule and admits the owner or a session read, write or control scope — it is metadata and never grants history access. Child sessions (`subflows`) and shadow sessions (`release`) inherit the owner. `Recover` and the reaper are harness-internal and exempt.
 7. Tool code reads identity from `PrincipalFrom(ctx)` only. `NewTool` accepts `ExcludeFields(names...)` to keep identity-like fields out of the schema, and `Build` warns when a tool schema contains fields matching a configurable identity pattern (`user_id`, `tenant`, `customer_id`, …).
 8. **Context values.** The values gohan carries in `ctx` are a closed set: `Principal`, `Credential`, `Approval`, `RunInfo`, the idempotency key and shared state. Keys are unexported and defined only in `core`; no other package can set or shadow them. Setters (`WithPrincipal`, `WithCredential`, `WithIdempotencyKey`) are called by transport and harness code only, never by tools, flows or `std`; `examples/` ships a depguard rule forbidding `context.WithValue` outside `core` and `adapter/*`. Every accessor returns an `ok` and never panics; outside a run all return `ok == false`. Required values are checked once at the seam: `Send`, `Invoke` and `Resume` return `ErrNoPrincipal` before `RunStarted` and before any store access, so downstream code assumes presence. Anything else a tool or flow needs (config, clients, tenant settings) is a constructor argument captured by the tool's `fn` (`tools` *Names and identity*), never a context value.
 
@@ -192,7 +192,7 @@ ID: `identity.http-auth-infrastructure-error`
 
 ### Requirement: Session ownership and resume boundaries
 
-A session is owned by the tenant that opened it. A call from another tenant MUST be refused before any store is read. A principal of the owner's tenant holding `session:read` MAY inspect without being the subject. A tool running inside a run MUST NOT consume that run's pending resume token. The recorded approver MUST come from the transport principal, with no API to pass another. A `Credential` MUST NOT appear in a checkpoint, an audit record or a span.
+The opening tenant owns the session. Attach, inspect and feedback MAY read only the run row when needed and owner metadata before authorization. Other operations retain their no-read guarantees. Same-tenant nonowners MAY inspect or attach with `session:read`, or submit feedback with `session:write`. Tools MUST NOT consume their run's pending resume token. The approver MUST be the transport principal, with no override API. Credentials MUST NOT enter checkpoints, audit records or spans.
 
 #### Scenario: cross-tenant send forbidden
 ID: `identity.session-forbidden-cross-tenant`
@@ -309,3 +309,31 @@ ID: `identity.nested-excluded-arguments-not-decoded`
 ID: `identity.anonymous-bypasses-no-authorization`
 - WHEN an anonymous run attempts to read another owner's session
 - THEN the store owner check refuses with `ErrSessionForbidden` and no session content is disclosed
+
+### Requirement: Attach requires session read ownership
+
+`Attach`, `AttachStream` and `Inspect` SHALL require an actual principal, including under anonymous invocation. They SHALL admit the session owner or a same-tenant principal with `session:read`. Missing ownership metadata SHALL fail closed. Admission MAY read only the run row and session owner metadata before authorization. It SHALL precede event subscription and payload reads.
+
+#### Scenario: Attachment admission and replay
+ID: `identity.attach-requires-session-read`
+- WHEN an owner or same-tenant principal with `session:read` attaches to a run
+- THEN both attach surfaces preserve cursor order and terminal behavior, forward one read error and stop, and honor early consumer termination
+- WHEN the principal is absent, cross-tenant or a same-tenant nonowner without the scope
+- THEN attachment returns `ErrNoPrincipal` or `ErrSessionForbidden` before subscription or event reads
+- WHEN required wiring or session ID is missing, or a run or owner lookup fails
+- THEN attachment fails closed without reading an event payload
+
+### Requirement: Feedback requires session write ownership
+
+`Stack.Feedback` SHALL require a principal and admit the owner or a same-tenant principal with `session:write`. Admission MAY read only owner metadata and the supplied run row. Store ownership checks SHALL remain. Configured audit SHALL record the authorized session and caller tenant.
+
+PostgreSQL `SessionLog.Owner` SHALL match Memory's metadata-only owner, read, write and control admission. It SHALL NOT use `Meta` or read history. Public operations SHALL enforce their required scope.
+
+#### Scenario: Feedback admission
+ID: `identity.feedback-requires-owner`
+- WHEN an owner or same-tenant principal with `session:write` submits feedback
+- THEN feedback is stored, and configured audit identifies the authorized session and caller tenant
+- WHEN the principal is absent, cross-tenant or a same-tenant nonowner lacks `session:write`
+- THEN feedback fails before storage, audit, event publication or telemetry
+- WHEN required wiring or session ID is missing, or a run or owner lookup fails
+- THEN feedback fails before storage, audit, event publication or telemetry

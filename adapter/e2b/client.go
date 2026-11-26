@@ -167,6 +167,9 @@ func statusErr(call string, status int) error {
 	return fmt.Errorf("gohan/e2b: %s: unexpected status %d", call, status)
 }
 
+// drainLimit bounds what an ignored response may make the client read before the body closes.
+const drainLimit = 64 << 10
+
 func (c *client) call(ctx context.Context, call, method, path string, in, out any) error {
 	resp, err := c.do(ctx, call, method, path, in)
 	if err != nil {
@@ -177,7 +180,7 @@ func (c *client) call(ctx context.Context, call, method, path string, in, out an
 		return statusErr(call, resp.StatusCode)
 	}
 	if out == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
 		return nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {

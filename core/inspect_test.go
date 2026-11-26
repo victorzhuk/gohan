@@ -150,3 +150,98 @@ func TestInspect(t *testing.T) {
 		}
 	})
 }
+
+func TestInspectAdmission(t *testing.T) {
+	t.Run("anonymous stack requires a principal", func(t *testing.T) {
+		runs, log, cps := inspectStores(t)
+		st, err := testBuild(AllowAnonymous(), WithStores(stores.Stores{SessionLog: log, Runs: runs, Checkpoints: cps}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if _, err := st.Inspect(context.Background(), "r1"); !errors.Is(err, types.ErrNoPrincipal) {
+			t.Fatalf("anonymous inspect err = %v, want ErrNoPrincipal", err)
+		}
+	})
+
+	t.Run("scoped same-tenant reader", func(t *testing.T) {
+		runs, log, cps := inspectStores(t)
+		inspectSeedSession(t, log, "s1")
+		inspectSeedRun(t, runs, stores.Run{SessionID: "s1", RunID: "r1", Flow: "f"})
+		st := inspectStack(runs, log, cps)
+		p := types.Principal{Tenant: "t1", Subject: "u2", Scopes: []string{types.ScopeSessionRead}}
+		view, err := st.Inspect(types.WithPrincipal(context.Background(), p), "r1")
+		if err != nil {
+			t.Fatalf("scoped inspect: %v", err)
+		}
+		if view.RunID != "r1" {
+			t.Fatalf("view run id = %q, want r1", view.RunID)
+		}
+	})
+
+	t.Run("denied inspect reads no checkpoint", func(t *testing.T) {
+		runs, log, cps := inspectStores(t)
+		inspectSeedSession(t, log, "s1")
+		inspectSeedRun(t, runs, stores.Run{SessionID: "s1", RunID: "r1", Flow: "f"})
+		guard := &checkpointGuard{MemoryCheckpoints: cps}
+		st, err := testBuild(WithStores(stores.Stores{SessionLog: log, Runs: runs, Checkpoints: guard}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		foreign := types.WithPrincipal(context.Background(), types.Principal{Tenant: "t2", Subject: "u9"})
+		if _, err := st.Inspect(foreign, "r1"); !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("foreign inspect err = %v, want ErrSessionForbidden", err)
+		}
+		if guard.pending != 0 {
+			t.Fatalf("denied inspect read %d checkpoints, want none", guard.pending)
+		}
+		if _, err := st.Inspect(inspectOwnerCtx(context.Background()), "r1"); err != nil {
+			t.Fatalf("owner inspect: %v", err)
+		}
+		if guard.pending != 1 {
+			t.Fatalf("owner inspect read %d checkpoints, want one", guard.pending)
+		}
+	})
+
+	t.Run("missing owner read fails closed", func(t *testing.T) {
+		runs, log, cps := inspectStores(t)
+		inspectSeedSession(t, log, "s1")
+		inspectSeedRun(t, runs, stores.Run{SessionID: "s1", RunID: "r1", Flow: "f"})
+		st, err := testBuild(WithStores(stores.Stores{SessionLog: logNoOwner{log}, Runs: runs, Checkpoints: cps}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if _, err := st.Inspect(inspectOwnerCtx(context.Background()), "r1"); !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("inspect without owner read err = %v, want ErrSessionForbidden", err)
+		}
+	})
+
+	t.Run("run lookup error fails closed", func(t *testing.T) {
+		runs, log, cps := inspectStores(t)
+		inspectSeedSession(t, log, "s1")
+		st, err := testBuild(WithStores(stores.Stores{SessionLog: log, Runs: runsByIDFunc{
+			Runs: runs,
+			byID: func(context.Context, string) (stores.Run, error) { return stores.Run{}, errBoom },
+		}, Checkpoints: cps}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		_, err = st.Inspect(inspectOwnerCtx(context.Background()), "r1")
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("inspect err = %v, want errBoom", err)
+		}
+	})
+
+	t.Run("owner lookup error fails closed", func(t *testing.T) {
+		runs, log, cps := inspectStores(t)
+		inspectSeedSession(t, log, "s1")
+		inspectSeedRun(t, runs, stores.Run{SessionID: "s1", RunID: "r1", Flow: "f"})
+		st, err := testBuild(WithStores(stores.Stores{SessionLog: ownerFailLog{MemorySessionLog: log, err: errBoom}, Runs: runs, Checkpoints: cps}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		_, err = st.Inspect(inspectOwnerCtx(context.Background()), "r1")
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("inspect err = %v, want errBoom", err)
+		}
+	})
+}

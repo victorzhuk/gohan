@@ -95,7 +95,7 @@ func (e *envdClient) put(ctx context.Context, path string, r io.Reader) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("gohan/e2b: put %q: unexpected status %d", path, resp.StatusCode)
 	}
@@ -274,6 +274,6 @@ func (e *envdClient) unary(ctx context.Context, method string, in any) error {
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		return fmt.Errorf("gohan/e2b: exec: %s: unexpected status %d: %s", method, resp.StatusCode, bytes.TrimSpace(excerpt))
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
 	return nil
 }

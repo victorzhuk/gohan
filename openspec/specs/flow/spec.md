@@ -60,7 +60,7 @@ type Feedback struct {
 	Version    int64
 }
 
-func (s *Stack) Feedback(ctx context.Context, f Feedback) error
+func (s *Stack) Feedback(ctx context.Context, sessionID string, f stores.Feedback) error
 
 type HandoffContext struct {
 	Reason string
@@ -109,7 +109,7 @@ Streams returned by `Send`, `Resume` and `Attach` follow the error-tuple protoco
 
 **Titles.** `std/flow.Title` is an `Extract[string]` recipe (at most six words, no tools) run by the harness after the first `Done` of a session's first primary run, as its own governed run of `Kind: SessionChild` with cost tag `title`, on the profile from `agent.WithTitleProfile` (default: the cheapest profile in the stack); the result is written with `UpdateSession`. A session whose `TitleLocked` is set is never retitled; a fork inherits the parent's title with the suffix `(edited)` and is not titled again. Until a title exists the index holds an empty `Title`.
 
-**Feedback.** `Stack.Feedback` records a user or application signal about a run or one assistant message: `Value` is `bool`, `float64` or `string` (categorical); `Name` matches the tool-name grammar. It is owner-checked like `Inspect`, idempotent on `(Target, Name, Subject)` — a later call overwrites and bumps `Version` — and stored through the `FeedbackStore` port (`stores`). `Comment` and `Correction` carry `OriginUser` and are never assembled into a request, written to notes or subject memory, or shown to the model; they exist for evals and operators. Each call appends an audit record `feedback`, emits `FeedbackRecorded` on the run's `EventLog` when one exists, and increments `gohan.feedback{name, flow, release, variant}` (`telemetry`).
+**Feedback.** `Stack.Feedback` records a user or application signal about a run or one assistant message: `Value` is `bool`, `float64` or `string` (categorical); `Name` matches the tool-name grammar. It admits the caller like `Inspect`, fills an empty `Target.SessionID` from `sessionID`, and refuses an empty `sessionID`, a different `Target.SessionID` or a run of another session. It is idempotent on `(Target, Name, Subject)` — a later call overwrites and bumps `Version` — and stored through the `FeedbackStore` port (`stores`). `Comment` and `Correction` carry `OriginUser` and are never assembled into a request, written to notes or subject memory, or shown to the model; they exist for evals and operators. Each call appends an audit record `feedback` when a decision audit is configured in `ctx` (no sink, no record), emits `FeedbackRecorded` on the run's `EventLog` when one exists, and increments `gohan.feedback{name, flow, release, variant}` (`telemetry`).
 
 `Continue` runs one assistant turn on the existing history without appending input; it is owner-checked and follows the same lifecycle, lease, limits and idempotency rules as `Send`, and fails with `ErrEmptyHistory` on a session without messages. Regenerate is `Stores.ForkSession(s, lastUserMessage)` then `Continue`; editing a message is `ForkSession(s, messageBefore)` then `Send(edited)`.
 
@@ -405,3 +405,15 @@ ID: `flow.native-tools-single-source`
 - WHEN a `NativeSpec` declares `Tools` and its `Request` carries a different tool list
 - THEN resolution derives `Request.Tools` from `NativeSpec.Tools`, and the resolved flow executes exactly the derived set
 
+### Requirement: Feedback targets identify the authorized session
+
+The flow Contract SHALL declare `func (s *Stack) Feedback(ctx context.Context, sessionID string, f stores.Feedback) error`. Audit requires a configured sink.
+
+Before admission, `Feedback` SHALL fill an empty target session from `sessionID`. It SHALL reject an empty `sessionID`, a different target session, or a run from another session. Refusal or lookup failure SHALL precede storage, audit, events and telemetry.
+
+#### Scenario: Feedback target session consistency
+ID: `flow.feedback-target-session-consistent`
+- WHEN an authorized caller submits feedback with an empty target session ID
+- THEN the method argument supplies the target session ID before authorization and storage
+- WHEN the target session ID contradicts the method argument or the target run belongs to another session
+- THEN the call fails before feedback storage, audit, event publication or telemetry

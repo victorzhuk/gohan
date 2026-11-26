@@ -29,7 +29,7 @@ func TestAttach(t *testing.T) {
 			}
 			return lenEvents(t, conv, runID) >= 3
 		})
-		res := collectStream(conv.Attach(ctx, runID, 0))
+		res := collectStream(conv.Attach(principalCtx(ctx), runID, 0))
 		if res.err != nil {
 			t.Fatalf("attach: %v", res.err)
 		}
@@ -81,7 +81,7 @@ func TestAttach(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			n := 0
-			for _, err := range conv.Attach(ctx, runID, 2) {
+			for _, err := range conv.Attach(principalCtx(ctx), runID, 2) {
 				if err != nil {
 					done <- err
 					return

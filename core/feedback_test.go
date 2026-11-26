@@ -44,22 +44,14 @@ func feedbackLabels(attrs []types.Attr) map[string]string {
 
 // feedbackFixture wires a Stack whose feedback store resolves "s1" to the
 // t-a/u1 owner and whose audit trail and event log are fresh memory stores.
-func feedbackFixture(t *testing.T, sink types.Telemetry) (*Stack, *stores.MemoryFeedback, *stores.MemoryAuditLog, *stores.MemoryEventLog) {
+func feedbackFixture(t *testing.T, sink types.Telemetry) (*Stack, *countingFeedback, *stores.MemoryAuditLog, *stores.MemoryEventLog) {
 	t.Helper()
-	fb := stores.NewMemoryFeedback(
-		stores.WithMemoryFeedbackPrincipals(types.PrincipalFrom),
-		stores.WithFeedbackSessionOwner(func(_ context.Context, id string) (types.SessionOwner, error) {
-			if id != "s1" {
-				return types.SessionOwner{}, errors.New("no such session")
-			}
-			return types.SessionOwner{Tenant: "t-a", Subject: "u1"}, nil
-		}),
-	)
+	fb, log, runs := feedbackStores(t)
 	audit := stores.NewMemoryAuditLog()
 	events := stores.NewMemoryEventLog()
 	s, err := testBuild(
 		WithTenant(types.Tenant{ID: "t-a"}),
-		WithStores(stores.Stores{Feedback: fb, Audit: audit, EventLog: events}),
+		WithStores(stores.Stores{Feedback: fb, Audit: audit, EventLog: events, SessionLog: log, Runs: runs}),
 	)
 	if err != nil {
 		t.Fatalf("build: %v", err)
@@ -68,6 +60,26 @@ func feedbackFixture(t *testing.T, sink types.Telemetry) (*Stack, *stores.Memory
 		s.telemetry = sink
 	}
 	return s, fb, audit, events
+}
+
+// feedbackStores builds the feedback stack's stores: a session log seeded
+// with s1 owned by t-a/u1, a runs store holding r1 in s1, and a feedback
+// store whose owner check reads the session log.
+func feedbackStores(t *testing.T) (*countingFeedback, *sessionGuard, *stores.MemoryRuns) {
+	t.Helper()
+	log := &sessionGuard{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+	if _, err := log.Append(feedbackOwnerCtx(), "s1", 0, types.Message{Role: types.RoleUser}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	runs := stores.NewMemoryRuns()
+	if _, err := runs.Start(context.Background(), stores.Run{SessionID: "s1", RunID: "r1", Flow: "support"}, stores.LeaseTTL); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	fb := &countingFeedback{MemoryFeedback: stores.NewMemoryFeedback(
+		stores.WithMemoryFeedbackPrincipals(types.PrincipalFrom),
+		stores.WithFeedbackSessionOwner(log.Owner),
+	)}
+	return fb, log, runs
 }
 
 func feedbackOwnerCtx() context.Context {
@@ -190,11 +202,19 @@ func TestStackFeedback(t *testing.T) {
 	})
 
 	t.Run("flow.feedback-owner-checked", func(t *testing.T) {
-		s, fb, audit, events := feedbackFixture(t, nil)
+		sink := &feedbackSink{}
+		s, fb, audit, events := feedbackFixture(t, sink)
 		foreign := types.WithPrincipal(context.Background(), types.Principal{Tenant: "t-b", Subject: "u2"})
 		err := s.Feedback(foreign, "s1", feedbackSignal())
 		if !errors.Is(err, types.ErrSessionForbidden) {
 			t.Fatalf("foreign tenant: %v, want ErrSessionForbidden", err)
+		}
+		unscoped := types.WithPrincipal(context.Background(), types.Principal{Tenant: "t-a", Subject: "u2"})
+		if err := s.Feedback(unscoped, "s1", feedbackSignal()); !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("same-tenant nonowner: %v, want ErrSessionForbidden", err)
+		}
+		if fb.puts != 0 {
+			t.Fatalf("refused calls wrote %d rows, want none", fb.puts)
 		}
 		if rows := feedbackRows(t, fb); len(rows) != 0 {
 			t.Fatalf("rows after refused call = %+v, want none", rows)
@@ -204,6 +224,9 @@ func TestStackFeedback(t *testing.T) {
 		}
 		if evs := eventRecords(t, events, "r1"); len(evs) != 0 {
 			t.Fatalf("events after refused call = %+v, want none", evs)
+		}
+		if len(sink.counts)+len(sink.records) != 0 {
+			t.Fatalf("telemetry after refused call = %+v/%+v, want none", sink.counts, sink.records)
 		}
 	})
 }

@@ -690,7 +690,7 @@ func TestEgressProxyAuthority(t *testing.T) {
 		"203.0.113.22": plainAllowed.loopbackAddr(),
 	})
 	policy := types.EgressPolicy{
-		Allow:         []string{"*.test"},
+		Allow:         []string{"*.fixture.test", "*.test"},
 		Schemes:       []string{"http", "https"},
 		PrivateRanges: types.AllowPrivate,
 		Timeout:       5 * time.Second,

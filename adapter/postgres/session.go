@@ -341,6 +341,35 @@ func (s *SessionLog) Meta(ctx context.Context, sessionID string) (stores.Session
 	}, nil
 }
 
+// Owner reports the session owner to a principal the session admits for
+// metadata reads: the owner, or the owner's tenant with a session read,
+// write or control scope. Only the owner column is read.
+func (s *SessionLog) Owner(ctx context.Context, sessionID string) (types.SessionOwner, error) {
+	p, err := s.principal(ctx)
+	if err != nil {
+		return types.SessionOwner{}, err
+	}
+	var owner []byte
+	err = poolConn{s.db.pool}.QueryRow(ctx,
+		`SELECT owner FROM session_record WHERE session_id = $1`, sessionID).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return types.SessionOwner{}, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
+	}
+	if err != nil {
+		return types.SessionOwner{}, fmt.Errorf("load session %s: %w", sessionID, err)
+	}
+	var o types.SessionOwner
+	if err := json.Unmarshal(owner, &o); err != nil {
+		return types.SessionOwner{}, fmt.Errorf("decode session owner: %w", err)
+	}
+	for _, scope := range []string{scopeSessionRead, scopeSessionWrite, types.ScopeSessionControl} {
+		if checkSessionAccess(p, o, scope) == nil {
+			return o, nil
+		}
+	}
+	return types.SessionOwner{}, fmt.Errorf("session %s: %w", sessionID, types.ErrSessionForbidden)
+}
+
 var _ stores.SessionMetaReader = (*SessionLog)(nil)
 
 // Append assigns message ids, wraps every message in a record envelope and

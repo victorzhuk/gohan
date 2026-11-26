@@ -405,3 +405,75 @@ func TestEgressRulesPermitListedIPs(t *testing.T) {
 		t.Fatal("counted deny missing")
 	}
 }
+
+// ruleIndex returns the position of the first rule containing needle, or -1.
+func ruleIndex(rules []string, needle string) int {
+	return slices.IndexFunc(rules, func(r string) bool { return strings.Contains(r, needle) })
+}
+
+// TestEgressRulesRanges pins the IPv4 range decisions the rule builder
+// encodes, without a daemon: shared address space follows the
+// private-range decision, and link-local is denied ahead of every
+// ACCEPT under both policies.
+func TestEgressRulesRanges(t *testing.T) {
+	t.Run("sandbox.docker-cgnat-private-range", func(t *testing.T) {
+		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
+			w := &workspace{
+				policy:         types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
+				egressAllowIPs: []string{"203.0.113.9"},
+			}
+			rules := w.egressRules()
+			lo := ruleIndex(rules, "-o lo -j ACCEPT")
+			if lo < 0 {
+				t.Fatal("loopback ACCEPT missing")
+			}
+			cgnat := ruleIndex(rules, "-d 100.64.0.0/10 -j ACCEPT")
+			if pr == types.DenyPrivate {
+				if cgnat >= 0 {
+					t.Fatal("DenyPrivate chain admits 100.64.0.0/10")
+				}
+				if last := rules[len(rules)-1]; last != "iptables -A "+egressChain+" -j "+egressDenyChain {
+					t.Fatalf("last rule = %q, want the counted deny jump", last)
+				}
+				continue
+			}
+			if cgnat < 0 {
+				t.Fatal("AllowPrivate chain has no 100.64.0.0/10 ACCEPT rule")
+			}
+			if linkLocal := ruleIndex(rules, linkLocalCIDR); cgnat < lo || cgnat < linkLocal {
+				t.Fatalf("CGNAT ACCEPT at %d precedes loopback at %d or link-local deny at %d", cgnat, lo, linkLocal)
+			}
+			if allow := ruleIndex(rules, "-d 203.0.113.9 -j ACCEPT"); allow < 0 || cgnat > allow {
+				t.Fatalf("CGNAT ACCEPT at %d does not precede the allowlist rule at %d", cgnat, allow)
+			}
+			if cgnat == len(rules)-1 {
+				t.Fatal("CGNAT ACCEPT is the last rule; the counted deny fell off")
+			}
+		}
+	})
+	t.Run("sandbox.docker-link-local-denied", func(t *testing.T) {
+		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
+			w := &workspace{
+				policy:         types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
+				egressAllowIPs: permittedAllowIPs([]net.IP{mustIP(t, "169.254.1.1"), mustIP(t, "203.0.113.9")}, pr),
+			}
+			if slices.Contains(w.egressAllowIPs, "169.254.1.1") {
+				t.Fatal("explicit allowlist reopened IPv4 link-local")
+			}
+			rules := w.egressRules()
+			lo := ruleIndex(rules, "-o lo -j ACCEPT")
+			linkLocal := ruleIndex(rules, "-d "+linkLocalCIDR+" -j "+egressDenyChain)
+			if linkLocal < 0 {
+				t.Fatal("link-local deny rule missing")
+			}
+			if linkLocal < lo {
+				t.Fatalf("link-local deny at %d precedes the loopback ACCEPT at %d", linkLocal, lo)
+			}
+			for i, r := range rules {
+				if i != lo && i < linkLocal && strings.Contains(r, "-j ACCEPT") {
+					t.Fatalf("ACCEPT rule at %d precedes the link-local deny at %d: %s", i, linkLocal, r)
+				}
+			}
+		}
+	})
+}

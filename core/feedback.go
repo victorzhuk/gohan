@@ -13,12 +13,21 @@ const MetricFeedback = "gohan.feedback"
 
 var errFeedbackStoreMissing = fmt.Errorf("gohan: feedback store is not wired")
 
+// errFeedbackTargetMismatch refuses a signal whose target names a session
+// other than the one the call authorizes.
+var errFeedbackTargetMismatch = fmt.Errorf("gohan: feedback target session differs from the session argument")
+
 // auditFeedback classifies the feedback audit record.
 const auditFeedback stores.AuditKind = "feedback"
 
-// Feedback records one feedback signal for a session: the store write is
-// owner-checked and idempotent per name, the audit trail gains a feedback
-// record, a run with an event log gains the FeedbackRecorded event, and
+// Feedback records one feedback signal for a session. An actual principal
+// must own the session or carry session:write in the owner's tenant;
+// admission reads only the session owner metadata and, for a run target,
+// the run row. An empty target session takes the sessionID argument; a
+// target naming another session, or a run of another session, is refused
+// before anything is written. The store write stays owner-checked, the
+// audit trail gains a feedback record when a decision audit is configured,
+// a run with an event log gains the FeedbackRecorded event, and
 // gohan.feedback emits with the name and flow labels. A numeric value
 // records a histogram; any other value counts.
 func (s *Stack) Feedback(ctx context.Context, sessionID string, f stores.Feedback) error {
@@ -26,8 +35,32 @@ func (s *Stack) Feedback(ctx context.Context, sessionID string, f stores.Feedbac
 	if fb == nil {
 		return errFeedbackStoreMissing
 	}
+	p, ok := types.PrincipalFrom(ctx)
+	if !ok {
+		return types.ErrNoPrincipal
+	}
 	if f.Target.SessionID == "" {
 		f.Target.SessionID = sessionID
+	}
+	if f.Target.SessionID != sessionID {
+		return errFeedbackTargetMismatch
+	}
+	target := f.Target.SessionID
+	if err := authorizeSession(ctx, sessionOwnerReader(s.stores.SessionLog), p, target, types.ScopeSessionWrite); err != nil {
+		return fmt.Errorf("feedback for session %s: %w", target, err)
+	}
+	if f.Target.RunID != "" {
+		byID, ok := s.stores.Runs.(runByIDReader)
+		if !ok {
+			return fmt.Errorf("feedback for run %s: run lookup is not wired: %w", f.Target.RunID, types.ErrSessionForbidden)
+		}
+		run, err := byID.ByID(ctx, f.Target.RunID)
+		if err != nil {
+			return fmt.Errorf("feedback for run %s: %w", f.Target.RunID, err)
+		}
+		if run.SessionID != target {
+			return fmt.Errorf("feedback for run %s: run is outside the authorized session: %w", f.Target.RunID, types.ErrSessionForbidden)
+		}
 	}
 	version, err := fb.PutFeedback(ctx, f)
 	if err != nil {
@@ -37,9 +70,9 @@ func (s *Stack) Feedback(ctx context.Context, sessionID string, f stores.Feedbac
 	if a, ok := decisionAuditFrom(ctx); ok {
 		if err := a.Append(ctx, stores.AuditRecord{
 			Kind:      auditFeedback,
-			SessionID: sessionID,
+			SessionID: target,
 			RunID:     f.Target.RunID,
-			Tenant:    s.tenant.ID,
+			Tenant:    p.Tenant,
 			Decision:  f.Name,
 		}); err != nil {
 			return err

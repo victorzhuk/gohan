@@ -68,9 +68,9 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
 | `flags` | Feature flags | 7 |
-| `flow` | Flow and Conversation | 37 |
+| `flow` | Flow and Conversation | 38 |
 | `guards` | Guards and provenance | 11 |
-| `identity` | Identity, approval and run trees | 30 |
+| `identity` | Identity, approval and run trees | 32 |
 | `interop` | Interop: MCP client and server | 23 |
 | `languages` | Embedded languages and definitions | 8 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
@@ -84,7 +84,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `release` | Release safety: shadow runs, release identity, evals | 27 |
 | `routing` | routing | 5 |
 | `runtime` | Runtimes and stepper | 63 |
-| `sandbox` | Sandboxed execution | 57 |
+| `sandbox` | Sandboxed execution | 60 |
 | `skills` | Skills | 16 |
 | `smoke` | No spec dir: send through each constructor | 1 |
 | `stores` | Store ports | 121 |
@@ -94,7 +94,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `suspension` | Suspension and resume | 8 |
 | `taint` | Information-flow control (taint) | 21 |
 | `telemetry` | Telemetry and prompt sources | 22 |
-| `tools` | Tools | 61 |
+| `tools` | Tools | 62 |
 | `working-state` | Durable working state | 15 |
 <!-- scenario-counts:end -->
 
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 898 scenarios in `openspec/scenarios.json`.
+Total: 905 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 
