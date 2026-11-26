@@ -29,7 +29,7 @@ func TestRestartReplay(t *testing.T) {
 		pause:   17,
 		gate:    make(chan struct{}),
 	}
-	f := newLiveFixture(t, model)
+	f := newFixtureWithModel(t, model, nil)
 	release := sync.OnceFunc(func() { close(model.gate) })
 	t.Cleanup(release)
 

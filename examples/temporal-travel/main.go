@@ -15,6 +15,7 @@ import (
 	"iter"
 	"os"
 	"slices"
+	"sync"
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/permission"
@@ -56,15 +57,31 @@ func (f *LiveFlags) Snapshot() map[string]any {
 
 // travelTools carries what one booking run did: the executed step
 // marks, the activity counters the fixtures increment, one entry per
-// step the run recorded.
+// step the run recorded. The live witness serves bookings from two
+// worker instances at once, so the counters take a lock.
 type travelTools struct {
+	mu       sync.Mutex
 	steps    []string
 	searches int
 	bookings int
 }
 
 func (tt *travelTools) mark(step string) {
+	tt.mu.Lock()
+	defer tt.mu.Unlock()
 	tt.steps = append(tt.steps, step)
+}
+
+func (tt *travelTools) countSearch() {
+	tt.mu.Lock()
+	defer tt.mu.Unlock()
+	tt.searches++
+}
+
+func (tt *travelTools) countBooking() {
+	tt.mu.Lock()
+	defer tt.mu.Unlock()
+	tt.bookings++
 }
 
 // Trip is one booking run over memory stores.
@@ -229,13 +246,11 @@ func (t *Trip) RecoverReplay(ctx context.Context) error {
 	return t.stack.Recover(t.ctx(ctx), 8)
 }
 
-// ReplayStep re-enters the suspended run from fresh live wiring: a new
-// conversation over the same stores resumes the ask, the journal answers
-// the already-completed search, and the booking step re-executes exactly
-// once. It reports whether the replay advanced the run without repeating
-// the completed activity.
-func (t *Trip) ReplayStep(ctx context.Context) (bool, error) {
-	probe := &Trip{
+// probe re-enters the trip's stores with fresh live wiring: a new stack
+// and conversation over the same stores, no live state carried over. A
+// recovery, a second process and the live witness all re-enter this way.
+func (t *Trip) probe() (*Trip, error) {
+	p := &Trip{
 		rt:       t.rt,
 		flags:    t.flags,
 		sessions: t.sessions,
@@ -244,7 +259,20 @@ func (t *Trip) ReplayStep(ctx context.Context) (bool, error) {
 		journal:  t.journal,
 		events:   t.events,
 	}
-	if err := probe.start(); err != nil {
+	if err := p.start(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// ReplayStep re-enters the suspended run from fresh live wiring: a new
+// conversation over the same stores resumes the ask, the journal answers
+// the already-completed search, and the booking step re-executes exactly
+// once. It reports whether the replay advanced the run without repeating
+// the completed activity.
+func (t *Trip) ReplayStep(ctx context.Context) (bool, error) {
+	probe, err := t.probe()
+	if err != nil {
 		return false, err
 	}
 	searches := t.rt.searches

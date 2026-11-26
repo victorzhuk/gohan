@@ -89,7 +89,13 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 	c.consolidationAudit = stack.stores.Audit
 	c.evaluator = stack.evaluator
 	c.newRun = func(ctx context.Context, sessionID string, lease stores.Lease, input []Message) (context.Context, runtime.AgentRun, error) {
-		ledger := chains.NewLimitsState(chains.WithCostTelemetry(c.telemetry))
+		ledger, inherited := chains.LimitsStateFrom(ctx)
+		if !inherited || adoptedFrom(ctx) == nil {
+			// The adopted child keeps the boundary's ledger branch, so its
+			// metered spend charges the parent's tree; every other run
+			// allocates its own ledger.
+			ledger = chains.NewLimitsState(chains.WithCostTelemetry(c.telemetry))
+		}
 		ctx = chains.WithLimitsState(ctx, ledger)
 		ctx = chains.WithRunLimits(ctx, cfg.limits)
 

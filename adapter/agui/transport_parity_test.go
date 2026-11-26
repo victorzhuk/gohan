@@ -1,11 +1,9 @@
 package agui
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -272,29 +270,4 @@ func sseData(frames []sseFrame) []json.RawMessage {
 		out[i] = fr.data
 	}
 	return out
-}
-
-// postAt posts one run input to an explicit server base URL, mirroring
-// f.post for a server built over the same fixture.
-func postAt(t *testing.T, base string, in RunAgentInput) []sseFrame {
-	t.Helper()
-	body, err := json.Marshal(in)
-	if err != nil {
-		t.Fatalf("marshal run input: %v", err)
-	}
-	req, err := http.NewRequest(http.MethodPost, base+"/run", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 5 * time.Second}
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("POST %s/run: %v", base, err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("POST %s/run status = %d, want 200", base, res.StatusCode)
-	}
-	return parseSSE(t, res.Body)
 }

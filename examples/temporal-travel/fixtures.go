@@ -38,16 +38,20 @@ func (offlineCredentials) Credentials(_ context.Context, _ types.Principal) (typ
 
 // toolChain journals every effectful call: a call whose journal entry is
 // Completed replays its recorded result instead of executing again, so a
-// replay re-runs the step without re-running the activity.
+// replay re-runs the step without re-running the activity. The key's
+// session is the run's own session, so per-operation sessions key their
+// entries apart; the trip's one offline session resolves to flowName.
 func (t *Trip) toolChain() chains.ToolChain {
 	return chains.ToolChain{{
 		Name: "journal",
 		Kind: chains.KindJournal,
 		Use: func(next types.ToolFunc) types.ToolFunc {
 			return func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
-				// The trip runs one session; recovery re-drives must
-				// reach the same journal key the live drive wrote.
-				key := types.CallKey{SessionID: flowName, CallID: call.ID}
+				// Recovery re-drives must reach the same journal key
+				// the live drive wrote: the run identity carries the
+				// session on the first pass and from the checkpoint on
+				// the resumed one.
+				key := types.CallKey{SessionID: runSession(ctx), CallID: call.ID}
 				entry, created, err := t.journal.Reserve(ctx, key, call.Name, stores.Fingerprint(call.Name+":"+string(call.Args)), json.RawMessage(call.Args))
 				if err != nil {
 					return types.ToolResult{}, err
@@ -65,6 +69,18 @@ func (t *Trip) toolChain() chains.ToolChain {
 	}}
 }
 
+// runSession resolves the journal key's session from the run identity the
+// drive carries. The trip runs one session, so the offline flow resolves
+// to flowName; the live witness's per-operation sessions each key their
+// own entries.
+func runSession(ctx context.Context) string {
+	info, ok := types.RunInfoFrom(ctx)
+	if !ok || info.SessionID == "" {
+		return flowName
+	}
+	return info.SessionID
+}
+
 // tools builds the offline tool doubles. Every result is fixed here, so
 // a run never touches a network or a filesystem. search_flights is
 // effectful on purpose: the journal records it, so a replay re-runs the
@@ -74,24 +90,24 @@ func (t *Trip) tools() []types.Tool {
 		&countingTool{
 			name:    "search_flights",
 			effect:  types.SideEffect,
-			hit:     &t.rt.searches,
+			hit:     t.rt.countSearch,
 			outcome: "AF123 Paris->Tokyo",
 		},
 		&countingTool{
 			name:    "book_flight",
 			effect:  types.SideEffect,
-			hit:     &t.rt.bookings,
+			hit:     t.rt.countBooking,
 			outcome: "booking confirmed",
 		},
 	}
 }
 
-// countingTool is a fixture tool that counts its own executions, so a
-// test can tell a replay from a re-run.
+// countingTool is a fixture tool that counts its own executions through
+// its hit hook, so a test can tell a replay from a re-run.
 type countingTool struct {
 	name    string
 	effect  types.Effect
-	hit     *int
+	hit     func()
 	outcome string
 }
 
@@ -104,7 +120,7 @@ func (c *countingTool) Spec() types.ToolSpec {
 }
 
 func (c *countingTool) Call(_ context.Context, _ jsontext.Value) (types.ToolResult, error) {
-	*c.hit++
+	c.hit()
 	return types.ToolResult{
 		Content: []types.Block{types.Text{Text: c.outcome}},
 		Outcome: types.Succeeded,

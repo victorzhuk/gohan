@@ -297,7 +297,8 @@ func NewConversation(stack *Stack, spec string, rt runtime.Runtime, opts ...Conv
 // acquired before history loads or the input is appended, so a refused
 // send costs no append and a duplicate operation id reattaches to the
 // recorded run's events. A session under human control appends without
-// acquiring a run.
+// acquiring a run. A sub-flow child that is lent a run drives it instead
+// of acquiring one.
 func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		if err := requirePrincipal(ctx, c.allowAnonymous); err != nil {
@@ -342,36 +343,50 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			return
 		}
 		key, _ := IdempotencyKey(ctx)
-		runID, rerr := newRunID()
-		if rerr != nil {
-			yield(nil, rerr)
-			return
+		cr := c.adoptedChildRun(ctx, sessionID, key)
+		runID := ""
+		var lease stores.Lease
+		if cr != nil {
+			runID, lease = cr.info.RunID, cr.cell.get()
+		} else {
+			var rerr error
+			runID, rerr = newRunID()
+			if rerr != nil {
+				yield(nil, rerr)
+				return
+			}
 		}
 		pre := NewPreemptor()
 		if err := c.admitRun(runID, pre); err != nil {
 			yield(nil, err)
 			return
 		}
-		lease, serr := c.runs.Start(ctx, stores.Run{
-			SessionID:      c.shadowSession(sessionID, runID),
-			RunID:          runID,
-			Flow:           c.spec,
-			OperationID:    key,
-			Mode:           c.runMode(),
-			NoticeEndpoint: c.noticeEndpoint,
-		}, stores.LeaseTTL)
-		if serr != nil {
-			c.dropRun(runID)
-			var exists stores.OperationExistsError
-			if errors.As(serr, &exists) {
-				c.reattach(ctx, exists.RunID, yield)
+		if cr == nil {
+			var serr error
+			lease, serr = c.runs.Start(ctx, stores.Run{
+				SessionID:      c.shadowSession(sessionID, runID),
+				RunID:          runID,
+				Flow:           c.spec,
+				OperationID:    key,
+				Mode:           c.runMode(),
+				NoticeEndpoint: c.noticeEndpoint,
+			}, stores.LeaseTTL)
+			if serr != nil {
+				c.dropRun(runID)
+				var exists stores.OperationExistsError
+				if errors.As(serr, &exists) {
+					c.reattach(ctx, exists.RunID, yield)
+					return
+				}
+				yield(nil, serr)
 				return
 			}
-			yield(nil, serr)
-			return
 		}
 		c.track(sessionID, runID)
 		ctx = c.runIdentityCtx(ctx, runID, sessionID)
+		if cr != nil {
+			ctx = types.WithSink(withAdoptedRun(ctx, cr), dropSink{})
+		}
 		if !c.appendInput(ctx, lease, sessionID, msg, yield) {
 			c.dropRun(runID)
 			return
@@ -390,10 +405,42 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 	}
 }
 
+// adoptedChildRun reports the call-boundary run this send takes over, or
+// nil when the send must acquire its own root run. Ambient identity alone
+// never qualifies: the private capability, the boundary's identity, its
+// session and its principal must all agree with this conversation's stack.
+// The claim is spent only by a qualifying send, and a failed send after it
+// starts a root run, because one row has one driver.
+func (c *conversation) adoptedChildRun(ctx context.Context, sessionID, key string) *childRun {
+	cr := childRunFrom(ctx)
+	if cr == nil {
+		return nil
+	}
+	a, hasInfo := types.RunInfoFrom(ctx)
+	p, hasPrincipal := types.PrincipalFrom(ctx)
+	switch {
+	case !hasInfo, !hasPrincipal,
+		cr.stack != c.stack, !sameStore(cr.runs, c.runs),
+		a.RunID != cr.info.RunID, a.RootRunID != cr.info.RootRunID,
+		a.ParentRunID != cr.info.ParentRunID, a.Depth != cr.info.Depth,
+		p.Tenant != cr.principal.Tenant, p.Subject != cr.principal.Subject,
+		!sameScopes(p.Scopes, cr.principal.Scopes),
+		sessionID != cr.info.SessionID, key != "",
+		c.detached, c.shadow, c.stallAction == StallDetach,
+		c.runMode() != cr.info.Mode:
+		return nil
+	}
+	if !cr.claim() {
+		return nil
+	}
+	return cr
+}
+
 // runIdentityCtx replaces the drive context's run identity with the run
 // the conversation just acquired: the gate and journal read it from the
-// context, and a caller-supplied ambient RunInfo must not survive. Send
-// starts an independent root, so RootRunID is the acquired run itself.
+// context, and a caller-supplied ambient RunInfo must not survive. An
+// acquired run roots its own tree; an adopted run keeps the root its
+// call boundary gave it.
 func (c *conversation) runIdentityCtx(ctx context.Context, runID, sessionID string) context.Context {
 	info := types.RunInfo{
 		Flow:      c.spec,
@@ -447,7 +494,7 @@ func (c *conversation) runIdentityCtx(ctx context.Context, runID, sessionID stri
 				Kind:      stores.AuditRunStarted,
 				SessionID: sessionID,
 				RunID:     runID,
-				RootRunID: runID,
+				RootRunID: info.RootRunID,
 				Flow:      c.spec,
 				ReleaseID: info.ReleaseID,
 				Variant:   c.resolveVariant(info.Flags),
@@ -541,7 +588,7 @@ func (c *conversation) appendInput(ctx context.Context, lease stores.Lease, sess
 		}
 	}
 	if err != nil {
-		lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
+		lc := NewLifecycle(c.verifyOptions([]LifecycleOption{lifecycleRuns(ctx, c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 		if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
 			yield(nil, ferr)
 			return false

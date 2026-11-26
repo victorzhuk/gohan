@@ -105,16 +105,26 @@ type outcome struct {
 	executed  bool
 }
 
-// executed records the tools the batch actually ran, in order.
-var executed []string
+// executed records the tools the batch actually ran, in order. Live
+// workers deliver from several goroutines, so appends take the lock; the
+// offline scenarios read and reset it serially between drives.
+var (
+	executedMu sync.Mutex
+	executed   []string
+)
 
-func recordExecution(tool string) { executed = append(executed, tool) }
+func recordExecution(tool string) {
+	executedMu.Lock()
+	defer executedMu.Unlock()
+	executed = append(executed, tool)
+}
 
 // invoiceTool is the side-effecting fixture the scripted batch draws on.
 // It records every execution so the tests can count real side effects.
 type invoiceTool struct {
 	mu    sync.Mutex
 	calls []string
+	hold  chan struct{}
 }
 
 func (t *invoiceTool) Spec() types.ToolSpec {
@@ -126,9 +136,19 @@ func (t *invoiceTool) Spec() types.ToolSpec {
 	}
 }
 
-func (t *invoiceTool) Call(_ context.Context, args jsontext.Value) (types.ToolResult, error) {
+func (t *invoiceTool) Call(ctx context.Context, args jsontext.Value) (types.ToolResult, error) {
 	var in invoiceJob
 	_ = json.Unmarshal(args, &in)
+	t.mu.Lock()
+	hold := t.hold
+	t.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return types.ToolResult{}, ctx.Err()
+		}
+	}
 	t.mu.Lock()
 	t.calls = append(t.calls, in.Invoice)
 	t.mu.Unlock()
@@ -143,6 +163,15 @@ func (t *invoiceTool) ran() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.calls...)
+}
+
+// holdEffects parks the send behind release until the channel closes or
+// the run context ends: the live witness holds the worker between
+// operation admission and the recorded effect.
+func (t *invoiceTool) holdEffects(release chan struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.hold = release
 }
 
 // scriptedModel replays the flow: it calls invoice.send once per drive,

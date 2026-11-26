@@ -67,7 +67,8 @@ def ndjson(events):
 
 def run_script(registry_path, args, stdin_data=""):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--registry", str(registry_path)] + args,
+        [sys.executable, str(SCRIPT), "--registry", str(registry_path),
+         "--bindings", str(Path(registry_path).parent / "bindings.json")] + args,
         input=stdin_data, capture_output=True, text=True, timeout=60,
     )
     return proc
@@ -79,6 +80,7 @@ class CoverageTest(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.registry = Path(self.dir.name) / "scenarios.json"
         self.registry.write_text(json.dumps(REGISTRY))
+        (Path(self.dir.name) / "bindings.json").write_text("{}")
 
     def stream(self, events, args):
         return run_script(self.registry, args, ndjson(events))

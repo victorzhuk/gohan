@@ -77,9 +77,9 @@ func (c *conversation) detachedDriveCtx(ctx context.Context) context.Context {
 // store and lease, the session, the flow, the approval policy, the tool
 // specs, the session appender, the originator when one is known, and the
 // verifier and journal when the stack wired them.
-func (c *conversation) lifecycleOptions(sessionID string, lease stores.Lease, originator types.Principal, hasOriginator bool) []LifecycleOption {
+func (c *conversation) lifecycleOptions(ctx context.Context, sessionID string, lease stores.Lease, originator types.Principal, hasOriginator bool) []LifecycleOption {
 	opts := []LifecycleOption{
-		WithLifecycleRuns(c.runs, lease),
+		lifecycleRuns(ctx, c.runs, lease),
 		WithLifecycleSession(sessionID),
 		WithLifecycleFlow(c.spec),
 		WithLifecycleResidency(c.tenant.Residency),
@@ -185,7 +185,7 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 		runCtx := ctx
 		originator, hasOriginator := PrincipalFrom(ctx)
 		lcSession := c.shadowSession(sessionID, lease.RunID)
-		lc := NewLifecycle(c.lifecycleOptions(lcSession, lease, originator, hasOriginator)...)
+		lc := NewLifecycle(c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator)...)
 		// shadowHistVersion resolves the append version the lifecycle
 		// seeds with: a shadow run appends to its shadow session, whose
 		// version already counts the appended input, while the run's
@@ -223,11 +223,11 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 				return
 			}
 			if isShadow {
-				opts := append(slices.Clone(c.lifecycleOptions(lcSession, lease, originator, hasOriginator)),
+				opts := append(slices.Clone(c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator)),
 					WithLifecycleHistoryVersion(v))
 				lc = NewLifecycle(opts...)
 			} else if ag.History.Version > 0 {
-				opts := append(slices.Clone(c.lifecycleOptions(lcSession, lease, originator, hasOriginator)),
+				opts := append(slices.Clone(c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator)),
 					WithLifecycleHistoryVersion(ag.History.Version))
 				lc = NewLifecycle(opts...)
 			}
@@ -244,7 +244,7 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 				fail(err)
 				return
 			}
-			opts := c.lifecycleOptions(lcSession, lease, originator, hasOriginator)
+			opts := c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator)
 			if ledger, ok := chains.LimitsStateFrom(runCtx); ok {
 				opts = append(opts, WithLifecycleLedger(ledger))
 			}
@@ -347,6 +347,11 @@ func (c *conversation) drivePrepared(ctx context.Context, lease stores.Lease, lc
 		payload, child := splitChildEvent(ev, lease.RunID)
 		if !c.relayChild(ctx, lease.RunID, payload, child, emit) {
 			return
+		}
+		if child == nil {
+			if cr := adoptedFrom(ctx); cr != nil && childRelayable(payload) {
+				cr.relay(ctx, payload)
+			}
 		}
 		recorded++
 		if !emit(payload, nil) {

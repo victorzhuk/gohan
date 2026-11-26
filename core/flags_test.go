@@ -56,6 +56,15 @@ func (f staticFlags) Int(_ context.Context, key string, def int64, _ types.FlagC
 	return v.(int64), fr, nil
 }
 
+var errFlagProvider = errors.New("fixture: provider down")
+
+// failingFlags answers every bool evaluation with errFlagProvider.
+type failingFlags struct{ staticFlags }
+
+func (failingFlags) Bool(context.Context, string, bool, types.FlagContext) (bool, types.Freshness, error) {
+	return false, types.Freshness{}, errFlagProvider
+}
+
 func TestFlagsPort(t *testing.T) {
 	f := staticFlags{values: map[string]any{"rollout": "b", "cap": int64(3)}}
 	fc := types.FlagContext{Tenant: "acme", Subject: "u1", Session: "s1", Flow: "agent"}
@@ -81,8 +90,18 @@ func TestFlagsPort(t *testing.T) {
 	})
 
 	t.Run("unsupported frozen type fails the snapshot", func(t *testing.T) {
-		if _, err := SnapshotFlags(context.Background(), f, fc, map[string]any{"bad": 1.5}); err == nil {
+		_, err := SnapshotFlags(context.Background(), f, fc, map[string]any{"bad": 1.5})
+		if err == nil {
 			t.Fatal("accepted float frozen default")
+		}
+		if want := "flag bad: unsupported frozen type float64"; err.Error() != want {
+			t.Fatalf("err = %q, want %q", err, want)
+		}
+	})
+
+	t.Run("provider error stays wrapped", func(t *testing.T) {
+		if _, err := SnapshotFlags(context.Background(), failingFlags{}, fc, map[string]any{"kill": true}); !errors.Is(err, errFlagProvider) {
+			t.Fatalf("errors.Is(err, errFlagProvider) = false, err = %v", err)
 		}
 	})
 }

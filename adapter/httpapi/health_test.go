@@ -7,27 +7,20 @@ import (
 	"io"
 	"iter"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/victorzhuk/gohan/adapter/httpapi"
-	gohan "github.com/victorzhuk/gohan/core"
-	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
-
-// healthTurn is one scripted model call: the chunks it streams in order.
-type healthTurn []types.ModelChunk
 
 // healthModel replays the first scripted turn; once pause is reached it
 // holds the run live on the gate so a test can act mid-flight, releasing
 // on gate close or run-context end.
 type healthModel struct {
 	profile types.ModelProfile
-	turns   []healthTurn
+	turns   []modelTurn
 	pause   int
 	gate    chan struct{}
 }
@@ -54,68 +47,19 @@ func (m *healthModel) Generate(ctx context.Context, _ types.ModelRequest) iter.S
 	}
 }
 
+// healthFixture reuses the shared fixture wiring and carries only the
+// client the health probes need.
 type healthFixture struct {
-	sessions  *stores.MemorySessionLog
-	runs      *stores.MemoryRuns
-	events    *stores.MemoryEventLog
-	cps       *stores.MemoryCheckpoints
-	stack     *gohan.Stack
-	http      *httptest.Server
-	client    *http.Client
-	principal types.Principal
+	*fixture
+	client *http.Client
 }
 
 func newHealthFixture(t *testing.T, model types.Model) *healthFixture {
 	t.Helper()
-	f := &healthFixture{
-		sessions: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
-		runs: stores.NewMemoryRuns(
-			stores.WithMemoryRunClock(time.Now),
-			stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
-				p, ok := types.PrincipalFrom(ctx)
-				return types.RunInfo{Principal: p}, ok
-			}),
-		),
-		events: stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now)),
-		cps:    stores.NewMemoryCheckpoints(),
-		principal: types.Principal{
-			Subject: "u1",
-			Tenant:  "t1",
-			Scopes: []string{
-				types.ScopeSessionRead,
-				types.ScopeSessionWrite,
-				types.ScopeSessionHold,
-				types.ScopeSessionControl,
-			},
-		},
+	return &healthFixture{
+		fixture: newFixture(t, model),
+		client:  &http.Client{Timeout: 5 * time.Second},
 	}
-	stack, err := gohan.Build(
-		gohan.WithStores(stores.Stores{
-			SessionLog:  f.sessions,
-			Runs:        f.runs,
-			EventLog:    f.events,
-			Checkpoints: f.cps,
-		}),
-		gohan.WithModels(model),
-		gohan.WithLimitBaseline(testRunLimits),
-		gohan.WithNativeAgent(gohan.NativeSpec{
-			Request: gohan.FlowRequest{Name: "chat"},
-			Profile: model.Profile().Name,
-			Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
-				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
-			},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("build stack: %v", err)
-	}
-	f.stack = stack
-	f.http = httptest.NewServer(httpapi.NewHandler(stack, func(*http.Request) (httpapi.AuthPrincipal, httpapi.AuthCredential, error) {
-		return f.principal, httpapi.AuthCredential{}, nil
-	}))
-	t.Cleanup(f.http.Close)
-	f.client = &http.Client{Timeout: 5 * time.Second}
-	return f
 }
 
 type healthCheckBody struct {
@@ -161,7 +105,7 @@ func TestHealth(t *testing.T) {
 	t.Run("runtime.readyz-false-on-schema-skew", func(t *testing.T) {
 		model := &healthModel{
 			profile: types.ModelProfile{Name: "native"},
-			turns:   []healthTurn{{{Kind: types.DeltaText, Delta: "hold"}, {Finish: types.FinishStop}}},
+			turns:   []modelTurn{{{Kind: types.DeltaText, Delta: "hold"}, {Finish: types.FinishStop}}},
 		}
 		f := newHealthFixture(t, model)
 		f.stack.RegisterHealthProbe("postgres", func(context.Context) error {
@@ -199,7 +143,7 @@ func TestHealth(t *testing.T) {
 	t.Run("runtime.readyz-false-during-shutdown", func(t *testing.T) {
 		model := &healthModel{
 			profile: types.ModelProfile{Name: "native"},
-			turns:   []healthTurn{{{Kind: types.DeltaText, Delta: "hold"}, {Finish: types.FinishStop}}},
+			turns:   []modelTurn{{{Kind: types.DeltaText, Delta: "hold"}, {Finish: types.FinishStop}}},
 			pause:   1,
 			gate:    make(chan struct{}),
 		}

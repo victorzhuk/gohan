@@ -54,6 +54,9 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 - `RequirePrompts` derives its field lookup from `chains.PromptFields`, so every declared field including `TitleInstruction` is accepted, and an unknown field name is refused with a distinct error naming the consumer and field.
 - The examples lint leg enforces the example import boundary through `tools/examplelint`, wired into `task lint`: an example may import its own subpackages and `examples/testinfra`, and fails on root `internal` packages or another example's packages. Discovery is dynamic, so a new example cannot escape the check.
 - `Explain` identifies retry-turn persistence separately from ordinary turn writes.
+- `task spec:gate` defaults to milestone `M4`. It shares one producer with `task spec:coverage`, `tools/spec_legs.py`, over nineteen workspace legs with `-p 2`. A failed or missing leg fails the pipeline even when the consumer exits zero. `task adapters:verify` checks release-eligible modules and reports an incomplete sweep. CI installs CPython 3.12 before Python use.
+- Full M4 verification provisions pinned Kafka, Temporal, and Zeebe instances. The live examples verify redelivery and duplicate-operation handling under background load.
+- An eligible synchronous native child now drives the run and session that its sub-flow call boundary assigned instead of starting a root run. A recorded `MaxCost` `LimitWarning` from that child reaches the parent's live and replayed stream with `ChildRunID`, `ParentRunID` and `Depth`; every other child event, including the child's `Done`, stays on the child partition.
 
 ### Removed
 

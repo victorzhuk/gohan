@@ -1,9 +1,84 @@
-"""Plain-text structural tests for the CI workflows and the Taskfile."""
+"""Plain-text structural tests for the CI workflows, the Taskfile, and the
+live engine provisioning tool."""
+import json
+import os
 import pathlib
 import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
+
+TOOLS = pathlib.Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import live_engines
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+PRODUCER = ROOT / "tools" / "spec_legs.py"
+CONSUMER = ROOT / "tools" / "spec_coverage.py"
+
+FIXTURE_COVERED = "fixture.spec-leg-covered"
+FIXTURE_M4 = "fixture.spec-leg-m4-row"
+
+COVERAGE_LEGS = [
+    "go test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/otel test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/mcp test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/openfeature test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/openai test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/anthropic test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/eino test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/httpapi test -json -short -p 2 -timeout 10m ./...",
+    "go -C adapter/adkgo test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/docker test -json -short -p 2 -timeout 10m ./...",
+    "go -C adapter/e2b test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/jev test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/cel test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/lispico test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/langfuse test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/agui test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/postgres test -json -short -p 2 -timeout 2m ./...",
+    "go -C adapter/redis test -json -short -p 2 -timeout 2m ./...",
+    "go -C examples test -json -short -p 2 -timeout 2m ./...",
+]
+
+GATE_LEGS = [
+    line if not line.startswith("go -C adapter/postgres ") and not line.startswith("go -C adapter/redis ")
+    else line.replace("-timeout 2m ./...", "-timeout 10m -tags full ./...")
+    for line in COVERAGE_LEGS
+]
+
+FAKE_GO = """\
+#!/bin/sh
+printf '%s\\n' "go $*" >> "$SPEC_LEGS_ARGV"
+dir=.
+[ "$1" = "-C" ] && { dir=$2; shift 2; }
+case "$dir" in .) leg=root ;; *) leg=$dir ;; esac
+[ "$leg" = "${SPEC_LEGS_FAIL:-}" ] && exit 1
+if [ "$leg" = "${SPEC_LEGS_MISSING:-}" ]; then
+  echo "go: cannot change dir to $dir: no such file or directory" >&2
+  exit 2
+fi
+[ "$leg" = root ] && printf '{"Action":"run","Package":"example.com/legs","Test":"TestLegs/fixture.spec-leg-covered"}\\n{"Action":"pass","Package":"example.com/legs","Test":"TestLegs/fixture.spec-leg-covered"}\\n'
+exit 0
+"""
+
+INTERRUPT_GO = """\
+#!/bin/sh
+printf '%s\\n' "go $*" >> "$SPEC_LEGS_ARGV"
+echo $$ > "$SPEC_LEGS_GO_PID"
+grep '^SigBlk:' /proc/self/status >> "$SPEC_LEGS_SIGBLK"
+[ "$1" = "-C" ] && exit 0
+: > "$SPEC_LEGS_READY"
+sh -c 'echo $$ > "$SPEC_LEGS_DESCENDANT"; grep "^SigBlk:" /proc/self/status >> "$SPEC_LEGS_SIGBLK"; sleep 30' &
+wait
+"""
 
 
 def workflow_jobs(text):
@@ -23,6 +98,22 @@ def workflow_jobs(text):
         elif line.startswith("        ") and jobs[current]:
             jobs[current][-1] += "\n" + line[8:]
     return jobs
+
+
+def raw_block(text, name):
+    """Raw lines of one top-level workflow job or task, indented bodies included."""
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line == f"  {name}:":
+            start = i
+            break
+    if start is None:
+        raise AssertionError(f"block {name} not found")
+    for j in range(start + 1, len(lines)):
+        if re.match(r"^  \S", lines[j]):
+            return "\n".join(lines[start:j])
+    return "\n".join(lines[start:])
 
 
 def taskfile_tasks(text):
@@ -54,6 +145,7 @@ class WorkflowsTest(unittest.TestCase):
     def setUp(self):
         self.ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         self.perf = (ROOT / ".github" / "workflows" / "performance.yml").read_text()
+        self.live = (ROOT / ".github" / "workflows" / "live.yml").read_text()
         self.taskfile = (ROOT / "Taskfile.yml").read_text()
 
     def test_release_verify_checkout_fetches_tags(self):
@@ -72,19 +164,65 @@ class WorkflowsTest(unittest.TestCase):
                     self.assertRegex(step, r"(?m)^timeout-minutes: \d+$",
                                      f"{name} job {job} gating step lacks timeout: {step}")
 
-    def test_ci_bench_keeps_benchmark_and_regression_gate(self):
-        steps = workflow_jobs(self.ci)["bench"]
-        text = "\n".join(steps)
-        self.assertIn("run: task bench", text)
-        self.assertIn("task bench:gate BASE=", text)
-        self.assertIn("HEAD=", text)
+    def test_ci_bench_job_identity_inputs_and_strictness(self):
+        self.assertTrue(self.ci.startswith("name: ci"), self.ci[:80])
+        block = raw_block(self.ci, "bench")
+        self.assertIn("if: github.event_name == 'pull_request'", block)
+        stripped = [line.strip() for line in block.splitlines()]
+        self.assertIn("- run: task bench", stripped)
+        self.assertIn(
+            "run: task bench:gate BASE=${{ github.event.pull_request.base.sha }}"
+            " HEAD=${{ github.event.pull_request.head.sha }}",
+            stripped,
+        )
+        self.assertNotIn("--latency", block)
+        gate_task = raw_block(self.taskfile, "bench:gate")
+        commands = [line.strip() for line in gate_task.splitlines() if line.strip().startswith("- ")]
+        self.assertEqual(
+            [c for c in commands if "performance_gate.go" in c],
+            ["- go run ./tools/performance_gate.go --base '{{.BASE | default \"HEAD~1\"}}'"
+             " --head '{{.HEAD | default \"HEAD\"}}' --baselines core/performance_baselines.json"],
+            commands,
+        )
+        self.assertEqual([c for c in commands if "loadgate" in c], ["- go run ./tools/loadgate"], commands)
+        self.assertNotIn("--latency", gate_task)
 
-    def test_performance_gate_keeps_mergebase_latency_and_load(self):
-        self.assertIn("git merge-base", self.perf)
-        self.assertIn("--latency", self.perf)
-        self.assertIn("performance_gate.go", self.perf)
-        self.assertIn("loadgate --latency", self.perf)
-        self.assertIn("github.event.pull_request.base.sha", self.perf)
+    def test_performance_gate_job_identity_inputs_and_strictness(self):
+        self.assertTrue(self.perf.startswith("name: performance"), self.perf[:80])
+        block = raw_block(self.perf, "gate")
+        self.assertIn("runs-on: ubuntu-latest", block)
+        steps = workflow_jobs(self.perf)["gate"]
+        mergebase = [s for s in steps if s.startswith("id: mergebase")]
+        self.assertEqual(len(mergebase), 1, steps)
+        self.assertIn(
+            'run: echo "base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"',
+            mergebase[0],
+        )
+        gate_steps = [s for s in steps if "performance_gate.go" in s]
+        self.assertEqual(len(gate_steps), 1, steps)
+        self.assertIn("--baselines core/performance_baselines.json", gate_steps[0])
+        self.assertIn('--base "${{ steps.mergebase.outputs.base }}"', gate_steps[0])
+        self.assertIn('--head "${{ github.sha }}"', gate_steps[0])
+        self.assertIn("--latency", gate_steps[0])
+        self.assertEqual(
+            [s for s in steps if "loadgate" in s],
+            ["name: load gate\ntimeout-minutes: 10\nrun: go run ./tools/loadgate --latency"],
+            steps,
+        )
+
+    def test_spec_job_installs_python_before_use(self):
+        stripped = [line.strip() for line in raw_block(self.ci, "spec").splitlines()]
+        self.assertIn("- uses: actions/setup-python@v7.1.0", stripped)
+        setup = stripped.index("- uses: actions/setup-python@v7.1.0")
+        self.assertEqual(stripped[setup + 1], "with:", stripped[setup:setup + 3])
+        self.assertEqual(stripped[setup + 2], "python-version: '3.12'")
+        first_spec = None
+        for i, line in enumerate(stripped):
+            if line.startswith("- run: task spec"):
+                first_spec = i
+                break
+        self.assertIsNotNone(first_spec, stripped)
+        self.assertLess(setup, first_spec, stripped)
 
     def test_race_module_legs_match_test_and_include_redis(self):
         tasks = taskfile_tasks(self.taskfile)
@@ -104,6 +242,439 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIn("--check-provenance", cmds)
         self.assertIn("--check-overview", cmds)
         self.assertIn("--overview docs/overview.md", cmds)
+
+    def test_spec_gate_task_text_defaults_to_m4(self):
+        self.assertIn("GATE: '{{.GATE | default \"M4\"}}'", self.taskfile)
+        self.assertNotIn("M0.5", self.taskfile)
+        self.assertNotIn("go test", raw_block(self.taskfile, "spec:coverage"))
+        self.assertNotIn("go test", raw_block(self.taskfile, "spec:gate"))
+        self.assertNotIn("CLI_ARGS", raw_block(self.taskfile, "spec:gate"))
+
+    def only_step(self, steps, marker, workflow, job):
+        found = [i for i, s in enumerate(steps) if marker in s]
+        self.assertEqual(len(found), 1, f"{workflow} job {job}: {steps}")
+        return found[0]
+
+    def test_engine_legs_run_between_provisioning_and_teardown(self):
+        cases = (
+            ("ci.yml", self.ci, "spec", "run: task spec"),
+            ("live.yml", self.live, "live-engine", "go -C examples test"),
+        )
+        for workflow, text, job, leg_marker in cases:
+            with self.subTest(workflow=workflow):
+                steps = workflow_jobs(text)[job]
+                up = self.only_step(steps, "live_engines.py up", workflow, job)
+                down = self.only_step(steps, "live_engines.py down", workflow, job)
+                self.assertIn('--env "$GITHUB_ENV"', steps[up], steps)
+                self.assertRegex(steps[up], r"(?m)^timeout-minutes: \d+$", steps)
+                self.assertIn("if: always()", steps[down], steps)
+                legs = [i for i, s in enumerate(steps) if leg_marker in s]
+                self.assertTrue(legs, steps)
+                for leg in legs:
+                    self.assertLess(up, leg, steps)
+                    self.assertLess(leg, down, steps)
+
+
+def docker_result(returncode, stdout="", stderr=""):
+    return subprocess.CompletedProcess(["docker"], returncode, stdout, stderr)
+
+
+def compact_labels(labels):
+    return json.dumps(labels, separators=(",", ":"))
+
+
+class LiveEnginesTest(unittest.TestCase):
+    def test_timed_out_start_discards_its_own_container(self):
+        calls = []
+
+        def fake_docker(*argv, timeout=None):
+            calls.append((argv, timeout))
+            if argv[0] == "run":
+                raise live_engines.EngineError("docker run timed out")
+            if argv[0] == "inspect":
+                return docker_result(0, compact_labels({live_engines.INVOCATION_LABEL: "inv1"}))
+            return docker_result(0, "id\n")
+
+        started = []
+        with mock.patch.object(live_engines, "docker", fake_docker):
+            with self.assertRaises(live_engines.EngineError):
+                live_engines.start_engines(started, "inv1")
+        self.assertEqual(started, [])
+        self.assertEqual([argv[0] for argv, _ in calls], ["run", "inspect", "rm"])
+        self.assertEqual(calls[0][1], live_engines.START_TIMEOUT_SECONDS)
+        self.assertEqual(calls[1][0][-1], live_engines.PINS["kafka"]["container"])
+        self.assertEqual(calls[1][1], live_engines.INSPECT_TIMEOUT_SECONDS)
+        self.assertEqual(calls[2][0], ("rm", "-f", live_engines.PINS["kafka"]["container"]))
+
+    def test_timed_out_start_leaves_another_invocations_container(self):
+        kinds = []
+
+        def fake_docker(*argv, timeout=None):
+            kinds.append(argv[0])
+            if argv[0] == "run":
+                raise live_engines.EngineError("docker run timed out")
+            return docker_result(0, compact_labels({live_engines.INVOCATION_LABEL: "someone-else"}))
+
+        with mock.patch.object(live_engines, "docker", fake_docker):
+            with self.assertRaises(live_engines.EngineError):
+                live_engines.start_engines([], "inv1")
+        self.assertEqual(kinds, ["run", "inspect"])
+
+    def test_timed_out_start_waits_out_a_late_container(self):
+        kinds = []
+
+        def fake_docker(*argv, timeout=None):
+            kinds.append(argv[0])
+            if argv[0] == "inspect":
+                if kinds.count("inspect") < 3:
+                    return docker_result(1, "", f"Error: No such object: {argv[-1]}")
+                return docker_result(0, compact_labels({live_engines.INVOCATION_LABEL: "inv1"}))
+            return docker_result(0, "id\n")
+
+        with mock.patch.object(live_engines, "docker", fake_docker), \
+                mock.patch.object(live_engines.time, "sleep", lambda _seconds: None):
+            live_engines.discard_timed_out_start(live_engines.PINS["kafka"]["container"], "inv1")
+        self.assertEqual(kinds, ["inspect", "inspect", "inspect", "rm"])
+
+    def test_timed_out_start_without_a_container_ends_without_removal(self):
+        kinds = []
+
+        def fake_docker(*argv, timeout=None):
+            kinds.append(argv[0])
+            if argv[0] == "inspect":
+                return docker_result(1, "", f"Error: No such object: {argv[-1]}")
+            return docker_result(0, "id\n")
+
+        with mock.patch.object(live_engines, "docker", fake_docker), \
+                mock.patch.object(live_engines.time, "sleep", lambda _seconds: None):
+            live_engines.discard_timed_out_start("gohan-live-kafka", "inv1")
+        self.assertEqual(kinds, ["inspect"] * live_engines.START_SETTLE_ATTEMPTS)
+
+    def test_down_reports_daemon_failures_and_confirmed_absence(self):
+        absent = docker_result(1, "", "Error: No such object: gohan-live-kafka")
+        with mock.patch.object(live_engines, "docker", lambda *argv, **kwargs: absent):
+            self.assertEqual(live_engines.remove_stack(), 0)
+        broken = docker_result(1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock")
+        with mock.patch.object(live_engines, "docker", lambda *argv, **kwargs: broken):
+            self.assertEqual(live_engines.remove_stack(), len(live_engines.PINS))
+
+    def test_down_removes_only_ownership_labelled_containers(self):
+        removals = []
+
+        def fake_docker(*argv, timeout=None):
+            container = argv[-1]
+            if argv[0] == "inspect":
+                self.assertEqual(timeout, live_engines.INSPECT_TIMEOUT_SECONDS)
+                if container == live_engines.PINS["kafka"]["container"]:
+                    return docker_result(0, compact_labels({live_engines.OWNERSHIP_LABEL_KEY: "true"}))
+                if container == live_engines.PINS["temporal"]["container"]:
+                    return docker_result(0, compact_labels({"unrelated": "label"}))
+                return docker_result(1, "", f"Error: No such object: {container}")
+            self.assertEqual(argv[:2], ("rm", "-f"))
+            self.assertEqual(timeout, live_engines.REMOVE_TIMEOUT_SECONDS)
+            removals.append(container)
+            return docker_result(0, container + "\n")
+
+        with mock.patch.object(live_engines, "docker", fake_docker):
+            self.assertEqual(live_engines.remove_stack(), 0)
+        self.assertEqual(removals, [live_engines.PINS["kafka"]["container"]])
+
+    def test_wait_ready_keeps_the_deadline_during_probes_and_sleep(self):
+        clock = {"now": 100.0}
+        probes = []
+        sleeps = []
+
+        def fake_ready(name, timeout):
+            probes.append(timeout)
+            return False
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock["now"] += seconds
+
+        with mock.patch.object(live_engines.time, "monotonic", lambda: clock["now"]), \
+                mock.patch.object(live_engines.time, "sleep", fake_sleep), \
+                mock.patch.object(live_engines, "ready", fake_ready):
+            with self.assertRaises(live_engines.EngineError) as raised:
+                live_engines.wait_ready(["kafka"], deadline=10)
+        self.assertIn("kafka", str(raised.exception))
+        self.assertEqual(probes, [10, 8, 6, 4, 2])
+        self.assertEqual(sleeps, [2, 2, 2, 2, 2])
+
+    def test_wait_ready_recomputes_the_budget_before_each_probe(self):
+        clock = {"now": 0.0}
+        probes = []
+        sleeps = []
+
+        def fake_ready(name, timeout):
+            probes.append((name, timeout))
+            clock["now"] += 6
+            return False
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock["now"] += seconds
+
+        with mock.patch.object(live_engines.time, "monotonic", lambda: clock["now"]), \
+                mock.patch.object(live_engines.time, "sleep", fake_sleep), \
+                mock.patch.object(live_engines, "ready", fake_ready):
+            with self.assertRaises(live_engines.EngineError) as raised:
+                live_engines.wait_ready(["kafka", "temporal", "zeebe"], deadline=10)
+        self.assertIn("zeebe", str(raised.exception))
+        self.assertEqual(probes, [("kafka", 10), ("temporal", 4)])
+        self.assertEqual(sleeps, [0])
+
+    def test_ready_socket_step_gets_the_budget_left_after_the_http_step(self):
+        clock = {"now": 0.0}
+        steps = []
+
+        class ok_response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(url, timeout):
+            steps.append(("http", timeout))
+            clock["now"] += 8
+            return ok_response()
+
+        def fake_create_connection(address, timeout):
+            steps.append(("socket", address, timeout))
+            return ok_response()
+
+        with mock.patch.object(live_engines.time, "monotonic", lambda: clock["now"]), \
+                mock.patch("urllib.request.urlopen", fake_urlopen), \
+                mock.patch("socket.create_connection", fake_create_connection):
+            self.assertTrue(live_engines.ready("zeebe", 9))
+        self.assertEqual(steps, [("http", 5), ("socket", ("127.0.0.1", 26500), 1)])
+
+    def test_wait_ready_returns_once_every_engine_is_ready(self):
+        clock = {"now": 0.0}
+        sleeps = []
+        polled = {"temporal": False}
+
+        def fake_ready(name, timeout):
+            if name == "temporal" and sleeps:
+                polled[name] = True
+            return name == "kafka" or polled[name]
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock["now"] += seconds
+
+        with mock.patch.object(live_engines.time, "monotonic", lambda: clock["now"]), \
+                mock.patch.object(live_engines.time, "sleep", fake_sleep), \
+                mock.patch.object(live_engines, "ready", fake_ready):
+            live_engines.wait_ready(["kafka", "temporal"], deadline=30)
+        self.assertEqual(sleeps, [2])
+
+
+class SpecLegsTest(unittest.TestCase):
+    def setUp(self):
+        bindings = json.loads((ROOT / "openspec" / "scenario_bindings.json").read_text())
+        for sid in (FIXTURE_COVERED, FIXTURE_M4):
+            self.assertNotIn(sid, bindings, f"{sid} must not be an approved binding key")
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        bin_dir = pathlib.Path(self.dir.name) / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "go"
+        fake.write_text(FAKE_GO)
+        fake.chmod(0o755)
+        self.argv_log = bin_dir / "argv.log"
+        self.coverage_registry = bin_dir.parent / "coverage-scenarios.json"
+        self.coverage_registry_data = {
+            FIXTURE_COVERED: {"capability": "fixture", "origin": "R1", "title": "spec leg covered"},
+        }
+        self.gate_registry_data = {
+            FIXTURE_COVERED: {"capability": "fixture", "origin": "R1", "title": "spec leg covered"},
+            FIXTURE_M4: {"capability": "fixture", "origin": "R1", "title": "m4 outstanding row", "deferred_to": "M4"},
+        }
+        self.coverage_registry.write_text(json.dumps(self.coverage_registry_data))
+        self.env = dict(os.environ)
+        self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env.get('PATH', '')}"
+        self.env["SPEC_LEGS_ARGV"] = str(self.argv_log)
+
+    def run_producer(self, mode, **env_overrides):
+        self.argv_log.unlink(missing_ok=True)
+        env = dict(self.env, **env_overrides)
+        return subprocess.run(
+            [sys.executable, str(PRODUCER), mode],
+            env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+
+    def run_task(self, args, cwd=ROOT, **env_overrides):
+        if shutil.which("task") is None:
+            self.fail("task must be on PATH to run the Taskfile caller tests")
+        env = dict(self.env, **env_overrides)
+        return subprocess.run(
+            ["task"] + args,
+            env=env, cwd=cwd, capture_output=True, text=True, timeout=120,
+        )
+
+    def pipeline(self, mode, registry, **env_overrides):
+        self.argv_log.unlink(missing_ok=True)
+        script = (
+            f"'{sys.executable}' '{PRODUCER}' {mode}"
+            f" | '{sys.executable}' '{CONSUMER}' --registry '{registry}'; "
+            'echo "consumer=${PIPESTATUS[1]} pipeline=$?"'
+        )
+        env = dict(self.env, **env_overrides)
+        return subprocess.run(
+            ["bash", "-o", "pipefail", "-c", script],
+            env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+
+    def test_spec_legs_matrix_is_frozen_in_both_modes(self):
+        out = self.run_producer("coverage")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, "")
+        self.assertEqual(self.argv_log.read_text().splitlines(), COVERAGE_LEGS)
+        out = self.run_producer("gate")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, "")
+        self.assertEqual(self.argv_log.read_text().splitlines(), GATE_LEGS)
+
+    def test_spec_legs_stdout_is_test_json_only(self):
+        for mode in ("coverage", "gate"):
+            out = self.run_producer(mode)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stderr, "")
+            self.assertTrue(out.stdout.strip(), out.stderr)
+            for line in out.stdout.splitlines():
+                json.loads(line)
+
+    def test_spec_legs_failed_leg_fails_pipeline_though_consumer_passes(self):
+        out = self.pipeline("coverage", self.coverage_registry, SPEC_LEGS_FAIL="adapter/jev")
+        self.assertIn("consumer=0 pipeline=1", out.stdout, out.stderr)
+        self.assertIn("failed_legs=0", out.stdout)
+        self.assertIn("leg failed: adapter/jev", out.stderr)
+        stop = COVERAGE_LEGS.index("go -C adapter/jev test -json -short -p 2 -timeout 2m ./...") + 1
+        self.assertEqual(self.argv_log.read_text().splitlines(), COVERAGE_LEGS[:stop])
+
+    def test_spec_legs_missing_leg_is_named(self):
+        out = self.pipeline("coverage", self.coverage_registry, SPEC_LEGS_MISSING="adapter/mcp")
+        self.assertIn("consumer=0 pipeline=1", out.stdout, out.stderr)
+        self.assertIn("leg failed: adapter/mcp", out.stderr)
+        self.assertIn("go: cannot change dir to adapter/mcp: no such file or directory", out.stderr)
+
+    def test_spec_coverage_task_passes_arguments_after_separator(self):
+        out = self.run_task(["spec:coverage", "--", "--registry", str(self.coverage_registry)])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("registered=1", out.stdout)
+        self.assertIn("covered=1", out.stdout)
+
+    def gate_fixture_project(self):
+        """Temporary project with the unchanged Taskfile, the current scripts,
+        and the fixture registry and bindings at their default paths."""
+        project = pathlib.Path(self.dir.name) / "gate-project"
+        (project / "tools").mkdir(parents=True)
+        shutil.copy(ROOT / "Taskfile.yml", project / "Taskfile.yml")
+        shutil.copy(ROOT / "tools" / "spec_legs.py", project / "tools" / "spec_legs.py")
+        shutil.copy(ROOT / "tools" / "spec_coverage.py", project / "tools" / "spec_coverage.py")
+        openspec = project / "openspec"
+        openspec.mkdir()
+        (openspec / "scenarios.json").write_text(json.dumps(self.gate_registry_data))
+        (openspec / "scenario_bindings.json").write_text("{}\n")
+        return project
+
+    def test_spec_gate_task_defaults_to_m4_and_honours_override(self):
+        project = self.gate_fixture_project()
+        out = self.run_task(["spec:gate"], cwd=project)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("registered=2", out.stdout)
+        self.assertIn("missing  fixture.spec-leg-m4-row", out.stdout)
+        self.assertIn("missing_in_scope=1", out.stdout)
+        out = self.run_task(["spec:gate", "GATE=M1"], cwd=project)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotIn("leg failed", out.stderr)
+        self.assertIn("registered=2", out.stdout)
+        self.assertIn("missing_in_scope=0", out.stdout)
+
+    def test_spec_coverage_task_propagates_failed_leg(self):
+        out = self.run_task(
+            ["spec:coverage", "--", "--registry", str(self.coverage_registry)],
+            SPEC_LEGS_FAIL="adapter/jev",
+        )
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("leg failed: adapter/jev", out.stderr)
+
+    @staticmethod
+    def pid_running(pid):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                state = fh.read().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            return False
+        return state != "Z"
+
+    def wait_for_leg_ready(self, proc, marks):
+        deadline = time.monotonic() + 10
+        wanted = [p for p in marks.values() if p.name != "argv.log"]
+        while not all(p.exists() for p in wanted):
+            if time.monotonic() > deadline:
+                self.fail("fake leg never became ready")
+            if proc.poll() is not None:
+                self.fail(f"producer exited before the fake leg was ready: rc={proc.returncode}")
+            time.sleep(0.01)
+
+    def test_interrupt_stops_producer_and_leg_group(self):
+        for sig, exit_code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            with self.subTest(signal=sig.name):
+                work = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+                bin_dir = pathlib.Path(work) / "bin"
+                bin_dir.mkdir()
+                fake = bin_dir / "go"
+                fake.write_text(INTERRUPT_GO)
+                fake.chmod(0o755)
+                marks = {
+                    name: bin_dir / name
+                    for name in ("ready", "go.pid", "descendant.pid", "argv.log", "sigblk")
+                }
+                env = dict(os.environ)
+                env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+                env.update(
+                    SPEC_LEGS_ARGV=str(marks["argv.log"]),
+                    SPEC_LEGS_READY=str(marks["ready"]),
+                    SPEC_LEGS_GO_PID=str(marks["go.pid"]),
+                    SPEC_LEGS_DESCENDANT=str(marks["descendant.pid"]),
+                    SPEC_LEGS_SIGBLK=str(marks["sigblk"]),
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, str(PRODUCER), "coverage"],
+                    env=env, cwd=ROOT,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                )
+                self.addCleanup(proc.kill)
+                self.wait_for_leg_ready(proc, marks)
+                pids = [int(marks["go.pid"].read_text()), int(marks["descendant.pid"].read_text())]
+                for pid in pids:
+                    self.assertTrue(self.pid_running(pid), f"pid {pid} was not running before the signal")
+                proc.send_signal(sig)
+                stderr = proc.communicate(timeout=15)[1]
+                self.assertEqual(proc.returncode, exit_code, stderr)
+                self.assertEqual(stderr, "")
+                recorded = marks["sigblk"].read_text().splitlines()
+                self.assertEqual(len(recorded), 2, recorded)
+                for line in recorded:
+                    mask = int(line.split()[1], 16)
+                    self.assertEqual(
+                        mask & ((1 << (signal.SIGINT - 1)) | (1 << (signal.SIGTERM - 1))),
+                        0,
+                        f"leg inherited a blocked interrupt mask: {line}",
+                    )
+                deadline = time.monotonic() + 10
+                while any(self.pid_running(pid) for pid in pids):
+                    if time.monotonic() > deadline:
+                        self.fail(f"leg group outlived {sig.name}: pids={pids}")
+                    time.sleep(0.01)
+                for pid in pids:
+                    self.assertFalse(self.pid_running(pid), f"pid {pid} outlived {sig.name}")
 
 
 if __name__ == "__main__":

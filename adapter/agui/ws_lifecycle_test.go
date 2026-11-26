@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -78,12 +79,13 @@ func (c *fakeConv) AttachStream(ctx context.Context, runID string, afterSeq int6
 // conversations. Conversations are built in script order; sends counts
 // every run the transport started.
 type wsHarness struct {
-	scripts  []convScript
-	runs     *stores.MemoryRuns
-	events   *stores.MemoryEventLog
-	sessions *stores.MemorySessionLog
-	cps      *stores.MemoryCheckpoints
-	http     *httptest.Server
+	scripts     []convScript
+	runs        *stores.MemoryRuns
+	events      *stores.MemoryEventLog
+	sessions    *stores.MemorySessionLog
+	cps         *stores.MemoryCheckpoints
+	http        *httptest.Server
+	handlerDone chan struct{}
 
 	mu    sync.Mutex
 	convs []*fakeConv
@@ -147,7 +149,16 @@ func newWSHarness(t *testing.T, scripts ...convScript) *wsHarness {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	h.http = httptest.NewServer(srv.Handler())
+	// The wrapper reports the handler's return for teardown assertions.
+	// It is installed before NewServer starts serving, so the serving
+	// goroutine never races on Config.Handler.
+	inner := srv.Handler()
+	handlerDone := make(chan struct{})
+	h.http = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		inner.ServeHTTP(rw, r)
+	}))
+	h.handlerDone = handlerDone
 	return h
 }
 
@@ -454,10 +465,15 @@ func TestWebSocketCloseJoinsSpawn(t *testing.T) {
 	w.send(runInput("t1", "r2"))
 	w.await("second run", func(fs []wsFrame) bool { return countFrames(fs, TypeRunStarted) == 2 })
 
-	// close waits for the server teardown; the tracker cancels and joins
-	// the pumps before the handler returns, so the spawned run must have
-	// observed cancellation by now.
+	// close waits for the client reader to observe the teardown; waiting
+	// for the handler return covers the tracker cancel-and-join, so the
+	// spawned run must have observed cancellation by now.
 	w.close()
+	select {
+	case <-h.handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("websocket handler did not return after client close")
+	}
 	select {
 	case <-observe:
 	default:

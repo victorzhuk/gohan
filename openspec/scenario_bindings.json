@@ -261,6 +261,63 @@
       }
     ]
   },
+  "engines.crash-after-consume": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/temporal-travel",
+        "test": "TestTemporalTravelOffline/engines.crash-after-consume",
+        "reason": "offline temporal-travel example witness for the crash contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/kafka-refunds",
+        "test": "TestKafkaRefundsLive/performance.live-kafka-refunds-under-load/engines.crash-after-consume",
+        "reason": "live kafka broker witness for the same contract"
+      }
+    ]
+  },
+  "engines.duplicate-workers": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/camunda-invoice",
+        "test": "TestCamundaInvoiceOffline/engines.duplicate-workers",
+        "reason": "offline camunda-invoice example witness for the duplicate-worker contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/temporal-travel",
+        "test": "TestTemporalTravelLive/performance.live-temporal-travel-under-load/engines.duplicate-workers",
+        "reason": "live temporal server witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/camunda-invoice",
+        "test": "TestCamundaInvoiceLive/performance.live-camunda-invoice-under-load/engines.duplicate-workers",
+        "reason": "live zeebe broker witness for the same contract"
+      }
+    ]
+  },
+  "engines.redelivery-returns-the-same-result": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/kafka-refunds",
+        "test": "TestKafkaRefundsOffline/engines.redelivery-returns-the-same-result",
+        "reason": "offline kafka-refunds example witness for the delivery contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/kafka-refunds",
+        "test": "TestKafkaRefundsLive/performance.live-kafka-refunds-under-load/engines.redelivery-returns-the-same-result",
+        "reason": "live kafka broker witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/temporal-travel",
+        "test": "TestTemporalTravelLive/performance.live-temporal-travel-under-load/engines.redelivery-returns-the-same-result",
+        "reason": "live temporal server witness for the same contract"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/examples/camunda-invoice",
+        "test": "TestCamundaInvoiceLive/performance.live-camunda-invoice-under-load/engines.redelivery-returns-the-same-result",
+        "reason": "live zeebe broker witness for the same contract"
+      }
+    ]
+  },
   "flow.backend-swap": {
     "bindings": [
       {
@@ -686,6 +743,33 @@
         "package": "github.com/victorzhuk/gohan/core/permission",
         "test": "TestApprovalContract/permission.rich-request",
         "reason": "driver-side permission contract witness"
+      }
+    ]
+  },
+  "performance.live-camunda-invoice-under-load": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/camunda-invoice",
+        "test": "TestCamundaInvoiceLive/performance.live-camunda-invoice-under-load",
+        "reason": "live zeebe invoice acceptance witness under bounded background load"
+      }
+    ]
+  },
+  "performance.live-kafka-refunds-under-load": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/kafka-refunds",
+        "test": "TestKafkaRefundsLive/performance.live-kafka-refunds-under-load",
+        "reason": "live kafka refunds acceptance witness under bounded background load"
+      }
+    ]
+  },
+  "performance.live-temporal-travel-under-load": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/examples/temporal-travel",
+        "test": "TestTemporalTravelLive/performance.live-temporal-travel-under-load",
+        "reason": "live temporal travel acceptance witness under bounded background load"
       }
     ]
   },

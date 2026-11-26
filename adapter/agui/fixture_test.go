@@ -88,7 +88,10 @@ func newFixture(t *testing.T, profile types.ModelProfile, turns ...modelTurn) *f
 	return newFixtureWithTools(t, profile, nil, turns...)
 }
 
-func newFixtureWithTools(t *testing.T, profile types.ModelProfile, tools []types.Tool, turns ...modelTurn) *fixture {
+// newFixtureWithModel wires the fixture stack around an explicit model, so
+// a subtest can gate a scripted model mid-run without duplicating the
+// wiring.
+func newFixtureWithModel(t *testing.T, model types.Model, tools []types.Tool) *fixture {
 	t.Helper()
 	f := &fixture{
 		sessions: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
@@ -103,14 +106,14 @@ func newFixtureWithTools(t *testing.T, profile types.ModelProfile, tools []types
 		cps:       stores.NewMemoryCheckpoints(),
 		principal: types.Principal{Subject: "u1", Tenant: "t1"},
 	}
-	f.model = &modelFunc{profile: profile, turns: turns}
+	f.model = model
 	stack, err := gohan.Build(
 		gohan.WithStores(stores.Stores{SessionLog: f.sessions, Checkpoints: f.cps}),
 		gohan.WithModels(f.model),
 		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "chat"},
-			Profile: profile.Name,
+			Profile: model.Profile().Name,
 			Tools:   tools,
 			Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
@@ -138,6 +141,11 @@ func newFixtureWithTools(t *testing.T, profile types.ModelProfile, tools []types
 	return f
 }
 
+func newFixtureWithTools(t *testing.T, profile types.ModelProfile, tools []types.Tool, turns ...modelTurn) *fixture {
+	t.Helper()
+	return newFixtureWithModel(t, &modelFunc{profile: profile, turns: turns}, tools)
+}
+
 // factory builds one conversation over the fixture's stores, the same shape
 // a second pod would build.
 func (f *fixture) factory(tools []types.Tool) (gohan.Conversation, error) {
@@ -154,16 +162,23 @@ type sseFrame struct {
 	typ  EventType
 }
 
-// post sends one run input over the transport and returns the parsed SSE
-// frames. The client deadline is mandatory: a stuck stream fails the test
-// instead of hanging it.
+// post sends one run input over the fixture transport and returns the
+// parsed SSE frames.
 func (f *fixture) post(t *testing.T, in RunAgentInput) []sseFrame {
+	t.Helper()
+	return postAt(t, f.http.URL, in)
+}
+
+// postAt posts one run input to one server base URL and returns the parsed
+// SSE frames. The client deadline is mandatory: a stuck stream fails the
+// test instead of hanging it.
+func postAt(t *testing.T, base string, in RunAgentInput) []sseFrame {
 	t.Helper()
 	body, err := json.Marshal(in)
 	if err != nil {
 		t.Fatalf("marshal run input: %v", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, f.http.URL+"/run", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, base+"/run", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -171,11 +186,11 @@ func (f *fixture) post(t *testing.T, in RunAgentInput) []sseFrame {
 	client := &http.Client{Timeout: 5 * time.Second}
 	res, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("POST /run: %v", err)
+		t.Fatalf("POST %s/run: %v", base, err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
-		t.Fatalf("POST /run status = %d, want 200", res.StatusCode)
+		t.Fatalf("POST %s/run status = %d, want 200", base, res.StatusCode)
 	}
 	return parseSSE(t, res.Body)
 }

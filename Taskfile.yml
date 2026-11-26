@@ -16,26 +16,7 @@ tasks:
     cmds:
       - |
         set -euo pipefail
-        { go test -json -timeout 2m -short ./... || { echo "leg failed: root" >&2; exit 1; };
-          go -C adapter/otel test -json -timeout 2m -short ./... || { echo "leg failed: adapter/otel" >&2; exit 1; };
-          go -C adapter/mcp test -json -timeout 2m -short ./... || { echo "leg failed: adapter/mcp" >&2; exit 1; };
-          go -C adapter/openfeature test -json -timeout 2m -short ./... || { echo "leg failed: adapter/openfeature" >&2; exit 1; };
-          go -C adapter/openai test -json -timeout 2m -short ./... || { echo "leg failed: adapter/openai" >&2; exit 1; };
-          go -C adapter/anthropic test -json -timeout 2m -short ./... || { echo "leg failed: adapter/anthropic" >&2; exit 1; };
-          go -C adapter/eino test -json -timeout 2m -short ./... || { echo "leg failed: adapter/eino" >&2; exit 1; };
-          go -C adapter/httpapi test -json -timeout 10m -short ./... || { echo "leg failed: adapter/httpapi" >&2; exit 1; };
-          go -C adapter/adkgo test -json -timeout 2m -short ./... || { echo "leg failed: adapter/adkgo" >&2; exit 1; };
-          go -C adapter/docker test -json -timeout 10m -short ./... || { echo "leg failed: adapter/docker" >&2; exit 1; };
-          go -C adapter/e2b test -json -timeout 2m -short ./... || { echo "leg failed: adapter/e2b" >&2; exit 1; };
-          go -C adapter/jev test -json -timeout 2m -short ./... || { echo "leg failed: adapter/jev" >&2; exit 1; };
-          go -C adapter/cel test -json -timeout 2m -short ./... || { echo "leg failed: adapter/cel" >&2; exit 1; };
-          go -C adapter/lispico test -json -timeout 2m -short ./... || { echo "leg failed: adapter/lispico" >&2; exit 1; };
-          go -C adapter/langfuse test -json -timeout 2m -short ./... || { echo "leg failed: adapter/langfuse" >&2; exit 1; };
-          go -C adapter/agui test -json -timeout 2m -short ./... || { echo "leg failed: adapter/agui" >&2; exit 1; };
-          go -C adapter/postgres test -json -timeout 2m -short ./... || { echo "leg failed: adapter/postgres" >&2; exit 1; };
-          go -C adapter/redis test -json -timeout 2m -short ./... || { echo "leg failed: adapter/redis" >&2; exit 1; };
-          go -C examples test -json -timeout 2m -short ./... || { echo "leg failed: examples" >&2; exit 1; }; } |
-          python3 tools/spec_coverage.py {{.CLI_ARGS}}
+        python3 tools/spec_legs.py coverage | python3 tools/spec_coverage.py {{.CLI_ARGS}}
 
   spec:ledger:
     desc: Check scenario provenance and the overview ledger
@@ -43,32 +24,13 @@ tasks:
       - python3 tools/spec_coverage.py --check-provenance --check-overview --overview docs/overview.md
 
   spec:gate:
-    desc: Spec gate across all modules (GATE overrides the milestone, default M0.5)
+    desc: Spec gate across all modules (GATE overrides the milestone, default M4)
     vars:
-      GATE: '{{.GATE | default "M0.5"}}'
+      GATE: '{{.GATE | default "M4"}}'
     cmds:
       - |
         set -euo pipefail
-        { go test -json -timeout 2m -short ./... || { echo "leg failed: root" >&2; exit 1; };
-          go -C adapter/otel test -json -timeout 2m -short ./... || { echo "leg failed: adapter/otel" >&2; exit 1; };
-          go -C adapter/mcp test -json -timeout 2m -short ./... || { echo "leg failed: adapter/mcp" >&2; exit 1; };
-          go -C adapter/openfeature test -json -timeout 2m -short ./... || { echo "leg failed: adapter/openfeature" >&2; exit 1; };
-          go -C adapter/openai test -json -timeout 2m -short ./... || { echo "leg failed: adapter/openai" >&2; exit 1; };
-          go -C adapter/anthropic test -json -timeout 2m -short ./... || { echo "leg failed: adapter/anthropic" >&2; exit 1; };
-          go -C adapter/eino test -json -timeout 2m -short ./... || { echo "leg failed: adapter/eino" >&2; exit 1; };
-          go -C adapter/httpapi test -json -timeout 10m -short ./... || { echo "leg failed: adapter/httpapi" >&2; exit 1; };
-          go -C adapter/adkgo test -json -timeout 2m -short ./... || { echo "leg failed: adapter/adkgo" >&2; exit 1; };
-          go -C adapter/docker test -json -timeout 10m -short ./... || { echo "leg failed: adapter/docker" >&2; exit 1; };
-          go -C adapter/e2b test -json -timeout 2m -short ./... || { echo "leg failed: adapter/e2b" >&2; exit 1; };
-          go -C adapter/jev test -json -timeout 2m -short ./... || { echo "leg failed: adapter/jev" >&2; exit 1; };
-          go -C adapter/cel test -json -timeout 2m -short ./... || { echo "leg failed: adapter/cel" >&2; exit 1; };
-          go -C adapter/lispico test -json -timeout 2m -short ./... || { echo "leg failed: adapter/lispico" >&2; exit 1; };
-          go -C adapter/langfuse test -json -timeout 2m -short ./... || { echo "leg failed: adapter/langfuse" >&2; exit 1; };
-          go -C adapter/agui test -json -timeout 2m -short ./... || { echo "leg failed: adapter/agui" >&2; exit 1; };
-          go -C adapter/postgres test -json -timeout 10m -short -tags full ./... || { echo "leg failed: adapter/postgres" >&2; exit 1; };
-          go -C adapter/redis test -json -timeout 10m -short -tags full ./... || { echo "leg failed: adapter/redis" >&2; exit 1; };
-          go -C examples test -json -timeout 2m -short ./... || { echo "leg failed: examples" >&2; exit 1; }; } |
-          python3 tools/spec_coverage.py --gate '{{.GATE}}'
+        python3 tools/spec_legs.py gate | python3 tools/spec_coverage.py --gate '{{.GATE}}'
 
   spec:
     desc: Regenerate the types index, then run the ordered spec gate
@@ -97,10 +59,11 @@ tasks:
           timeout 180s go run -p 2 ./tools/apicheck -dir "$dir" -tag "$tag"
         done
 
-  # adapters:verify checks isolated copies of every adapter module, including
-  # full conformance tests, and creates no git tag and no publication.
+  # adapters:verify checks isolated copies of every release-eligible adapter
+  # module, including full conformance tests, and creates no git tag and no
+  # publication. The default sweep reports an incomplete result.
   adapters:verify:
-    desc: Verify release readiness of every adapter module from isolated copies (no tag, no publication)
+    desc: Verify release readiness of eligible adapter modules from isolated copies (no tag, no publication); an incomplete sweep is reported
     cmds:
       - go run ./tools/adapterverify {{.CLI_ARGS}}
 
@@ -148,6 +111,16 @@ tasks:
       - go -C adapter/postgres test -timeout 30m -tags full ./...
       - go -C adapter/redis test -timeout 30m -tags full ./...
       - go test -timeout 10m -tags full ./...
+
+  live:engines:
+    desc: Start disposable pinned Kafka, Temporal and Zeebe engines on loopback (LIVE_* env on stdout)
+    cmds:
+      - python3 tools/live_engines.py up
+
+  live:engines:down:
+    desc: Stop and remove the disposable live engines
+    cmds:
+      - python3 tools/live_engines.py down
 
   examples:test:
     desc: Run the examples module tests

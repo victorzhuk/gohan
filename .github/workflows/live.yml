@@ -228,13 +228,15 @@ jobs:
           echo "unblock: wire the example's live provider transport and replace this leg with the live run" >&2
           exit 1
 
-  # The three load legs and the Jev live leg. Each step-level guard skips the
-  # leg while its named engine variable is unset, so a missing engine is a
-  # blocked admission, never a pass. When a variable is set but the leg's
-  # process does not exist yet, the leg fails and names its unblock condition
-  # instead of reporting a pass it cannot evidence.
+  # The three engine witness legs and the Jev live leg. The witness legs run
+  # against the disposable pinned engines that the provisioning step starts
+  # for this job only: host ports bound to loopback, bounded readiness, and
+  # teardown even when a leg fails. A witness test whose endpoint variable
+  # is unset skips with the variable name, so a missing engine is a blocked
+  # admission, never a pass. The Jev leg keeps its own guard because no
+  # official Jev endpoint exists yet.
   live-engine:
-    name: live engine legs (each skips until its engine variable is set)
+    name: live engine legs (disposable pinned engines)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -244,33 +246,21 @@ jobs:
       - uses: arduino/setup-task@v3.0.0
         with:
           version: 3.54.0
-      # Skips while LIVE_KAFKA_BROKER is unset: blocked admission, never a pass.
-      - name: "kafka-refunds under load (skipped: LIVE_KAFKA_BROKER unset)"
-        if: ${{ !cancelled() && vars.LIVE_KAFKA_BROKER != '' }}
-        env:
-          LIVE_KAFKA_BROKER: ${{ vars.LIVE_KAFKA_BROKER }}
-        run: |
-          echo "performance.live-kafka-refunds-under-load cannot run: no load leg drives the example against a reachable Kafka broker yet" >&2
-          echo "unblock: a reachable Kafka broker, the load leg driven under background load, and the broker version pinned in the evidence of the first admitted run" >&2
-          exit 1
-      # Skips while LIVE_TEMPORAL_ENDPOINT is unset: blocked admission, never a pass.
-      - name: "temporal-travel under load (skipped: LIVE_TEMPORAL_ENDPOINT unset)"
-        if: ${{ !cancelled() && vars.LIVE_TEMPORAL_ENDPOINT != '' }}
-        env:
-          LIVE_TEMPORAL_ENDPOINT: ${{ vars.LIVE_TEMPORAL_ENDPOINT }}
-        run: |
-          echo "performance.live-temporal-travel-under-load cannot run: no load leg drives the example against a reachable Temporal server yet" >&2
-          echo "unblock: a reachable Temporal server, the load leg driven under background load, and the server version pinned in the evidence of the first admitted run" >&2
-          exit 1
-      # Skips while LIVE_CAMUNDA_ENDPOINT is unset: blocked admission, never a pass.
-      - name: "camunda-invoice under load (skipped: LIVE_CAMUNDA_ENDPOINT unset)"
-        if: ${{ !cancelled() && vars.LIVE_CAMUNDA_ENDPOINT != '' }}
-        env:
-          LIVE_CAMUNDA_ENDPOINT: ${{ vars.LIVE_CAMUNDA_ENDPOINT }}
-        run: |
-          echo "performance.live-camunda-invoice-under-load cannot run: no load leg drives the example against a reachable Camunda/Zeebe broker yet" >&2
-          echo "unblock: a reachable Camunda/Zeebe broker, the load leg driven under background load, and the broker version pinned in the evidence of the first admitted run" >&2
-          exit 1
+      - name: provision disposable engines
+        timeout-minutes: 8
+        run: python3 tools/live_engines.py up --env "$GITHUB_ENV"
+      - name: kafka-refunds under load
+        timeout-minutes: 6
+        run: go -C examples test -short -p 1 -count=1 -timeout 4m -run '^TestKafkaRefundsLive$' -v ./kafka-refunds
+      - name: temporal-travel under load
+        timeout-minutes: 6
+        run: go -C examples test -short -p 1 -count=1 -timeout 4m -run '^TestTemporalTravelLive$' -v ./temporal-travel
+      - name: camunda-invoice under load
+        timeout-minutes: 6
+        run: go -C examples test -short -p 1 -count=1 -timeout 4m -run '^TestCamundaInvoiceLive$' -v ./camunda-invoice
+      - name: teardown disposable engines
+        if: always()
+        run: python3 tools/live_engines.py down
       # Skips while JEV_ENDPOINT is unset: blocked admission, never a pass.
       - name: "jev live leg (skipped: JEV_ENDPOINT unset)"
         if: ${{ !cancelled() && vars.JEV_ENDPOINT != '' }}

@@ -8,7 +8,6 @@ Capability: `subflows` · Spec v1.2 (ADR-0182) · Source of truth for this capab
 
 Defines what a flow invoked from inside another flow (`FlowAsTool`, `fork`, `MapReduce`) inherits, isolates and propagates: context, identity, effects, suspension, limits, cancellation and events. Everything typed, everything through existing seams. Out of scope: run-tree budget accounting (`identity`), the recipes themselves (`std/flow`), detached children (Q25).
 
-
 ## Contract
 
 ```go
@@ -61,9 +60,8 @@ Rules:
 5. **Limits.** A child must declare `ChildLimits.MaxWallClock` ≤ the parent's declared wall clock, else the call refuses before the child starts, naming both flows; a declaration within that bound but above the parent's remaining time clamps to the remainder. `CostShare`: `ShareRemaining` (default) lets the child spend what the tree has left; `ShareFixed` caps it at `ChildLimits.FixedCost`. `MaxDepth` is checked at the call boundary; exceeding it is `*LimitExceededError`. A fan-out wave caps its concurrently running children at its parallelism, which defaults to `MaxParallelChildren`. `MaxTurns`/`MaxToolCalls` are per run; `MaxCost` and `MaxSandboxSeconds` are per tree. The constructor resolves the parent's `RunLimits` from the stack by the calling run's flow; `WithParentLimits` overrides it, and a call with neither refuses before the child starts. The derived budget travels on the child's ctx as `RunBudget` and is persisted in the child's suspension checkpoint, so a resumed level reuses the recorded values rather than re-deriving them from a changed parent.
 6. **Fan-out failure.** `fork`, `MapReduce` and `std/flow` parallel recipes take `OnError`: `FailFast` (default) cancels siblings on the first error and returns it; `Collect` waits for all, returns partial results plus `*PartialError`. Refinement loops (`Judge`-driven retries) require an explicit iteration cap.
 7. **Cancellation.** The parent ctx is the child's ctx; cancellation propagates, the `SideEffect` shield (`streams`) is unchanged inside the child. A child never outlives its parent in v1.
-8. **Events.** Child events carry `EventMeta.ParentRunID` and `Depth` and are delivered in the parent's stream and `EventLog` interleaved by arrival; `Done` of the child is not the parent's `Done`.
+8. **Events.** Child events carry `EventMeta.ParentRunID` and `Depth`. Only a recorded `LimitWarning` for `MaxCost` may cross to the parent's stream and `EventLog`, interleaved by arrival and carrying `ChildRunID`. Every other child event, including the child's `Done`, stays on the child partition.
 9. **Recovery.** `Runs` records exist for every child; `Recover` reclaims the root and replays the tree (`identity.nested-spans-and-recovery`).
-
 
 ## Requirements
 
@@ -232,7 +230,7 @@ ID: `subflows.nested-wall-clock-inheritance`
 
 ### Requirement: Propagation
 
-Parent cancellation MUST propagate to the child, and child events MUST carry `ParentRunID` and `Depth` in the parent's stream.
+Parent cancellation MUST propagate to the child. An eligible synchronous native child MUST use its call-boundary run and session. Only recorded `LimitWarning` events for `MaxCost` MAY cross to the parent. Live and replayed parent records MUST carry the same `RootRunID`, `ParentRunID`, `ChildRunID`, and `Depth`; `RunID` MUST identify the parent partition. Other child events MUST stay local.
 
 #### Scenario: cancellation
 ID: `subflows.cancel-propagates`
@@ -241,5 +239,6 @@ ID: `subflows.cancel-propagates`
 
 #### Scenario: child events in parent stream
 ID: `subflows.child-events`
-- WHEN a client consumes the parent's event stream
-- THEN child events appear with `ParentRunID` set and `Depth == 1`, and only the parent emits the final `Done`
+- WHEN a synchronous native child records a `MaxCost` warning and a client consumes the parent's event stream
+- THEN live and replayed streams carry the warning with the actual child run ID, `ParentRunID` set, and `Depth == 1`
+- AND the warning carries no child tool arguments, results, or suspension tokens, and only the parent emits the final `Done`

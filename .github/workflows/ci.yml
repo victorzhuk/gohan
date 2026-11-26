@@ -17,16 +17,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
       - uses: arduino/setup-task@v3.0.0
         with:
           version: 3.54.0
+      - name: provision live engines
+        timeout-minutes: 8
+        run: python3 tools/live_engines.py up --env "$GITHUB_ENV"
       - run: task spec
       - name: drift check
         run: git diff --exit-code docs/design/types.md
       - run: task tools:test
+      - name: teardown live engines
+        if: always()
+        run: python3 tools/live_engines.py down
 
   lint:
     runs-on: ubuntu-latest

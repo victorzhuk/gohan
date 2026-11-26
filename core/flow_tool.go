@@ -197,7 +197,11 @@ func subflowParentLimits(s *Stack, ctx context.Context, cfg subflowConfig) (type
 
 // runSubflow is the call boundary: depth, wall clock and cost derive
 // here, the child runs under its own identity and ledger branch, and its
-// spend charges the parent's tree budget.
+// spend charges the parent's tree budget. The row it starts is lent to a
+// native child through childRun: the boundary stays the lease owner, and
+// an adopted child writes its exact terminal transition and metered spend
+// before it publishes. The boundary closes the row only when the child
+// call left it open.
 func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg subflowConfig, in In) (Out, error) {
 	var zero Out
 	parent, info, err := subflowParentLimits(s, ctx, cfg)
@@ -248,39 +252,67 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 		Depth:     childInfo.Depth,
 	})
 
+	cr := newChildRun(ctx, s, childInfo)
+	before := ledger.TreeCost()
+	if cr != nil {
+		cr.branch, cr.costBase = ledger, before
+	}
 	var lease stores.Lease
+	var cell *leaseCell
 	var stopHeartbeat func()
 	if s.stores.Runs != nil {
-		lease, err = s.stores.Runs.Start(ctx, RunRow(childInfo), stores.LeaseTTL)
+		row := RunRow(childInfo)
+		row.Flow = flowNameOf(f, cfg.name)
+		lease, err = s.stores.Runs.Start(ctx, row, stores.LeaseTTL)
 		if err != nil {
 			return zero, fmt.Errorf("start subflow run %s: %w", childID, err)
 		}
-		stopHeartbeat = startLeaseHeartbeat(ctx, s.stores.Runs, lease, &lease)
+		cell = newLeaseCell(lease)
+		stopHeartbeat = startLeaseHeartbeat(ctx, s.stores.Runs, lease, cell)
+		if cr != nil {
+			cr.cell = cell
+			childCtx = withChildRun(childCtx, cr)
+		}
 	}
-	before := ledger.TreeCost()
 	out, callErr := f.Invoke(childCtx, in)
 	spent := ledger.TreeCost() - before
+	if cr != nil {
+		cr.close()
+	}
 	var storeErr error
 	if stopHeartbeat != nil {
 		stopHeartbeat()
 	}
 	if s.stores.Runs != nil {
-		if rec, ok := s.stores.Runs.(stores.RunCostRecorder); ok && spent > 0 {
-			if recErr := rec.RecordCost(ctx, lease, spent); recErr != nil {
-				storeErr = errors.Join(storeErr, fmt.Errorf("record subflow cost: %w", recErr))
-			}
+		var costed, terminal bool
+		if cr != nil {
+			costed, terminal = cr.terminalState()
 		}
-		if susp, ok := errors.AsType[*types.SuspendError](callErr); ok && susp.Token != "" {
-			if suspErr := s.stores.Runs.Suspend(ctx, lease, susp.Token); suspErr != nil {
-				storeErr = errors.Join(storeErr, fmt.Errorf("suspend subflow run: %w", suspErr))
+		if !terminal {
+			// An adopted child wrote the exact terminal transition and
+			// its spend before it published; the boundary closes the row
+			// only when the child call left it open, and the locked view
+			// above keeps the fallback from re-recording either write.
+			cur := cell.get()
+			if !costed {
+				if rec, ok := s.stores.Runs.(stores.RunCostRecorder); ok && spent > 0 {
+					if recErr := rec.RecordCost(ctx, cur, spent); recErr != nil {
+						storeErr = errors.Join(storeErr, fmt.Errorf("record subflow cost: %w", recErr))
+					}
+				}
 			}
-		} else {
-			state := stores.Finished
-			if callErr != nil {
-				state = stores.Failed
-			}
-			if finErr := s.stores.Runs.Finish(ctx, lease, state, nil, ""); finErr != nil {
-				storeErr = errors.Join(storeErr, fmt.Errorf("finish subflow run: %w", finErr))
+			if susp, ok := errors.AsType[*types.SuspendError](callErr); ok && susp.Token != "" {
+				if suspErr := s.stores.Runs.Suspend(ctx, cur, susp.Token); suspErr != nil {
+					storeErr = errors.Join(storeErr, fmt.Errorf("suspend subflow run: %w", suspErr))
+				}
+			} else {
+				state := stores.Finished
+				if callErr != nil {
+					state = stores.Failed
+				}
+				if finErr := s.stores.Runs.Finish(ctx, cur, state, nil, ""); finErr != nil {
+					storeErr = errors.Join(storeErr, fmt.Errorf("finish subflow run: %w", finErr))
+				}
 			}
 		}
 	}
@@ -303,9 +335,9 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 }
 
 // startLeaseHeartbeat keeps the child run's lease alive while the child
-// call runs, refreshing the caller's lease with each renewal. The
-// returned stop closes the loop and joins the goroutine.
-func startLeaseHeartbeat(ctx context.Context, runs stores.Runs, l stores.Lease, cur *stores.Lease) func() {
+// call runs, publishing each renewal to the cell the adopted run reads.
+// The returned stop closes the loop and joins the goroutine.
+func startLeaseHeartbeat(ctx context.Context, runs stores.Runs, l stores.Lease, cell *leaseCell) func() {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -318,7 +350,7 @@ func startLeaseHeartbeat(ctx context.Context, runs stores.Runs, l stores.Lease, 
 				return
 			case <-ticker.C:
 				if next, hbErr := runs.Heartbeat(ctx, l); hbErr == nil {
-					*cur = next
+					cell.set(next)
 					l = next
 				}
 			}

@@ -9,15 +9,12 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	gohan "github.com/victorzhuk/gohan/core"
-	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -61,57 +58,6 @@ func (m *gatedModel) Generate(ctx context.Context, _ types.ModelRequest) iter.Se
 			}
 		}
 	}
-}
-
-// newLiveFixture mirrors newFixtureWithTools but takes the model, so the
-// subtests can gate it mid-run. The wiring is a verbatim copy.
-func newLiveFixture(t *testing.T, model types.Model) *fixture {
-	t.Helper()
-	f := &fixture{
-		sessions: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
-		runs: stores.NewMemoryRuns(
-			stores.WithMemoryRunClock(time.Now),
-			stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
-				p, ok := types.PrincipalFrom(ctx)
-				return types.RunInfo{Principal: p}, ok
-			}),
-		),
-		events:    stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now)),
-		cps:       stores.NewMemoryCheckpoints(),
-		principal: types.Principal{Subject: "u1", Tenant: "t1"},
-	}
-	f.model = model
-	stack, err := gohan.Build(
-		gohan.WithStores(stores.Stores{SessionLog: f.sessions, Checkpoints: f.cps}),
-		gohan.WithModels(f.model),
-		gohan.WithLimitBaseline(testRunLimits),
-		gohan.WithNativeAgent(gohan.NativeSpec{
-			Request: gohan.FlowRequest{Name: "chat"},
-			Profile: model.Profile().Name,
-			Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
-				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
-			},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("build stack: %v", err)
-	}
-	f.stack = stack
-	srv, err := NewServer(
-		f.factory,
-		WithEventLog(f.events),
-		WithCheckpoints(f.cps),
-		WithRuns(f.runs),
-		WithSessionLog(f.sessions),
-		WithPrincipal(f.principal),
-	)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
-	f.server = srv
-	f.http = httptest.NewServer(srv.Handler())
-	t.Cleanup(f.http.Close)
-	return f
 }
 
 // liveStream reads one open SSE stream in the background: waitFrames,
@@ -360,7 +306,7 @@ func TestScenariosLive(t *testing.T) {
 			pause: 3,
 			gate:  make(chan struct{}),
 		}
-		f := newLiveFixture(t, model)
+		f := newFixtureWithModel(t, model, nil)
 		release := sync.OnceFunc(func() { close(model.gate) })
 		t.Cleanup(release)
 
@@ -454,7 +400,7 @@ func TestScenariosLive(t *testing.T) {
 			pause:   17,
 			gate:    make(chan struct{}),
 		}
-		f := newLiveFixture(t, model)
+		f := newFixtureWithModel(t, model, nil)
 		release := sync.OnceFunc(func() { close(model.gate) })
 		t.Cleanup(release)
 
