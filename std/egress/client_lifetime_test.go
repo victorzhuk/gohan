@@ -400,6 +400,7 @@ func proxyOriginStub(t *testing.T, tracker *connTracker, origin string) *httptes
 	t.Helper()
 	client := &http.Client{Timeout: fixtureBoundedSeconds * time.Second}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer client.CloseIdleConnections()
 		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, origin+r.URL.RequestURI(), nil)
 		if err != nil {
 			http.Error(w, "proxy forward build failed: "+err.Error(), http.StatusBadGateway)
