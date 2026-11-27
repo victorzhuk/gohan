@@ -159,17 +159,39 @@ func (r *Runtime) withCheckpoint(st runtime.State) runtime.State {
 	return st
 }
 
+// decodeBackend decodes a checkpointed backend envelope. Empty bytes are
+// a backend-less state and decode to a zero checkpoint.
+func decodeBackend(b []byte) (backendCheckpoint, error) {
+	if len(b) == 0 {
+		return backendCheckpoint{}, nil
+	}
+	var cp backendCheckpoint
+	if err := json.Unmarshal(b, &cp); err != nil {
+		return backendCheckpoint{}, fmt.Errorf("adkgo runtime: decode backend checkpoint: %w", err)
+	}
+	if cp.Version != backendCheckpointVersion {
+		return backendCheckpoint{}, fmt.Errorf("adkgo runtime: backend checkpoint version %q, want %q", cp.Version, backendCheckpointVersion)
+	}
+	return cp, nil
+}
+
+// DecodeBackend validates checkpointed backend bytes without consuming
+// them: a native resume accepts only envelopes this runtime version wrote.
+func (r *Runtime) DecodeBackend(b []byte) error {
+	_, err := decodeBackend(b)
+	return err
+}
+
 // restore rebuilds the working history from a checkpointed State.Backend
-// ahead of a re-entry Step. An adkgo-v1 envelope predates native resume:
-// it falls back to the declared replay path, keeping the run history from
-// Start. A mismatching journal fingerprint falls back the same way.
+// ahead of a re-entry Step. A mismatching journal fingerprint falls back
+// to the declared replay path, keeping the run history from Start.
 func (r *Runtime) restore(st runtime.State) {
 	r.ckptInterrupts = nil
 	if len(st.Backend) == 0 {
 		return
 	}
-	var cp backendCheckpoint
-	if json.Unmarshal(st.Backend, &cp) != nil || cp.Version != backendCheckpointVersion {
+	cp, err := decodeBackend(st.Backend)
+	if err != nil {
 		_ = requireFallback("journal-fingerprint") // declared: replay from the Start history
 		return
 	}

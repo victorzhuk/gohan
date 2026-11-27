@@ -58,7 +58,6 @@ type childRun struct {
 	cell      *leaseCell
 	sink      types.Sink
 	branch    *chains.LimitsState
-	costBase  float64
 	claimed   bool
 	closed    bool
 	costed    bool
@@ -137,13 +136,14 @@ func (cr *childRun) terminalState() (costed, terminal bool) {
 	return cr.costed, cr.terminal
 }
 
-// branchSpend reports the spend the child charged on the inherited ledger
-// branch since the boundary captured its baseline.
+// branchSpend reports the spend the child's ledger branch charged,
+// descendant branches included. The lineage is branch-local: a concurrent
+// sibling charging the shared tree never appears in it.
 func (cr *childRun) branchSpend() float64 {
 	if cr.branch == nil {
 		return 0
 	}
-	return max(cr.branch.TreeCost()-cr.costBase, 0)
+	return cr.branch.SubtreeCost()
 }
 
 // recordBranchSpend writes the child's metered spend on its row before a

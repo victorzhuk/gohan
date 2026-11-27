@@ -92,6 +92,22 @@ func encodeCheckpoint(env checkpointEnvelope) ([]byte, error) {
 // returns the envelope plus the resumable state. It is the single decoder
 // shared by resume and recovery.
 func decodeCheckpoint(cp stores.Checkpoint, rt runtime.Runtime, spec string) (checkpointEnvelope, runtime.State, error) {
+	env, st, err := decodeCheckpointBindings(cp, spec)
+	if err != nil {
+		return env, st, err
+	}
+	if err := validateCheckpointBackend(env, cp, rt); err != nil {
+		return checkpointEnvelope{}, runtime.State{}, err
+	}
+	return env, st, nil
+}
+
+// decodeCheckpointBindings decodes cp.Data as either a versioned envelope
+// or a legacy raw runtime.State and validates its binding against the
+// persisted checkpoint and the receiving flow spec, before anything
+// selects a runtime: the envelope's pinned definition version decides
+// which runtime resumes.
+func decodeCheckpointBindings(cp stores.Checkpoint, spec string) (checkpointEnvelope, runtime.State, error) {
 	if len(bytes.TrimSpace(cp.Data)) == 0 {
 		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: empty checkpoint data", types.ErrCheckpointIncompatible)
 	}
@@ -119,12 +135,26 @@ func decodeCheckpoint(cp stores.Checkpoint, rt runtime.Runtime, spec string) (ch
 	}
 
 	if hasEnvelope {
-		return decodeEnvelope(cp, rt, spec)
+		return decodeEnvelope(cp, spec)
 	}
 	return decodeLegacyRawState(cp, keys)
 }
 
-func decodeEnvelope(cp stores.Checkpoint, rt runtime.Runtime, spec string) (checkpointEnvelope, runtime.State, error) {
+// validateCheckpointBackend refuses a checkpoint another runtime wrote.
+// A legacy raw state without a backend name predates the backend record
+// and admits without the name check; a versioned envelope or any real
+// backend name validates against the receiving runtime.
+func validateCheckpointBackend(env checkpointEnvelope, cp stores.Checkpoint, rt runtime.Runtime) error {
+	if env.Version == 0 && cp.Backend == "" {
+		return nil
+	}
+	if rt == nil || cp.Backend != rt.Name() {
+		return fmt.Errorf("%w: backend mismatch", types.ErrTokenMismatch)
+	}
+	return nil
+}
+
+func decodeEnvelope(cp stores.Checkpoint, spec string) (checkpointEnvelope, runtime.State, error) {
 	var env checkpointEnvelope
 	if err := jsonv2.Unmarshal(cp.Data, &env); err != nil {
 		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: malformed envelope: %s", types.ErrCheckpointIncompatible, err)
@@ -140,9 +170,6 @@ func decodeEnvelope(cp stores.Checkpoint, rt runtime.Runtime, spec string) (chec
 	}
 	if env.Run.Flow == "" || cp.Flow == "" || env.Run.Flow != cp.Flow || cp.Flow != spec {
 		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: flow mismatch", types.ErrTokenMismatch)
-	}
-	if rt == nil || cp.Backend != rt.Name() {
-		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: backend mismatch", types.ErrTokenMismatch)
 	}
 	if env.Generation == 0 {
 		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: missing argument generation", types.ErrCheckpointIncompatible)

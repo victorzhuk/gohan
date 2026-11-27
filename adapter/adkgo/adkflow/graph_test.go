@@ -3,9 +3,11 @@ package adkflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/adk/v2/agent"
 	workflow "google.golang.org/adk/v2/workflow"
@@ -13,6 +15,7 @@ import (
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
 	gohanruntime "github.com/victorzhuk/gohan/core/runtime"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
@@ -191,5 +194,188 @@ func TestGraphFlow(t *testing.T) {
 		if _, err := ToolsNode(types.ToolSpec{Name: "ping"}, nil); err == nil {
 			t.Error("ToolsNode with a nil tool: no refusal")
 		}
+	})
+}
+
+var graphRunLimits = types.RunLimits{
+	MaxTurns:            1 << 20,
+	MaxToolCalls:        1 << 20,
+	MaxCost:             1e9,
+	MaxWallClock:        time.Hour,
+	SoftRatio:           0.8,
+	MaxDepth:            16,
+	MaxParallelChildren: 64,
+	MaxParallelTools:    16,
+}
+
+const graphSeedEnvelopeVersion = 2
+
+// graphSeedEnvelope carries the envelope keys the resume decoder reads;
+// the JSON tags match the shape core marshals, so a plain encode
+// round-trips through its decode.
+type graphSeedEnvelope struct {
+	Version    int                `json:"version"`
+	Run        types.RunInfo      `json:"run"`
+	Generation uint64             `json:"generation"`
+	State      gohanruntime.State `json:"state"`
+}
+
+// seedGraphResume stores one suspended graph run on run-1 whose envelope
+// state backend is backend, and returns the conversation that resumes it.
+func seedGraphResume(t *testing.T, backend []byte) (gohan.Conversation, *stores.MemoryRuns, *stores.MemoryCheckpoints, types.ResumeToken) {
+	t.Helper()
+	m := gohantest.NewScriptedModel(testProfile, gohantest.ToolCall("ping", nil))
+	sessions := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+	runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
+	cps := stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(time.Now), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom), stores.WithMemoryCheckpointRuns(runs))
+	stack, err := gohan.Build(
+		gohan.WithModels(m),
+		gohan.WithLimitBaseline(graphRunLimits),
+		gohan.WithStores(stores.Stores{
+			SessionLog:  sessions,
+			Runs:        runs,
+			Checkpoints: cps,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	steps := &[]string{}
+	tool := gatedTool{inner: gohantest.NewFakeTool("ping"), steps: steps}
+	wf := buildGraph(t, guardedModel{inner: m, steps: steps, sinkSeen: new(bool)}, tool)
+	fl, ok := FromWorkflow[types.ModelRequest, []types.ToolResult](nil, wf).(*workflowFlow[types.ModelRequest, []types.ToolResult])
+	if !ok {
+		t.Fatal("FromWorkflow returned an unexpected flow type")
+	}
+	g := graphRuntime[types.ModelRequest, []types.ToolResult]{run: &graphRun[types.ModelRequest, []types.ToolResult]{f: fl}}
+	conv, err := gohan.NewConversation(stack, "chat", g,
+		gohan.WithConversationRuns(runs),
+		gohan.WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+		gohan.WithConversationCheckpoints(cps),
+	)
+	if err != nil {
+		t.Fatalf("conversation: %v", err)
+	}
+
+	const sessionID = "s1"
+	alice := types.Principal{Subject: "alice", Tenant: "t1", Scopes: []string{"flow:run"}}
+	ownCtx := types.WithPrincipal(context.Background(), alice)
+	if _, err := sessions.Append(ownCtx, sessionID, 0, types.Message{
+		Role:   types.RoleUser,
+		Blocks: []types.Block{types.Text{Text: "hi"}},
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	lease, err := runs.Start(ownCtx, stores.Run{
+		RunID:       "run-1",
+		Flow:        "chat",
+		SessionID:   sessionID,
+		OperationID: "op-1",
+	}, stores.LeaseTTL)
+	if err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	data, err := json.Marshal(graphSeedEnvelope{
+		Version: graphSeedEnvelopeVersion,
+		Run: types.RunInfo{
+			RunID:             "run-1",
+			SessionID:         sessionID,
+			Flow:              "chat",
+			DefinitionVersion: "1",
+		},
+		Generation: 1,
+		State:      gohanruntime.State{Turn: 1, HistoryVersion: 1, Backend: backend},
+	})
+	if err != nil {
+		t.Fatalf("encode seed envelope: %v", err)
+	}
+	tok, err := cps.Put(ownCtx, stores.Checkpoint{
+		RunID:          "run-1",
+		SessionID:      sessionID,
+		Flow:           "chat",
+		SchemaVersion:  stores.CurrentSchemaVersion,
+		Backend:        g.Name(),
+		BackendVersion: g.BackendVersion(),
+		Reason:         types.Preempted,
+		Originator:     alice,
+		Data:           data,
+		ExpiresAt:      time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("seed checkpoint: %v", err)
+	}
+	if err := runs.Suspend(ownCtx, lease, tok); err != nil {
+		t.Fatalf("seed suspend: %v", err)
+	}
+	return conv, runs, cps, tok
+}
+
+func TestGraphRuntimeDecodeBackend(t *testing.T) {
+	var g graphRuntime[types.ModelRequest, []types.ToolResult]
+
+	t.Run("empty-accepted", func(t *testing.T) {
+		if err := g.DecodeBackend(nil); err != nil {
+			t.Fatalf("DecodeBackend(nil) = %v, want accepted", err)
+		}
+		if err := g.DecodeBackend([]byte{}); err != nil {
+			t.Fatalf("DecodeBackend(empty) = %v, want accepted", err)
+		}
+	})
+
+	t.Run("bytes-rejected", func(t *testing.T) {
+		err := g.DecodeBackend([]byte("stale"))
+		if err == nil {
+			t.Fatal("DecodeBackend(bytes) accepted a foreign checkpoint")
+		}
+		if !strings.Contains(err.Error(), "graph runtime carries no backend checkpoint") {
+			t.Fatalf("error = %v, want the graph refusal", err)
+		}
+	})
+
+	t.Run("conversation-resume-native", func(t *testing.T) {
+		alice := types.Principal{Subject: "alice", Tenant: "t1", Scopes: []string{"flow:run"}}
+		resumeCtx := types.WithPrincipal(context.Background(), alice)
+
+		t.Run("native", func(t *testing.T) {
+			conv, _, _, tok := seedGraphResume(t, nil)
+			var done types.Done
+			for ev, err := range conv.Resume(resumeCtx, tok, gohan.Continue()) {
+				if err != nil {
+					t.Fatalf("resume: %v", err)
+				}
+				if d, ok := ev.(types.Done); ok {
+					done = d
+				}
+			}
+			if done.Reason != types.StopCompleted {
+				t.Fatalf("done = %+v, want completed", done)
+			}
+		})
+
+		t.Run("backend-bytes-refused", func(t *testing.T) {
+			conv, runs, cps, tok := seedGraphResume(t, []byte("stale"))
+			var got error
+			for _, err := range conv.Resume(resumeCtx, tok, gohan.Continue()) {
+				if err != nil {
+					got = err
+				}
+			}
+			if !errors.Is(got, types.ErrCheckpointIncompatible) {
+				t.Fatalf("resume err = %v, want ErrCheckpointIncompatible", got)
+			}
+			row, err := runs.ByID(context.Background(), "run-1")
+			if err != nil {
+				t.Fatalf("run by id: %v", err)
+			}
+			if row.State != stores.Suspended {
+				t.Fatalf("run state = %v, want suspended", row.State)
+			}
+			// ResumeReady lists consumed records only; a refused decision
+			// never consumed, so the token stays inspectable instead.
+			if _, err := cps.Peek(context.Background(), tok); err != nil {
+				t.Fatalf("pending token peek: %v", err)
+			}
+		})
 	})
 }

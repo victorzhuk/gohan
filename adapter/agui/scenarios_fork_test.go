@@ -80,7 +80,7 @@ func TestScenariosTree(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build inner stack: %v", err)
 		}
-		tool, err := inner.FlowAsTool("child", child, gohan.WithDescription("child flow"))
+		tool, err := inner.FlowAsTool("child", child, gohan.WithDescription("child flow"), gohan.WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("child flow as tool: %v", err)
 		}

@@ -2705,5 +2705,86 @@
         "reason": "driver public path for the contract"
       }
     ]
+  },
+  "runtime.foreign-checkpoint-records-backend-version": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestForeignRunConstruction/runtime.foreign-checkpoint-records-backend-version",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.foreign-resume-same-version-native": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestResumePlanWiring/runtime.foreign-resume-same-version-native",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.foreign-done-reports-cost": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestForeignRunConstruction/runtime.foreign-done-reports-cost",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "runtime.suspended-batch-encode-error-surfaces": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSuspendedBatchEncodeError/runtime.suspended-batch-encode-error-surfaces",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "flow.native-constructor-refuses-foreign": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestForeignRunConstruction/flow.native-constructor-refuses-foreign",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "recovery.abandoned-run-records-stop-reason": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestAbandonedRunStopReason/recovery.abandoned-run-records-stop-reason",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "subflows.heartbeat-failure-recorded": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSubflowHeartbeatFailure/subflows.heartbeat-failure-recorded",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "subflows.opaque-child-requires-effect": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestSubflowsLimits/subflows.opaque-child-requires-effect",
+        "reason": "driver public path for the contract"
+      }
+    ]
+  },
+  "context.publication-reconciled-once-per-run": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestCompactionPublicationMemo/context.publication-reconciled-once-per-run",
+        "reason": "driver public path for the contract"
+      }
+    ]
   }
 }

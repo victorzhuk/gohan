@@ -293,7 +293,7 @@ func newIsolationHarnessWith(t *testing.T, guarded bool, childOut string, childF
 	if err != nil {
 		t.Fatalf("build inner stack: %v", err)
 	}
-	childTool, err := inner.FlowAsTool("child", childFlow, WithDescription("child flow"))
+	childTool, err := inner.FlowAsTool("child", childFlow, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 	if err != nil {
 		t.Fatalf("child flow as tool: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestSubflowsIsolation(t *testing.T) {
 			childObserved = true
 			return subflowOut{}, ctx.Err()
 		}, AllowAnonymousFlow())
-		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("flow as tool: %v", err)
 		}

@@ -247,7 +247,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 	// tools exist before the native definitions resolve.
 	h.leafFlow = &chainFlow{spec: "leaf"}
 	h.midFlow = &chainFlow{spec: "mid"}
-	leafOpts := []SubflowOption{WithDescription("leaf flow")}
+	leafOpts := []SubflowOption{WithDescription("leaf flow"), WithChildEffect(types.ReadOnly)}
 	if o.childLimits != nil {
 		leafOpts = append(leafOpts, WithChildLimits(*o.childLimits))
 	}
@@ -255,7 +255,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 	if err != nil {
 		t.Fatalf("leaf flow as tool: %v", err)
 	}
-	midTool, err := inner.FlowAsTool("middle", h.midFlow, WithDescription("middle flow"))
+	midTool, err := inner.FlowAsTool("middle", h.midFlow, WithDescription("middle flow"), WithChildEffect(types.ReadOnly))
 	if err != nil {
 		t.Fatalf("middle flow as tool: %v", err)
 	}

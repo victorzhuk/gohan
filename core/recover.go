@@ -1055,7 +1055,7 @@ func (s *Stack) abandonWith(ctx context.Context, lease stores.Lease, run stores.
 // gohan.run.abandoned records the abandonment.
 func (s *Stack) abandonRun(ctx context.Context, lease stores.Lease, run stores.Run) error {
 	countAbandoned(ctx, s.telemetry, run)
-	if err := s.stores.Runs.Finish(ctx, lease, stores.Failed, run.Uncertain, ""); err != nil {
+	if err := finishRun(ctx, s.stores.Runs, lease, stores.Failed, run.Uncertain, "", types.StopFailed, ""); err != nil {
 		return fmt.Errorf("recover run: %w", err)
 	}
 	return nil

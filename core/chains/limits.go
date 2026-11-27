@@ -23,6 +23,7 @@ type LimitsState struct {
 	warned   bool
 	warnings []types.LimitWarning
 	tree     *treeSpend
+	subtree  *subtreeSpend
 	tel      types.Telemetry
 
 	// inheritedWall is the parent's remaining wall clock a sub-flow
@@ -64,6 +65,38 @@ func (t *treeSpend) get() float64 {
 	return t.cost
 }
 
+// subtreeSpend is one ledger branch's own spend plus the spend its
+// descendant branches charged. The shared tree total mixes every
+// concurrent branch, so attribution reads the branch lineage instead.
+type subtreeSpend struct {
+	mu   sync.Mutex
+	own  float64
+	kids []*subtreeSpend
+}
+
+func (n *subtreeSpend) add(v float64) {
+	n.mu.Lock()
+	n.own += v
+	n.mu.Unlock()
+}
+
+func (n *subtreeSpend) adopt(kid *subtreeSpend) {
+	n.mu.Lock()
+	n.kids = append(n.kids, kid)
+	n.mu.Unlock()
+}
+
+func (n *subtreeSpend) total() float64 {
+	n.mu.Lock()
+	own, kids := n.own, n.kids
+	n.mu.Unlock()
+	total := own
+	for _, kid := range kids {
+		total += kid.total()
+	}
+	return total
+}
+
 // Branch returns a state that charges the same tree budget as s: every
 // descendant's spend accumulates into one shared total, and the cost
 // checks on a branch see that total against the hub's MaxCost. Branching
@@ -81,8 +114,15 @@ func (s *LimitsState) Branch() *LimitsState {
 		sb = &treeSpend{cost: s.sandboxSeconds}
 		s.sandboxTree = sb
 	}
+	node := s.subtree
+	if node == nil {
+		node = &subtreeSpend{}
+		s.subtree = node
+	}
 	s.mu.Unlock()
-	return &LimitsState{tree: t, sandboxTree: sb}
+	b := &LimitsState{tree: t, sandboxTree: sb, subtree: &subtreeSpend{}}
+	node.adopt(b.subtree)
+	return b
 }
 
 // BranchInherited branches like Branch and additionally caps the branch's
@@ -114,6 +154,21 @@ func (s *LimitsState) TreeCost() float64 {
 		return t.get()
 	}
 	return cost
+}
+
+// SubtreeCost reports the cost this branch charged plus the cost its
+// descendant branches charged. Unlike TreeCost it carries no concurrent
+// sibling's spend: budgets read the shared tree, attribution reads the
+// branch lineage.
+func (s *LimitsState) SubtreeCost() float64 {
+	s.mu.Lock()
+	node := s.subtree
+	cost := s.cost
+	s.mu.Unlock()
+	if node == nil {
+		return cost
+	}
+	return node.total()
 }
 
 // NewLimitsState returns the accumulator one run shares across its
@@ -203,6 +258,9 @@ func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
 	s.cost += spent
 	if s.tree != nil {
 		s.tree.add(spent)
+	}
+	if s.subtree != nil {
+		s.subtree.add(spent)
 	}
 	return s.cost
 }

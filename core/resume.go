@@ -24,21 +24,36 @@ var errResumeCheckpointsRequired = errors.New("gohan: conversation needs a check
 // heartbeat refresh.
 const resumeLeaseTTL = 30 * time.Second
 
-// flowKindReporter and backendVersionReporter are optional runtime
-// interfaces, not port members: a foreign runtime declares the flow kind
-// its checkpoints resume as and the backend version it writes, so the
-// runtime port method set stays frozen. The flow kind is declared at
+// flowKindReporter, backendVersionReporter and backendDecoder are optional
+// runtime interfaces, not port members: a foreign runtime declares the
+// flow kind its checkpoints resume as, the backend version it writes and
+// the decoder that validates checkpointed backend bytes, so the runtime
+// port method set stays frozen. The flow kind is declared at
 // registration, never stored and never defaulted from prose.
 type flowKindReporter interface{ FlowKind() stores.FlowKind }
 
 type backendVersionReporter interface{ BackendVersion() string }
+
+type backendDecoder interface{ DecodeBackend([]byte) error }
+
+// unwrapRuntime peels the driver's own wrappers. Each exposes only the
+// frozen port, so a backend's optional reporters hide behind them.
+func unwrapRuntime(rt runtime.Runtime) runtime.Runtime {
+	switch r := rt.(type) {
+	case *preemptableRT:
+		return unwrapRuntime(r.rt)
+	case foreignAccountingRuntime:
+		return unwrapRuntime(r.rt)
+	}
+	return rt
+}
 
 // resumeFlowKind resolves the checkpoint's flow kind from the runtime
 // registration that owns the resume. A runtime that declares no kind is a
 // native or agent flow: its checkpoints replay from the journal, so the
 // agent kind is the safe resolution.
 func resumeFlowKind(rt runtime.Runtime) stores.FlowKind {
-	if k, ok := rt.(flowKindReporter); ok {
+	if k, ok := unwrapRuntime(rt).(flowKindReporter); ok {
 		return k.FlowKind()
 	}
 	return stores.FlowAgent
@@ -48,10 +63,56 @@ func resumeFlowKind(rt runtime.Runtime) stores.FlowKind {
 // A runtime that declares none writes no backend bytes, and the stored
 // version compares empty against empty.
 func resumeBackendVersion(rt runtime.Runtime) string {
-	if v, ok := rt.(backendVersionReporter); ok {
+	if v, ok := unwrapRuntime(rt).(backendVersionReporter); ok {
 		return v.BackendVersion()
 	}
 	return ""
+}
+
+// resumeRuntime resolves the runtime the checkpoint resumes under. A
+// foreign conversation resolves its definition's pinned version the way
+// its drive will, a native conversation resumes under a fresh native
+// runtime, and any other conversation resumes under its prototype.
+func (c *conversation) resumeRuntime(version string) (runtime.Runtime, error) {
+	switch {
+	case c.foreignRun != nil:
+		prototype := func() runtime.Runtime { return c.rt }
+		factory, err := c.stack.pinnedRuntime(c.spec, version, prototype)
+		if err != nil {
+			return nil, err
+		}
+		return factory(), nil
+	case c.newResumeRun != nil:
+		return runtime.NewNative(), nil
+	}
+	return c.rt, nil
+}
+
+// planResume decides how cp resumes under rt. The stored backend version
+// compares first. A match then hands the bytes to the runtime's optional
+// decoder. Two empty versions are the ordinary native pair and consult
+// no decoder. A runtime without a decoder keeps the version comparison.
+func planResume(cp stores.Checkpoint, rt runtime.Runtime, st runtime.State) (stores.ResumePlan, error) {
+	plan, err := stores.PlanResume(cp, resumeFlowKind(rt), resumeBackendVersion(rt))
+	if err != nil || plan != stores.ResumeNative {
+		return plan, err
+	}
+	version := resumeBackendVersion(rt)
+	if version == "" && cp.BackendVersion == "" {
+		return plan, nil
+	}
+	dec, ok := unwrapRuntime(rt).(backendDecoder)
+	if !ok {
+		return plan, nil
+	}
+	if derr := dec.DecodeBackend(st.Backend); derr != nil {
+		if resumeFlowKind(rt) == stores.FlowAgent {
+			return stores.ResumeReplay, nil
+		}
+		return stores.ResumeNative, fmt.Errorf("gohan: checkpoint flow %s backend %s rejects the checkpointed state: %s: %w",
+			stores.FlowGraph, cp.BackendVersion, derr, types.ErrCheckpointIncompatible)
+	}
+	return plan, nil
 }
 
 // WithConversationCheckpoints binds the checkpoints store Resume consumes
@@ -258,22 +319,30 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			yield(nil, err)
 			return
 		}
-		// The Native resume decision runs before anything spends the
-		// token: the plan reads the stored BackendVersion against the
-		// running adapter's, so a refused plan leaves the token pending
-		// and a later resume under a matching version still works.
-		plan, perr := stores.PlanResume(cp, resumeFlowKind(c.rt), resumeBackendVersion(c.rt))
-		if perr != nil {
-			yield(nil, perr)
-			return
-		}
-		decodeRT := c.rt
-		if c.newResumeRun != nil {
-			decodeRT = runtime.NewNative()
-		}
-		env, st, err := decodeCheckpoint(cp, decodeRT, c.spec)
+		// The envelope decodes and its checkpoint, run, session and flow
+		// bindings validate before anything selects a runtime: the pinned
+		// definition version the envelope carries decides which one
+		// resumes.
+		env, st, err := decodeCheckpointBindings(cp, c.spec)
 		if err != nil {
 			yield(nil, err)
+			return
+		}
+		rt, err := c.resumeRuntime(env.Run.DefinitionVersion)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		if err := validateCheckpointBackend(env, cp, rt); err != nil {
+			yield(nil, err)
+			return
+		}
+		// The resume decision runs before anything spends the token: a
+		// refused decision leaves the token pending and a later resume
+		// under a matching runtime still works.
+		plan, perr := planResume(cp, rt, st)
+		if perr != nil {
+			yield(nil, perr)
 			return
 		}
 		if plan == stores.ResumeReplay {
@@ -430,7 +499,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		// The resumed run drives a fresh runtime over the resolved
 		// configuration; the phase it advances from lives in the
 		// checkpointed state, never in a reused runtime.
-		rt := c.rt
+		rt = c.rt
 		ag := runtime.AgentRun{}
 		// Replay honours the snapshot the first execution observed: a
 		// key the current provider no longer reports at its recorded

@@ -481,3 +481,48 @@ func TestRecover(t *testing.T) {
 func isErrRunActive(err error) bool {
 	return errors.Is(err, types.ErrRunActive)
 }
+
+// reasonRuns records the terminal write finishRun narrows to, so an
+// abandonment's state and stop reason are observable at the store seam.
+type reasonRuns struct {
+	*stores.MemoryRuns
+	calls  int
+	state  stores.RunState
+	reason types.StopReason
+}
+
+func (r *reasonRuns) FinishWithReason(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error {
+	r.calls++
+	r.state, r.reason = state, reason
+	return r.MemoryRuns.FinishWithReason(ctx, l, state, uncertain, resultRef, reason)
+}
+
+func TestAbandonedRunStopReason(t *testing.T) {
+	t.Run("recovery.abandoned-run-records-stop-reason", func(t *testing.T) {
+		rec := &reasonRuns{MemoryRuns: stores.NewMemoryRuns()}
+		stack, err := testBuild(WithStores(stores.Stores{Runs: rec}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := rec.Start(t.Context(), stores.Run{SessionID: "s1", RunID: "run-1", Flow: "agent"}, stores.LeaseTTL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stack.abandonRun(t.Context(), lease, stores.Run{RunID: "run-1", SessionID: "s1"}); err != nil {
+			t.Fatal(err)
+		}
+		if rec.calls != 1 {
+			t.Fatalf("FinishWithReason calls = %d, want 1", rec.calls)
+		}
+		if rec.state != stores.Failed || rec.reason != types.StopFailed {
+			t.Fatalf("recorded state = %v reason = %v, want %v/%v", rec.state, rec.reason, stores.Failed, types.StopFailed)
+		}
+		run, err := rec.ByID(t.Context(), "run-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.State != stores.Failed {
+			t.Fatalf("run state = %v, want %v", run.State, stores.Failed)
+		}
+	})
+}

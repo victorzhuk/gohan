@@ -279,15 +279,24 @@ func (lc *Lifecycle) noticeRecorder() (stores.NoticeEndpointRecorder, bool) {
 	return rec, ok
 }
 
+// finishRun performs the terminal store transition with the optional-store
+// narrowing every terminal write shares: a notice endpoint override, then
+// the stop reason, then the plain Finish.
+func finishRun(ctx context.Context, runs stores.Runs, lease stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason, endpoint string) error {
+	if endpoint != "" {
+		if rec, ok := runs.(stores.NoticeEndpointRecorder); ok {
+			return rec.FinishWithEndpoint(ctx, lease, state, uncertain, resultRef, stop, endpoint)
+		}
+	}
+	if fr, ok := runs.(stores.FinishReasonRecorder); ok {
+		return fr.FinishWithReason(ctx, lease, state, uncertain, resultRef, stop)
+	}
+	return runs.Finish(ctx, lease, state, uncertain, resultRef)
+}
+
 // finishStore performs the terminal store transition.
 func (lc *Lifecycle) finishStore(ctx context.Context, state stores.RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason) error {
-	if rec, ok := lc.noticeRecorder(); ok {
-		return rec.FinishWithEndpoint(ctx, lc.lease, state, uncertain, resultRef, stop, lc.noticeEndpoint)
-	}
-	if fr, ok := lc.runs.(stores.FinishReasonRecorder); ok {
-		return fr.FinishWithReason(ctx, lc.lease, state, uncertain, resultRef, stop)
-	}
-	return lc.runs.Finish(ctx, lc.lease, state, uncertain, resultRef)
+	return finishRun(ctx, lc.runs, lc.lease, state, uncertain, resultRef, stop, lc.noticeEndpoint)
 }
 
 // consolidate runs the Done seam after the run closed. A failure is

@@ -68,6 +68,39 @@ func TestChildRunClaimIsSingleShot(t *testing.T) {
 	}
 }
 
+func TestBranchSpendIsBranchLocal(t *testing.T) {
+	t.Parallel()
+	hub := chains.NewLimitsState()
+	a, b := hub.Branch(), hub.Branch()
+	ca := &childRun{branch: a}
+	cb := &childRun{branch: b}
+
+	// Both siblings charge while both calls are open: the shared tree
+	// carries both amounts, each capability reports only its own branch.
+	a.Charge(types.Usage{InputTokens: 2}, types.Pricing{Input: 0.01})
+	b.Charge(types.Usage{InputTokens: 5}, types.Pricing{Input: 0.01})
+	if got := ca.branchSpend(); math.Abs(got-0.02) > 1e-9 {
+		t.Errorf("sibling A spend %v, want 0.02 free of B's charge", got)
+	}
+	if got := cb.branchSpend(); math.Abs(got-0.05) > 1e-9 {
+		t.Errorf("sibling B spend %v, want 0.05 free of A's charge", got)
+	}
+
+	// A descendant branch attributes to its ancestor alone; the shared
+	// tree keeps the whole spend.
+	g := a.Branch()
+	g.Charge(types.Usage{InputTokens: 1}, types.Pricing{Input: 0.01})
+	if got := ca.branchSpend(); math.Abs(got-0.03) > 1e-9 {
+		t.Errorf("A subtree spend %v, want 0.03 with the descendant charge", got)
+	}
+	if got := cb.branchSpend(); math.Abs(got-0.05) > 1e-9 {
+		t.Errorf("B spend %v, want 0.05 despite the descendant charge", got)
+	}
+	if got := hub.TreeCost(); math.Abs(got-0.08) > 1e-9 {
+		t.Errorf("tree cost %v, want the whole 0.08", got)
+	}
+}
+
 func TestBorrowedRunsLeaveTheRowToTheirBoundary(t *testing.T) {
 	t.Parallel()
 	ctx := types.WithPrincipal(t.Context(), nrrOwner)
@@ -115,7 +148,7 @@ func TestBorrowedRunsLeaveTheRowToTheirBoundary(t *testing.T) {
 		t.Fatalf("steer run: %v", err)
 	}
 	branch := chains.NewLimitsState()
-	cr.branch, cr.costBase = branch, 0
+	cr.branch = branch
 	if cost := branch.Charge(types.Usage{InputTokens: 100, OutputTokens: 100}, types.Pricing{Input: 0.001, Output: 0.001}); cost <= 0 {
 		t.Fatalf("charge branch: cost %v", cost)
 	}
@@ -142,8 +175,8 @@ func TestBorrowedRunsLeaveTheRowToTheirBoundary(t *testing.T) {
 	if row.State != stores.Finished {
 		t.Errorf("run state %v after the borrowed finish, want the exact terminal transition", row.State)
 	}
-	if row.Cost <= 0 || row.Cost != branch.TreeCost() {
-		t.Errorf("run cost %v, want the branch spend %v recorded before the transition", row.Cost, branch.TreeCost())
+	if row.Cost <= 0 || row.Cost != branch.SubtreeCost() {
+		t.Errorf("run cost %v, want the branch spend %v recorded before the transition", row.Cost, branch.SubtreeCost())
 	}
 
 	// A borrowed suspend forwards while the row is live and parks the
@@ -344,7 +377,7 @@ func TestSubflowHeartbeatJoinsBeforeFallback(t *testing.T) {
 		t.Fatalf("start run: %v", err)
 	}
 	cell := newLeaseCell(lease)
-	stop := startLeaseHeartbeat(ctx, runs, lease, cell)
+	stop := startLeaseHeartbeat(ctx, runs, nil, lease, "s1", cell)
 	stop()
 
 	// The joined worker left the lease held, so the boundary's fallback

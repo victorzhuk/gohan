@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"iter"
+	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -547,5 +550,333 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 		if ran := note.ran(); len(ran) != 0 {
 			t.Fatalf("unscoped replay executions: %v, want none", ran)
 		}
+	})
+}
+
+// errEncode marks the injected failing encoder of the encode-error tests.
+var errEncode = errors.New("encode backend down")
+
+// encodeOn replaces the stack's driver-record encoder with a delegate
+// that fails on call failOn only, so a nested chain fails exactly one
+// level's continuation.
+func encodeOn(stack *Stack, failOn int) {
+	var mu sync.Mutex
+	calls := 0
+	stack.encodeBackend = func(b nativeBackend) (json.RawMessage, error) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == failOn {
+			return nil, errEncode
+		}
+		return encodeNativeBackend(b)
+	}
+}
+
+func nrrNotices(t *testing.T, runs *stores.MemoryRuns) []types.RunNotice {
+	t.Helper()
+	out, err := runs.Notices(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// nrrNotice returns the first notice of the kind whose session passes
+// the filter, or fails the test with every notice printed.
+func nrrNotice(t *testing.T, ns []types.RunNotice, want types.NoticeKind, session func(string) bool) types.RunNotice {
+	t.Helper()
+	for _, n := range ns {
+		if n.Kind == want && (session == nil || session(n.SessionID)) {
+			return n
+		}
+	}
+	t.Fatalf("notices %+v: want a %v notice", ns, want)
+	return types.RunNotice{}
+}
+
+func nrrOwnedRuns() *stores.MemoryRuns {
+	return stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(time.Now),
+		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+			p, ok := types.PrincipalFrom(ctx)
+			return types.RunInfo{Principal: p}, ok
+		}),
+	)
+}
+
+// A suspended batch whose driver record fails to encode ends the run
+// failed: the encode error surfaces as an ordinary failure, never as an
+// actionable suspension, and no checkpoint token stays behind.
+func TestSuspendedBatchEncodeError(t *testing.T) {
+	t.Run("runtime.suspended-batch-encode-error-surfaces", func(t *testing.T) {
+		t.Run("gate-ask-terminal-failure", func(t *testing.T) {
+			model := &nrrModel{}
+			book := &bookTool{}
+			runs := nrrOwnedRuns()
+			stack, conv := nrrStack(t, model, book, &nrrNoteTool{}, nil, runs)
+			model.reset(nrrBook("c1"))
+			stack.encodeBackend = func(nativeBackend) (json.RawMessage, error) { return nil, errEncode }
+
+			var susp bool
+			var sendErr error
+			for ev, err := range conv.Send(nrrCtx(), "s1", nlUser("go")) {
+				if err != nil {
+					sendErr = err
+					continue
+				}
+				if _, ok := ev.(types.Suspended); ok {
+					susp = true
+				}
+			}
+			if susp {
+				t.Fatal("Send yielded a suspension for a failed continuation encode")
+			}
+			if sendErr == nil {
+				t.Fatal("Send ended without an error")
+			}
+			if !errors.Is(sendErr, errEncode) {
+				t.Fatalf("err = %v: want the encode cause", sendErr)
+			}
+			if _, isSusp := errors.AsType[*types.SuspendError](sendErr); isSusp {
+				t.Fatal("err is a SuspendError: the encode failure must stay terminal")
+			}
+			if !strings.Contains(sendErr.Error(), "human_approval") {
+				t.Fatalf("err = %v: want the suspension reason in the text", sendErr)
+			}
+			if ran := book.ran(); len(ran) != 0 {
+				t.Fatalf("book executions %v: want none before approval", ran)
+			}
+			failed := nrrNotice(t, nrrNotices(t, runs), types.NoticeFailed, nil)
+			row, err := runs.ByID(context.Background(), failed.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.State != stores.Failed {
+				t.Fatalf("run state %v: want Failed", row.State)
+			}
+			cps := stack.stores.Checkpoints.(*stores.MemoryCheckpoints)
+			if _, _, err := cps.PendingInput(context.Background(), failed.RunID); err == nil {
+				t.Fatal("the failed run parked a checkpoint token")
+			}
+			ready, err := cps.ResumeReady(context.Background(), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ready) != 0 {
+				t.Fatalf("ResumeReady %+v: want none", ready)
+			}
+		})
+
+		t.Run("production-encoder-maps-checkpoint-incompatible", func(t *testing.T) {
+			model := &nrrModel{}
+			runs := nrrOwnedRuns()
+			stack, conv := nrrStack(t, model, &bookTool{}, &nrrNoteTool{}, nil, runs)
+			model.reset(nrrBook("c1"))
+			stack.encodeBackend = func(nativeBackend) (json.RawMessage, error) {
+				return encodeNativeBackend(nativeBackend{
+					Phase: "batch",
+					Driver: &nativeProgress{
+						Version: nativeProgressVersion,
+						Batch: &nativeBatchContinuation{Results: []types.ToolResult{{
+							Content: []types.Block{types.Raw{Value: math.NaN()}},
+						}}},
+					},
+				})
+			}
+			var sendErr error
+			for _, err := range conv.Send(nrrCtx(), "s1", nlUser("go")) {
+				if err != nil {
+					sendErr = err
+				}
+			}
+			if sendErr == nil {
+				t.Fatal("Send ended without an error")
+			}
+			if !errors.Is(sendErr, types.ErrCheckpointIncompatible) {
+				t.Fatalf("err = %v: want the checkpoint-incompatible cause", sendErr)
+			}
+			if prob := types.ProblemOf(sendErr); prob.Code != types.CodeCheckpointIncompat || prob.Status != 409 {
+				t.Fatalf("problem code %q status %d: want checkpoint_incompatible 409", prob.Code, prob.Status)
+			}
+			if _, isSusp := errors.AsType[*types.SuspendError](sendErr); isSusp {
+				t.Fatal("err is a SuspendError: the encode failure must stay terminal")
+			}
+		})
+
+		t.Run("nested-child-fails-parent-gets-ordinary-result", func(t *testing.T) {
+			h := newChainHarness(t, 2)
+			encodeOn(h.midFlow.stack, 1)
+			ctx := types.WithPrincipal(t.Context(), nrrOwner)
+			_, susp, done, err := streamChain(h.conv(t, "root").Send(ctx, "s-enc-child", nlUser("go")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if susp != nil {
+				t.Fatalf("suspension %+v: want an ordinary failed sub-flow result", susp)
+			}
+			if !done {
+				t.Fatal("root stream ended without Done")
+			}
+			ready, err := h.cps.ResumeReady(t.Context(), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ready) != 0 {
+				t.Fatalf("ResumeReady %+v: want none", ready)
+			}
+			runs := h.stores.Runs.(*stores.MemoryRuns)
+			ns := nrrNotices(t, runs)
+			for _, n := range ns {
+				if n.Kind == types.NoticeSuspended {
+					t.Fatalf("notices %+v: want no suspended notice", ns)
+				}
+			}
+			failed := nrrNotice(t, ns, types.NoticeFailed, nil)
+			row, err := runs.ByID(t.Context(), failed.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.State != stores.Failed {
+				t.Fatalf("run state %v: want Failed", row.State)
+			}
+			if _, _, err := h.cps.PendingInput(t.Context(), failed.RunID); err == nil {
+				t.Fatal("the failed child parked a checkpoint token")
+			}
+		})
+
+		t.Run("nested-parent-fails-preserves-child-token", func(t *testing.T) {
+			h := newChainHarness(t, 2)
+			encodeOn(h.midFlow.stack, 2)
+			ctx := types.WithPrincipal(t.Context(), nrrOwner)
+			_, susp, done, err := streamChain(h.conv(t, "root").Send(ctx, "s-enc-root", nlUser("go")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if susp != nil {
+				t.Fatalf("suspension %+v: want an ordinary failed sub-flow result", susp)
+			}
+			if !done {
+				t.Fatal("root stream ended without Done")
+			}
+			runs := h.stores.Runs.(*stores.MemoryRuns)
+			ns := nrrNotices(t, runs)
+			midCount, rootCount, leafCount := 0, 0, 0
+			var mid, root, leaf types.RunNotice
+			for _, n := range ns {
+				switch {
+				case n.Kind == types.NoticeFailed && strings.HasSuffix(n.SessionID, "-mid"):
+					mid, midCount = n, midCount+1
+				case n.Kind == types.NoticeFinished && n.SessionID == "s-enc-root":
+					root, rootCount = n, rootCount+1
+				case n.Kind == types.NoticeSuspended && n.Reason == "HumanApproval":
+					leaf, leafCount = n, leafCount+1
+				}
+			}
+			if midCount != 1 || rootCount != 1 || leafCount != 1 {
+				t.Fatalf("notices %+v: want one failed -mid notice, one finished s-enc-root notice and one suspended notice", ns)
+			}
+			for _, w := range []struct {
+				n    types.RunNotice
+				want stores.RunState
+			}{
+				{mid, stores.Failed},
+				{root, stores.Finished},
+				{leaf, stores.Suspended},
+			} {
+				row, err := runs.ByID(t.Context(), w.n.RunID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.State != w.want {
+					t.Fatalf("run %s state %v: want %v", w.n.RunID, row.State, w.want)
+				}
+			}
+			tok, err := runs.SuspensionToken(t.Context(), leaf.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.cps.Peek(t.Context(), tok); err != nil {
+				t.Fatalf("peek the parked child token: %v", err)
+			}
+			ready, err := h.cps.ResumeReady(t.Context(), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ready) != 0 {
+				t.Fatalf("ResumeReady %+v: want none, the parked token is unconsumed", ready)
+			}
+			for _, n := range []types.RunNotice{mid, root} {
+				if _, _, err := h.cps.PendingInput(t.Context(), n.RunID); err == nil {
+					t.Fatalf("run %s parked a checkpoint token", n.RunID)
+				}
+			}
+		})
+
+		t.Run("nested-failing-level-is-terminal", func(t *testing.T) {
+			h := newChainHarness(t, 1)
+			encodeOn(h.midFlow.stack, 2)
+			ctx := types.WithPrincipal(t.Context(), nrrOwner)
+			_, susp, _, streamErr := streamChain(h.conv(t, "mid").Send(ctx, "s-enc-mid", nlUser("go")))
+			if streamErr == nil {
+				t.Fatal("mid stream ended without an error")
+			}
+			if susp != nil {
+				t.Fatalf("suspension %+v: the failure must stay terminal", susp)
+			}
+			if !errors.Is(streamErr, errEncode) {
+				t.Fatalf("err = %v: want the encode cause", streamErr)
+			}
+			if _, isSusp := errors.AsType[*types.SuspendError](streamErr); isSusp {
+				t.Fatal("err is a SuspendError: the encode failure must stay terminal")
+			}
+			if !strings.Contains(streamErr.Error(), "human_approval") {
+				t.Fatalf("err = %v: want the suspension reason in the text", streamErr)
+			}
+			if strings.Contains(streamErr.Error(), "book") {
+				t.Fatalf("err = %v: want no leaf ask payload in the text", streamErr)
+			}
+			runs := h.stores.Runs.(*stores.MemoryRuns)
+			ns := nrrNotices(t, runs)
+			leafCount := 0
+			var leaf types.RunNotice
+			for _, n := range ns {
+				if n.Kind == types.NoticeSuspended && n.Reason == "HumanApproval" {
+					leaf, leafCount = n, leafCount+1
+				}
+			}
+			if leafCount != 1 {
+				t.Fatalf("notices %+v: want one parked child ask notice", ns)
+			}
+			mid := nrrNotice(t, ns, types.NoticeFailed, func(s string) bool { return s == "s-enc-mid" })
+			tok, tokErr := runs.SuspensionToken(t.Context(), leaf.RunID)
+			if tokErr != nil {
+				t.Fatal(tokErr)
+			}
+			if strings.Contains(streamErr.Error(), string(tok)) {
+				t.Fatalf("err = %v: want no child token in the text", streamErr)
+			}
+			row, err := runs.ByID(t.Context(), mid.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.State != stores.Failed {
+				t.Fatalf("run state %v: want Failed", row.State)
+			}
+			leafRow, err := runs.ByID(t.Context(), leaf.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leafRow.State != stores.Suspended {
+				t.Fatalf("leaf run state %v: want Suspended", leafRow.State)
+			}
+			if _, err := h.cps.Peek(t.Context(), tok); err != nil {
+				t.Fatalf("peek the parked child token: %v", err)
+			}
+			if _, _, err := h.cps.PendingInput(t.Context(), mid.RunID); err == nil {
+				t.Fatal("the failed mid run parked a checkpoint token")
+			}
+		})
 	})
 }

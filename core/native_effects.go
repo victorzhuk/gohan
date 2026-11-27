@@ -58,6 +58,9 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 		exec:     governedToolExec(cfg.toolChain, toolset, specLookup(cfg.specs), cfg.clients),
 		verifier: cfg.verifier,
 		journal:  s.stores.Journal,
+
+		encodeBackend:  s.encodeBackend,
+		compactionMemo: &compactionMemo{},
 	}
 	tc.modelJournal = len(cfg.tools) == 0
 	for _, t := range cfg.tools {

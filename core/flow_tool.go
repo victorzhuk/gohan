@@ -29,7 +29,9 @@ func effectName(e types.Effect) string {
 // subflowConfig carries the options FlowAsTool applies to one sub-flow
 // tool: the description, the parent limits override, the child call
 // bounds and the declared effect. A nil childEffect derives the effect
-// from the child flow's registered tools.
+// from the child flow's registered tools; an opaque or unregistered
+// child derives nothing and refuses construction until WithChildEffect
+// declares one.
 type subflowConfig struct {
 	name        string
 	desc        string
@@ -68,19 +70,21 @@ func maxSpecEffect(specs []types.ToolSpec) types.Effect {
 	return e
 }
 
-// derivedChildEffect reads the floor a sub-flow tool must declare: the
-// strongest effect among the child flow's registered tools. An unregistered
-// flow has no registry entry and keeps the ReadOnly default.
-func (s *Stack) derivedChildEffect[In, Out any](f Flow[In, Out]) types.Effect {
+// derivedChildEffect reads the effect a known child derives: the
+// strongest effect among its registered tools, with a ReadOnly floor for
+// a registered child with no tools. Only a registered flowFunc is known;
+// an opaque Flow or an unregistered name is not, and FlowAsTool refuses
+// it until WithChildEffect declares an effect.
+func (s *Stack) derivedChildEffect[In, Out any](f Flow[In, Out]) (types.Effect, bool) {
 	ff, ok := f.(*flowFunc[In, Out])
 	if !ok {
-		return types.ReadOnly
+		return types.ReadOnly, false
 	}
 	c, ok := s.native[ff.name]
-	if !ok || len(c.specs) == 0 {
-		return types.ReadOnly
+	if !ok {
+		return types.ReadOnly, false
 	}
-	return maxSpecEffect(c.specs)
+	return maxSpecEffect(c.specs), true
 }
 
 func flowNameOf[In, Out any](f Flow[In, Out], fallback string) string {
@@ -90,8 +94,10 @@ func flowNameOf[In, Out any](f Flow[In, Out], fallback string) string {
 	return fallback
 }
 
-// WithChildEffect sets the effect the child flow derives. It defaults to
-// the strongest effect among the child flow's registered tools.
+// WithChildEffect declares the effect the sub-flow tool carries. An
+// opaque or unregistered child needs it before construction succeeds,
+// and on a known child it must not lower the floor the child derives
+// from its registered tools.
 func WithChildEffect(e types.Effect) SubflowOption {
 	return func(c *subflowConfig) error {
 		c.childEffect = &e
@@ -123,14 +129,17 @@ func (s *Stack) FlowAsTool[In, Out any](name string, f Flow[In, Out], opts ...Su
 	if cfg.desc == "" {
 		return nil, fmt.Errorf("gohan: subflow tool %s requires a description", name)
 	}
-	derived := s.derivedChildEffect(f)
+	derived, known := s.derivedChildEffect(f)
 	effect := derived
 	if cfg.childEffect != nil {
-		if *cfg.childEffect < derived {
+		if known && *cfg.childEffect < derived {
 			return nil, fmt.Errorf("gohan: subflow tool %s: effect %s tightens below the child flow %s derived effect %s",
 				name, effectName(*cfg.childEffect), flowNameOf(f, name), effectName(derived))
 		}
 		effect = *cfg.childEffect
+	} else if !known {
+		return nil, fmt.Errorf("gohan: subflow tool %s: child flow %s has no registered tools; declare its effect with WithChildEffect",
+			name, flowNameOf(f, name))
 	}
 	inner, err := NewTool[In, Out](name, cfg.desc, func(ctx context.Context, in In) (Out, error) {
 		return runSubflow(ctx, s, f, cfg, in)
@@ -242,9 +251,10 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 		childInfo.SessionID = info.SessionID + "/" + childID
 	}
 	start := time.Now()
+	childLedger := ledger.BranchInherited(wall, start)
 	childCtx := chains.WithLimitsState(
 		types.WithRunInfo(types.WithoutRunIdentity(ctx), childInfo),
-		ledger.BranchInherited(wall, start),
+		childLedger,
 	)
 	childCtx = types.WithRunBudget(childCtx, types.RunBudget{
 		WallClock: wall,
@@ -253,9 +263,8 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 	})
 
 	cr := newChildRun(ctx, s, childInfo)
-	before := ledger.TreeCost()
 	if cr != nil {
-		cr.branch, cr.costBase = ledger, before
+		cr.branch = childLedger
 	}
 	var lease stores.Lease
 	var cell *leaseCell
@@ -268,14 +277,14 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 			return zero, fmt.Errorf("start subflow run %s: %w", childID, err)
 		}
 		cell = newLeaseCell(lease)
-		stopHeartbeat = startLeaseHeartbeat(ctx, s.stores.Runs, lease, cell)
+		stopHeartbeat = startLeaseHeartbeat(ctx, s.stores.Runs, s.telemetry, lease, childInfo.SessionID, cell)
 		if cr != nil {
 			cr.cell = cell
 			childCtx = withChildRun(childCtx, cr)
 		}
 	}
 	out, callErr := f.Invoke(childCtx, in)
-	spent := ledger.TreeCost() - before
+	spent := childLedger.SubtreeCost()
 	if cr != nil {
 		cr.close()
 	}
@@ -336,8 +345,10 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 
 // startLeaseHeartbeat keeps the child run's lease alive while the child
 // call runs, publishing each renewal to the cell the adopted run reads.
-// The returned stop closes the loop and joins the goroutine.
-func startLeaseHeartbeat(ctx context.Context, runs stores.Runs, l stores.Lease, cell *leaseCell) func() {
+// A failed renewal records one dropped write with the run and session
+// ids and keeps the last lease, so a later success advances from it. The
+// returned stop closes the loop and joins the goroutine.
+func startLeaseHeartbeat(ctx context.Context, runs stores.Runs, tel types.Telemetry, l stores.Lease, sessionID string, cell *leaseCell) func() {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -349,10 +360,13 @@ func startLeaseHeartbeat(ctx context.Context, runs stores.Runs, l stores.Lease, 
 			case <-stop:
 				return
 			case <-ticker.C:
-				if next, hbErr := runs.Heartbeat(ctx, l); hbErr == nil {
-					cell.set(next)
-					l = next
+				next, hbErr := runs.Heartbeat(ctx, l)
+				if hbErr != nil {
+					recordDroppedWrite(ctx, tel, "subflow lease heartbeat", l.RunID, sessionID, hbErr)
+					continue
 				}
+				cell.set(next)
+				l = next
 			}
 		}
 	}()

@@ -211,7 +211,7 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 			c.failRun(ctx, lease, 0, yield, err)
 		}
 		if c.foreignRun != nil {
-			rctx, frt, fag, _, err := c.foreignRun(ctx, sessionID, stores.History{}, 0, input)
+			rctx, frt, fag, ledger, err := c.foreignRun(ctx, sessionID, stores.History{}, 0, input)
 			if err != nil {
 				fail(err)
 				return
@@ -222,15 +222,16 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 				fail(err)
 				return
 			}
-			if isShadow {
-				opts := append(slices.Clone(c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator)),
-					WithLifecycleHistoryVersion(v))
-				lc = NewLifecycle(opts...)
-			} else if ag.History.Version > 0 {
-				opts := append(slices.Clone(c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator)),
-					WithLifecycleHistoryVersion(ag.History.Version))
-				lc = NewLifecycle(opts...)
+			opts := slices.Clone(c.lifecycleOptions(ctx, lcSession, lease, originator, hasOriginator))
+			if ledger != nil {
+				opts = append(opts, WithLifecycleLedger(ledger))
 			}
+			if isShadow {
+				opts = append(opts, WithLifecycleHistoryVersion(v))
+			} else if ag.History.Version > 0 {
+				opts = append(opts, WithLifecycleHistoryVersion(ag.History.Version))
+			}
+			lc = NewLifecycle(opts...)
 		} else if c.newRun != nil {
 			rt = runtime.NewNative()
 			rctx, run, err := c.newRun(ctx, sessionID, lease, input)

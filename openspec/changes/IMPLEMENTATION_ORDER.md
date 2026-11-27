@@ -71,6 +71,59 @@ ADR reservations: 0207 run-limits, 0208 native-recovery, 0209 boundary admission
 
 `repair-native-recovery` is archived at `openspec/changes/archive/2026-11-22-repair-native-recovery`, with ADR-0208 and its delta requirements synced into the main `recovery` and `runtime` specs. Recovery selects an explicit runtime first and otherwise derives `runtime.NewNative()` for a resolved native definition, decoding and driving through the same backend; a consumed chained decision routes to the child through the live `subflowResumer` seam and settles the parent from the child outcome, with edits confined to the active request and settlement idempotent across repeated sweeps. The preempted, stale and consumed passes join per-run, discovery and cleanup failures, stop starting candidates on cancellation, and report and count non-race reclaim and resume-lease failures once. Shadow cancellation signals the located run without waiting on the primary session lease. All twelve delta scenarios pass in `TestRecoveryChainParity`, `TestRecoveryBackendAndSweep` and `TestConversationCancelMode`. The closure run added the `TESTS_USE_PODMAN` switch, which routes the container legs through rootless Podman, and reconciled the scenario binding inventory with the owners observed under the full-tag gate stream. `task lint`, `task spec` and `task test` are green with the container legs over Podman; the root race sweep passes 3157 tests across 53 packages, and the four M3-deferred scenarios remain the only gate omissions.
 
-`repair-turn-loop-fidelity` is implemented on the current tree, with ADR-0210 and its requirements synced into the `tools`, `runtime`, `recovery` and `stores` specs. Governed execution errors render `Failed` in history, the journal, the event and the span; provider and partial-append failures are joined; the production-dead `driveTurns` loop and its fields are deleted with every caller rebound to `DriveLifecycle`/`DriveResume`; truncation and repair turns persist before the next model call with run-scoped attempt and allowance state in the message record and the versioned driver record, and a completed model journal entry carries its finish reason so replay re-decides instead of executing a truncated call; `Explain` reports the retry append separately. The spec gate reports `covered=865` with only the four admitted M3 omissions, `task lint`, `task test` and the root race leg are green. Two admissions stay explicit: retry decisions remain caller-supplied hooks because no resolved flow-policy surface exists to bind them, and the cancel-shield contract is witnessed across the `std` middleware and the native lifecycle rather than one integration fixture.
+Order 20, `repair-turn-loop-fidelity`, is archived at `openspec/changes/archive/2026-11-25-repair-turn-loop-fidelity`, with ADR-0210 and synced `tools`, `runtime`, `recovery` and `stores` specs. Governed execution failures now record `Failed`, provider and partial-history errors are joined, and the tests drive the production lifecycle. Truncation and repair turns persist before the next call with replayable attempt state, and `Explain` counts that retry append separately. Two admissions remain: retry decisions are caller-supplied because there is no resolved flow-policy seam, and cancel shielding is witnessed across `std` middleware and the native lifecycle rather than in one integration fixture.
+
+Order 21, `repair-model-call-supervision`, is archived at `openspec/changes/archive/2026-11-25-repair-model-call-supervision`, with ADR-0212 and synced `model`, `telemetry` and `chains` specs. Recipe attempts share stream supervision. Positive limits apply per selected profile and provider credential through stream completion, with cancellation and metrics for queued calls. `Explain` uses a side-effect-free preview and reports samples unavailable without a safe preview contract.
+
+Order 22, `repair-postgres-storage-bounds`, is archived at `openspec/changes/archive/2026-11-25-repair-postgres-storage-bounds`, with ADR-0213 and the synced `stores` spec. Ordered message rows support a rolling bridge, reconciled cutover and bounded row-only appends. Purge selects and rechecks candidates without loading history. Migration validation preserves immutable `00003` and rejects new unmarked files. The retirement migration is staged outside the embedded set. The operator still proves fleet compatibility and row completeness at promotion.
+
+Order 23, `repair-boundary-admission`, is archived at `openspec/changes/archive/2026-11-25-repair-boundary-admission`, with ADR-0209 and synced `taint`, `agui` and `suspension` specs. Request tools pass the combined-set taint check. The AG-UI host authorizes each request for the server principal. Checkpoint errors omit token material, and PostgreSQL cursors preserve snapshot semantics with an untrusted ordinal.
+
+Order 24, `repair-transport-fidelity`, is archived at `openspec/changes/archive/2026-11-25-repair-transport-fidelity`, with ADR-0211 and synced `model` and `identity` specs. Adapters refuse unresolved attachments, validate opt-in OpenAI priority encoding and report cache-break drops. HTTP authentication distinguishes classified infrastructure failures from rejections. Entropy failures retain fail-closed behavior.
+
+Order 25, `repair-published-surface`, is archived at `openspec/changes/archive/2026-11-25-repair-published-surface`, without an ADR or spec delta. Docs reflect the adapter and release inventory and executable quickstart. Lint enforces example import boundaries. Prompt validation, failover classification and tool output defaults each use their shared rule.
+
+## Third grill wave (2026-11-25)
+
+Packet numbers identify changes and ADR reservations. Integrate six sequential, undated sprints in the order below. Sprint membership orders integration within each sprint. Independent preparation is allowed, but overlapping edits have one writer at a time. All exit witnesses are future application evidence, not planning results.
+
+| Sprint | Ordered members | Exit witness |
+|---|---|---|
+| `grill3-01-admission` - 01: Gate and session admission | 35, 27 | The all-legs control succeeds. A named failed or missing leg fails the pipeline even if the consumer exits zero. An authorized owner reads and writes. Denied callers see no payload and cause no write. |
+| `grill3-02-run-storage` - 02: Run and storage integrity | 26, 29 | Suspension and resume preserve compatible state. Retry and conflict behavior agree across stores. Both real full-tag PostgreSQL and Redis lanes emit terminal passes. |
+| `grill3-03-model-policy` - 03: Model boundary and accounting | 28, 30 | Provider wire and request witnesses preserve content or return the specified refusal. Hedge usage charges the correct run without double charging. |
+| `grill3-04-structure` - 04: Behavior-preserving simplification | 32, 31 | Targeted parity and race checks preserve history, cancellation and close semantics. Neither `skip_specs` packet adds behavior. |
+| `grill3-05-contracts` - 05: Tool and store contract guards | 33 | Explicit read-only differs from omission. Active-run discovery and lease probes distinguish success, absence and failure. |
+| `grill3-06-surface` - 06: Public surface and documentation | 34, then 36 | The wave-wide v0 API inventory enumerates intended additions, removals and signature changes, including graph constructors and untagged modules. Docs and live links describe the integrated tree. `task api:check` alone is not that inventory. |
+
+| Packet | Change | ADR | Immediate integration predecessors |
+|---|---|---|---|
+| 26 | `repair-run-integrity` | 0214 | None |
+| 27 | `repair-identity-seams` | 0215 | None |
+| 28 | `repair-runtime-adapter-fidelity` | 0216 | `repair-identity-seams`, `repair-run-integrity` |
+| 29 | `repair-provider-store-parity` | 0217 | None |
+| 30 | `repair-std-policy-ownership` | 0218 | `repair-run-integrity`, `repair-provider-store-parity` |
+| 31 | `simplify-std-services` | none | `repair-std-policy-ownership` |
+| 32 | `simplify-core-structure` | none | `repair-run-integrity`, `repair-identity-seams`, `repair-runtime-adapter-fidelity` |
+| 33 | `repair-contract-guards` | 0219 | `repair-identity-seams`, `simplify-core-structure` |
+| 34 | `enforce-core-budget` | 0220 | `repair-runtime-adapter-fidelity`, `repair-provider-store-parity`, `repair-std-policy-ownership`, `simplify-std-services`, `repair-contract-guards` |
+| 35 | `repair-verification-gates` | none | None |
+| 36 | `repair-repository-docs` | none | `enforce-core-budget`, `repair-verification-gates` |
+
+| Shared surface | Serial handoff |
+|---|---|
+| Shared verification floor, Taskfile and gate default | 35 establishes the floor first. 36 verifies the resulting commands and default without repeating the edits. |
+| M4 integration blocker | The producer's positive control does not clear the M4 gate. A nonzero raw M4 result blocks any gate-dependent closeout and the next sprint's integration. Preserve the four existing admissions until their witnesses pass or an approved decision supersedes the milestone policy. |
+| HTTP API and AG-UI fixtures | If 35 changes fixture wiring, pass the resulting fixtures to 28. |
+| `core/drive_turn.go`, `core/stream_lifetime.go`, `core/foreign_conversation.go`, `core/native_conversation.go`, `core/preemption.go`, `core/recover.go` | 26 owns continuation, resume strategy and subflow effect derivation. 32 preserves the repaired continuation, fresh foreign accounting, native constructor refusal and abandonment stop reason through their original lifecycle tests. |
+| `core/inspect.go`, `core/conversation.go`, `core/resume_validation.go` | 27 owns session admission. 32 removes the package-only `core/resume_validation.go` and keeps its test. 33 integrates the lease and resume guards after both. |
+| Transport and model touchpoints under `core` and `std` | 28 integrates before 30 where they overlap. |
+| `core/types/errors.go` and hedge behavior | Serialize error changes 29 -> 30 -> 34. Preserve the 30 hedge witnesses at the active sink seam in 34. |
+| Grant refusal identity | 30 adds `core/permission.ErrGrantRefused` and redefines `std/permission.ErrGrantRefused` as the same sentinel. 34 records both, including the redefinition that a signature diff does not show. |
+| `std/telemetry/spool_delivery.go`, `std/evals/online.go` | 30 -> 31. Retain independent pipeline and WAL delivery transitions. |
+| `docs/design/architecture.md` | 33 owns resume and lease-probe language. 34 then owns the budget cutover. 36 owns the entry docs and verifies the integrated architecture. |
+| `CHANGELOG.md`, scenario registry, binding approvals, overview and generated types index | One integration writer admits each packet in order and verifies the shared files against the current tree. |
+
+Release readiness needs isolated pinned-module evidence. A workspace pass, a local tag or a manifest entry does not establish that a compatible release exists.
 
 Order 35, `repair-verification-gates`, is archived at `openspec/changes/archive/2026-11-26-repair-verification-gates`, with ADR-0221 and the synced `subflows` spec. `task spec:gate` defaults to `M4` and shares one nineteen-leg producer with `task spec:coverage`, so a failed or missing leg fails the pipeline. An eligible synchronous native child now drives the run and session its call boundary assigned, and only its recorded `MaxCost` warning reaches the parent's live and replayed stream. Under provisioned Kafka 4.4.0, Temporal 1.10.1 and Zeebe 8.8.48, the three live-engine witnesses and `subflows.child-events` pass, and the raw M4 gate exits 0 with `missing_in_scope=0`. `task lint`, `task tools:test` and the Python tooling suite on CPython 3.12 pass on the final tree.

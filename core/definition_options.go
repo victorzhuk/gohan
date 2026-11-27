@@ -151,6 +151,20 @@ func (s *Stack) definitionRuntime(name, version string) (func() runtime.Runtime,
 	return compiled.rt.NewRuntime, true
 }
 
+// pinnedRuntime resolves the runtime factory a definition's pinned
+// version selects: a flow that is no definition keeps registered, and a
+// version Build never admitted refuses.
+func (s *Stack) pinnedRuntime(name, version string, registered func() runtime.Runtime) (func() runtime.Runtime, error) {
+	if _, isDef := s.definitions[name]; !isDef {
+		return registered, nil
+	}
+	factory, ok := s.definitionRuntime(name, version)
+	if !ok {
+		return nil, fmt.Errorf("%w: definition %q version %q is not registered", types.ErrCheckpointIncompatible, name, version)
+	}
+	return factory, nil
+}
+
 // DefinitionVersion returns the version retained as the definition's
 // current one, or false when no such definition is admitted.
 func (s *Stack) DefinitionVersion(name string) (string, bool) {

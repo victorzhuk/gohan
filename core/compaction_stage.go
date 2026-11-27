@@ -233,6 +233,47 @@ func publishCompaction(ctx context.Context, c turnConfig, p stores.CompactionPub
 	return nil
 }
 
+// compactionMemo records, per run, each publication every sink accepted.
+// Reconciliation skips a memoized identity only while the loaded payload
+// stays identical. A changed checksum or a conflicting payload under the
+// same identity blocks the provider instead.
+type compactionMemo map[string]stores.CompactionPublication
+
+func (m *compactionMemo) lookup(p stores.CompactionPublication) (stores.CompactionPublication, bool) {
+	if m == nil {
+		return stores.CompactionPublication{}, false
+	}
+	prior, ok := (*m)[p.PublicationID]
+	return prior, ok
+}
+
+func (m *compactionMemo) record(p stores.CompactionPublication) {
+	if m == nil {
+		return
+	}
+	if *m == nil {
+		*m = compactionMemo{}
+	}
+	(*m)[p.PublicationID] = p
+}
+
+// publishOnce publishes p to the sinks unless this run already published
+// the identical payload successfully. A failed publication stays
+// unrecorded, so the next call retries it.
+func publishOnce(ctx context.Context, c turnConfig, p stores.CompactionPublication) error {
+	if prior, ok := c.compactionMemo.lookup(p); ok {
+		if prior != p {
+			return fmt.Errorf("gohan: compaction publication %s changed within the run: %w", p.PublicationID, errCompactionPublication)
+		}
+		return nil
+	}
+	if err := publishCompaction(ctx, c, p); err != nil {
+		return err
+	}
+	c.compactionMemo.record(p)
+	return nil
+}
+
 // reconcileCompactionPublications publishes every durable publication
 // loaded with the session under its original publisher identity. It runs
 // before every native provider call, independent of an active compactor or
@@ -253,7 +294,7 @@ func reconcileCompactionPublications(ctx context.Context, c turnConfig, loaded [
 		if err := validatePublication(info.SessionID, m, p); err != nil {
 			return err
 		}
-		if err := publishCompaction(ctx, c, p); err != nil {
+		if err := publishOnce(ctx, c, p); err != nil {
 			return err
 		}
 	}
@@ -440,7 +481,7 @@ func runCompactionStage(ctx context.Context, st *runtime.State, env *turnEnv, re
 	if after != p.TokensAfter {
 		return types.ModelRequest{}, nil, fmt.Errorf("gohan: compaction measured %d, durable %d: %w", after, p.TokensAfter, errCompactionMeasure)
 	}
-	if err := publishCompaction(ctx, c, p); err != nil {
+	if err := publishOnce(ctx, c, p); err != nil {
 		return types.ModelRequest{}, nil, err
 	}
 	if tel := telemetryFrom(ctx); tel != nil {

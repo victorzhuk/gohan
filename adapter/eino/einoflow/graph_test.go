@@ -3,9 +3,11 @@ package einoflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/compose"
@@ -13,6 +15,7 @@ import (
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
 	gohanruntime "github.com/victorzhuk/gohan/core/runtime"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -234,4 +237,162 @@ func TestFromRunnableGuards(t *testing.T) {
 		}
 	}()
 	FromRunnable[string, string](nil, nil)
+}
+
+// seedEnvelope mirrors the checkpoint envelope key layout the core decoder
+// accepts, so this package seeds one without core internals.
+type seedEnvelope struct {
+	Version    int       `json:"version"`
+	Run        seedRun   `json:"run"`
+	Generation uint64    `json:"generation"`
+	State      seedState `json:"state"`
+}
+
+type seedRun struct {
+	RunID             string `json:"RunID"`
+	SessionID         string `json:"SessionID"`
+	Flow              string `json:"Flow"`
+	DefinitionVersion string `json:"DefinitionVersion"`
+}
+
+type seedState struct {
+	Turn           int    `json:"Turn"`
+	HistoryVersion int64  `json:"HistoryVersion"`
+	Backend        []byte `json:"Backend,omitempty"`
+}
+
+func TestGraphRuntimeDecodeBackend(t *testing.T) {
+	t.Run("empty-accepted", func(t *testing.T) {
+		rt := graphRuntime[string, string]{}
+		if err := rt.DecodeBackend(nil); err != nil {
+			t.Fatalf("DecodeBackend(nil) = %v, want accepted", err)
+		}
+		if err := rt.DecodeBackend([]byte{}); err != nil {
+			t.Fatalf("DecodeBackend(empty) = %v, want accepted", err)
+		}
+	})
+
+	t.Run("bytes-rejected", func(t *testing.T) {
+		rt := graphRuntime[string, string]{}
+		if err := rt.DecodeBackend([]byte(`{"Version":"eino-v1"}`)); err == nil {
+			t.Fatal("DecodeBackend(backend bytes) = nil, want refused")
+		}
+	})
+
+	t.Run("conversation-resume-native", func(t *testing.T) {
+		ctx := context.Background()
+		alice := types.Principal{Subject: "alice", Tenant: "t1"}
+
+		seed := func(backend []byte) (gohan.Conversation, types.ResumeToken, *stores.MemoryRuns, *stores.MemoryCheckpoints) {
+			t.Helper()
+			m := &scriptGraphModel{chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "ok"}}}
+			flw, ok := FromRunnable[string, string](nil, compileGraphText(t, ctx, m)).(*graphFlow[string, string])
+			if !ok {
+				t.Fatal("FromRunnable returned an unexpected flow type")
+			}
+			rt := graphRuntime[string, string]{run: &graphRun[string, string]{f: flw, in: "hi"}}
+
+			runs := stores.NewMemoryRuns()
+			cps := stores.NewMemoryCheckpoints()
+			sess := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+			stack, err := gohan.Build(
+				gohan.WithModels(&scriptGraphModel{}),
+				gohan.WithStores(stores.Stores{SessionLog: sess}),
+			)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			conv, err := gohan.NewConversation(stack, "chat", rt,
+				gohan.WithConversationRuns(runs),
+				gohan.WithConversationEventLog(stores.NewMemoryEventLog()),
+				gohan.WithConversationCheckpoints(cps),
+			)
+			if err != nil {
+				t.Fatalf("NewConversation: %v", err)
+			}
+			own := types.WithPrincipal(ctx, alice)
+			if _, err := sess.Append(own, "s1", 0, types.Message{
+				Role:   types.RoleUser,
+				Blocks: []types.Block{types.Text{Text: "hi"}},
+			}); err != nil {
+				t.Fatalf("seed session: %v", err)
+			}
+			lease, err := runs.Start(own, stores.Run{
+				RunID:       "run-1",
+				Flow:        "chat",
+				SessionID:   "s1",
+				OperationID: "op-1",
+			}, stores.LeaseTTL)
+			if err != nil {
+				t.Fatalf("seed run: %v", err)
+			}
+			data, err := json.Marshal(seedEnvelope{
+				Version:    2,
+				Run:        seedRun{RunID: "run-1", SessionID: "s1", Flow: "chat"},
+				Generation: 1,
+				State:      seedState{Turn: 1, HistoryVersion: 1, Backend: backend},
+			})
+			if err != nil {
+				t.Fatalf("seed envelope: %v", err)
+			}
+			tok, err := cps.Put(own, stores.Checkpoint{
+				RunID:          "run-1",
+				SessionID:      "s1",
+				Flow:           "chat",
+				SchemaVersion:  stores.CurrentSchemaVersion,
+				Backend:        rt.Name(),
+				BackendVersion: rt.BackendVersion(),
+				Reason:         types.Preempted,
+				Originator:     alice,
+				Data:           data,
+				ExpiresAt:      time.Now().Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatalf("seed checkpoint: %v", err)
+			}
+			if err := runs.Suspend(own, lease, tok); err != nil {
+				t.Fatalf("seed suspend: %v", err)
+			}
+			return conv, tok, runs, cps
+		}
+
+		t.Run("native", func(t *testing.T) {
+			conv, tok, _, _ := seed(nil)
+			done := false
+			for ev, err := range conv.Resume(types.WithPrincipal(ctx, alice), tok, stores.ResumeInput{}) {
+				if err != nil {
+					t.Fatalf("resume: %v", err)
+				}
+				if _, ok := ev.(types.Done); ok {
+					done = true
+				}
+			}
+			if !done {
+				t.Fatal("native resume produced no Done")
+			}
+		})
+
+		t.Run("foreign-bytes-refused", func(t *testing.T) {
+			conv, tok, runs, cps := seed([]byte("stale backend bytes"))
+			var got error
+			for _, err := range conv.Resume(types.WithPrincipal(ctx, alice), tok, stores.ResumeInput{}) {
+				if err != nil {
+					got = err
+				}
+			}
+			if !errors.Is(got, types.ErrCheckpointIncompatible) {
+				t.Fatalf("resume err = %v, want ErrCheckpointIncompatible", got)
+			}
+			if _, err := cps.Peek(ctx, tok); err != nil {
+				t.Fatalf("peek after refusal = %v, want the token left pending", err)
+			}
+			run, err := runs.ByID(ctx, "run-1")
+			if err != nil {
+				t.Fatalf("run by id: %v", err)
+			}
+			if run.State != stores.Suspended {
+				t.Fatalf("run state = %v, want the run left suspended", run.State)
+			}
+		})
+	})
 }

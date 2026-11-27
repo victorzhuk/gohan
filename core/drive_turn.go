@@ -110,6 +110,12 @@ type turnConfig struct {
 	redactionPolicy types.RedactionPolicy
 	instruction     []types.Block
 	secrets         types.SecretResolver
+
+	// encodeBackend encodes the driver record batchEffect persists. nil
+	// encodes natively. A stack substitutes one per instance.
+	encodeBackend func(nativeBackend) (json.RawMessage, error)
+	// compactionMemo records the publications this run's sinks accepted.
+	compactionMemo *compactionMemo
 }
 
 // turnEnv carries the per-run state the two effects share across their
@@ -759,6 +765,15 @@ func encodeNativeBackend(b nativeBackend) (json.RawMessage, error) {
 	return enc, nil
 }
 
+// continuationEncodeError reports a suspended batch whose driver record
+// failed to encode. The failure is terminal, never an actionable
+// suspension: it wraps the encode cause alone and carries the suspension
+// reason as text, so no dispatcher reads it as a SuspendError and no
+// token or payload leaks into the error.
+func continuationEncodeError(reason types.SuspendReason, err error) error {
+	return fmt.Errorf("encode suspended batch continuation (suspension reason %s): %w", reason, err)
+}
+
 // validateNativeContinuation refuses a driver record a resume cannot
 // honour: unknown versions, a batch whose settled slots contradict their
 // calls, or a pending ask without its own unresolved slot. A populated
@@ -882,6 +897,10 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	c := env.c
 	turn := env.turn
 	calls := env.calls
+	encode := c.encodeBackend
+	if encode == nil {
+		encode = encodeNativeBackend
+	}
 	if len(calls) == 0 && len(st.Pending) > 0 && pendingReplayFrom(ctx) {
 		// A resumed or recovered drive re-enters the batch phase from the
 		// checkpointed state alone. With a driver record only the active
@@ -994,8 +1013,7 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		// child level already parked under its own token: the checkpoint
 		// must carry the calls a resume settles, so record them pending
 		// with their batch slots when no earlier phase named them.
-		if _, ok := errors.AsType[*types.SuspendError](err); ok && len(st.Pending) == 0 {
-			st.Pending = append([]types.ToolUse(nil), calls...)
+		if susp, ok := errors.AsType[*types.SuspendError](err); ok && len(st.Pending) == 0 {
 			b := nativeBackend{
 				Phase: "batch",
 				Driver: &nativeProgress{
@@ -1005,9 +1023,12 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 					Retry:     priorRetry,
 				},
 			}
-			if enc, encErr := encodeNativeBackend(b); encErr == nil {
-				st.Backend = enc
+			enc, encErr := encode(b)
+			if encErr != nil {
+				return st, nil, runtime.Continue, continuationEncodeError(susp.Reason, encErr)
 			}
+			st.Pending = append([]types.ToolUse(nil), calls...)
+			st.Backend = enc
 			return st, nil, runtime.Continue, err
 		}
 		// The batch aborted mid-flight after the assistant message reached
@@ -1201,20 +1222,20 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			Retry:     priorRetry,
 		},
 	}
-	enc, err := encodeNativeBackend(b)
+	if report.Suspend != nil {
+		b.Driver.Batch.Taints = report.Suspend.Taints
+	}
+	enc, err := encode(b)
 	if err != nil {
+		if report.Suspend != nil {
+			return st, nil, runtime.Continue, continuationEncodeError(types.HumanApproval, err)
+		}
 		return st, nil, runtime.Continue, err
 	}
 	st.Backend = enc
 	env.used += report.Spent
 	if report.Suspend != nil {
 		st.Pending = report.Suspend.Pending
-		b.Driver.Batch.Taints = report.Suspend.Taints
-		enc, err = encodeNativeBackend(b)
-		if err != nil {
-			return st, nil, runtime.Continue, err
-		}
-		st.Backend = enc
 		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
 	}
 	env.calls = nil
@@ -1282,7 +1303,7 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 		b.Driver.Batch.Ready = false
 		enc, cerr := encodeNativeBackend(b)
 		if cerr != nil {
-			return st, nil, runtime.Continue, cerr
+			return st, nil, runtime.Continue, continuationEncodeError(types.HumanApproval, cerr)
 		}
 		st.Backend = enc
 		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
@@ -1409,7 +1430,7 @@ func persistAskResult(ctx context.Context, st *runtime.State, res types.ToolResu
 	if h, ok := historyAppenderFrom(ctx); ok {
 		v, err := h.Append(ctx, st.HistoryVersion, msg)
 		if err != nil {
-			return err
+			return fmt.Errorf("append ask result: %w", err)
 		}
 		st.HistoryVersion = v
 	}

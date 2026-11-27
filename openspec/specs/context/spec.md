@@ -441,6 +441,16 @@ ID: `context.research-report-claim-boundary`
 - WHEN the shipped native resume restores the checkpoint position without replaying discovery (`core/drive.go:92-100`, `core/drive_turn.go:776-795`) and resolves governed execution over the full registered toolset (`core/native_effects.go:25-55`)
 - THEN the example claims neither another-pod `Replay` nor a run reconstructed from a hand-assembled session log, and it does not claim that the harness restores the deferred-tool selection across that resume: the recomputed active set is recorded as a caller-side bridge, not a harness guarantee
 
+### Requirement: Publication reconciliation memoizes validated publications
+
+Reconciliation SHALL validate every loaded publication before each provider call. It SHALL skip sink publication only for a previously validated identical payload published successfully in the same run. A changed checksum or conflicting payload with the same identity SHALL block the provider. Partial sink failures SHALL be retried idempotently. Recovery SHALL start a fresh memo.
+
+#### Scenario: Multiple calls share publication reconciliation
+ID: `context.publication-reconciled-once-per-run`
+- WHEN a run makes multiple provider calls with an unchanged durable publication
+- THEN each call validates the loaded publication and the sinks receive one successful publication
+- AND a changed checksum or same-ID conflict blocks the provider
+- AND a partial sink failure retries idempotently and recovery uses a fresh memo
 
 ### Requirement: Publication refusals share two sentinels
 

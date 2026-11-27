@@ -343,3 +343,47 @@ func publicationPresent(m types.Message) (bool, error) {
 	_, ok, err := decodePublicationMeta(m)
 	return ok, err
 }
+
+// multiGenerateRT is the foreign backend stand-in that drives the run's
+// governed model once per Step and finishes after the declared total, so
+// one run makes several provider calls over the same durable session.
+type multiGenerateRT struct {
+	mu        sync.Mutex
+	ag        runtime.AgentRun
+	total     int
+	generates int
+}
+
+func (r *multiGenerateRT) Name() string                         { return "compaction.test" }
+func (r *multiGenerateRT) Granularity() runtime.StepGranularity { return runtime.GranularityTurn }
+
+func (r *multiGenerateRT) Start(_ context.Context, ag runtime.AgentRun) (runtime.State, error) {
+	r.mu.Lock()
+	r.ag = ag
+	r.mu.Unlock()
+	return runtime.State{}, nil
+}
+
+func (r *multiGenerateRT) Step(ctx context.Context, st runtime.State) (runtime.State, []types.Event, runtime.Status, error) {
+	r.mu.Lock()
+	ag := r.ag
+	r.mu.Unlock()
+	req, err := ag.Assemble(ctx, types.AssembleInput{History: ag.History.Messages})
+	if err != nil {
+		return st, nil, runtime.Continue, err
+	}
+	for _, err := range ag.Model.Generate(ctx, req) {
+		if err != nil {
+			return st, nil, runtime.Continue, err
+		}
+	}
+	r.mu.Lock()
+	r.generates++
+	done := r.generates >= r.total
+	r.mu.Unlock()
+	next := runtime.State{Turn: st.Turn + 1, HistoryVersion: st.HistoryVersion + 1}
+	if done {
+		return next, nil, runtime.DoneStatus, nil
+	}
+	return next, nil, runtime.Continue, nil
+}

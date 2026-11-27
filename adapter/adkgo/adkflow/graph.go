@@ -269,6 +269,15 @@ func (graphRuntime[In, Out]) FlowKind() stores.FlowKind { return stores.FlowGrap
 // writes into State.Backend.
 func (graphRuntime[In, Out]) BackendVersion() string { return graphCheckpointVersion }
 
+// DecodeBackend accepts a backend-less checkpoint. A graph run writes no
+// backend bytes, so any bytes belong to another backend.
+func (graphRuntime[In, Out]) DecodeBackend(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	return fmt.Errorf("adkflow: graph runtime carries no backend checkpoint, got %d bytes", len(b))
+}
+
 func (graphRuntime[In, Out]) Start(_ context.Context, _ gohanruntime.AgentRun) (gohanruntime.State, error) {
 	return gohanruntime.State{}, nil
 }

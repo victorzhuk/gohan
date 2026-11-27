@@ -3,11 +3,15 @@ package gohan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
+	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -157,6 +161,110 @@ func assertGovernedRun(t *testing.T, ag runtime.AgentRun) {
 	}
 }
 
+// versionRT declares the backend version a suspension records.
+type versionRT struct {
+	*constructionRT
+}
+
+func (*versionRT) BackendVersion() string { return "acct-v1" }
+
+// spendTool charges the ledger the governed path binds to the tool
+// context; the fresh foreign run's Done reports what it charged.
+type spendTool struct {
+	mu     sync.Mutex
+	ledger *chains.LimitsState
+}
+
+func (t *spendTool) Spec() types.ToolSpec {
+	return types.ToolSpec{Name: "spend", Effect: types.ReadOnly}
+}
+
+func (t *spendTool) Call(ctx context.Context, _ json.RawMessage) (types.ToolResult, error) {
+	ledger, ok := chains.LimitsStateFrom(ctx)
+	if !ok {
+		return types.ToolResult{}, errors.New("spend: context carries no ledger")
+	}
+	t.mu.Lock()
+	t.ledger = ledger
+	t.mu.Unlock()
+	ledger.Charge(types.Usage{InputTokens: 100, SandboxSeconds: 2}, types.Pricing{Input: 0.01})
+	ledger.ChargeSandboxSeconds(2)
+	return types.ToolResult{Outcome: types.Succeeded}, nil
+}
+
+func (t *spendTool) charged() *chains.LimitsState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ledger
+}
+
+// spendRT drives one governed spend in its first step and completes the
+// run in the next.
+type spendRT struct {
+	*constructionRT
+	mu    sync.Mutex
+	ag    runtime.AgentRun
+	steps int
+}
+
+func (r *spendRT) Start(ctx context.Context, ag runtime.AgentRun) (runtime.State, error) {
+	r.mu.Lock()
+	r.ag = ag
+	r.mu.Unlock()
+	return r.constructionRT.Start(ctx, ag)
+}
+
+func (r *spendRT) Step(ctx context.Context, st runtime.State) (runtime.State, []types.Event, runtime.Status, error) {
+	r.mu.Lock()
+	r.steps++
+	first := r.steps == 1
+	ag := r.ag
+	r.mu.Unlock()
+	if first {
+		for _, t := range ag.Tools {
+			if t.Spec().Name != "spend" {
+				continue
+			}
+			if _, err := t.Call(types.WithToolUse(ctx, types.ToolUse{ID: "c1", Name: "spend"}), json.RawMessage(`{}`)); err != nil {
+				return st, nil, runtime.Continue, err
+			}
+		}
+		return runtime.State{Turn: st.Turn + 1, HistoryVersion: st.HistoryVersion + 1}, nil, runtime.Continue, nil
+	}
+	return runtime.State{Turn: st.Turn + 1, HistoryVersion: st.HistoryVersion + 1}, nil, runtime.DoneStatus, nil
+}
+
+// foreignWitnessStack is foreignConstructionStack whose runtime factory
+// and declared tools the witness controls.
+func foreignWitnessStack(t *testing.T, rt runtime.Runtime, tools []types.Tool, extra ...Option) (*Stack, func()) {
+	t.Helper()
+	now := time.Unix(0, 0)
+	clock := func() time.Time { return now }
+	age := func() { now = now.Add(2 * stores.LeaseTTL) }
+	runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(clock), stores.WithMemoryRunInfo(types.RunInfoFrom))
+	opts := append([]Option{
+		WithModels(foreignFlowModel{}),
+		WithStores(stores.Stores{
+			SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
+			Runs:        runs,
+			Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(clock), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom), stores.WithMemoryCheckpointRuns(runs)),
+		}),
+		WithApprovalPolicySource(&roundtripPolicy{}),
+		WithCredentialSource(&authCreds{}),
+		WithForeignAgent(ForeignSpec{
+			Request:    FlowRequest{Name: "chat"},
+			Profile:    "foreign-test",
+			NewRuntime: func() runtime.Runtime { return rt },
+			Tools:      tools,
+		}),
+	}, extra...)
+	st, err := testBuild(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, age
+}
+
 func TestForeignRunConstruction(t *testing.T) {
 	t.Run("send", func(t *testing.T) {
 		rt := &constructionRT{}
@@ -223,5 +331,79 @@ func TestForeignRunConstruction(t *testing.T) {
 			t.Fatalf("starts = %d, want 1", len(seen))
 		}
 		assertGovernedRun(t, seen[0])
+	})
+
+	t.Run("runtime.foreign-checkpoint-records-backend-version", func(t *testing.T) {
+		rt := &versionRT{constructionRT: &constructionRT{suspend: true}}
+		stack, _ := foreignWitnessStack(t, rt, []types.Tool{&governedCountTool{}})
+		conv := foreignConstructionConversation(t, stack)
+		token := sendForeign(t, conv)
+		if token == "" {
+			t.Fatal("Send: no Suspended token")
+		}
+		cp, err := stack.stores.Checkpoints.(stores.CheckpointResumer).Peek(context.Background(), token)
+		if err != nil {
+			t.Fatalf("Peek: %v", err)
+		}
+		if cp.BackendVersion != "acct-v1" {
+			t.Fatalf("checkpoint BackendVersion = %q, want acct-v1", cp.BackendVersion)
+		}
+	})
+
+	t.Run("flow.native-constructor-refuses-foreign", func(t *testing.T) {
+		stack, _ := foreignConstructionStack(t, &constructionRT{})
+		opts := []ConversationOption{
+			WithConversationRuns(stack.stores.Runs),
+			WithConversationEventLog(stores.NewMemoryEventLog()),
+		}
+		conv, err := NewNativeConversation(stack, "chat", opts...)
+		if conv != nil || err == nil {
+			t.Fatalf("NewNativeConversation on a foreign flow = %v, %v, want nil and an error", conv, err)
+		}
+		if !strings.Contains(err.Error(), "registered foreign, not native") {
+			t.Fatalf("err %q misses \"registered foreign, not native\"", err)
+		}
+		conv, err = NewNativeConversationWithTools(stack, "chat", nil, opts...)
+		if conv != nil || err == nil {
+			t.Fatalf("NewNativeConversationWithTools on a foreign flow = %v, %v, want nil and an error", conv, err)
+		}
+		if !strings.Contains(err.Error(), "registered foreign, not native") {
+			t.Fatalf("err %q misses \"registered foreign, not native\"", err)
+		}
+	})
+
+	t.Run("runtime.foreign-done-reports-cost", func(t *testing.T) {
+		spend := &spendTool{}
+		rt := &spendRT{constructionRT: &constructionRT{}}
+		stack, _ := foreignWitnessStack(t, rt, []types.Tool{spend})
+		conv := foreignConstructionConversation(t, stack)
+		ctx := types.WithPrincipal(context.Background(), authOwner)
+		var done types.Done
+		for ev, err := range conv.Send(ctx, "s1", types.Message{
+			Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "go"}},
+		}) {
+			if err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			if d, ok := ev.(types.Done); ok {
+				done = d
+			}
+		}
+		ledger := spend.charged()
+		if ledger == nil {
+			t.Fatal("spend tool saw no ledger")
+		}
+		if done.Cost != ledger.TreeCost() {
+			t.Fatalf("done cost %v, want the ledger tree cost %v", done.Cost, ledger.TreeCost())
+		}
+		if math.Abs(done.Cost-1) > 1e-9 {
+			t.Fatalf("done cost %v, want 1", done.Cost)
+		}
+		if done.Usage.SandboxSeconds != ledger.TreeSandboxSeconds() {
+			t.Fatalf("done sandbox seconds %v, want the ledger tree %v", done.Usage.SandboxSeconds, ledger.TreeSandboxSeconds())
+		}
+		if done.Usage.SandboxSeconds != 2 {
+			t.Fatalf("done sandbox seconds %v, want 2", done.Usage.SandboxSeconds)
+		}
 	})
 }

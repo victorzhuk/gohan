@@ -67,6 +67,12 @@ func TestSubflowsFanoutCost(t *testing.T) {
 		type childIn struct {
 			Value string `json:"value"`
 		}
+		// The barrier holds every sibling inside its call until all three
+		// charged, so each boundary reads a tree its siblings already
+		// mutated: the recorded costs stay exact only when attribution is
+		// branch-local.
+		var charged sync.WaitGroup
+		charged.Add(3)
 		child := gohan.FlowFunc[childIn, string]("child", func(ctx context.Context, in childIn) (string, error) {
 			st, ok := chains.LimitsStateFrom(ctx)
 			if !ok || st == nil {
@@ -74,11 +80,14 @@ func TestSubflowsFanoutCost(t *testing.T) {
 			}
 			tokens := map[string]int{"a": 2, "b": 5}[in.Value]
 			st.Charge(types.Usage{InputTokens: tokens}, types.Pricing{Input: 0.01})
+			charged.Done()
+			charged.Wait()
 			return in.Value, nil
 		})
 
 		tool, err := stack.FlowAsTool("child_tool", child,
 			gohan.WithDescription("runs the child sub-flow"),
+			gohan.WithChildEffect(types.ReadOnly),
 			gohan.WithChildLimits(types.ChildLimits{}),
 		)
 		if err != nil {

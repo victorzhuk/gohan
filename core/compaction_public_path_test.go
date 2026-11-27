@@ -17,6 +17,7 @@ import (
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
 
 // publicPathModel is the deterministic model port of the public path: it
@@ -1500,4 +1501,295 @@ func (opaqueCompactor) Compact(_ context.Context, h stores.History, p types.Mode
 		Model:      p.Name,
 		Opaque:     types.Raw{Provider: p.Name, Value: map[string]any{"type": "encrypted", "data": "opaque"}},
 	}, nil
+}
+
+// countingAudit counts the compaction audit appends per publication id.
+type countingAudit struct {
+	*stores.MemoryAuditLog
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func newCountingAudit() *countingAudit {
+	return &countingAudit{MemoryAuditLog: stores.NewMemoryAuditLog(), calls: map[string]int{}}
+}
+
+func (c *countingAudit) AppendCompactionAudit(ctx context.Context, rec stores.AuditRecord) (bool, error) {
+	id := ""
+	if rec.Compaction != nil {
+		id = rec.Compaction.PublicationID
+	}
+	c.mu.Lock()
+	c.calls[id]++
+	c.mu.Unlock()
+	return c.MemoryAuditLog.AppendCompactionAudit(ctx, rec)
+}
+
+// memoEvents counts the compaction event appends per publication id and
+// fails its next call once armed.
+type memoEvents struct {
+	*stores.MemoryEventLog
+	mu    sync.Mutex
+	calls map[string]int
+	armed bool
+}
+
+func newMemoEvents() *memoEvents {
+	return &memoEvents{MemoryEventLog: stores.NewMemoryEventLog(), calls: map[string]int{}}
+}
+
+func (c *memoEvents) AppendCompactionEvent(ctx context.Context, publicationID, runID string, event stores.Event) (bool, error) {
+	c.mu.Lock()
+	c.calls[publicationID]++
+	fail := c.armed
+	c.armed = false
+	c.mu.Unlock()
+	if fail {
+		return false, errors.New("event sink down")
+	}
+	return c.MemoryEventLog.AppendCompactionEvent(ctx, publicationID, runID, event)
+}
+
+// memoConfig binds one reconciliation config over the counting sinks for
+// session s1.
+func memoConfig(t *testing.T, audit stores.CompactionAuditAppender, events stores.CompactionEventAppender) (context.Context, turnConfig) {
+	t.Helper()
+	mctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1"})
+	return mctx, turnConfig{
+		compactionMemo:   &compactionMemo{},
+		compactionAudit:  audit,
+		compactionEvents: events,
+	}
+}
+
+// memoPublicationMsg builds one loaded publication message under the
+// memo fixture identity.
+func memoPublicationMsg(t *testing.T, marker string, mutate func(*stores.CompactionPublication)) (types.Message, stores.CompactionPublication) {
+	t.Helper()
+	summary := compactionSummary(marker)
+	sha, err := stores.CompactionSummarySHA(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stores.CompactionPublication{
+		SessionID: "s1", RunID: "run-crash", Flow: "chat",
+		Tenant: "t1", Subject: "u1", FromVersion: 1, ToVersion: 2,
+		TokensBefore: 200, TokensAfter: 21, Policy: "public-compaction-test", SummarySHA: sha,
+	}
+	if mutate != nil {
+		mutate(&p)
+	}
+	p.PublicationID = stores.CompactionPublicationID(p.SessionID, p.RunID, p.FromVersion)
+	msg := types.Message{
+		ID:     p.PublicationID,
+		Role:   types.RoleAssistant,
+		Blocks: []types.Block{types.Compaction{Kind: types.CompactionText, CoversUpTo: 1, Summary: summary}},
+		Meta:   map[string]any{stores.MetadataPayloadKey: p},
+	}
+	return msg, p
+}
+
+// memoSeed commits one durable publication into the session log, the way
+// an interrupted publisher leaves it.
+func memoSeed(t *testing.T, sessions *stores.MemorySessionLog, ctx context.Context, sessionID string) stores.CompactionPublication {
+	t.Helper()
+	summary := compactionSummary("prior")
+	sha, err := stores.CompactionSummarySHA(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stores.CompactionPublication{
+		SessionID: sessionID, RunID: "run-crash", Flow: "chat",
+		Tenant: "t1", Subject: "u1", FromVersion: 1, ToVersion: 2,
+		TokensBefore: 200, TokensAfter: 21, Policy: "public-compaction-test", SummarySHA: sha,
+	}
+	p.PublicationID = stores.CompactionPublicationID(p.SessionID, p.RunID, p.FromVersion)
+	if _, err := sessions.Append(ctx, sessionID, 0, textMessage("seed")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.AppendCompaction(ctx, sessionID, 1, types.Message{
+		ID:     p.PublicationID,
+		Role:   types.RoleAssistant,
+		Blocks: []types.Block{types.Compaction{Kind: types.CompactionText, CoversUpTo: 1, Summary: summary}},
+		Meta:   map[string]any{stores.MetadataPayloadKey: p},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// memoNativeFixture builds one native stack whose flow carries one
+// read-only tool, so the first run makes two provider calls and a second
+// run makes one more. The counting sinks install before any conversation
+// resolves the stack's stores.
+func memoNativeFixture(t *testing.T) (*Stack, *gohantest.ScriptedModel, *countingAudit, *memoEvents, *stores.MemorySessionLog) {
+	t.Helper()
+	model := gohantest.NewScriptedModel(
+		types.ModelProfile{Name: "public-compaction-test", ContextWindow: 20, Caps: types.Caps{Tools: true}},
+		gohantest.ToolCall("echo", map[string]string{"in": "1"}),
+		gohantest.Text("ok"),
+		gohantest.Text("ok again"),
+	)
+	st := publicPathStores()
+	audit := &countingAudit{MemoryAuditLog: st.Audit.(*stores.MemoryAuditLog), calls: map[string]int{}}
+	events := &memoEvents{MemoryEventLog: st.EventLog.(*stores.MemoryEventLog), calls: map[string]int{}}
+	st.Audit = audit
+	st.EventLog = events
+	s, err := testBuild(
+		WithModels(model),
+		WithStores(st),
+		WithNativeAgent(NativeSpec{
+			Request:  FlowRequest{Name: "chat"},
+			Profile:  "public-compaction-test",
+			Assemble: publicPathAssemble,
+			Tools:    []types.Tool{gohantest.NewFakeTool("echo")},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	return s, model, audit, events, st.SessionLog.(*stores.MemorySessionLog)
+}
+
+// Publication reconciliation memoizes per run: two provider calls over
+// one identical loaded publication reach the sinks once, a changed or
+// conflicting payload blocks the provider, and a failed publication
+// stays retryable until it lands.
+func TestCompactionPublicationMemo(t *testing.T) {
+	ctx := types.WithPrincipal(stageContext(context.Background()), types.Principal{Tenant: "t1", Subject: "u1"})
+
+	t.Run("context.publication-reconciled-once-per-run", func(t *testing.T) {
+		t.Run("changed-checksum-blocks", func(t *testing.T) {
+			audit := newCountingAudit()
+			events := newMemoEvents()
+			mctx, cfg := memoConfig(t, audit, events)
+			msg, p := memoPublicationMsg(t, "prior", nil)
+			if err := reconcileCompactionPublications(mctx, cfg, []types.Message{msg}); err != nil {
+				t.Fatal(err)
+			}
+			msg2, _ := memoPublicationMsg(t, "changed", nil)
+			err := reconcileCompactionPublications(mctx, cfg, []types.Message{msg2})
+			if !errors.Is(err, errCompactionPublication) {
+				t.Fatalf("err = %v: want the changed publication refusal", err)
+			}
+			if n := audit.calls[p.PublicationID]; n != 1 {
+				t.Fatalf("audit calls %d: want 1", n)
+			}
+		})
+
+		t.Run("same-id-conflict-blocks", func(t *testing.T) {
+			audit := newCountingAudit()
+			events := newMemoEvents()
+			mctx, cfg := memoConfig(t, audit, events)
+			msg, p := memoPublicationMsg(t, "prior", nil)
+			if err := reconcileCompactionPublications(mctx, cfg, []types.Message{msg}); err != nil {
+				t.Fatal(err)
+			}
+			msg2, _ := memoPublicationMsg(t, "prior", func(cp *stores.CompactionPublication) { cp.TokensAfter = 22 })
+			err := reconcileCompactionPublications(mctx, cfg, []types.Message{msg2})
+			if !errors.Is(err, errCompactionPublication) {
+				t.Fatalf("err = %v: want the conflicting publication refusal", err)
+			}
+			if n := audit.calls[p.PublicationID]; n != 1 {
+				t.Fatalf("audit calls %d: want 1", n)
+			}
+		})
+
+		t.Run("partial-sink-failure-retries", func(t *testing.T) {
+			audit := newCountingAudit()
+			events := newMemoEvents()
+			events.armed = true
+			mctx, cfg := memoConfig(t, audit, events)
+			msg, p := memoPublicationMsg(t, "prior", nil)
+			if err := reconcileCompactionPublications(mctx, cfg, []types.Message{msg}); err == nil {
+				t.Fatal("a failing event sink let the publication through")
+			}
+			if err := reconcileCompactionPublications(mctx, cfg, []types.Message{msg}); err != nil {
+				t.Fatalf("retry after the sink failure: %v", err)
+			}
+			if n := audit.calls[p.PublicationID]; n != 2 {
+				t.Fatalf("audit calls %d: want 2 across the retry", n)
+			}
+			if records := publicPathAudit(t, audit.MemoryAuditLog, "s1"); len(records) != 1 {
+				t.Fatalf("audit records %d: want the single durable record", len(records))
+			}
+			if payloads := stageEventPayloads(t, events.MemoryEventLog, "run-crash"); len(payloads) != 1 {
+				t.Fatalf("event records %d: want the single durable event", len(payloads))
+			}
+		})
+
+		t.Run("native-once-per-run", func(t *testing.T) {
+			stack, model, audit, events, sessions := memoNativeFixture(t)
+			p := memoSeed(t, sessions, ctx, "s-memo")
+			conv, err := NewNativeConversation(stack, "chat", WithConversationRuns(stores.NewMemoryRuns()), WithConversationEventLog(events))
+			if err != nil {
+				t.Fatalf("conversation: %v", err)
+			}
+			publicPathSend(t, conv, ctx, "s-memo", strings.Repeat("b", 10))
+			if n := len(model.Requests()); n != 2 {
+				t.Fatalf("provider calls %d: want 2, one per model invocation", n)
+			}
+			if n := audit.calls[p.PublicationID]; n != 1 {
+				t.Fatalf("audit calls %d: want 1 for two invocations of one run", n)
+			}
+			if n := events.calls[p.PublicationID]; n != 1 {
+				t.Fatalf("event calls %d: want 1", n)
+			}
+		})
+
+		t.Run("fresh-run-publishes-again", func(t *testing.T) {
+			stack, _, audit, events, sessions := memoNativeFixture(t)
+			p := memoSeed(t, sessions, ctx, "s-memo")
+			conv, err := NewNativeConversation(stack, "chat", WithConversationRuns(stores.NewMemoryRuns()), WithConversationEventLog(events))
+			if err != nil {
+				t.Fatalf("conversation: %v", err)
+			}
+			publicPathSend(t, conv, ctx, "s-memo", strings.Repeat("b", 10))
+			publicPathSend(t, conv, ctx, "s-memo", strings.Repeat("c", 10))
+			if n := audit.calls[p.PublicationID]; n != 2 {
+				t.Fatalf("audit calls %d: want 2, one per run", n)
+			}
+			if records := publicPathAudit(t, audit.MemoryAuditLog, "s-memo"); len(records) != 1 {
+				t.Fatalf("audit records %d: want the single durable record", len(records))
+			}
+		})
+
+		t.Run("foreign-once-per-run", func(t *testing.T) {
+			model := &publicPathModel{}
+			rt := &multiGenerateRT{total: 2}
+			st := publicPathStores()
+			audit := &countingAudit{MemoryAuditLog: st.Audit.(*stores.MemoryAuditLog), calls: map[string]int{}}
+			events := &memoEvents{MemoryEventLog: st.EventLog.(*stores.MemoryEventLog), calls: map[string]int{}}
+			st.Audit = audit
+			st.EventLog = events
+			stack, err := testBuild(
+				WithModels(model),
+				WithStores(st),
+				WithForeignAgent(ForeignSpec{
+					Request:    FlowRequest{Name: "chat"},
+					Profile:    "public-compaction-test",
+					Assemble:   publicPathAssemble,
+					NewRuntime: func() runtime.Runtime { return rt },
+				}),
+			)
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			p := memoSeed(t, st.SessionLog.(*stores.MemorySessionLog), ctx, "s-foreign-memo")
+			conv, err := NewForeignConversation(stack, "chat", WithConversationRuns(stores.NewMemoryRuns()), WithConversationEventLog(events))
+			if err != nil {
+				t.Fatalf("conversation: %v", err)
+			}
+			publicPathSend(t, conv, ctx, "s-foreign-memo", "b")
+			if n := len(model.reqs); n != 2 {
+				t.Fatalf("generates %d: want 2", n)
+			}
+			if n := audit.calls[p.PublicationID]; n != 1 {
+				t.Fatalf("audit calls %d: want 1 for two generates of one run", n)
+			}
+			if n := events.calls[p.PublicationID]; n != 1 {
+				t.Fatalf("event calls %d: want 1", n)
+			}
+		})
+	})
 }

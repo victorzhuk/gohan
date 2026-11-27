@@ -55,7 +55,7 @@ Rules:
 
 1. **Isolation.** A child run starts with an empty history in a child session `<parent-session>/<callID>` on the same stores. Only the typed `In` crosses into the child; the parent's history, notes and tool results do not. Typed `Out` returns as the parent's tool result and passes `StageToolResult` guards like any tool result. `Notes` are per session; a child has its own.
 2. **Identity.** The child runs under the parent's ambient `Principal`; its `RequiredScopes` are checked at the call boundary before the child's deciders run. `RootRunID` is inherited, `ParentRunID` set, `Depth = parent + 1`.
-3. **Effect derivation.** `FlowAsTool` derives `ToolSpec.Effect` from the child's registered tools: `SideEffect` if any is `SideEffect`, else `Idempotent` if any is `Idempotent`, else `ReadOnly`; `flowdef` `call: flow` is the same. The parent's journal, permission gate and cancel shield therefore apply to the whole child. A `Flow` value does not expose its tools, so the wiring declares the derived effect with `WithChildEffect`; the constructor defaults to `ReadOnly`.
+3. **Effect derivation.** `FlowAsTool` derives `ToolSpec.Effect` from a known child's registered tools: `SideEffect` if any is `SideEffect`, else `Idempotent` if any is `Idempotent`, else `ReadOnly`. A registered child with zero tools has a `ReadOnly` floor. `flowdef` `call: flow` is the same. The parent's journal, permission gate and cancel shield therefore apply to the whole child. A `Flow` value does not expose its tools, so the wiring declares the derived effect with `WithChildEffect`, which never lowers a known floor. The constructor refuses an opaque or unregistered child until `WithChildEffect` declares its effect.
 4. **Nested suspension.** When a child returns `*SuspendError`, the parent checkpoints with the child token in `Checkpoint.Child` and returns its own `*SuspendError` with the same `Reason` and `Payload`, a new parent token. `Resume(parentToken, in)` consumes the parent checkpoint, resumes the child with `in`, and continues the parent when the child finishes; both tokens are single-use. Depth of chaining is bounded by `MaxDepth`.
 5. **Limits.** A child must declare `ChildLimits.MaxWallClock` ≤ the parent's declared wall clock, else the call refuses before the child starts, naming both flows; a declaration within that bound but above the parent's remaining time clamps to the remainder. `CostShare`: `ShareRemaining` (default) lets the child spend what the tree has left; `ShareFixed` caps it at `ChildLimits.FixedCost`. `MaxDepth` is checked at the call boundary; exceeding it is `*LimitExceededError`. A fan-out wave caps its concurrently running children at its parallelism, which defaults to `MaxParallelChildren`. `MaxTurns`/`MaxToolCalls` are per run; `MaxCost` and `MaxSandboxSeconds` are per tree. The constructor resolves the parent's `RunLimits` from the stack by the calling run's flow; `WithParentLimits` overrides it, and a call with neither refuses before the child starts. The derived budget travels on the child's ctx as `RunBudget` and is persisted in the child's suspension checkpoint, so a resumed level reuses the recorded values rather than re-deriving them from a changed parent.
 6. **Fan-out failure.** `fork`, `MapReduce` and `std/flow` parallel recipes take `OnError`: `FailFast` (default) cancels siblings on the first error and returns it; `Collect` waits for all, returns partial results plus `*PartialError`. Refinement loops (`Judge`-driven retries) require an explicit iteration cap.
@@ -86,7 +86,7 @@ ID: `subflows.output-guarded`
 
 ### Requirement: Effect derivation
 
-`FlowAsTool` MUST derive the tool effect from the child's registered tools, and an explicit `WithEffect` MUST only tighten it.
+`FlowAsTool` MUST derive the tool effect from a known child's registered tools. A registered child with zero tools has a `ReadOnly` floor. `WithChildEffect` MUST NOT lower a known floor. The constructor MUST refuse an opaque or unregistered child until `WithChildEffect` declares its effect.
 
 #### Scenario: side effect dominates
 ID: `subflows.effect-derived`
@@ -95,8 +95,25 @@ ID: `subflows.effect-derived`
 
 #### Scenario: tightening only
 ID: `subflows.effect-tighten-only`
-- WHEN `WithEffect(ReadOnly)` is applied to a child that derives `SideEffect`
-- THEN `Build` returns an error
+- WHEN `WithChildEffect(ReadOnly)` is applied to a child that derives `SideEffect`
+- THEN `FlowAsTool` returns an error
+
+#### Scenario: Opaque children require a declared effect
+ID: `subflows.opaque-child-requires-effect`
+- WHEN `FlowAsTool` receives an opaque or unregistered child without `WithChildEffect`
+- THEN it returns an error naming the child and the option
+- AND an explicit `WithChildEffect(types.ReadOnly)` permits construction
+- AND a known registered child with zero tools permits construction without the option
+
+### Requirement: Sub-flow lease heartbeat failure is visible
+
+The driver SHALL record exactly one dropped write for each failed child-call lease heartbeat, with the child run and session IDs. Successful renewals SHALL update the current lease.
+
+#### Scenario: Child lease heartbeat fails
+ID: `subflows.heartbeat-failure-recorded`
+- WHEN a child-call lease heartbeat fails
+- THEN the failure is logged and counted once as a dropped write with `lease.RunID` and the child session ID before the next tick
+- AND a successful renewal updates the lease used by the next attempt
 
 ### Requirement: Nested suspension
 

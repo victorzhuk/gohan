@@ -103,14 +103,37 @@ func (r *Runtime) withCheckpoint(st runtime.State) runtime.State {
 	return st
 }
 
+// decodeBackend decodes a checkpointed backend envelope. Empty bytes are
+// a backend-less state and decode to a zero checkpoint.
+func decodeBackend(b []byte) (backendCheckpoint, error) {
+	if len(b) == 0 {
+		return backendCheckpoint{}, nil
+	}
+	var cp backendCheckpoint
+	if err := json.Unmarshal(b, &cp); err != nil {
+		return backendCheckpoint{}, fmt.Errorf("eino runtime: decode backend checkpoint: %w", err)
+	}
+	if cp.Version != backendCheckpointVersion {
+		return backendCheckpoint{}, fmt.Errorf("eino runtime: backend checkpoint version %q, want %q", cp.Version, backendCheckpointVersion)
+	}
+	return cp, nil
+}
+
+// DecodeBackend validates checkpointed backend bytes without consuming
+// them: a native resume accepts only envelopes this runtime version wrote.
+func (r *Runtime) DecodeBackend(b []byte) error {
+	_, err := decodeBackend(b)
+	return err
+}
+
 // restore rebuilds the working history from a checkpointed State.Backend
 // ahead of a re-entry Step.
 func (r *Runtime) restore(st runtime.State) {
 	if len(st.Backend) == 0 {
 		return
 	}
-	var cp backendCheckpoint
-	if json.Unmarshal(st.Backend, &cp) != nil || cp.Version != backendCheckpointVersion {
+	cp, err := decodeBackend(st.Backend)
+	if err != nil {
 		return
 	}
 	r.msgs = append([]types.Message(nil), cp.Msgs...)

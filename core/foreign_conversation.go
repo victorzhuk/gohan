@@ -103,13 +103,11 @@ func (s *Stack) foreignAgentRun(ctx context.Context, sessionID string, name stri
 		ctx = types.WithRunInfo(ctx, run)
 	}
 	ri, _ := types.RunInfoFrom(ctx)
-	if _, isDef := s.definitions[name]; isDef {
-		factory, ok := s.definitionRuntime(name, ri.DefinitionVersion)
-		if !ok {
-			return nil, nil, runtime.AgentRun{}, nil, fmt.Errorf("%w: definition %q version %q is not registered", types.ErrCheckpointIncompatible, name, ri.DefinitionVersion)
-		}
-		newRT = factory
+	factory, err := s.pinnedRuntime(name, ri.DefinitionVersion, newRT)
+	if err != nil {
+		return nil, nil, runtime.AgentRun{}, nil, err
 	}
+	newRT = factory
 	fs := newForeignRunState(ri.RunID, hist.Version)
 	if p, ok := foreignProgressFrom(ctx); ok {
 		if err := restoreForeignRun(fs, p); err != nil {

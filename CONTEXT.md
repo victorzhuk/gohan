@@ -25,7 +25,7 @@ The `origin` label of a registered scenario, naming the requirement round or dec
 _Avoid_: origin (bare — `Origin` is a stored-block provenance type in `messages`)
 
 **Change**:
-`openspec/changes/<name>/` — `proposal.md`, `design.md`, `tasks.md`; the unit of work. `m0-core` is the only change carrying tasks.
+`openspec/changes/<name>/` — `proposal.md`, `design.md`, `tasks.md`; the unit of work. Every active change carries tasks.md; completed changes are archived.
 _Avoid_: milestone, sprint, PR, epic
 
 **Task row**:

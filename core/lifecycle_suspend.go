@@ -132,6 +132,7 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 		SessionID:           lc.sessionID,
 		Flow:                lc.flow,
 		Backend:             rt.Name(),
+		BackendVersion:      resumeBackendVersion(rt),
 		Reason:              reason,
 		Originator:          lc.originator,
 		Workspace:           snap.Ref,

@@ -4554,6 +4554,51 @@
     "origin": "repair-identity-seams",
     "title": "Wildcard does not span labels"
   },
+  "runtime.foreign-checkpoint-records-backend-version": {
+    "capability": "runtime",
+    "origin": "repair-run-integrity",
+    "title": "Checkpoint records the foreign backend version"
+  },
+  "runtime.foreign-resume-same-version-native": {
+    "capability": "runtime",
+    "origin": "repair-run-integrity",
+    "title": "Resume under the same backend version"
+  },
+  "runtime.foreign-done-reports-cost": {
+    "capability": "runtime",
+    "origin": "repair-run-integrity",
+    "title": "Fresh foreign run spends ledger resources"
+  },
+  "runtime.suspended-batch-encode-error-surfaces": {
+    "capability": "runtime",
+    "origin": "repair-run-integrity",
+    "title": "Encoding a suspended batch fails"
+  },
+  "flow.native-constructor-refuses-foreign": {
+    "capability": "flow",
+    "origin": "repair-run-integrity",
+    "title": "Foreign name at native construction"
+  },
+  "recovery.abandoned-run-records-stop-reason": {
+    "capability": "recovery",
+    "origin": "repair-run-integrity",
+    "title": "Abandonment records failure reason"
+  },
+  "subflows.heartbeat-failure-recorded": {
+    "capability": "subflows",
+    "origin": "repair-run-integrity",
+    "title": "Child lease heartbeat fails"
+  },
+  "subflows.opaque-child-requires-effect": {
+    "capability": "subflows",
+    "origin": "repair-run-integrity",
+    "title": "Opaque children require a declared effect"
+  },
+  "context.publication-reconciled-once-per-run": {
+    "capability": "context",
+    "origin": "repair-run-integrity",
+    "title": "Multiple calls share publication reconciliation"
+  },
   "context.compaction-refusal-sentinels": {
     "capability": "context",
     "origin": "repair-provider-store-parity",

@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -127,6 +128,10 @@ type Stack struct {
 	controlWait        time.Duration
 	streamBuffer       int
 	latencyTimeouts    map[types.LatencyClass][3]time.Duration
+
+	// encodeBackend overrides the driver-record encoder for every run of
+	// this stack. Tests inject a failing one.
+	encodeBackend func(nativeBackend) (json.RawMessage, error)
 }
 
 // TitleProfile returns the profile the title recipe runs on: the installed

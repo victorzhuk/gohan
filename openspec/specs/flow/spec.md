@@ -417,3 +417,12 @@ ID: `flow.feedback-target-session-consistent`
 - THEN the method argument supplies the target session ID before authorization and storage
 - WHEN the target session ID contradicts the method argument or the target run belongs to another session
 - THEN the call fails before feedback storage, audit, event publication or telemetry
+
+### Requirement: Native constructors refuse foreign registrations
+
+The native constructors SHALL refuse a name registered as foreign.
+
+#### Scenario: Foreign name at native construction
+ID: `flow.native-constructor-refuses-foreign`
+- WHEN `NewNativeConversation` or `NewNativeConversationWithTools` receives a name registered foreign
+- THEN it returns an error and no conversation

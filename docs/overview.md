@@ -47,10 +47,10 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | Path | Holds |
 |---|---|
 | `openspec/specs/<capability>/spec.md` | Normative contract and requirements per capability (below) |
-| `docs/adr/` | 212 architecture decision records, numbered 0001–0212 (D1–D89 from the monolith, 0090+ from later grill rounds) |
+| `docs/adr/` | architecture decision records numbered consecutively from 0001 (D1–D89 from the monolith, 0090+ from later grill rounds) |
 | `docs/design/types.md` | generated index of every normative type, function and sentinel error with its defining capability |
 | `docs/design/` | Architecture, module layout, Go baseline, compatibility policy (normative), adapter mappings, inference layer, reference scenarios, testing, evidence, risks |
-| `openspec/changes/` | Change proposals with task lists and design notes; every milestone change through `m4` and the post-M4 repair change are archived under `openspec/changes/archive/`, and no active change remains |
+| `openspec/changes/` | Change proposals with task lists and design notes; every milestone change through `m4` and both post-M4 repair waves are archived under `openspec/changes/archive/`; the active changes are the grill repair packets listed in `openspec/changes/IMPLEMENTATION_ORDER.md` |
 | `AGENTS.md`, `openspec/project.md` | Entry point and conventions for implementing agents: reading order, rules, commands, definition of done |
 | `docs/archive/gohan-spec-v0.13.md` | The pre-split monolith, kept for history only |
 
@@ -64,11 +64,11 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `build` | Strategies and Build | 8 |
 | `cache` | Cache contract | 9 |
 | `chains` | Chains, prompts and Explain | 20 |
-| `context` | Context management | 48 |
+| `context` | Context management | 49 |
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
 | `flags` | Feature flags | 7 |
-| `flow` | Flow and Conversation | 38 |
+| `flow` | Flow and Conversation | 39 |
 | `guards` | Guards and provenance | 11 |
 | `identity` | Identity, approval and run trees | 32 |
 | `interop` | Interop: MCP client and server | 23 |
@@ -79,18 +79,18 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `model` | Model and profiles | 61 |
 | `performance` | Harness performance budgets | 9 |
 | `permission` | Permission gate and approvals | 25 |
-| `recovery` | Crash recovery | 25 |
+| `recovery` | Crash recovery | 26 |
 | `redaction` | Redaction, erasure and residency | 13 |
 | `release` | Release safety: shadow runs, release identity, evals | 27 |
 | `routing` | routing | 5 |
-| `runtime` | Runtimes and stepper | 63 |
+| `runtime` | Runtimes and stepper | 67 |
 | `sandbox` | Sandboxed execution | 60 |
 | `skills` | Skills | 16 |
 | `smoke` | No spec dir: send through each constructor | 1 |
 | `stores` | Store ports | 121 |
 | `streams` | Events, cancellation and streams | 29 |
 | `structured-output` | Structured output | 16 |
-| `subflows` | Sub-flows | 29 |
+| `subflows` | Sub-flows | 31 |
 | `suspension` | Suspension and resume | 8 |
 | `taint` | Information-flow control (taint) | 21 |
 | `telemetry` | Telemetry and prompt sources | 22 |
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 914 scenarios in `openspec/scenarios.json`.
+Total: 923 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

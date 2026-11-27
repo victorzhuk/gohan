@@ -69,6 +69,19 @@ func (t specTool) Call(_ context.Context, _ json.RawMessage) (types.ToolResult, 
 	return types.ToolResult{}, nil
 }
 
+// opaqueFlow is a child flow whose effect the stack cannot derive: it is
+// neither a flowFunc nor registered, so only WithChildEffect names its
+// effect.
+type opaqueFlow struct{}
+
+func (opaqueFlow) Invoke(_ context.Context, _ subflowIn) (subflowOut, error) {
+	return subflowOut{}, nil
+}
+
+func (opaqueFlow) Resume(context.Context, types.ResumeToken, stores.ResumeInput) (subflowOut, error) {
+	return subflowOut{}, nil
+}
+
 func TestSubflowsLimits(t *testing.T) {
 	t.Run("subflows.max-depth", func(t *testing.T) {
 		s := subflowBuild(t, nil)
@@ -77,7 +90,7 @@ func TestSubflowsLimits(t *testing.T) {
 			childRan = true
 			return subflowOut{}, nil
 		}, AllowAnonymousFlow())
-		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("flow as tool: %v", err)
 		}
@@ -101,7 +114,7 @@ func TestSubflowsLimits(t *testing.T) {
 			childRan = true
 			return subflowOut{}, nil
 		}, AllowAnonymousFlow())
-		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("flow as tool: %v", err)
 		}
@@ -130,6 +143,7 @@ func TestSubflowsLimits(t *testing.T) {
 		}, AllowAnonymousFlow())
 		tool, err := s.FlowAsTool("child", child,
 			WithDescription("child flow"),
+			WithChildEffect(types.ReadOnly),
 			WithChildLimits(types.ChildLimits{MaxWallClock: 10 * time.Minute}),
 		)
 		if err != nil {
@@ -154,7 +168,7 @@ func TestSubflowsLimits(t *testing.T) {
 			grandRan = true
 			return subflowOut{}, nil
 		}, AllowAnonymousFlow())
-		grandTool, err := s.FlowAsTool("grand", grand, WithDescription("grandchild flow"))
+		grandTool, err := s.FlowAsTool("grand", grand, WithDescription("grandchild flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("grand flow as tool: %v", err)
 		}
@@ -162,7 +176,7 @@ func TestSubflowsLimits(t *testing.T) {
 			_, err := grandTool.Call(ctx, nil)
 			return subflowOut{}, err
 		}, AllowAnonymousFlow())
-		childTool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		childTool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("child flow as tool: %v", err)
 		}
@@ -197,6 +211,7 @@ func TestSubflowsLimits(t *testing.T) {
 		}, AllowAnonymousFlow())
 		tool, err := s.FlowAsTool("child", child,
 			WithDescription("child flow"),
+			WithChildEffect(types.ReadOnly),
 			WithChildLimits(types.ChildLimits{MaxWallClock: 10 * time.Minute}),
 		)
 		if err != nil {
@@ -242,6 +257,7 @@ func TestSubflowsLimits(t *testing.T) {
 		}, AllowAnonymousFlow())
 		grandTool, err := s.FlowAsTool("grand", grand,
 			WithDescription("grandchild flow"),
+			WithChildEffect(types.ReadOnly),
 			WithChildLimits(types.ChildLimits{MaxWallClock: 20 * time.Minute}),
 		)
 		if err != nil {
@@ -253,6 +269,7 @@ func TestSubflowsLimits(t *testing.T) {
 		}, AllowAnonymousFlow())
 		childTool, err := s.FlowAsTool("child", child,
 			WithDescription("child flow"),
+			WithChildEffect(types.ReadOnly),
 			WithChildLimits(types.ChildLimits{MaxWallClock: 10 * time.Minute}),
 		)
 		if err != nil {
@@ -285,6 +302,7 @@ func TestSubflowsLimits(t *testing.T) {
 		}, AllowAnonymousFlow())
 		tool, err := s.FlowAsTool("child", child,
 			WithDescription("child flow"),
+			WithChildEffect(types.ReadOnly),
 			WithChildLimits(types.ChildLimits{CostShare: types.ShareFixed, FixedCost: 0.10}),
 		)
 		if err != nil {
@@ -313,7 +331,7 @@ func TestSubflowsLimits(t *testing.T) {
 			subflowCharge(ctx, 25)
 			return subflowOut{}, nil
 		}, AllowAnonymousFlow())
-		grandTool, err := s.FlowAsTool("grand", grand, WithDescription("grandchild flow"))
+		grandTool, err := s.FlowAsTool("grand", grand, WithDescription("grandchild flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("grand flow as tool: %v", err)
 		}
@@ -322,7 +340,7 @@ func TestSubflowsLimits(t *testing.T) {
 			_, err := grandTool.Call(ctx, nil)
 			return subflowOut{}, err
 		}, AllowAnonymousFlow())
-		childTool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		childTool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("child flow as tool: %v", err)
 		}
@@ -331,7 +349,7 @@ func TestSubflowsLimits(t *testing.T) {
 			siblingRan = true
 			return subflowOut{}, nil
 		}, AllowAnonymousFlow())
-		siblingTool, err := s.FlowAsTool("sibling", sibling, WithDescription("sibling flow"))
+		siblingTool, err := s.FlowAsTool("sibling", sibling, WithDescription("sibling flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("sibling flow as tool: %v", err)
 		}
@@ -362,7 +380,7 @@ func TestSubflowsLimits(t *testing.T) {
 			childRunID = info.RunID
 			return subflowOut{}, &types.SuspendError{Token: "tok-child", Reason: types.AwaitingInput}
 		}, AllowAnonymousFlow())
-		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("flow as tool: %v", err)
 		}
@@ -392,7 +410,7 @@ func TestSubflowsLimits(t *testing.T) {
 			time.Sleep(stores.LeaseTTL + 500*time.Millisecond)
 			return subflowOut{}, nil
 		}, AllowAnonymousFlow())
-		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+		tool, err := s.FlowAsTool("child", child, WithDescription("child flow"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("flow as tool: %v", err)
 		}
@@ -479,6 +497,117 @@ func TestSubflowsLimits(t *testing.T) {
 			t.Errorf("err %q does not name the effect conflict", err)
 		}
 	})
+
+	t.Run("subflows.opaque-child-requires-effect", func(t *testing.T) {
+		t.Run("opaque-without-option-refused", func(t *testing.T) {
+			s := subflowBuild(t, nil)
+			_, err := s.FlowAsTool("child", opaqueFlow{}, WithDescription("child flow"))
+			if err == nil {
+				t.Fatal("opaque child without a declared effect passed")
+			}
+		})
+
+		t.Run("unregistered-without-option-refused", func(t *testing.T) {
+			s := subflowBuild(t, nil)
+			child := FlowFunc[subflowIn, subflowOut]("child", func(_ context.Context, _ subflowIn) (subflowOut, error) {
+				return subflowOut{}, nil
+			}, AllowAnonymousFlow())
+			_, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+			if err == nil {
+				t.Fatal("unregistered child without a declared effect passed")
+			}
+		})
+
+		t.Run("error-names-child-and-option", func(t *testing.T) {
+			s := subflowBuild(t, nil)
+			_, err := s.FlowAsTool("child", opaqueFlow{}, WithDescription("child flow"))
+			if err == nil {
+				t.Fatal("opaque child without a declared effect passed")
+			}
+			if !strings.Contains(err.Error(), "child") {
+				t.Errorf("err %q does not name the child flow", err)
+			}
+			if !strings.Contains(err.Error(), "WithChildEffect") {
+				t.Errorf("err %q does not name the declaring option", err)
+			}
+		})
+
+		t.Run("explicit-readonly-permits", func(t *testing.T) {
+			s := subflowBuild(t, nil)
+			tool, err := s.FlowAsTool("child", opaqueFlow{},
+				WithDescription("child flow"),
+				WithChildEffect(types.ReadOnly),
+			)
+			if err != nil {
+				t.Fatalf("declared readonly child: %v", err)
+			}
+			if spec := tool.Spec(); spec.Effect != types.ReadOnly {
+				t.Errorf("subflow tool effect %v: want ReadOnly", spec.Effect)
+			}
+		})
+
+		t.Run("declared-side-effect-permits", func(t *testing.T) {
+			s := subflowBuild(t, nil)
+			_, err := s.FlowAsTool("child", opaqueFlow{},
+				WithDescription("child flow"),
+				WithChildEffect(types.SideEffect),
+			)
+			if err != nil {
+				t.Fatalf("declared side-effect child: %v", err)
+			}
+		})
+
+		t.Run("zero-tool-registered-child-permits", func(t *testing.T) {
+			s, err := testBuild(
+				WithModels(&funcModel{}),
+				WithLimits("parent", subflowLimits(nil)),
+				WithNativeAgent(NativeSpec{
+					Request: FlowRequest{Name: "childflow"},
+					Profile: "native",
+				}),
+			)
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			child := FlowFunc[subflowIn, subflowOut]("childflow", func(_ context.Context, _ subflowIn) (subflowOut, error) {
+				return subflowOut{}, nil
+			}, AllowAnonymousFlow())
+			tool, err := s.FlowAsTool("child", child, WithDescription("child flow"))
+			if err != nil {
+				t.Fatalf("zero-tool registered child: %v", err)
+			}
+			if spec := tool.Spec(); spec.Effect != types.ReadOnly {
+				t.Errorf("subflow tool effect %v: want ReadOnly", spec.Effect)
+			}
+		})
+
+		t.Run("lowering-known-floor-refused", func(t *testing.T) {
+			s, err := testBuild(
+				WithModels(&funcModel{}),
+				WithLimits("parent", subflowLimits(nil)),
+				WithNativeAgent(NativeSpec{
+					Request: FlowRequest{Name: "childflow"},
+					Profile: "native",
+					Tools: []types.Tool{
+						specTool{spec: types.ToolSpec{Name: "write", Effect: types.SideEffect}},
+					},
+				}),
+			)
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			child := FlowFunc[subflowIn, subflowOut]("childflow", func(_ context.Context, _ subflowIn) (subflowOut, error) {
+				return subflowOut{}, nil
+			}, AllowAnonymousFlow())
+			_, err = s.FlowAsTool("child", child,
+				WithDescription("child flow"),
+				WithChildEffect(types.ReadOnly),
+			)
+			if err == nil {
+				t.Fatal("lowering a known SideEffect floor to ReadOnly passed")
+			}
+		})
+	})
 }
 
 type subflowTaintMetric struct {
@@ -551,7 +680,7 @@ func TestSubflowTaint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed build: %v", err)
 		}
-		childTool, err := seedStack.FlowAsTool("child", child, WithDescription("extract the invoice from the mail"))
+		childTool, err := seedStack.FlowAsTool("child", child, WithDescription("extract the invoice from the mail"), WithChildEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("flow as tool: %v", err)
 		}

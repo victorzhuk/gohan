@@ -24,6 +24,9 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 	if stack == nil {
 		return nil, fmt.Errorf("gohan: native conversation: no stack")
 	}
+	if _, foreign := stack.foreign[name]; foreign {
+		return nil, fmt.Errorf("gohan: flow %q is registered foreign, not native", name)
+	}
 	cfg, ok := stack.resolvedNative(name)
 	if !ok {
 		return nil, fmt.Errorf("gohan: flow %q is not a registered native definition", name)
@@ -37,6 +40,9 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 func NewNativeConversationWithTools(stack *Stack, name string, tools []types.Tool, opts ...ConversationOption) (Conversation, error) {
 	if stack == nil {
 		return nil, fmt.Errorf("gohan: native conversation: no stack")
+	}
+	if _, foreign := stack.foreign[name]; foreign {
+		return nil, fmt.Errorf("gohan: flow %q is registered foreign, not native", name)
 	}
 	base, ok := stack.resolvedNative(name)
 	if !ok {
