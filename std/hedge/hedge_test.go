@@ -2,9 +2,11 @@ package hedge
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -243,6 +245,50 @@ func TestHedgeLoser(t *testing.T) {
 		if got := st.Cost(); got != 10*0.01+5*0.02 {
 			t.Fatalf("ledger cost = %v, want the loser's %v only", got, 10*0.01+5*0.02)
 		}
+	})
+}
+
+// The primary reports usage before the timer arms the secondary, so the
+// no-winner flush surfaces that usage first and a consumer stop ends the
+// call before the secondary's error is ever yielded.
+func TestHedgeNoWinnerStop(t *testing.T) {
+	t.Run("no-second-yield-after-stop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			primary := &fakeModel{name: "a", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+				u1 := types.Usage{InputTokens: 1}
+				yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &u1}, nil)
+				time.Sleep(30 * time.Millisecond)
+				u2 := types.Usage{InputTokens: 2}
+				yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &u2}, nil)
+			}}
+			second := &fakeModel{name: "b", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{}, errors.New("boom"))
+			}}
+			mw := New(HedgePolicy{Targets: hedgeTargets(primary, second), After: 20 * time.Millisecond})
+			sink := &Sink{}
+			ctx := WithSink(context.Background(), sink)
+			var (
+				chunks []types.ModelChunk
+				errs   []error
+			)
+			mw(primary.Generate)(ctx, types.ModelRequest{})(func(c types.ModelChunk, err error) bool {
+				chunks = append(chunks, c)
+				errs = append(errs, err)
+				return false
+			})
+			if len(chunks) != 1 {
+				t.Fatalf("yields = %d (%v), want exactly one before the stop", len(chunks), chunks)
+			}
+			if chunks[0].Usage == nil || chunks[0].Usage.InputTokens != 1 {
+				t.Fatalf("first yield = %v, want the primary's first usage chunk", chunks[0])
+			}
+			if errs[0] != nil {
+				t.Fatalf("first yield err = %v, want nil", errs[0])
+			}
+			if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "" {
+				t.Fatalf("sink = %d/%q, want 2 and an empty winner", attempts, endpoint)
+			}
+		})
 	})
 }
 

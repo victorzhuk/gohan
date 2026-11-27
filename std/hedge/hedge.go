@@ -324,7 +324,11 @@ func (s *step) run(
 			sec.drain()
 		}
 		if !p.forwarded && !inner.Metered() {
-			s.charge(ctx, p.usage, p.profile.Pricing)
+			price := p.profile.Pricing
+			if prof, ok := inner.Served(); ok {
+				price = prof.Pricing
+			}
+			s.charge(ctx, p.usage, price)
 		}
 		if sec != nil && sec != winner {
 			s.charge(ctx, sec.usage, sec.profile.Pricing)
@@ -391,12 +395,25 @@ func (s *step) run(
 	timerC := timer.C
 	for {
 		// Both attempts ended without a body chunk: nothing won, so the
-		// held items surface and a clean secondary error follows.
+		// held items surface and a clean secondary error follows. A
+		// cancelled call stops before flushing — the deferred cleanup
+		// still drains and charges both attempts — and a consumer stop
+		// ends the forwarding before any secondary error.
 		if pc == nil && (sec == nil || sc == nil) {
+			if ctx.Err() != nil {
+				return
+			}
 			if len(p.pending) > 0 {
 				p.forwarded = true
+				if outer != nil {
+					if prof, ok := inner.Served(); ok {
+						outer.Serve(prof)
+					}
+				}
 			}
-			flush(p.pending, yield)
+			if !flush(p.pending, yield) {
+				return
+			}
 			if sec != nil && len(sec.pending) > 0 {
 				if last := sec.pending[len(sec.pending)-1]; last.err != nil &&
 					(len(p.pending) == 0 || p.pending[len(p.pending)-1].err == nil) {
@@ -414,7 +431,7 @@ func (s *step) run(
 				continue
 			}
 			p.observe(it)
-			if body(it.chunk) {
+			if it.err == nil && body(it.chunk) {
 				decide(p, it)
 				return
 			}
@@ -425,7 +442,7 @@ func (s *step) run(
 				continue
 			}
 			sec.observe(it)
-			if body(it.chunk) {
+			if it.err == nil && body(it.chunk) {
 				decide(sec, it)
 				return
 			}

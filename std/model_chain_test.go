@@ -394,6 +394,38 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			})
 		})
 
+		t.Run("fallback-loser-charged-at-served-price", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a := newPricedModel("a", aPricing, map[string]pricedScript{
+					"a/1": fail(&types.ModelError{Class: types.ClassRateLimited, Provider: "a"}),
+				})
+				b := newPricedModel("b", bPricing, map[string]pricedScript{
+					"b/1": stall(types.Usage{InputTokens: 40}, 0, nil),
+					"b/2": answer("b", types.Usage{InputTokens: 200, OutputTokens: 10}),
+				})
+				mf, reached := build(t, a, b)
+				st := chains.NewLimitsState()
+				sink := &hedge.Sink{}
+				chunks, err := drain(mf, runCtx(st, "r1", sink), false)
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				if len(chunks) == 0 || chunks[0].Delta != "b" {
+					t.Fatalf("chunks = %v, want the secondary's answer", chunks)
+				}
+				near(t, st.Cost(), 7.6)
+				if a.calls() != 1 || b.calls() != 2 {
+					t.Fatalf("calls = %d/%d, want a/1 plus the fallback's and hedge's b calls", a.calls(), b.calls())
+				}
+				if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "b" {
+					t.Fatalf("sink = %d/%q, want 2/b", attempts, endpoint)
+				}
+				if *reached {
+					t.Fatal("the chain terminal was reached")
+				}
+			})
+		})
+
 		t.Run("concurrent-runs-share-a-chain", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := newPricedModel("a", aPricing, map[string]pricedScript{
