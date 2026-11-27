@@ -291,3 +291,59 @@ func TestCostPerRunMetric(t *testing.T) {
 		t.Fatalf("got %d records, want the silent ledger to emit none", len(tel.records))
 	}
 }
+
+func TestUsageCost(t *testing.T) {
+	usage := types.Usage{
+		InputTokens:       12,
+		CachedInputTokens: 6,
+		CacheWriteTokens:  4,
+		OutputTokens:      20,
+		SandboxSeconds:    1.5,
+		ProviderToolCalls: map[string]int{"search": 2, "fetch": 1},
+	}
+
+	t.Run("tokens price per token", func(t *testing.T) {
+		p := types.Pricing{Input: 0.001, CachedInput: 0.0002, CacheWrite: 0.0015, Output: 0.002}
+		want := 12*p.Input + 6*p.CachedInput + 4*p.CacheWrite + 20*p.Output
+		if got := UsageCost(usage, p); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("UsageCost = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("socialized cache writes price at CachedInput", func(t *testing.T) {
+		p := types.Pricing{CachedInput: 0.0002, CacheWrite: 0.5, SocializeCacheWrites: true}
+		if got := UsageCost(types.Usage{CacheWriteTokens: 4}, p); math.Abs(got-4*p.CachedInput) > 1e-9 {
+			t.Fatalf("UsageCost = %v, want %v", got, 4*p.CachedInput)
+		}
+	})
+
+	t.Run("sandbox seconds price at SandboxSecond", func(t *testing.T) {
+		if got := UsageCost(types.Usage{SandboxSeconds: 1.5}, types.Pricing{SandboxSecond: 0.01}); math.Abs(got-0.015) > 1e-9 {
+			t.Fatalf("UsageCost = %v, want 0.015", got)
+		}
+	})
+
+	t.Run("provider calls price per name", func(t *testing.T) {
+		p := types.Pricing{ProviderCall: map[string]float64{"search": 0.03, "fetch": 0.05}}
+		want := 2*0.03 + 1*0.05
+		if got := UsageCost(types.Usage{ProviderToolCalls: map[string]int{"search": 2, "fetch": 1}}, p); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("UsageCost = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("Charge adds the same cost to the ledger", func(t *testing.T) {
+		p := types.Pricing{
+			Input:         0.001,
+			CachedInput:   0.0002,
+			CacheWrite:    0.0015,
+			Output:        0.002,
+			SandboxSecond: 0.01,
+			ProviderCall:  map[string]float64{"search": 0.03, "fetch": 0.05},
+		}
+		st := NewLimitsState()
+		st.Charge(usage, p)
+		if math.Abs(st.Cost()-UsageCost(usage, p)) > 1e-9 {
+			t.Fatalf("Cost() = %v, want %v", st.Cost(), UsageCost(usage, p))
+		}
+	})
+}

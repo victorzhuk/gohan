@@ -237,10 +237,12 @@ func (s *LimitsState) Snapshot() AccountingSnapshot {
 	return snap
 }
 
-// charge prices one usage record and adds it to the run's cost. Cache
-// writes price at CacheWrite, or at CachedInput when the profile
-// socializes them.
-func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
+// UsageCost prices one usage record under the ledger's rule: tokens at
+// their per-token prices, cache writes at CacheWrite or at CachedInput
+// when the pricing socializes them, sandbox seconds at SandboxSecond and
+// provider-executed calls at ProviderCall[name]. The limit steps and the
+// judge accounting share it.
+func UsageCost(u types.Usage, p types.Pricing) float64 {
 	writePrice := p.CacheWrite
 	if p.SocializeCacheWrites {
 		writePrice = p.CachedInput
@@ -253,6 +255,14 @@ func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
 	for name, n := range u.ProviderToolCalls {
 		spent += float64(n) * p.ProviderCall[name]
 	}
+	return spent
+}
+
+// charge prices one usage record and adds it to the run's cost. Cache
+// writes price at CacheWrite, or at CachedInput when the profile
+// socializes them.
+func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
+	spent := UsageCost(u, p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cost += spent

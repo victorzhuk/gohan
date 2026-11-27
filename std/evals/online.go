@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	gohan "github.com/victorzhuk/gohan/core"
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/telemetry"
@@ -650,8 +651,6 @@ func callJudge(ctx context.Context, o *Online, job *evalJob, m types.Model, ev E
 	}
 	var sb strings.Builder
 	var committed types.Usage
-	var priced types.Pricing
-	priceKnown := false
 	for chunk, err := range m.Generate(ctx, req) {
 		if err != nil {
 			return sb.String(), err
@@ -661,29 +660,9 @@ func callJudge(ctx context.Context, o *Online, job *evalJob, m types.Model, ev E
 		if u == nil {
 			continue
 		}
-		dIn := max(u.InputTokens-committed.InputTokens, 0)
-		dCached := max(u.CachedInputTokens-committed.CachedInputTokens, 0)
-		dWrite := max(u.CacheWriteTokens-committed.CacheWriteTokens, 0)
-		dOut := max(u.OutputTokens-committed.OutputTokens, 0)
-		tokens := dIn + dCached + dWrite + dOut
-		var cost float64
-		if !priceKnown {
-			if p := m.Profile(); p.Pricing.Input != 0 || p.Pricing.Output != 0 ||
-				p.Pricing.CachedInput != 0 || p.Pricing.CacheWrite != 0 {
-				priced = p.Pricing
-				priceKnown = true
-			}
-		}
-		if priceKnown {
-			writePrice := priced.CacheWrite
-			if priced.SocializeCacheWrites {
-				writePrice = priced.CachedInput
-			}
-			cost = float64(dIn)*priced.Input +
-				float64(dCached)*priced.CachedInput +
-				float64(dWrite)*writePrice +
-				float64(dOut)*priced.Output
-		}
+		delta := usageDelta(*u, committed)
+		tokens := delta.InputTokens + delta.CachedInputTokens + delta.CacheWriteTokens + delta.OutputTokens
+		cost := chains.UsageCost(delta, m.Profile().Pricing)
 		if o != nil {
 			o.mu.Lock()
 			o.tokensUsed += int64(tokens)
@@ -697,6 +676,27 @@ func callJudge(ctx context.Context, o *Online, job *evalJob, m types.Model, ev E
 		committed = *u
 	}
 	return sb.String(), nil
+}
+
+// usageDelta reduces a usage report to its increment over the usage the
+// call already committed: each token field and the sandbox seconds count
+// only what committed usage does not cover, and each provider-tool
+// counter likewise.
+func usageDelta(u, committed types.Usage) types.Usage {
+	delta := types.Usage{
+		InputTokens:       max(u.InputTokens-committed.InputTokens, 0),
+		CachedInputTokens: max(u.CachedInputTokens-committed.CachedInputTokens, 0),
+		CacheWriteTokens:  max(u.CacheWriteTokens-committed.CacheWriteTokens, 0),
+		OutputTokens:      max(u.OutputTokens-committed.OutputTokens, 0),
+		SandboxSeconds:    max(u.SandboxSeconds-committed.SandboxSeconds, 0),
+	}
+	if len(u.ProviderToolCalls) > 0 {
+		delta.ProviderToolCalls = make(map[string]int, len(u.ProviderToolCalls))
+		for name, n := range u.ProviderToolCalls {
+			delta.ProviderToolCalls[name] = max(n-committed.ProviderToolCalls[name], 0)
+		}
+	}
+	return delta
 }
 
 // parseScore reads the first 0..1 score token in the judge output; a
