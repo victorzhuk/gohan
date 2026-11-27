@@ -306,6 +306,10 @@ func TestBulkheadAdmission(t *testing.T) {
 				}
 				return true
 			}}
+			// The winner holds its stream open after the body chunk until
+			// the consumer releases it; the hedge must forward the
+			// winner's stream without cancelling it.
+			var winnerCancelled atomic.Bool
 			mB := &bulkModel{profile: profB, keyID: "kb", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 				if !chunkOut(yield) {
 					return false
@@ -313,6 +317,10 @@ func TestBulkheadAdmission(t *testing.T) {
 				select {
 				case <-releaseB:
 				case <-ctx.Done():
+					winnerCancelled.Store(true)
+				}
+				if ctx.Err() != nil {
+					winnerCancelled.Store(true)
 				}
 				return true
 			}}
@@ -327,11 +335,14 @@ func TestBulkheadAdmission(t *testing.T) {
 			})
 			call := step(primary)
 
-			if err := <-consumeAttempt(call, context.Background(), types.ModelRequest{}, nil); err != nil {
+			if err := <-consumeAttempt(call, context.Background(), types.ModelRequest{}, sync.OnceFunc(func() { close(releaseB) })); err != nil {
 				t.Fatalf("hedged call: %v", err)
 			}
-			// The cancelled attempt's release runs on the loser goroutine
-			// the hedge abandoned; let it finish before reading occupancy.
+			if winnerCancelled.Load() {
+				t.Fatal("the winning attempt was cancelled")
+			}
+			// The cancelled loser's release runs on the pump goroutine the
+			// hedge drains; let it finish before reading occupancy.
 			synctest.Wait()
 			if mA.entries() != 1 || mB.entries() != 1 {
 				t.Fatalf("entries a=%d b=%d, want both attempts entered", mA.entries(), mB.entries())
