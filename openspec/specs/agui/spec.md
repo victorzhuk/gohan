@@ -158,3 +158,12 @@ ID: `agui.host-authentication-boundary`
 ID: `agui.server-principal-scope`
 - WHEN two authorized requests reach the same server instance
 - THEN runs from both requests use that server instance's configured principal
+
+### Requirement: Run finished carries the stop reason
+
+AG-UI SHALL report the run's stop reason in `RUN_FINISHED.metadata.stop_reason`.
+
+#### Scenario: Report a limit stop
+ID: `agui.run-finished-carries-stop-reason`
+- WHEN a run ends `Done{Reason: StopLimit}`
+- THEN `RUN_FINISHED.metadata.stop_reason` equals `"limit"`

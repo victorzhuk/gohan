@@ -268,8 +268,9 @@ func TestMap(t *testing.T) {
 					Outcome:  "success",
 					Result:   json.RawMessage(`{"text":"hi"}`),
 					Metadata: map[string]any{
-						"usage": types.Usage{InputTokens: 10, OutputTokens: 5},
-						"cost":  1.5,
+						"usage":       types.Usage{InputTokens: 10, OutputTokens: 5},
+						"cost":        1.5,
+						"stop_reason": "completed",
 					},
 				},
 			},
@@ -310,4 +311,32 @@ func TestMap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunFinishedStopReason(t *testing.T) {
+	t.Run("agui.run-finished-carries-stop-reason", func(t *testing.T) {
+		m := NewStreamMapper("t1", "r1", "")
+		got := m.Map(types.Done{
+			Reason: types.StopLimit,
+			Usage:  types.Usage{InputTokens: 10, OutputTokens: 5},
+			Cost:   1.5,
+		}, types.EventMeta{})
+		if len(got) != 1 {
+			t.Fatalf("expected one event, got %d", len(got))
+		}
+		finished, ok := got[0].(RunFinished)
+		if !ok {
+			t.Fatalf("expected RunFinished, got %T", got[0])
+		}
+		if finished.Metadata["stop_reason"] != "limit" {
+			t.Fatalf("stop_reason = %v, want limit", finished.Metadata["stop_reason"])
+		}
+		usage, ok := finished.Metadata["usage"].(types.Usage)
+		if !ok || !reflect.DeepEqual(usage, types.Usage{InputTokens: 10, OutputTokens: 5}) {
+			t.Fatalf("usage = %v, want %v", finished.Metadata["usage"], types.Usage{InputTokens: 10, OutputTokens: 5})
+		}
+		if finished.Metadata["cost"] != 1.5 {
+			t.Fatalf("cost = %v, want 1.5", finished.Metadata["cost"])
+		}
+	})
 }

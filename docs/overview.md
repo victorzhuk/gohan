@@ -59,7 +59,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 <!-- scenario-counts:begin -->
 | Capability | Title | Scenarios |
 |---|---|---|
-| `agui` | Client transport: AG-UI | 16 |
+| `agui` | Client transport: AG-UI | 17 |
 | `assembly` | Context assembly | 3 |
 | `build` | Strategies and Build | 8 |
 | `cache` | Cache contract | 9 |
@@ -75,7 +75,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `languages` | Embedded languages and definitions | 8 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
 | `limits` | Run limits and uncertainty | 13 |
-| `messages` | Messages and blocks | 15 |
+| `messages` | Messages and blocks | 18 |
 | `model` | Model and profiles | 61 |
 | `performance` | Harness performance budgets | 9 |
 | `permission` | Permission gate and approvals | 25 |
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 910 scenarios in `openspec/scenarios.json`.
+Total: 914 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

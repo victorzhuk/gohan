@@ -2522,6 +2522,21 @@
     "origin": "R45",
     "title": "blob too large"
   },
+  "messages.eino-runtime-carries-attachments": {
+    "capability": "messages",
+    "origin": "repair-runtime-adapter-fidelity",
+    "title": "Carry attachments"
+  },
+  "messages.eino-runtime-carries-system-role": {
+    "capability": "messages",
+    "origin": "repair-runtime-adapter-fidelity",
+    "title": "Carry the system role"
+  },
+  "messages.eino-runtime-keeps-tool-result-with-text": {
+    "capability": "messages",
+    "origin": "repair-runtime-adapter-fidelity",
+    "title": "Keep text and tool results together"
+  },
   "build.blob-caps": {
     "capability": "build",
     "origin": "R45",
@@ -2996,6 +3011,11 @@
     "capability": "agui",
     "origin": "R52",
     "title": "run error carries code"
+  },
+  "agui.run-finished-carries-stop-reason": {
+    "capability": "agui",
+    "origin": "repair-runtime-adapter-fidelity",
+    "title": "Report a limit stop"
   },
   "flow.takeover-pauses-agent": {
     "capability": "flow",

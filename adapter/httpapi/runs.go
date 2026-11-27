@@ -32,20 +32,27 @@ type pumpTuple struct {
 }
 
 // pump consumes the run iterator to completion so the run is always driven;
-// it forwards only the first terminal tuple so its channel never blocks the
-// iterator.
+// it forwards only the first terminal tuple and closes the channel at
+// iterator end. A send onto a channel no receiver drains drops the tuple
+// instead of blocking the iterator.
 func pump(seq iter.Seq2[gohan.Event, error], out chan<- pumpTuple) {
 	defer close(out)
 	sent := false
 	for ev, err := range seq {
 		if err != nil {
-			out <- pumpTuple{err: err}
+			select {
+			case out <- pumpTuple{err: err}:
+			default:
+			}
 			return
 		}
 		if !sent {
 			switch ev.(type) {
 			case types.Done, types.Suspended, types.TerminalError:
-				out <- pumpTuple{ev: ev}
+				select {
+				case out <- pumpTuple{ev: ev}:
+				default:
+				}
 				sent = true
 			}
 		}
@@ -497,8 +504,13 @@ func (a *api) awaitAdmission(ctx context.Context, ref runRef, tuples <-chan pump
 	deadline := time.Now().Add(runRecordTimeout)
 	for {
 		select {
-		case t := <-tuples:
-			return admissionOutcome(t)
+		case t, ok := <-tuples:
+			if ok {
+				return admissionOutcome(t)
+			}
+			// A closed channel delivers a zero tuple that would read as
+			// admission; disable the case and fall through to the poll.
+			tuples = nil
 		default:
 		}
 		if view, err := a.stack.Inspect(ctx, ref.runID); err == nil {
@@ -508,8 +520,11 @@ func (a *api) awaitAdmission(ctx context.Context, ref runRef, tuples <-chan pump
 			}
 		}
 		select {
-		case t := <-tuples:
-			return admissionOutcome(t)
+		case t, ok := <-tuples:
+			if ok {
+				return admissionOutcome(t)
+			}
+			tuples = nil
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(runPollEvery):

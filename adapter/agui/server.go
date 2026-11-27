@@ -258,8 +258,8 @@ func (s *Server) resume(ctx context.Context, conv gohan.Conversation, in RunAgen
 	// A pre-run failure lands before the drive appends anything; surface it
 	// when it is already waiting.
 	select {
-	case t := <-tuples:
-		if t.err != nil {
+	case t, ok := <-tuples:
+		if ok && t.err != nil {
 			return nil, t.err
 		}
 	default:
@@ -289,11 +289,16 @@ func (s *Server) startStream(
 			return nil, err
 		}
 		select {
-		case t := <-tuples:
-			if t.err != nil {
+		case t, ok := <-tuples:
+			if !ok {
+				// pump closed the channel with no run recorded; selecting
+				// on the closed channel would spin until the deadline.
+				tuples = nil
+			} else if t.err != nil {
 				return nil, t.err
-			}
-			if d, ok := t.ev.(types.Done); ok && d.Reason == types.StopHandedOff {
+			} else if te, isTe := t.ev.(types.TerminalError); isTe {
+				return &stream{threadID: in.ThreadID, events: errorSeq(problemError{te.Problem})}, nil
+			} else if d, isDone := t.ev.(types.Done); isDone && d.Reason == types.StopHandedOff {
 				return &stream{threadID: in.ThreadID, events: errorSeq(errHandedOff)}, nil
 			}
 		case <-ctx.Done():
@@ -314,18 +319,26 @@ type pumpTuple struct {
 
 // pump consumes the run iterator to completion so the run is always driven,
 // discarding payloads and forwarding only the terminal error or the first
-// terminal event. Its channel never blocks the iterator.
+// terminal event. It closes the channel at iterator end, and a full buffer
+// drops the notification instead of blocking the iterator.
 func pump(seq iter.Seq2[types.Event, error], out chan<- pumpTuple) {
+	defer close(out)
 	sent := false
 	for ev, err := range seq {
 		if err != nil {
-			out <- pumpTuple{err: err}
+			select {
+			case out <- pumpTuple{err: err}:
+			default:
+			}
 			return
 		}
 		if !sent {
 			switch ev.(type) {
 			case types.Done, types.Suspended, types.TerminalError:
-				out <- pumpTuple{ev: ev}
+				select {
+				case out <- pumpTuple{ev: ev}:
+				default:
+				}
 				sent = true
 			}
 		}
@@ -420,10 +433,20 @@ func emptySeq() iter.Seq2[stores.Event, error] {
 	return func(func(stores.Event, error) bool) {}
 }
 
+// problemError carries a pre-run Problem terminal so runErrorFrom renders
+// the recorded code and title unchanged.
+type problemError struct{ problem types.Problem }
+
+func (e problemError) Error() string { return e.problem.Title }
+
 // runErrorFrom maps a Go error to the wire RUN_ERROR event. Guard
 // rejections report code "guard", consumed tokens code "token", a stale
 // cursor the interrupted-stream code, everything else the Problem catalog.
 func runErrorFrom(err error) RunError {
+	var pe problemError
+	if errors.As(err, &pe) {
+		return RunError{Type: TypeRunError, Code: string(pe.problem.Code), Message: pe.problem.Title}
+	}
 	var gb *types.GuardBlockedError
 	if errors.As(err, &gb) {
 		return RunError{Type: TypeRunError, Code: "guard", Message: gb.Reason}

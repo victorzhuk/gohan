@@ -86,7 +86,7 @@ func (m *StreamMapper) Map(ev types.Event, meta types.EventMeta) []any {
 			RunID:    m.runID,
 			Outcome:  "success",
 			Result:   e.Result,
-			Metadata: map[string]any{"usage": e.Usage, "cost": e.Cost},
+			Metadata: map[string]any{"usage": e.Usage, "cost": e.Cost, "stop_reason": string(e.Reason)},
 		})
 	case types.StateChanged:
 		ops := make([]PatchOp, len(e.Patch))
