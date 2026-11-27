@@ -2,21 +2,21 @@
 
 ## 1. Contracts and decisions
 
-- [ ] 1.1 Apply the chains, model, redaction, permission and release deltas. Register the six new IDs in the scenario ownership table once. Bind each to its listed owner.
-- [ ] 1.2 Record the grant refusal finding, sentinel ownership and joined identities in ADR-0218. Extend the permission Contract prose at spec sync without adding a Go declaration. Regenerate `docs/design/types.md` with `task spec:types` if public types change.
+- [x] 1.1 Apply the chains, model, redaction, permission and release deltas. Register the six new IDs in the scenario ownership table once. Bind each to its listed owner.
+- [x] 1.2 Record the grant refusal finding, sentinel ownership and joined identities in ADR-0218. Extend the permission Contract prose at spec sync without adding a Go declaration. Regenerate `docs/design/types.md` with `task spec:types` if public types change.
 
 ## 2. Chains
 
-- [ ] 2.1 Fix run-local hedge accounting and cancellation in `std/hedge` and wire the assembled `std.ModelChain`. Keep winner metering through `std/limit.Limits`. Use the actual served endpoint's price after fallback. Preserve cache marks and charge winner usage once.
-- [ ] 2.2 Allow both `KindUser` positions in `core/chains` without weakening ordering validation.
-- [ ] 2.3 Consolidate retry eligibility in `std/retry` and `std/route` without changing the `chains` error table or the `Retryable` comment. Preserve `chains.no-retry-after-first-chunk`.
+- [x] 2.1 Fix run-local hedge accounting and cancellation in `std/hedge` and wire the assembled `std.ModelChain`. Keep winner metering through `std/limit.Limits`. Use the actual served endpoint's price after fallback. Preserve cache marks and charge winner usage once.
+- [x] 2.2 Allow both `KindUser` positions in `core/chains` without weakening ordering validation.
+- [x] 2.3 Consolidate retry eligibility in `std/retry` and `std/route` without changing the `chains` error table or the `Retryable` comment. Preserve `chains.no-retry-after-first-chunk`.
 
 ## 3. Security and pricing
 
-- [ ] 3.1 Preserve `taint.substring-match`, `taint.short-untainted`, and `taint.matches-post-redaction`. Keep verbatim matching, `MinMatch`, and origin direction.
-- [ ] 3.2 Declare `core/permission.ErrGrantRefused` beside `GrantStore`. Make `std/permission.ErrGrantRefused` the same value. Return both `ErrGrantRefused` and `types.ErrInputInvalid` for the missing-store refusal in `validateScopeInput`. Extend the existing `core` binding for `permission.foreign-grant-store-required`. Assert both identities, `types.CodeInputInvalid`, HTTP 422, pending token, no grant, no tool execution, no journal entry and no audit write. Assert a negative TTL matches `ErrInputInvalid` but not `ErrGrantRefused`. Test the `std` alias identity. Preserve the scenario's origin and binding without registering another refusal.
-- [ ] 3.3 Share ledger usage pricing with `std/evals`. Preserve immediate judge retries and test usage deltas, cache writes, sandbox seconds, and provider-tool charges.
-- [ ] 3.4 Document that scoped-grant audit keys `ttl` and `expires_at` contain requested values, not the store's effective expiry. Keep the keys and `GrantStore` unchanged. In `core/scoped_approval_test.go`, resume a scoped approval above the standard store cap with controlled time. Assert the requested audit values and the capped stored expiry separately.
+- [x] 3.1 Preserve `taint.substring-match`, `taint.short-untainted`, and `taint.matches-post-redaction`. Keep verbatim matching, `MinMatch`, and origin direction.
+- [x] 3.2 Declare `core/permission.ErrGrantRefused` beside `GrantStore`. Make `std/permission.ErrGrantRefused` the same value. Return both `ErrGrantRefused` and `types.ErrInputInvalid` for the missing-store refusal in `validateScopeInput`. Extend the existing `core` binding for `permission.foreign-grant-store-required`. Assert both identities, `types.CodeInputInvalid`, HTTP 422, pending token, no grant, no tool execution, no journal entry and no audit write. Assert a negative TTL matches `ErrInputInvalid` but not `ErrGrantRefused`. Test the `std` alias identity. Preserve the scenario's origin and binding without registering another refusal.
+- [x] 3.3 Share ledger usage pricing with `std/evals`. Preserve immediate judge retries and test usage deltas, cache writes, sandbox seconds, and provider-tool charges.
+- [x] 3.4 Document that scoped-grant audit keys `ttl` and `expires_at` contain requested values, not the store's effective expiry. Keep the keys and `GrantStore` unchanged. In `core/scoped_approval_test.go`, resume a scoped approval above the standard store cap with controlled time. Assert the requested audit values and the capped stored expiry separately.
 
 ## 4. Scenario ownership
 
@@ -33,5 +33,5 @@ Each new ID has one owner. Existing scenarios retain their origin and bindings.
 
 ## 5. Closure
 
-- [ ] 5.1 Run the targeted lanes named in this change's design.md. Confirm each new scenario has exactly one binding.
+- [x] 5.1 Run the targeted lanes named in this change's design.md. Confirm each new scenario has exactly one binding.
 - [ ] 5.2 Run `task lint`, `task spec` and `task test`. Keep this row open until all gates pass.

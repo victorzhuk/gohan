@@ -96,7 +96,7 @@ func ApprovalGrants(store permission.GrantStore) Option
 func ApproveScope(ttl time.Duration) ResumeInput
 ```
 
-`Grant` and `GrantStore` are declared by `core/permission` and referenced everywhere else as `permission.Grant` and `permission.GrantStore`; core no longer aliases them. The store implementation and its lifetime policy stay in `std/permission` (`MemoryGrantStore`, `MaxGrantTTL`, `GrantedByScope`), so the driver never chooses a grant's own policy. A caller's `ApproveScope(ttl)` is a request, not an assignment: the bound store's policy is the cap, and `Build(ApprovalGrants(store))` binds the only store a scoped approval may use.
+`Grant` and `GrantStore` are declared by `core/permission` and referenced everywhere else as `permission.Grant` and `permission.GrantStore`; core no longer aliases them. The store implementation and its lifetime policy stay in `std/permission` (`MemoryGrantStore`, `MaxGrantTTL`, `GrantedByScope`), so the driver never chooses a grant's own policy. `ErrGrantRefused` is declared by `core/permission` beside `GrantStore`, and `std/permission.ErrGrantRefused` is the same value. A scoped approval delivered with no bound store fails closed with an error matching both `ErrGrantRefused` and `ErrInputInvalid`; the latter supplies the transport code. The `granted_by_scope` audit keys `ttl` and `expires_at` carry the requested values; the store's policy decides the stored expiry. A caller's `ApproveScope(ttl)` is a request, not an assignment: the bound store's policy is the cap, and `Build(ApprovalGrants(store))` binds the only store a scoped approval may use.
 
 Order inside the gate: hard blocks (scope check, live emergency flags, `Deny` from rules) → taint policy (`taint`; `Deny` fails the call, `Ask` forces suspension regardless of grants) → existing session grant for `(tool, fingerprint, subject)` → decider → `Ask`. A live emergency deny is re-checked on resume after approval and wins over the approval. `Ask` suspends with an `ApprovalRequest` as payload; `DiffFromLast` is computed against the last approved call with the same tool in the session; `ArgOrigins` says per argument whether it came from user text, a tool result or model inference. `Resume(ApproveScope(2h))` approves the call (the approver comes from the ctx principal) and stores one `Grant` per approved call through the bound `GrantStore`; any change in fingerprint (or in the declared `FingerprintFields`) misses the grant. A stored grant's lifetime MUST be capped by the bound store's policy and MUST NOT be set by a driver default; the expiry derives from the actual approval instant, never from the request's recorded expiry. The grant and its `granted_by_scope` audit record land before the approved call executes. Grants live inside one session only, and every grant use is an audit record. Tenant-wide standing permissions are expressed as rules or scopes in reviewed configuration, not as grants.
 
@@ -210,12 +210,14 @@ ID: `permission.foreign-grant-reused`
 
 ### Requirement: Scoped grant lifetime is the grant store's policy
 
-A stored grant's lifetime MUST be capped by the bound grant store's policy and MUST NOT be set by a driver default. A scoped approval delivered with no bound grant store MUST fail closed instead of executing the approved call.
+A stored grant's lifetime MUST be capped by the bound grant store's policy and MUST NOT be set by a driver default. A scoped approval with no bound grant store MUST fail closed. Its error MUST match both `core/permission.ErrGrantRefused` and `types.ErrInputInvalid`. The `std/permission` sentinel MUST be the same value. Scope shape refusals MUST NOT match `ErrGrantRefused`.
+
+The audit keys `ttl` and `expires_at` MUST describe requested values, not the store's effective expiry.
 
 #### Scenario: scoped approval without a grant store fails closed
 ID: `permission.foreign-grant-store-required`
 - WHEN a resume delivers `ApproveScope(2h)` for a foreign call and the stack bound no grant store
-- THEN the resume fails before the approved call runs and no grant is stored
+- THEN the resume matches `ErrGrantRefused` and `ErrInputInvalid`, retains the input-invalid transport code, leaves the token pending, and produces no grant, tool execution, journal entry or audit write
 
 ### Requirement: Ordinary approval is bound to one complete call
 
@@ -262,3 +264,12 @@ A decider error MUST resolve to `Ask`: the gate suspends the call with an `Appro
 ID: `permission.decider-error-asks`
 - WHEN the decider returns an error for a `SideEffect` call
 - THEN the call suspends with an `ApprovalRequest`, no tool executes, and the run is resumable through the normal approval path
+
+### Requirement: Grant TTL over the cap is capped
+
+Grant storage SHALL cap the TTL without refusing a grant solely because of the requested TTL.
+
+#### Scenario: Store an over-cap grant
+ID: `permission.grant-ttl-capped`
+- WHEN a grant is stored with a TTL above the policy cap
+- THEN the stored TTL equals the cap and no error is returned

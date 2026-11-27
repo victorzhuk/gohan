@@ -2786,5 +2786,59 @@
         "reason": "driver public path for the contract"
       }
     ]
+  },
+  "chains.hedge-loser-charged-from-run-ledger": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestModelChainHedgeLedger/chains.hedge-loser-charged-from-run-ledger",
+        "reason": "std policy witness for the same contract"
+      }
+    ]
+  },
+  "chains.two-user-slots-validate": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/core/chains",
+        "test": "TestChain/chains.two-user-slots-validate",
+        "reason": "core/chains package witness for the same contract"
+      }
+    ]
+  },
+  "model.retry-and-failover-obey-error-table": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/route",
+        "test": "TestRetryFailoverTable/model.retry-and-failover-obey-error-table",
+        "reason": "std/route package witness for the same contract"
+      }
+    ]
+  },
+  "redaction.token-collision-is-error": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/redact",
+        "test": "TestTokenCollision/redaction.token-collision-is-error",
+        "reason": "std/redact package witness for the same contract"
+      }
+    ]
+  },
+  "permission.grant-ttl-capped": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/permission",
+        "test": "TestSessionGrant/permission.grant-ttl-capped",
+        "reason": "std/permission package witness for the same contract"
+      }
+    ]
+  },
+  "release.judge-cost-matches-ledger": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std/evals",
+        "test": "TestJudgeLedgerPricing/release.judge-cost-matches-ledger",
+        "reason": "std/evals package witness for the same contract"
+      }
+    ]
   }
 }

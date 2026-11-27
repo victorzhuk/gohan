@@ -4623,5 +4623,35 @@
     "capability": "model",
     "origin": "repair-provider-store-parity",
     "title": "Multiline frames and stream boundaries"
+  },
+  "chains.hedge-loser-charged-from-run-ledger": {
+    "capability": "chains",
+    "origin": "repair-std-policy-ownership",
+    "title": "hedge loser charged from run ledger"
+  },
+  "chains.two-user-slots-validate": {
+    "capability": "chains",
+    "origin": "repair-std-policy-ownership",
+    "title": "two user slots validate"
+  },
+  "model.retry-and-failover-obey-error-table": {
+    "capability": "model",
+    "origin": "repair-std-policy-ownership",
+    "title": "retry and failover obey error table"
+  },
+  "redaction.token-collision-is-error": {
+    "capability": "redaction",
+    "origin": "repair-std-policy-ownership",
+    "title": "token collision is error"
+  },
+  "permission.grant-ttl-capped": {
+    "capability": "permission",
+    "origin": "repair-std-policy-ownership",
+    "title": "grant TTL capped"
+  },
+  "release.judge-cost-matches-ledger": {
+    "capability": "release",
+    "origin": "repair-std-policy-ownership",
+    "title": "judge cost matches ledger"
   }
 }
