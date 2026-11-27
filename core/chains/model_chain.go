@@ -30,7 +30,7 @@ var modelOrderingRules = []orderingRule{
 func ValidateModelChain(ch ModelChain) error {
 	pos := make(map[StepKind]int, len(ch))
 	for i, s := range ch {
-		if prev, dup := pos[s.Kind]; dup {
+		if prev, dup := pos[s.Kind]; dup && s.Kind != KindUser {
 			return fmt.Errorf("chains: duplicate step kind %d at %q (first at %q)", s.Kind, s.Name, ch[prev].Name)
 		}
 		pos[s.Kind] = i

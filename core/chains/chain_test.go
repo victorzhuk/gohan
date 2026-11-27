@@ -129,4 +129,58 @@ func TestChain(t *testing.T) {
 			t.Fatalf("single-step chain must validate: %v", err)
 		}
 	})
+
+	t.Run("chains.two-user-slots-validate", func(t *testing.T) {
+		tool := ToolChain{
+			{Name: "user:outer", Kind: KindUser},
+			{Name: "gate", Kind: KindGate},
+			{Name: "journal", Kind: KindJournal},
+			{Name: "user:inner", Kind: KindUser},
+		}
+		if err := ValidateToolChain(tool); err != nil {
+			t.Fatalf("tool chain with two user slots must validate: %v", err)
+		}
+		model := ModelChain{
+			{Name: "user:outer", Kind: KindUser},
+			{Name: "router", Kind: KindRouter},
+			{Name: "hedge", Kind: KindHedge},
+			{Name: "fallback", Kind: KindFallback},
+			{Name: "user:inner", Kind: KindUser},
+		}
+		if err := ValidateModelChain(model); err != nil {
+			t.Fatalf("model chain with two user slots must validate: %v", err)
+		}
+		three := ToolChain{
+			{Name: "user:1", Kind: KindUser},
+			{Name: "user:2", Kind: KindUser},
+			{Name: "user:3", Kind: KindUser},
+		}
+		if err := ValidateToolChain(three); err != nil {
+			t.Fatalf("three user steps must validate: %v", err)
+		}
+		dup := ToolChain{
+			{Name: "a", Kind: KindGate},
+			{Name: "b", Kind: KindGate},
+		}
+		err := ValidateToolChain(dup)
+		if err == nil {
+			t.Fatal("duplicate gate steps must not validate")
+		}
+		if !strings.Contains(err.Error(), "duplicate step kind") {
+			t.Fatalf("err = %v, want the duplicate step kind refusal", err)
+		}
+		badOrder := ToolChain{
+			{Name: "user:outer", Kind: KindUser},
+			{Name: "fallback", Kind: KindFallback},
+			{Name: "hedge", Kind: KindHedge},
+			{Name: "user:inner", Kind: KindUser},
+		}
+		err = ValidateToolChain(badOrder)
+		if err == nil {
+			t.Fatal("fallback outside hedge must not validate")
+		}
+		if !strings.Contains(err.Error(), "fallback must run inside hedge") {
+			t.Fatalf("err = %v, want the fallback-inside-hedge refusal", err)
+		}
+	})
 }
