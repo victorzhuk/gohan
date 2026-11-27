@@ -34,4 +34,4 @@ Each new ID has one owner. Existing scenarios retain their origin and bindings.
 ## 5. Closure
 
 - [x] 5.1 Run the targeted lanes named in this change's design.md. Confirm each new scenario has exactly one binding.
-- [ ] 5.2 Run `task lint`, `task spec` and `task test`. Keep this row open until all gates pass.
+- [x] 5.2 Run `task lint`, `task spec` and `task test`. Keep this row open until all gates pass.
