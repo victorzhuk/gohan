@@ -2,7 +2,6 @@ package permission
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -18,8 +17,9 @@ const MaxGrantTTL = 24 * time.Hour
 // GrantedByScope is the audit event a stored grant produces.
 const GrantedByScope = "granted_by_scope"
 
-// ErrGrantRefused reports a grant the policy or the TTL cap rejected.
-var ErrGrantRefused = errors.New("gohan: grant refused")
+// ErrGrantRefused reports a grant the policy refused or no store could
+// hold. It is the core/permission value.
+var ErrGrantRefused = permission.ErrGrantRefused
 
 // MemoryGrantStore is the in-memory GrantStore.
 type MemoryGrantStore struct {

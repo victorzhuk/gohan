@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,16 +17,25 @@ import (
 // holds the literal, not a policy constant.
 const auditGrantedScope = "granted_by_scope"
 
+// errGrantStoreMissing joins the two identities a scoped approval without
+// a bound grant store carries: the grant refusal itself and the
+// transport's input-invalid code.
+func errGrantStoreMissing() error {
+	return errors.Join(permission.ErrGrantRefused, types.ErrInputInvalid)
+}
+
 // storeScopedGrants persists the session grants one scoped approval
 // produced: one grant per approval-controlled call that reached its
 // quorum, keyed by session, tool, fingerprint and the approving subject.
 // The expiry derives from the actual approval instant, never from the
 // recorded request expiry; the TTL cap is the grant store's policy. The
+// audit keys ttl and expires_at carry the requested values; the bound
+// store's policy decides the stored expiry, which can be earlier. The
 // grant and its granted_by_scope audit record land before the approved
 // call executes, and a failure fails the resume closed.
 func storeScopedGrants(ctx context.Context, store permission.GrantStore, audit stores.AuditLog, sessionID, runID, flow string, originator, approver types.Principal, env checkpointEnvelope, ttl time.Duration, at time.Time) error {
 	if store == nil {
-		return fmt.Errorf("scoped approval: no grant store wired: %w", types.ErrInputInvalid)
+		return fmt.Errorf("scoped approval: no grant store wired: %w", errGrantStoreMissing())
 	}
 	for _, ap := range env.Approvals {
 		if len(ap.ApprovedBy) == 0 {

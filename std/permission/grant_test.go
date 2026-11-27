@@ -91,4 +91,27 @@ func TestSessionGrant(t *testing.T) {
 			t.Fatal("grant crossed to another subject")
 		}
 	})
+
+	t.Run("grant-refused-sentinel-is-the-core-value", func(t *testing.T) {
+		if ErrGrantRefused != corepermission.ErrGrantRefused {
+			t.Fatalf("ErrGrantRefused = %v, want the core/permission value %v", ErrGrantRefused, corepermission.ErrGrantRefused)
+		}
+		if !errors.Is(ErrGrantRefused, corepermission.ErrGrantRefused) {
+			t.Fatal("errors.Is does not match the core/permission value")
+		}
+	})
+
+	t.Run("permission.grant-ttl-capped", func(t *testing.T) {
+		store := NewMemoryGrantStore(now)
+		if err := store.Put(ctx, "s1", corepermission.Grant{ExpiresAt: now().Add(72 * time.Hour)}); err != nil {
+			t.Fatalf("Put 72h grant: %v", err)
+		}
+		g, ok, err := store.Find(ctx, "s1", "", "", "")
+		if err != nil || !ok {
+			t.Fatalf("Find: ok=%v err=%v, want the stored grant", ok, err)
+		}
+		if want := now().Add(MaxGrantTTL); !g.ExpiresAt.Equal(want) {
+			t.Fatalf("stored expiry = %v, want the %v cap", g.ExpiresAt, want)
+		}
+	})
 }

@@ -266,7 +266,7 @@ func validateScopeInput(grants permission.GrantStore, cp stores.Checkpoint, r st
 		return fmt.Errorf("%w: scope approval TTL must be positive", types.ErrInputInvalid)
 	}
 	if grants == nil {
-		return fmt.Errorf("%w: scoped approval without a grant store", types.ErrInputInvalid)
+		return fmt.Errorf("%w: scoped approval without a grant store", errGrantStoreMissing())
 	}
 	return nil
 }

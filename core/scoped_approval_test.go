@@ -323,6 +323,71 @@ func TestNativeResumedScopeServesOnlyTheParkedCall(t *testing.T) {
 	}
 }
 
+// TestNativeScopedApprovalCapsRequestedTTL pins the TTL boundary of a
+// scoped approval: the store caps a 48h request at MaxGrantTTL without
+// refusing it, while the granted_by_scope audit keys ttl and expires_at
+// carry the requested values and stay later than the stored expiry.
+func TestNativeScopedApprovalCapsRequestedTTL(t *testing.T) {
+	base := time.Now().UTC()
+	now := func() time.Time { return base }
+	model := &nrrModel{}
+	probe := &naraProbeTool{}
+	_, conv, grants, audit := scopedStack(t, model, probe, now)
+	model.reset(types.ToolUse{ID: "p1", Name: "probe", Args: jsontextValue(`{"id":"p1"}`)})
+
+	token := scopedSuspend(t, conv, nrrCtx())
+	if token == "" {
+		t.Fatal("Send: no suspension")
+	}
+	before := time.Now().UTC()
+	if err := scopedResume(t, conv, token, ApproveScope(48*time.Hour)); err != nil {
+		t.Fatalf("Resume with 48h scope: %v", err)
+	}
+	after := time.Now().UTC()
+
+	fp := ToolFingerprint(probe.Spec(), json.RawMessage(`{"id":"p1"}`))
+	g, ok, err := grants.Find(scopedCtx(), "s1", "probe", fp, scopedApprover.Subject)
+	if err != nil || !ok {
+		t.Fatalf("grant not stored: ok=%v err=%v", ok, err)
+	}
+	if !g.ExpiresAt.Equal(base.Add(std.MaxGrantTTL)) {
+		t.Fatalf("stored expiry = %v, want the %v cap", g.ExpiresAt, base.Add(std.MaxGrantTTL))
+	}
+	found := 0
+	for rec, err := range audit.Read(context.Background(), "s1") {
+		if err != nil {
+			t.Fatalf("audit read: %v", err)
+		}
+		if stores.AuditKind("granted_by_scope") != rec.Kind {
+			continue
+		}
+		found++
+		var reason struct {
+			TTL       string `json:"ttl"`
+			ExpiresAt string `json:"expires_at"`
+		}
+		if err := json.Unmarshal([]byte(rec.Reason), &reason); err != nil {
+			t.Fatalf("decode audit reason %q: %v", rec.Reason, err)
+		}
+		if want := (48 * time.Hour).String(); reason.TTL != want {
+			t.Fatalf("audit ttl = %q, want the requested %q", reason.TTL, want)
+		}
+		expiresAt, err := time.Parse(time.RFC3339Nano, reason.ExpiresAt)
+		if err != nil {
+			t.Fatalf("parse audit expires_at %q: %v", reason.ExpiresAt, err)
+		}
+		if expiresAt.Before(before.Add(48*time.Hour)) || expiresAt.After(after.Add(48*time.Hour)) {
+			t.Fatalf("audit expires_at = %v, want within [%v, %v] plus 48h", expiresAt, before, after)
+		}
+		if !expiresAt.After(g.ExpiresAt) {
+			t.Fatalf("audit expires_at %v not later than the stored expiry %v", expiresAt, g.ExpiresAt)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("audit carries %d granted_by_scope records, want 1", found)
+	}
+}
+
 func TestNativeScopedApprovalRefusesInvalidInput(t *testing.T) {
 	model := &nrrModel{}
 	probe := &naraProbeTool{}

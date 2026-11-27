@@ -344,6 +344,20 @@ func (f *govStack) entries(t *testing.T, args string) []stores.Entry {
 	return entries
 }
 
+// countSessionAudit counts every audit record the session carries, so a
+// refused resume proves it appended none.
+func countSessionAudit(t *testing.T, log stores.AuditLog, sessionID string) int {
+	t.Helper()
+	n := 0
+	for _, err := range log.Read(context.Background(), sessionID) {
+		if err != nil {
+			t.Fatalf("audit read: %v", err)
+		}
+		n++
+	}
+	return n
+}
+
 func TestGovernedForeignCall(t *testing.T) {
 	args := `{"n":1}`
 
@@ -543,21 +557,44 @@ func TestGovernedForeignCall(t *testing.T) {
 	})
 
 	// permission.foreign-grant-store-required: a scoped approval with no
-	// bound grant store fails closed before the approved call runs.
+	// bound grant store fails closed before the approved call runs. The
+	// refusal joins the grant-refused identity with the input-invalid
+	// transport code, while a wrong-shaped input keeps ErrInputInvalid
+	// alone, and the token stays pending for a plain approval.
 	t.Run("permission.foreign-grant-store-required", func(t *testing.T) {
 		f := newGovStackNoGrants(t, stores.NewMemoryJournal(), true, nil)
 		token, _, err := f.send(t)
 		if err != nil || token == "" {
 			t.Fatalf("Send: token=%q err=%v, want a suspension", token, err)
 		}
-		if err := f.resumeScope(t, token, time.Hour); !errors.Is(err, types.ErrInputInvalid) {
-			t.Fatalf("scoped resume without a grant store: err = %v, want %v", err, types.ErrInputInvalid)
+		auditBefore := countSessionAudit(t, f.audit, "s1")
+		if err := f.resumeScope(t, token, -time.Minute); !errors.Is(err, types.ErrInputInvalid) || errors.Is(err, permission.ErrGrantRefused) {
+			t.Fatalf("negative TTL resume: err = %v, want ErrInputInvalid without ErrGrantRefused", err)
+		}
+		err = f.resumeScope(t, token, 2*time.Hour)
+		if !errors.Is(err, permission.ErrGrantRefused) || !errors.Is(err, types.ErrInputInvalid) {
+			t.Fatalf("scoped resume without a grant store: err = %v, want ErrGrantRefused joined with ErrInputInvalid", err)
+		}
+		if problem := types.ProblemOf(err); problem.Code != types.CodeInputInvalid || problem.Status != 422 {
+			t.Fatalf("problem = %+v, want code gohan.input_invalid status 422", problem)
 		}
 		if n := f.tool.ran(); n != 0 {
 			t.Fatalf("tool ran %d times, want 0 when the scoped resume failed closed", n)
 		}
 		if entries := f.entries(t, args); len(entries) != 0 {
 			t.Fatalf("entries = %+v, want none when the scoped resume failed closed", entries)
+		}
+		if auditAfter := countSessionAudit(t, f.audit, "s1"); auditAfter != auditBefore {
+			t.Fatalf("audit records = %d, want %d unchanged when no grant landed", auditAfter, auditBefore)
+		}
+		if f.grants != nil {
+			t.Fatal("grant store wired on the no-grants stack")
+		}
+		if err := f.resume(t, token); err != nil {
+			t.Fatalf("plain resume after the refused scope: %v", err)
+		}
+		if n := f.tool.ran(); n != 1 {
+			t.Fatalf("tool ran %d times, want the plain approval to execute once", n)
 		}
 	})
 

@@ -81,6 +81,11 @@ type GrantStore interface {
 	Find(ctx context.Context, sessionID, tool string, fp stores.Fingerprint, subject string) (Grant, bool, error)
 }
 
+// ErrGrantRefused reports a scoped approval that produced no grant. The
+// sentinel's home is this package; std/permission.ErrGrantRefused is the
+// same value, so errors.Is matches whichever package the caller names.
+var ErrGrantRefused = errors.New("gohan: grant refused")
+
 // ApprovalRequest is the payload a suspended call carries.
 type ApprovalRequest struct {
 	Tool         types.ToolSpec
