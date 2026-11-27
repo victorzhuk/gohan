@@ -165,3 +165,23 @@ func TestShortHexGluedNumberStillDetectedAsPhone(t *testing.T) {
 		t.Fatalf("phone entity = %q, want the digit run 4155552671 (entries %+v)", got, mapping.Entries)
 	}
 }
+
+func TestTokenCollision(t *testing.T) {
+	t.Run("redaction.token-collision-is-error", func(t *testing.T) {
+		key := []byte("fixed-key")
+		value := "anna@example.com"
+		tok := tokenFor(key, "s1", types.EntityEmail, canonical(types.EntityEmail, value))
+		entries := map[string]types.Entity{tok: {Kind: types.EntityEmail, Value: "other@example.com"}}
+		_, _, err := unionToken(value, blockSpan{
+			start: 0,
+			end:   len(value),
+			contributors: []types.Span{{Block: 0, Start: 0, End: len(value), Kind: types.EntityEmail}},
+		}, types.RedactionPolicy{}, key, "s1", entries)
+		if !errors.Is(err, ErrTokenCollision) {
+			t.Fatalf("err = %v, want ErrTokenCollision", err)
+		}
+		if entries[tok].Value != "other@example.com" {
+			t.Fatalf("existing entry replaced: %+v", entries[tok])
+		}
+	})
+}
