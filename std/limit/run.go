@@ -25,7 +25,9 @@ import (
 // consumed so far, exactly once. When the context carries the run's
 // resolved limits they govern the step; without them, or without a ledger
 // in the context, the step keeps its configured behavior and forwards
-// unchanged.
+// unchanged. When the call's context carries a served attempt record,
+// usage settles at that endpoint's pricing instead of the configured
+// value.
 func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 	return func(next types.ModelFunc) types.ModelFunc {
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
@@ -52,10 +54,16 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				}
 				callCtx, cancel := context.WithTimeout(ctx, remaining)
 				defer cancel()
+				attempt, ok := chains.AttemptFrom(callCtx)
+				if !ok {
+					attempt = chains.NewAttempt()
+					callCtx = chains.WithAttempt(callCtx, attempt)
+				}
+				attempt.Meter()
 				var usage types.Usage
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
-						settleUsage(st, ctx, usage, req, p)
+						settleUsage(st, ctx, usage, req, p, attempt)
 						yield(chunk, cerr)
 						return
 					}
@@ -63,21 +71,21 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 						usage = *chunk.Usage
 					}
 					if !yield(chunk, nil) {
-						settleUsage(st, ctx, usage, req, p)
+						settleUsage(st, ctx, usage, req, p, attempt)
 						return
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
-						settleUsage(st, ctx, usage, req, p)
+						settleUsage(st, ctx, usage, req, p, attempt)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
-					settleUsage(st, ctx, usage, req, p)
+					settleUsage(st, ctx, usage, req, p, attempt)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
-				settleUsage(st, ctx, usage, req, p)
+				settleUsage(st, ctx, usage, req, p, attempt)
 				if err := st.AfterCharge(limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
@@ -90,7 +98,10 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 // the run cost. The cache mark folds in first, so a served prefix prices
 // at the cached rate; RecordCost dedupes, so composing paths can call it
 // again without duplicating the metric.
-func settleUsage(st *chains.LimitsState, ctx context.Context, u types.Usage, req types.ModelRequest, p types.Pricing) {
+func settleUsage(st *chains.LimitsState, ctx context.Context, u types.Usage, req types.ModelRequest, p types.Pricing, a *chains.Attempt) {
+	if prof, ok := a.Served(); ok {
+		p = prof.Pricing
+	}
 	st.Charge(chains.ApplyCacheUsage(u, req), p)
 	st.RecordCost(ctx)
 }

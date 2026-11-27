@@ -2,6 +2,7 @@ package chains
 
 import (
 	"context"
+	"sync"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -96,3 +97,64 @@ func (g *TreeGate) Acquire(ctx context.Context) bool {
 
 // Release frees one child slot.
 func (g *TreeGate) Release() { <-g.sem }
+
+// Attempt is the per-call record of the profile serving a model call's
+// current attempt. The limit step settles the call's usage at the recorded
+// profile's pricing and marks the record metered; the fallback records each
+// endpoint it tries; the hedge records the winner and reads the mark so an
+// attempt a limit step already settled is never charged again.
+type Attempt struct {
+	mu      sync.Mutex
+	profile types.ModelProfile
+	served  bool
+	metered bool
+}
+
+// NewAttempt returns an empty record.
+func NewAttempt() *Attempt { return &Attempt{} }
+
+type attemptKey struct{}
+
+// WithAttempt carries the call's attempt record in ctx.
+func WithAttempt(ctx context.Context, a *Attempt) context.Context {
+	return context.WithValue(ctx, attemptKey{}, a)
+}
+
+// AttemptFrom reports the attempt record the context carries, if any.
+func AttemptFrom(ctx context.Context) (*Attempt, bool) {
+	a, ok := ctx.Value(attemptKey{}).(*Attempt)
+	if !ok || a == nil {
+		return nil, false
+	}
+	return a, true
+}
+
+// Serve records the profile now serving the call's current attempt.
+func (a *Attempt) Serve(p types.ModelProfile) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.profile = p
+	a.served = true
+}
+
+// Served reports the serving profile; ok is false before the first Serve.
+func (a *Attempt) Served() (types.ModelProfile, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.profile, a.served
+}
+
+// Meter marks the record: a limit step settled this attempt's forwarded
+// usage.
+func (a *Attempt) Meter() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.metered = true
+}
+
+// Metered reports whether a limit step settled the attempt.
+func (a *Attempt) Metered() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.metered
+}

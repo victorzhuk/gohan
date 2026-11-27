@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/hedge"
 	"github.com/victorzhuk/gohan/std/route"
 	"github.com/victorzhuk/gohan/std/telemetry"
@@ -19,6 +20,11 @@ import (
 // When the router offers fewer than two eligible targets the step can never
 // find a different endpoint, so the chain names the step inert and Explain
 // carries the note in the step's name.
+//
+// Compose the limit step outside this chain: the hedge forwards only the
+// winner's stream and std/limit.Limits settles it at the served endpoint's
+// price. A limit step composed inside the hedge meters the primary attempt
+// alone.
 func ModelChain(r *route.Router, opts ...ChainOption) chains.ModelChain {
 	cfg := chainConfig{}
 	for _, o := range opts {
@@ -39,10 +45,30 @@ func ModelChain(r *route.Router, opts ...ChainOption) chains.ModelChain {
 	if len(r.Eligible()) < 2 {
 		name = "hedge (inert: single target)"
 	}
+	var fallback types.ModelMiddleware
+	if cfg.endpoints != nil {
+		fallback = endpointFallback(r, cfg.endpoints)
+	}
 	return chains.ModelChain{
 		{Name: "router", Kind: chains.KindRouter},
 		{Name: name, Kind: chains.KindHedge, Use: hedge.New(p, mopts...)},
-		{Name: "fallback", Kind: chains.KindFallback},
+		{Name: "fallback", Kind: chains.KindFallback, Use: fallback},
+	}
+}
+
+// WithEndpointChain binds the fallback step: every router candidate the
+// fallback tries runs through chain, which builds that endpoint's own
+// pipeline over its stream. Without it the fallback step carries no
+// middleware and the call reaches whatever the chain is composed over.
+func WithEndpointChain(chain route.ChainFunc) ChainOption {
+	return func(c *chainConfig) { c.endpoints = chain }
+}
+
+// endpointFallback drives each router candidate through the endpoint
+// chain instead of the chain's own terminal.
+func endpointFallback(r *route.Router, chain route.ChainFunc) types.ModelMiddleware {
+	return func(_ types.ModelFunc) types.ModelFunc {
+		return route.Fallback(r, chain)
 	}
 }
 
@@ -59,8 +85,9 @@ func WithLatencyWindow(w *telemetry.LatencyWindow) ChainOption {
 }
 
 type chainConfig struct {
-	policy  hedge.HedgePolicy
-	latency *telemetry.LatencyWindow
+	policy    hedge.HedgePolicy
+	latency   *telemetry.LatencyWindow
+	endpoints route.ChainFunc
 }
 
 // ChainOption adjusts the model chain the builder assembles.

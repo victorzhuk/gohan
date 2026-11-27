@@ -104,9 +104,7 @@ func TestHedgePolicy(t *testing.T) {
 		}
 	})
 	t.Run("options-compose", func(t *testing.T) {
-		st := chains.NewLimitsState()
 		_ = New(HedgePolicy{After: time.Second},
-			WithLedger(st, types.Pricing{}),
 			WithLatency(func(string) time.Duration { return time.Second }),
 			WithTelemetry(nil),
 		)
@@ -218,7 +216,11 @@ func TestHedgeLoser(t *testing.T) {
 			mu       sync.Mutex
 			primDone bool
 		)
-		primary := &fakeModel{name: "a", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+		primary := &fakeModel{name: "a", prof: types.ModelProfile{
+			Name:    "a",
+			Caps:    types.Caps{Streaming: true},
+			Pricing: types.Pricing{Input: 0.01, Output: 0.02},
+		}, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
 			yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &types.Usage{InputTokens: 10, OutputTokens: 5}}, nil)
 			<-ctx.Done()
 			mu.Lock()
@@ -227,28 +229,19 @@ func TestHedgeLoser(t *testing.T) {
 		}}
 		second := &fakeModel{name: "b"}
 		st := chains.NewLimitsState()
-		pricing := types.Pricing{Input: 0.01, Output: 0.02}
-		mw := New(HedgePolicy{Targets: hedgeTargets(primary, second), After: 20 * time.Millisecond}, WithLedger(st, pricing))
-		chunks, _ := callWith(t, mw, context.Background(), types.ModelRequest{}, primary.Generate)
+		mw := New(HedgePolicy{Targets: hedgeTargets(primary, second), After: 20 * time.Millisecond})
+		chunks, _ := callWith(t, mw, chains.WithLimitsState(context.Background(), st), types.ModelRequest{}, primary.Generate)
 		if len(chunks) == 0 || chunks[0].Delta != "ok" {
 			t.Fatalf("winner = %v, want the second attempt", chunks)
 		}
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			mu.Lock()
-			done := primDone
-			mu.Unlock()
-			if done {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("primary attempt's context was never cancelled")
-			}
-			time.Sleep(time.Millisecond)
+		mu.Lock()
+		done := primDone
+		mu.Unlock()
+		if !done {
+			t.Fatal("primary attempt's context was never cancelled")
 		}
-		want := 10*0.01 + 5*0.02
-		if got := st.Cost(); got != want {
-			t.Fatalf("ledger cost = %v, want the loser's %v only", got, want)
+		if got := st.Cost(); got != 10*0.01+5*0.02 {
+			t.Fatalf("ledger cost = %v, want the loser's %v only", got, 10*0.01+5*0.02)
 		}
 	})
 }

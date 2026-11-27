@@ -52,12 +52,6 @@ type HedgePolicy struct {
 // Option configures the hedge step's wiring.
 type Option func(*step)
 
-// WithLedger attaches the run's ledger and pricing, so the losing attempt's
-// usage is charged against the run's cost.
-func WithLedger(st *chains.LimitsState, p types.Pricing) Option {
-	return func(s *step) { s.ledger, s.pricing = st, p }
-}
-
 // WithLatency attaches the source the default After reads: the endpoint's
 // rolling P90 time to first chunk.
 func WithLatency(fn func(endpoint string) time.Duration) Option {
@@ -94,8 +88,6 @@ const bucketTTL = time.Hour
 
 type step struct {
 	policy  HedgePolicy
-	ledger  *chains.LimitsState
-	pricing types.Pricing
 	latency func(endpoint string) time.Duration
 	tel     types.Telemetry
 
@@ -147,7 +139,7 @@ func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
 				forward(next(ctx, req), yield)
 				return
 			}
-			s.run(ctx, req, next, extra, yield)
+			s.run(ctx, req, next, targets[0], extra, yield)
 		}
 	}
 }
@@ -241,138 +233,229 @@ type item struct {
 	err   error
 }
 
+// attempt is one in-flight model attempt: the profile serving it, its
+// cancel, its pump channel, the pre-body items held until the winner is
+// known, whether any of its items was forwarded, the last usage it
+// reported, and the drain-join channel a started drain goroutine closes.
+type attempt struct {
+	profile   types.ModelProfile
+	cancel    context.CancelFunc
+	ch        chan item
+	pending   []item
+	usage     *types.Usage
+	forwarded bool
+	drained   chan struct{}
+}
+
+func (a *attempt) observe(it item) {
+	if it.chunk.Usage != nil {
+		u := *it.chunk.Usage
+		a.usage = &u
+	}
+}
+
+// startDrain reads a stopped attempt's remaining items in a goroutine —
+// the one reader — and closes drained when the pump exited.
+func (a *attempt) startDrain() {
+	a.drained = make(chan struct{})
+	go func() {
+		for it := range a.ch {
+			a.observe(it)
+		}
+		close(a.drained)
+	}()
+}
+
+// drain joins a started drain goroutine, or reads the pump itself when
+// none was started, so every caller returns only after the pump exited
+// and the last reported usage is complete.
+func (a *attempt) drain() {
+	if a.drained != nil {
+		<-a.drained
+		return
+	}
+	for it := range a.ch {
+		a.observe(it)
+	}
+}
+
 // run streams the primary and, if no body chunk arrives within the timer,
-// a secondary attempt. The first body chunk wins; the other attempt's
-// context is cancelled and its reported usage charged once.
-func (s *step) run(ctx context.Context, req types.ModelRequest, next types.ModelFunc, extra []types.Model, yield func(types.ModelChunk, error) bool) {
-	inflight := extra[0].Profile().Name
-	if sink := sinkFrom(ctx); sink != nil {
+// a secondary attempt. The first body chunk wins; only the loser is
+// cancelled, and its last reported usage is charged once at its served
+// endpoint's pricing through the run's ledger, before run returns.
+func (s *step) run(
+	ctx context.Context,
+	req types.ModelRequest,
+	next types.ModelFunc,
+	primary types.Model,
+	extra []types.Model,
+	yield func(types.ModelChunk, error) bool,
+) {
+	sink := sinkFrom(ctx)
+	if sink != nil {
 		sink.Record(1, "")
 	}
 
+	outer, _ := chains.AttemptFrom(ctx)
+	inner := chains.NewAttempt()
+	inner.Serve(primary.Profile())
 	pctx, pcancel := context.WithCancel(ctx)
-	defer pcancel()
-	pch := make(chan item, 8)
-	go stream(next(pctx, req), pch)
+	pctx = chains.WithAttempt(pctx, inner)
+	p := &attempt{
+		profile: primary.Profile(),
+		cancel:  pcancel,
+		ch:      make(chan item, 8),
+	}
+	go stream(next(pctx, req), p.ch)
 
-	timerC := s.arm(extra)
+	timer := s.arm(extra)
 	var (
-		secCancel      context.CancelFunc
-		sch            chan item
-		buffered       []item
-		winner         chan item
-		winnerEndpoint string
-		secUsed        bool
+		sec    *attempt
+		winner *attempt
 	)
 	defer func() {
-		if secCancel != nil {
-			secCancel()
+		timer.Stop()
+		p.cancel()
+		if sec != nil {
+			sec.cancel()
 		}
-		if sink := sinkFrom(ctx); sink != nil {
+		p.drain()
+		if sec != nil {
+			sec.drain()
+		}
+		if !p.forwarded && !inner.Metered() {
+			s.charge(ctx, p.usage, p.profile.Pricing)
+		}
+		if sec != nil && sec != winner {
+			s.charge(ctx, sec.usage, sec.profile.Pricing)
+		}
+		if sink != nil {
 			n := 1
-			if secUsed {
+			name := ""
+			if sec != nil {
 				n = 2
 			}
-			sink.Record(n, winnerEndpoint)
+			if winner != nil {
+				name = winner.profile.Name
+			}
+			sink.Record(n, name)
 		}
 	}()
 
-	loserUsage := func(it item) {
-		if it.chunk.Usage != nil && secUsed {
-			s.chargeLoser(ctx, *it.chunk.Usage)
-		}
-	}
-
-	for {
-		if winner == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case it, ok := <-pch:
-				if !ok {
-					if sch == nil {
-						flush(buffered, yield)
-						return
-					}
-					pch = nil
-					continue
-				}
-				if body(it.chunk) {
-					winner = pch
-					winnerEndpoint = inflight
-					pcancel()
-					if secCancel != nil {
-						secCancel()
-						go s.drainLoser(sch)
-					}
-					if !flush(append(buffered, it), yield) {
-						return
-					}
-				} else {
-					loserUsage(it)
-					buffered = append(buffered, it)
-				}
-			case it, ok := <-sch:
-				if !ok {
-					sch = nil
-					continue
-				}
-				if body(it.chunk) {
-					winner = sch
-					winnerEndpoint = extra[0].Profile().Name
-					pcancel()
-					secCancel()
-					for _, b := range buffered {
-						if b.chunk.Usage != nil {
-							s.chargeLoser(ctx, *b.chunk.Usage)
-						}
-					}
-					go s.drainLoser(pch)
-					if !yield(it.chunk, it.err) {
-						return
-					}
-				} else {
-					loserUsage(it)
-				}
-			case <-timerC:
-				if !secUsed {
-					secUsed = true
-					sctx, scancel := context.WithCancel(ctx)
-					secCancel = scancel
-					sch = make(chan item, 8)
-					go stream(extra[0].Generate(sctx, req), sch)
-					if sink := sinkFrom(ctx); sink != nil {
-						sink.Record(2, "")
-					}
-				}
-				timerC = nil
+	// decide makes w the winner: the winner's served endpoint reaches the
+	// outer record, the loser is cancelled and joined, the held pre-body
+	// items are forwarded, then the body item and the rest of the
+	// winner's stream — until it ends, an error arrives, or the consumer
+	// stops.
+	decide := func(w *attempt, first item) {
+		winner = w
+		if w == p {
+			if prof, ok := inner.Served(); ok {
+				p.profile = prof
 			}
-			continue
 		}
-		it, ok := <-winner
-		if !ok {
+		if outer != nil {
+			outer.Serve(w.profile)
+		}
+		if w == p {
+			if sec != nil {
+				sec.cancel()
+				sec.startDrain()
+			}
+		} else {
+			p.cancel()
+			p.startDrain()
+		}
+		if len(w.pending) > 0 {
+			w.forwarded = true
+		}
+		if !flush(w.pending, yield) {
 			return
 		}
-		if !yield(it.chunk, it.err) || it.err != nil {
+		if !yield(first.chunk, first.err) {
 			return
+		}
+		for it := range w.ch {
+			if it.err != nil {
+				yield(types.ModelChunk{}, it.err)
+				return
+			}
+			if !yield(it.chunk, nil) {
+				return
+			}
+		}
+	}
+
+	pc := p.ch
+	var sc chan item
+	timerC := timer.C
+	for {
+		// Both attempts ended without a body chunk: nothing won, so the
+		// held items surface and a clean secondary error follows.
+		if pc == nil && (sec == nil || sc == nil) {
+			if len(p.pending) > 0 {
+				p.forwarded = true
+			}
+			flush(p.pending, yield)
+			if sec != nil && len(sec.pending) > 0 {
+				if last := sec.pending[len(sec.pending)-1]; last.err != nil &&
+					(len(p.pending) == 0 || p.pending[len(p.pending)-1].err == nil) {
+					yield(types.ModelChunk{}, last.err)
+				}
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case it, ok := <-pc:
+			if !ok {
+				pc = nil
+				continue
+			}
+			p.observe(it)
+			if body(it.chunk) {
+				decide(p, it)
+				return
+			}
+			p.pending = append(p.pending, it)
+		case it, ok := <-sc:
+			if !ok {
+				sc = nil
+				continue
+			}
+			sec.observe(it)
+			if body(it.chunk) {
+				decide(sec, it)
+				return
+			}
+			sec.pending = append(sec.pending, it)
+		case <-timerC:
+			if sec == nil {
+				sctx, scancel := context.WithCancel(ctx)
+				secInner := chains.NewAttempt()
+				secInner.Serve(extra[0].Profile())
+				sctx = chains.WithAttempt(sctx, secInner)
+				sec = &attempt{
+					profile: extra[0].Profile(),
+					cancel:  scancel,
+					ch:      make(chan item, 8),
+				}
+				go stream(extra[0].Generate(sctx, req), sec.ch)
+				sc = sec.ch
+				if sink != nil {
+					sink.Record(2, "")
+				}
+			}
+			timerC = nil
 		}
 	}
 }
 
-// arm resolves the timer for the primary attempt and returns its channel;
+// arm resolves the timer for the primary attempt; run stops it on exit;
 // a zero-duration policy with no latency source takes the floor.
-func (s *step) arm(extra []types.Model) <-chan time.Time {
-	return time.NewTimer(s.resolveAfter(extra)).C
-}
-
-// drainLoser reads a cancelled attempt's remaining chunks so usage it
-// already reported is still charged; nothing is forwarded.
-func (s *step) drainLoser(ch chan item) {
-	for it := range ch {
-		if it.chunk.Usage != nil {
-			s.chargeLoser(context.Background(), *it.chunk.Usage)
-		}
-	}
+func (s *step) arm(extra []types.Model) *time.Timer {
+	return time.NewTimer(s.resolveAfter(extra))
 }
 
 func flush(items []item, yield func(types.ModelChunk, error) bool) bool {
@@ -419,11 +502,16 @@ func (s *step) resolveAfter(extra []types.Model) time.Duration {
 	return DefaultAfterFloor
 }
 
-func (s *step) chargeLoser(ctx context.Context, u types.Usage) {
-	if s.ledger == nil {
+// charge prices one loser's last reported usage at its served endpoint's
+// pricing and records the run cost; without a ledger in the call context
+// or without reported usage it does nothing.
+func (s *step) charge(ctx context.Context, usage *types.Usage, p types.Pricing) {
+	st, ok := chains.LimitsStateFrom(ctx)
+	if !ok || usage == nil {
 		return
 	}
-	s.ledger.Charge(u, s.pricing)
+	st.Charge(*usage, p)
+	st.RecordCost(ctx)
 	if s.tel != nil {
 		_, done := s.tel.StartSpan(ctx, "model.hedge.loser", types.Attr{Key: MetricLoserUsage, Value: true})
 		done()

@@ -2,10 +2,11 @@ package route
 
 import (
 	"context"
-	"errors"
 	"iter"
 
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/retry"
 )
 
 // ChainFunc builds one endpoint's inner pipeline — retry, then limiter, then
@@ -82,6 +83,9 @@ func tryEndpoint(
 	r *Router,
 	cfg *FallbackConfig,
 ) (done bool, err error) {
+	if a, ok := chains.AttemptFrom(ctx); ok {
+		a.Serve(m.Profile())
+	}
 	name := m.Profile().Name
 	chunks := 0
 	for chunk, streamErr := range next(ctx, req) {
@@ -114,18 +118,9 @@ func served(r *Router, cfg *FallbackConfig, m types.Model) {
 // failoverEligible is the package's one failover class table, consulted by
 // both the Breaker and the Fallback: rate-limited, transient and
 // version-drift errors are eligible, and every other class surfaces to the
-// caller. Wrapped errors are found with errors.AsType.
+// caller. Wrapped errors are found with errors.AsType. The row comes from
+// retry.Eligible, the chains error table.
 func failoverEligible(err error) bool {
-	me, ok := errAsModelError(err)
-	if !ok {
-		return false
-	}
-	return me.Class == types.ClassRateLimited ||
-		me.Class == types.ClassTransient ||
-		me.Class == types.ClassVersionDrift
-}
-
-func errAsModelError(err error) (*types.ModelError, bool) {
-	me, ok := errors.AsType[*types.ModelError](err)
-	return me, ok
+	e, ok := retry.Eligible(err)
+	return ok && e.Failover
 }

@@ -484,3 +484,51 @@ func TestRunLimitsSettlement(t *testing.T) {
 		}
 	})
 }
+
+// TestLimitsServedPricing pins the served-endpoint settlement: when the
+// call's context carries an attempt record a fallback published, the
+// usage settles at the serving profile's pricing, not the configured
+// value.
+func TestLimitsServedPricing(t *testing.T) {
+	t.Run("settles-at-the-served-profiles-price", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, types.Pricing{})
+		inner := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				if a, ok := chains.AttemptFrom(ctx); ok {
+					a.Serve(types.ModelProfile{Pricing: types.Pricing{Input: 2}})
+				}
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 10}}, nil)
+			}
+		}
+		if err := collect(mw(inner)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if got := st.Cost(); got != 20 {
+			t.Fatalf("cost = %v, want the served profile's 20", got)
+		}
+	})
+
+	t.Run("marks-its-record-metered", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, testPricing)
+		inner := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				a, ok := chains.AttemptFrom(ctx)
+				if !ok {
+					t.Error("inner model ran with no attempt record")
+					return
+				}
+				if !a.Metered() {
+					t.Error("the limit step left the record unmetered")
+				}
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 1}}, nil)
+			}
+		}
+		if err := collect(mw(inner)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}

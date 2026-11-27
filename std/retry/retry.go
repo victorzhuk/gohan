@@ -53,6 +53,30 @@ func RetryAfter(opts ...Option) types.ModelMiddleware {
 	return newMiddleware(retryAfterDelay, opts)
 }
 
+// Eligibility is one row of the chains error table.
+type Eligibility struct {
+	Retry    bool // the same endpoint retries the error
+	Failover bool // the call fails over to the next endpoint
+}
+
+// Eligible reports the chains error table row for err's class. Wrapped
+// errors are found with errors.AsType; ok is false when err carries no
+// *types.ModelError.
+func Eligible(err error) (Eligibility, bool) {
+	me, ok := errors.AsType[*types.ModelError](err)
+	if !ok {
+		return Eligibility{}, false
+	}
+	switch me.Class {
+	case types.ClassTransient:
+		return Eligibility{Retry: true, Failover: true}, true
+	case types.ClassRateLimited, types.ClassVersionDrift:
+		return Eligibility{Failover: true}, true
+	default:
+		return Eligibility{}, true
+	}
+}
+
 func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opts []Option) types.ModelMiddleware {
 	p := policy{maxRetries: DefaultMaxRetries, backoff: DefaultBackoff, maxBackoff: DefaultMaxBackoff}
 	for _, opt := range opts {
@@ -106,8 +130,8 @@ func retryableBeforeFirstChunk(err error, chunks int) bool {
 	if chunks > 0 {
 		return false
 	}
-	me, ok := errors.AsType[*types.ModelError](err)
-	return ok && me.Class == types.ClassTransient
+	e, ok := Eligible(err)
+	return ok && e.Retry
 }
 
 func exponentialDelay(_ *types.ModelError, attempt int, p policy) time.Duration {
