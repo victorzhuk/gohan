@@ -531,4 +531,39 @@ func TestLimitsServedPricing(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+
+	t.Run("wrapped-context-preserves-the-record", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		served := chains.NewAttempt()
+		served.Serve(types.ModelProfile{Pricing: types.Pricing{Input: 2}})
+		ctx := wrappedContext{chains.WithAttempt(chains.WithLimitsState(context.Background(), st), served)}
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, types.Pricing{})
+		inner := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				a, ok := chains.AttemptFrom(ctx)
+				if !ok || a != served {
+					t.Error("the limit step did not reuse the inherited record")
+				}
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 10}}, nil)
+			}
+		}
+		if err := collect(mw(inner)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if got := st.Cost(); got != 20 {
+			t.Fatalf("cost = %v, want the inherited record's 20", got)
+		}
+		if a, ok := chains.AttemptFrom(chains.WithAttempt(context.Background(), nil)); ok {
+			t.Fatalf("nil record: AttemptFrom = (%v, %t), want absent", a, ok)
+		}
+		fresh := chains.NewAttempt()
+		if a, ok := chains.AttemptFrom(wrappedContext{chains.WithAttempt(context.Background(), fresh)}); !ok || a != fresh {
+			t.Fatalf("override: AttemptFrom = (%v, %t), want the WithAttempt record", a, ok)
+		}
+	})
 }
+
+// wrappedContext is a foreign context wrapper: nothing about it knows the
+// attempt key, so a record attached beneath it stays visible only when the
+// lookup runs through Context.Value.
+type wrappedContext struct{ context.Context }

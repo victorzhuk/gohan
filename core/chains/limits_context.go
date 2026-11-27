@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/attemptkey"
 )
 
 type limitsStateKey struct{}
@@ -113,32 +114,19 @@ type Attempt struct {
 // NewAttempt returns an empty record.
 func NewAttempt() *Attempt { return &Attempt{} }
 
-type attemptKey struct{}
-
 // WithAttempt carries the call's attempt record in ctx.
 func WithAttempt(ctx context.Context, a *Attempt) context.Context {
-	return context.WithValue(ctx, attemptKey{}, a)
+	return context.WithValue(ctx, attemptkey.Key{}, a)
 }
 
-// attemptCarrier is a context that carries an attempt record without a
-// context value of its own. A step that fuses the record with the rest of
-// its per-call state answers the lookup here, so the record costs no
-// separate context allocation.
-type attemptCarrier interface {
-	AttemptRecord() *Attempt
-}
-
-// AttemptFrom reports the attempt record the context carries, if any.
+// AttemptFrom reports the attempt record the context carries, if any. The
+// lookup runs through Context.Value, so every wrapper on the call path —
+// the limit step's fused call state, WithTimeout, WithCancel, a foreign
+// WithValue — preserves the record. ok is false when the context carries
+// no record or a nil one.
 func AttemptFrom(ctx context.Context) (*Attempt, bool) {
-	if a, ok := ctx.Value(attemptKey{}).(*Attempt); ok && a != nil {
-		return a, true
-	}
-	if c, ok := ctx.(attemptCarrier); ok {
-		if a := c.AttemptRecord(); a != nil {
-			return a, true
-		}
-	}
-	return nil, false
+	a, _ := ctx.Value(attemptkey.Key{}).(*Attempt)
+	return a, a != nil
 }
 
 // Serve records the profile now serving the call's current attempt.

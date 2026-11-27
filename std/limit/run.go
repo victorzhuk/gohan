@@ -11,6 +11,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/attemptkey"
 )
 
 // Limits returns the model-chain limit step over the run's ledger. It
@@ -56,11 +57,15 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				defer cancel()
 				// One allocation carries the call's context, its attempt
 				// record and the usage it consumed, so the step's per-call
-				// cost stays at a single allocation.
+				// cost stays at a single allocation. The state answers the
+				// attempt key through Context.Value, so wrappers above it
+				// keep the record visible; an inherited record delegates.
 				state := &callState{Context: callCtx}
 				attempt, ok := chains.AttemptFrom(ctx)
 				if !ok {
-					attempt = state.AttemptRecord()
+					attempt = &state.attempt
+				} else {
+					state.inherited = true
 				}
 				callCtx = state
 				attempt.Meter()
@@ -103,12 +108,22 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 // limit step costs no separate context value for the record.
 type callState struct {
 	context.Context
-	attempt chains.Attempt
-	usage   types.Usage
+	inherited bool
+	attempt   chains.Attempt
+	usage     types.Usage
 }
 
-// AttemptRecord reports the attempt record the call carries.
-func (c *callState) AttemptRecord() *chains.Attempt { return &c.attempt }
+// Value answers the attempt key with the state's own record; when the
+// caller attached a record of its own, the key delegates, so the inherited
+// record stays the one downstream steps see. Wrappers above the state
+// forward Value here, which keeps the record visible through every
+// wrapper.
+func (c *callState) Value(key any) any {
+	if _, ok := key.(attemptkey.Key); ok && !c.inherited {
+		return &c.attempt
+	}
+	return c.Context.Value(key)
+}
 
 // settleUsage charges the usage one model invocation consumed and records
 // the run cost. The cache mark folds in first, so a served prefix prices
