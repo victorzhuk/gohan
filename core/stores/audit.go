@@ -176,7 +176,7 @@ func (s *MemoryAuditLog) Append(ctx context.Context, r AuditRecord) error {
 // AppendCompactionAudit records a compaction audit record once per
 // (SessionID, PublicationID) and reports whether a new record was sealed. An
 // identical duplicate returns false and changes nothing. A different
-// producer payload under the same identity returns errCompactionConflict and
+// producer payload under the same identity returns ErrCompactionConflict and
 // changes nothing. At, PrevHash, and Hash are sink-owned: AppendCompactionAudit
 // stamps At at the store clock, chains PrevHash, and seals with the legacy
 // hash plus the shared compaction segment.
@@ -185,7 +185,7 @@ func (s *MemoryAuditLog) AppendCompactionAudit(ctx context.Context, record Audit
 		return false, fmt.Errorf("audit compaction append: %w", err)
 	}
 	if record.Kind != AuditCompacted || record.SessionID == "" || record.Compaction == nil || record.Compaction.PublicationID == "" {
-		return false, errCompactionPayload
+		return false, ErrCompactionPayload
 	}
 	pending := record
 	pending.Compaction = CloneCompactionAudit(record.Compaction)
@@ -201,7 +201,7 @@ func (s *MemoryAuditLog) AppendCompactionAudit(ctx context.Context, record Audit
 				continue
 			}
 			if !auditCompactionEqual(row.rec, pending) {
-				return false, errCompactionConflict
+				return false, ErrCompactionConflict
 			}
 			return false, nil
 		}

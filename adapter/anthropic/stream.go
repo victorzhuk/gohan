@@ -1,8 +1,6 @@
 package anthropic
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,14 +11,11 @@ import (
 	"sort"
 	"strings"
 
+	gohansse "github.com/victorzhuk/gohan/adapter/internal/sse"
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/tokens"
 )
-
-type sseEvent struct {
-	name string
-	data []byte
-}
 
 // blockState owns one content block index: its call identity, its own
 // argument fragments and its lifecycle, so two indices never share an
@@ -28,6 +23,7 @@ type sseEvent struct {
 type blockState struct {
 	id      string
 	name    string
+	index   int
 	tool    bool
 	forced  bool
 	done    bool
@@ -39,13 +35,15 @@ type streamState struct {
 	schemaForced bool
 	usage        types.Usage
 	usageSeen    bool
-	chars        int
+	req          types.ModelRequest
+	streamed     strings.Builder
+	// stop and stopSeen record the message_delta stop reason; the finish
+	// chunk is owed only at the terminal decision.
+	stop         types.FinishReason
+	stopSeen     bool
 	blocks       map[int]*blockState
 	specs        []types.ToolSpec
 	providerTool []types.ToolUse
-	// finishEmitted records that the stream already reported its finish,
-	// so the terminal never reports a second one.
-	finishEmitted bool
 	// truncated records that an open tool index was pending when the
 	// pending bytes got flushed. The flush marks those blocks emitted,
 	// so the per-event recomputation loses the signal: the flag keeps
@@ -53,96 +51,160 @@ type streamState struct {
 	truncated bool
 }
 
-func (m *Model) decode(ctx context.Context, r io.Reader, state *assembled, yield func(types.ModelChunk, error) bool) {
-	st := &streamState{schemaForced: state.schemaForced, specs: state.specs}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	var event sseEvent
-	for sc.Scan() {
+func (m *Model) decode(ctx context.Context, r io.Reader, req types.ModelRequest, state *assembled, keyID string, yield func(types.ModelChunk, error) bool) {
+	st := &streamState{schemaForced: state.schemaForced, specs: state.specs, req: req}
+	for frame, err := range gohansse.Frames(r) {
+		if err != nil {
+			yield(types.ModelChunk{}, err)
+			return
+		}
 		if err := ctx.Err(); err != nil {
 			yield(types.ModelChunk{}, err)
 			return
 		}
-		line := sc.Bytes()
-		switch {
-		case bytes.HasPrefix(line, []byte("event:")):
-			event = sseEvent{name: strings.TrimSpace(string(line[len("event:"):]))}
-		case bytes.HasPrefix(line, []byte("data:")):
-			event.data = append(event.data, line[len("data:"):]...)
-		case len(line) == 0 && len(event.data) > 0:
-			if !m.dispatch(st, event, yield) {
-				return
-			}
-			event = sseEvent{}
-		}
-	}
-	if err := sc.Err(); err != nil {
-		yield(types.ModelChunk{}, err)
-		return
-	}
-	if len(event.data) > 0 {
-		if !m.dispatch(st, event, yield) {
+		if !m.dispatch(st, frame, keyID, yield) {
 			return
 		}
 	}
-	m.finish(st, yield)
+	m.end(st, keyID, false, yield)
 }
 
-func (m *Model) dispatch(st *streamState, event sseEvent, yield func(types.ModelChunk, error) bool) bool {
-	switch event.name {
+func (m *Model) dispatch(st *streamState, frame gohansse.Frame, keyID string, yield func(types.ModelChunk, error) bool) bool {
+	switch frame.Event {
 	case "message_start":
-		return messageStart(st, event.data, yield)
+		return messageStart(st, frame.Data, yield)
 	case "content_block_start":
-		return contentBlockStart(st, event.data, yield)
+		return contentBlockStart(st, frame.Data, yield)
 	case "content_block_delta":
-		return contentBlockDelta(st, event.data, yield)
+		return contentBlockDelta(st, frame.Data, yield)
 	case "content_block_stop":
-		return contentBlockStop(st, event.data, yield)
+		return contentBlockStop(st, frame.Data, yield)
 	case "message_delta":
-		return messageDelta(st, event.data, yield)
+		return messageDelta(st, frame.Data, yield)
 	case "error":
-		return streamError(event.data, yield)
+		return streamError(frame.Data, yield)
+	case "message_stop":
+		m.end(st, keyID, true, yield)
+		return false
 	}
 	return true
 }
 
-func (m *Model) finish(st *streamState, yield func(types.ModelChunk, error) bool) {
-	// The truncation signal is sticky: an earlier flush already marked the
-	// open blocks emitted, so the per-event recomputation would lose it.
+// end is the terminal decision: message_stop (stopped) or clean EOF. A
+// stream with neither a recognized stop reason at message_stop nor an
+// open tool block ends prematurely: a malformed staged batch refuses as
+// ClassPermanent, anything else fails as ClassTransient, and nothing else
+// is emitted. Otherwise the staged batch is validated and emitted in block
+// index order, the finish follows, and usage is reported once.
+func (m *Model) end(st *streamState, keyID string, stopped bool, yield func(types.ModelChunk, error) bool) {
 	if !flushOpenBlocks(st, yield) {
 		return
 	}
-	if st.truncated && !st.finishEmitted {
-		st.finishEmitted = true
-		if !yield(types.ModelChunk{Finish: types.FinishMaxTokens}, nil) {
+	if !st.truncated && (!st.stopSeen || !stopped) {
+		if err := batchRefusal(st); err != nil {
+			yield(types.ModelChunk{}, err)
 			return
 		}
+		detail := "before message_stop"
+		if stopped {
+			detail = "without a stop reason"
+		}
+		yield(types.ModelChunk{}, &types.ModelError{
+			Class:    types.ClassTransient,
+			Provider: providerName,
+			Err:      errors.New("provider ended the stream " + detail),
+		})
+		return
 	}
-	gohan.CountProviderCalls(st.specs, st.providerTool, &st.usage)
-	if st.usageSeen && st.usage.OutputTokens == 0 {
-		st.usage.OutputTokens = estimate(st.chars)
+	if !emitBatch(st, yield) {
+		return
 	}
-	if !st.usageSeen {
-		st.usage = types.Usage{OutputTokens: estimate(st.chars), Estimated: true}
+	finish := st.stop
+	if st.truncated {
+		finish = types.FinishMaxTokens
 	}
-	st.usage.KeyID = m.cfg.KeyID
-	st.usage.ModelVersion = orDefault(st.usage.ModelVersion, m.cfg.Profile.Version)
-	if st.usage.InputTokens == 0 && st.usage.OutputTokens == 0 && !st.usageSeen {
-		st.usage.OutputTokens = 1
+	if !yield(types.ModelChunk{Finish: finish}, nil) {
+		return
 	}
-	chunk := types.ModelChunk{Usage: &st.usage}
-	if chunk.Usage.OutputTokens == 0 {
-		chunk.Usage.OutputTokens = 1
-		chunk.Usage.Estimated = true
-	}
-	yield(chunk, nil)
+	m.reportUsage(st, keyID, yield)
 }
 
-func estimate(chars int) int {
-	if n := chars / 4; n > 0 {
-		return n
+// completedBlocks returns the finished ordinary tool blocks in ascending
+// block-index order; a forced block stays text and never joins the batch.
+func completedBlocks(st *streamState) []*blockState {
+	if len(st.blocks) == 0 {
+		return nil
 	}
-	return 1
+	idx := make([]int, 0, len(st.blocks))
+	for i, b := range st.blocks {
+		if b.tool && b.done && !b.forced {
+			idx = append(idx, i)
+		}
+	}
+	sort.Ints(idx)
+	out := make([]*blockState, 0, len(idx))
+	for _, i := range idx {
+		out = append(out, st.blocks[i])
+	}
+	return out
+}
+
+// batchRefusal reports the first completed call whose staged arguments are
+// not valid JSON, so a malformed batch refuses before any executable call.
+func batchRefusal(st *streamState) error {
+	for _, b := range completedBlocks(st) {
+		if args := b.args.String(); !json.Valid([]byte(args)) {
+			return &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: providerName,
+				Err:      fmt.Errorf("content block %d ended with invalid tool arguments %q", b.index, args),
+			}
+		}
+	}
+	return nil
+}
+
+// emitBatch validates the completed batch and yields one executable call
+// per completed block in block-index order; the refusal wins over any
+// emission.
+func emitBatch(st *streamState, yield func(types.ModelChunk, error) bool) bool {
+	if err := batchRefusal(st); err != nil {
+		yield(types.ModelChunk{}, err)
+		return false
+	}
+	for _, b := range completedBlocks(st) {
+		if !yield(types.ModelChunk{
+			Kind:    types.DeltaToolArgs,
+			ToolUse: &types.ToolUse{ID: b.id, Name: b.name, Args: jsontext.Value(b.args.String())},
+		}, nil) {
+			return false
+		}
+	}
+	return true
+}
+
+// reportUsage settles the usage record once at the terminal decision: the
+// provider-reported counts stay intact, missing fields fall back to the
+// shared heuristic over the original request and the streamed text and
+// reasoning, and provider-executed calls are counted after the fallback
+// record exists.
+func (m *Model) reportUsage(st *streamState, keyID string, yield func(types.ModelChunk, error) bool) {
+	output := func() int {
+		return tokens.Heuristic.Estimate(types.ModelRequest{
+			Messages: []types.Message{{Blocks: []types.Block{types.Text{Text: st.streamed.String()}}}},
+		}, m.cfg.Profile.Caps)
+	}
+	if !st.usageSeen {
+		st.usage.InputTokens = tokens.Heuristic.Estimate(st.req, m.cfg.Profile.Caps)
+		st.usage.OutputTokens = output()
+		st.usage.Estimated = true
+	} else if st.usage.OutputTokens == 0 {
+		st.usage.OutputTokens = output()
+	}
+	st.usage.KeyID = keyID
+	st.usage.ModelVersion = orDefault(st.usage.ModelVersion, m.cfg.Profile.Version)
+	gohan.CountProviderCalls(st.specs, st.providerTool, &st.usage)
+	yield(types.ModelChunk{Usage: &st.usage}, nil)
 }
 
 func orDefault(v, def string) string {
@@ -188,7 +250,7 @@ func contentBlockStart(st *streamState, data []byte, yield func(types.ModelChunk
 		yield(types.ModelChunk{}, decodeErr(err))
 		return false
 	}
-	b := &blockState{id: payload.ContentBlock.ID, name: payload.ContentBlock.Name}
+	b := &blockState{id: payload.ContentBlock.ID, name: payload.ContentBlock.Name, index: payload.Index}
 	switch payload.ContentBlock.Type {
 	case "tool_use":
 		b.tool = true
@@ -220,9 +282,10 @@ func contentBlockDelta(st *streamState, data []byte, yield func(types.ModelChunk
 	}
 	switch payload.Delta.Type {
 	case "text_delta":
-		st.chars += len(payload.Delta.Text)
+		st.streamed.WriteString(payload.Delta.Text)
 		return yield(types.ModelChunk{Kind: types.DeltaText, Delta: payload.Delta.Text}, nil)
 	case "thinking_delta":
+		st.streamed.WriteString(payload.Delta.Thinking)
 		return yield(types.ModelChunk{Kind: types.DeltaReasoning, Delta: payload.Delta.Thinking}, nil)
 	case "signature_delta":
 		raw, err := base64.StdEncoding.DecodeString(payload.Delta.Signature)
@@ -230,6 +293,7 @@ func contentBlockDelta(st *streamState, data []byte, yield func(types.ModelChunk
 			yield(types.ModelChunk{}, decodeErr(err))
 			return false
 		}
+		st.streamed.Write(raw)
 		return yield(types.ModelChunk{Kind: types.DeltaReasoning, Delta: string(raw)}, nil)
 	case "input_json_delta":
 		b := st.blocks[payload.Index]
@@ -268,22 +332,13 @@ func contentBlockStop(st *streamState, data []byte, yield func(types.ModelChunk,
 		if args == "" {
 			return true
 		}
+		st.streamed.WriteString(args)
 		return yield(types.ModelChunk{Kind: types.DeltaText, Delta: args}, nil)
 	}
-	if !json.Valid([]byte(args)) {
-		yield(types.ModelChunk{}, &types.ModelError{
-			Class:    types.ClassPermanent,
-			Provider: providerName,
-			Err:      fmt.Errorf("content block %d ended with invalid tool arguments %q", payload.Index, args),
-		})
-		return false
-	}
+	// The ordinary batch stages here: the terminal decision validates the
+	// complete batch before any executable call is emitted.
 	b.done = true
-	b.emitted = true
-	return yield(types.ModelChunk{
-		Kind:    types.DeltaToolArgs,
-		ToolUse: &types.ToolUse{ID: b.id, Name: b.name, Args: jsontext.Value(args)},
-	}, nil)
+	return true
 }
 
 func messageDelta(st *streamState, data []byte, yield func(types.ModelChunk, error) bool) bool {
@@ -310,19 +365,20 @@ func messageDelta(st *streamState, data []byte, yield func(types.ModelChunk, err
 	}
 	// The truncation is decided before the flush: the flush marks the open
 	// blocks emitted, so afterwards no index looks unfinished any more.
-	truncated := len(openBlocks(st)) > 0
 	if !flushOpenBlocks(st, yield) {
 		return false
 	}
 	if stop := payload.Delta.StopReason; stop != "" {
-		if st.finishEmitted {
-			return true
+		finish, ok := stopFinish(stop)
+		if !ok {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassTransient,
+				Provider: providerName,
+				Err:      fmt.Errorf("provider ended the stream with an unknown stop reason %q", stop),
+			})
+			return false
 		}
-		st.finishEmitted = true
-		if truncated {
-			return yield(types.ModelChunk{Finish: types.FinishMaxTokens}, nil)
-		}
-		return yield(types.ModelChunk{Finish: finishReason(stop)}, nil)
+		st.stop, st.stopSeen = finish, true
 	}
 	return true
 }
@@ -343,6 +399,7 @@ func flushOpenBlocks(st *streamState, yield func(types.ModelChunk, error) bool) 
 		}
 		b.emitted = true
 		if b.forced {
+			st.streamed.WriteString(args)
 			if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: args}, nil) {
 				return false
 			}
@@ -412,18 +469,20 @@ func frameSnippet(data []byte) string {
 	return string(data)
 }
 
-func finishReason(stop string) types.FinishReason {
+// stopFinish maps an Anthropic stop reason onto the shared finish reasons;
+// an unrecognized reason reports false so the stream refuses it.
+func stopFinish(stop string) (types.FinishReason, bool) {
 	switch stop {
 	case "end_turn", "stop_sequence":
-		return types.FinishStop
+		return types.FinishStop, true
 	case "tool_use":
-		return types.FinishToolUse
+		return types.FinishToolUse, true
 	case "max_tokens":
-		return types.FinishMaxTokens
+		return types.FinishMaxTokens, true
 	case "refusal":
-		return types.FinishRefusal
+		return types.FinishRefusal, true
 	default:
-		return types.FinishStop
+		return "", false
 	}
 }
 

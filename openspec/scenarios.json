@@ -4533,5 +4533,30 @@
     "capability": "tools",
     "origin": "repair-identity-seams",
     "title": "Wildcard does not span labels"
+  },
+  "context.compaction-refusal-sentinels": {
+    "capability": "context",
+    "origin": "repair-provider-store-parity",
+    "title": "Match publication refusal across stores"
+  },
+  "model.retry-after-valid-delay": {
+    "capability": "model",
+    "origin": "repair-provider-store-parity",
+    "title": "Valid retry metadata produces a delay"
+  },
+  "model.usage-estimate-parity": {
+    "capability": "model",
+    "origin": "repair-provider-store-parity",
+    "title": "Estimate matching token counts"
+  },
+  "model.invalid-tool-args-refuse-batch": {
+    "capability": "model",
+    "origin": "repair-provider-store-parity",
+    "title": "A malformed call prevents batch emission"
+  },
+  "model.sse-frame-decoding": {
+    "capability": "model",
+    "origin": "repair-provider-store-parity",
+    "title": "Multiline frames and stream boundaries"
   }
 }

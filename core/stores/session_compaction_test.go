@@ -158,8 +158,8 @@ func TestMemorySessionAppendCompaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = s.AppendCompaction(ctx, "s1", version, conflicting)
-		if !errors.Is(err, errCompactionConflict) {
-			t.Fatalf("conflict error %v: want errCompactionConflict", err)
+		if !errors.Is(err, ErrCompactionConflict) {
+			t.Fatalf("conflict error %v: want ErrCompactionConflict", err)
 		}
 		if errors.Is(err, types.ErrVersionConflict) {
 			t.Fatalf("conflict error %v must not wrap types.ErrVersionConflict", err)
@@ -269,8 +269,8 @@ func TestMemorySessionAppendCompaction(t *testing.T) {
 				bad := message
 				tc.mutae(&bad)
 				_, err := s.AppendCompaction(ctx, "s1", version, bad)
-				if !errors.Is(err, errCompactionPayload) {
-					t.Fatalf("error %v: want errCompactionPayload", err)
+				if !errors.Is(err, ErrCompactionPayload) {
+					t.Fatalf("error %v: want ErrCompactionPayload", err)
 				}
 			})
 		}

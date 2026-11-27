@@ -161,7 +161,7 @@ func (s *MemoryEventLog) Append(ctx context.Context, runID string, e Event) erro
 // Expire cannot lift it: a duplicate after eviction stays a no-op, never
 // restores the expired event, and never consumes another sequence. A
 // different producer payload under the same identity returns
-// errCompactionConflict and changes nothing. The payload must be
+// ErrCompactionConflict and changes nothing. The payload must be
 // types.Compacted whose PublicationID matches the argument; Meta.RunID is
 // forced to the run partition.
 func (s *MemoryEventLog) AppendCompactionEvent(ctx context.Context, publicationID string, runID string, event Event) (bool, error) {
@@ -169,11 +169,11 @@ func (s *MemoryEventLog) AppendCompactionEvent(ctx context.Context, publicationI
 		return false, fmt.Errorf("event compaction append: %w", err)
 	}
 	if publicationID == "" || runID == "" {
-		return false, errCompactionPayload
+		return false, ErrCompactionPayload
 	}
 	compacted, ok := event.Payload.(types.Compacted)
 	if !ok || compacted.PublicationID != publicationID {
-		return false, errCompactionPayload
+		return false, ErrCompactionPayload
 	}
 
 	s.mu.Lock()
@@ -194,11 +194,11 @@ func (s *MemoryEventLog) AppendCompactionEvent(ctx context.Context, publicationI
 	}
 	fingerprint, err := eventCompactionFingerprint(semantic)
 	if err != nil {
-		return false, errCompactionPayload
+		return false, ErrCompactionPayload
 	}
 	if prev, ok := s.compactionPubs[runID][publicationID]; ok {
 		if prev != fingerprint {
-			return false, errCompactionConflict
+			return false, ErrCompactionConflict
 		}
 		return false, nil
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"iter"
 	"strconv"
@@ -23,15 +22,6 @@ const (
 	eventStreamField = "e"
 	eventTimeField   = "t"
 )
-
-// errCompactionPayload rejects a malformed or unauthorized publication
-// payload: the caller must present types.Compacted whose PublicationID
-// matches the requested identity.
-var errCompactionPayload = errors.New("gohan: invalid compaction publication")
-
-// errCompactionConflict rejects a publication that reuses an accepted
-// identity with a different fingerprint.
-var errCompactionConflict = errors.New("gohan: conflicting compaction publication")
 
 // EventLog persists a run's event stream on Redis streams. Seq values are
 // exactly 1..N per run in append order and never repeat, even after the
@@ -305,7 +295,7 @@ func compactionEventFingerprint(e stores.Event) ([]byte, error) {
 // window, so window eviction and Expire cannot lift it: a duplicate after
 // eviction or expiry stays a no-op, never restores the expired event, and
 // never consumes another sequence. A different producer payload under the
-// same identity returns errCompactionConflict and changes nothing. The
+// same identity returns stores.ErrCompactionConflict and changes nothing. The
 // payload must be types.Compacted whose PublicationID matches the argument;
 // Meta.RunID is forced to the run partition. The sequence is allocated only
 // on insert. Tombstone, sequence and event commit in one script.
@@ -314,16 +304,16 @@ func (l *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 		return false, fmt.Errorf("event compaction append: %w", err)
 	}
 	if publicationID == "" || runID == "" {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 	compacted, ok := event.Payload.(types.Compacted)
 	if !ok || compacted.PublicationID != publicationID {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 	semantic := compactionEventSemantic(event, runID)
 	fingerprint, err := compactionEventFingerprint(semantic)
 	if err != nil {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 	if semantic.Meta.Time.IsZero() {
 		ms, err := l.config.nowMS(ctx, l.client)
@@ -353,7 +343,7 @@ func (l *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 		return true, nil
 	}
 	if !bytes.Equal([]byte(stored), fingerprint) {
-		return false, fmt.Errorf("event publication %s: %w", publicationID, errCompactionConflict)
+		return false, fmt.Errorf("event publication %s: %w", publicationID, stores.ErrCompactionConflict)
 	}
 	return false, nil
 }

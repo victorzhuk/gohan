@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -178,7 +177,7 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 			yield(types.ModelChunk{}, err)
 			return
 		}
-		resp, err := m.send(ctx, body)
+		resp, keyID, err := m.send(ctx, body)
 		if err != nil {
 			yield(types.ModelChunk{}, err)
 			return
@@ -196,22 +195,22 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 			})
 			return
 		}
-		m.decode(ctx, resp.Body, state, yield)
+		m.decode(ctx, resp.Body, req, state, keyID, yield)
 	}
 }
 
-func (m *Model) send(ctx context.Context, body []byte) (*http.Response, error) {
+func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, error) {
 	endpoint := m.cfg.Endpoint
 	if endpoint == defaultEndpoint && m.cfg.Profile.Endpoint != "" {
 		endpoint = m.cfg.Profile.Endpoint
 	}
 	cred, err := resolveKey(ctx, m.keys, m.cfg.Profile)
 	if err != nil {
-		return nil, &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
+		return nil, "", &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(body)))
 	if err != nil {
-		return nil, &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
+		return nil, "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("anthropic-version", anthropicVersion)
@@ -220,11 +219,11 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, error) {
 	if err != nil {
 		class := types.ClassTransient
 		if ctxErr := context.Cause(ctx); ctxErr != nil {
-			return nil, ctxErr
+			return nil, "", ctxErr
 		}
-		return nil, &types.ModelError{Class: class, Provider: providerName, Err: err}
+		return nil, "", &types.ModelError{Class: class, Provider: providerName, Err: err}
 	}
-	return resp, nil
+	return resp, cred.ID, nil
 }
 
 func servedVersionDrift(h http.Header, profile types.ModelProfile) string {
@@ -236,21 +235,4 @@ func servedVersionDrift(h http.Header, profile types.ModelProfile) string {
 		return ""
 	}
 	return "served model version " + served + " differs from validated version " + profile.Version
-}
-
-func parseRetryAfter(h http.Header) time.Duration {
-	v := h.Get("Retry-After")
-	if v == "" {
-		return 0
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
-			return d
-		}
-		return 0
-	}
-	if s, err := strconv.Atoi(v); err == nil && s > 0 {
-		return time.Duration(s) * time.Second
-	}
-	return 0
 }

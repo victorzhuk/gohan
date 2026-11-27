@@ -28,13 +28,13 @@ const (
 const MetadataPayloadKey = "gohan.compaction.publication"
 
 var (
-	// errCompactionPayload rejects a malformed or unauthorized publication
-	// request before any identity lookup runs.
-	errCompactionPayload = errors.New("gohan: invalid compaction publication")
-	// errCompactionConflict rejects a publication that reuses an accepted
+	// ErrCompactionPayload rejects a malformed or unauthorized publication
+	// before any identity lookup runs.
+	ErrCompactionPayload = errors.New("gohan: invalid compaction publication")
+	// ErrCompactionConflict rejects a publication that reuses an accepted
 	// identity with different producer fields. It never wraps
 	// types.ErrVersionConflict.
-	errCompactionConflict = errors.New("gohan: conflicting compaction publication")
+	ErrCompactionConflict = errors.New("gohan: conflicting compaction publication")
 )
 
 // CompactionPublication is the durable payload a producer stores under

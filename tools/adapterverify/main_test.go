@@ -123,19 +123,19 @@ func TestRunListFlagPrintsInventoryAndSucceeds(t *testing.T) {
 
 func TestRunFailsWhenWitnessEventMissing(t *testing.T) {
 	repo := newRepo(t)
-	writeGoWork(t, repo, ".", "./adapter/anthropic")
-	writeFixtureModule(t, repo, "anthropic", "v0.2.0")
+	writeGoWork(t, repo, ".", "./adapter/jev")
+	writeFixtureModule(t, repo, "jev", "v0.2.0")
 	writeFakeGo(t,
 		`{"Path":"github.com/victorzhuk/gohan","Version":"v0.2.0"}`+"\n",
 		`{"Action":"pass","Package":"x","Test":"TestUnrelated"}`+"\n",
 	)
 
 	var out, errBuf bytes.Buffer
-	err := runIn(repo, []string{"-mod", "adapter/anthropic"}, &out, &errBuf)
+	err := runIn(repo, []string{"-mod", "adapter/jev"}, &out, &errBuf)
 	if err == nil {
 		t.Fatalf("runIn succeeded, want failure for missing witness event; output = %q", out.String())
 	}
-	if !strings.Contains(out.String(), "TestModelConformance") || !strings.Contains(out.String(), "no passing test event") {
+	if !strings.Contains(out.String(), "TestJevDecider") || !strings.Contains(out.String(), "no passing test event") {
 		t.Fatalf("output = %q, want FAIL naming the missing witness", out.String())
 	}
 }
@@ -191,8 +191,8 @@ func TestCheckWitnessesRefusesEligibleWithoutWitnesses(t *testing.T) {
 	if err := checkWitnesses([]string{"httpapi"}, moduleStatuses); err != nil {
 		t.Fatalf("checkWitnesses(httpapi): %v", err)
 	}
-	if err := checkWitnesses([]string{"anthropic"}, moduleStatuses); err != nil {
-		t.Fatalf("checkWitnesses(anthropic): %v", err)
+	if err := checkWitnesses([]string{"jev"}, moduleStatuses); err != nil {
+		t.Fatalf("checkWitnesses(jev): %v", err)
 	}
 }
 
@@ -250,18 +250,18 @@ func TestExpectedRootsMirrorGoModPins(t *testing.T) {
 
 func TestRunSweepPassesEligibleModule(t *testing.T) {
 	repo := newRepo(t)
-	writeGoWork(t, repo, ".", "./adapter/anthropic")
-	writeFixtureModule(t, repo, "anthropic", "v0.2.0")
+	writeGoWork(t, repo, ".", "./adapter/jev")
+	writeFixtureModule(t, repo, "jev", "v0.2.0")
 	writeFakeGo(t,
 		`{"Path":"github.com/victorzhuk/gohan","Version":"v0.2.0"}`+"\n",
-		`{"Action":"pass","Package":"x","Test":"TestModelConformance"}`+"\n",
+		`{"Action":"pass","Package":"x","Test":"TestJevDecider"}`+"\n",
 	)
 
 	var out, errBuf bytes.Buffer
 	if err := runIn(repo, nil, &out, &errBuf); err != nil {
 		t.Fatalf("runIn: %v; output = %q", err, out.String())
 	}
-	if !strings.Contains(out.String(), "adapter/anthropic PASS (") {
+	if !strings.Contains(out.String(), "adapter/jev PASS (") {
 		t.Fatalf("output = %q, want the eligible module to pass", out.String())
 	}
 }
@@ -303,20 +303,20 @@ func TestRunExplicitBlockedModuleFails(t *testing.T) {
 
 func TestRunMixedExplicitRequestVerifiesEligibleAndFails(t *testing.T) {
 	repo := newRepo(t)
-	writeGoWork(t, repo, ".", "./adapter/anthropic", "./adapter/httpapi")
-	writeFixtureModule(t, repo, "anthropic", "v0.2.0")
+	writeGoWork(t, repo, ".", "./adapter/jev", "./adapter/httpapi")
+	writeFixtureModule(t, repo, "jev", "v0.2.0")
 	writeFixtureModule(t, repo, "httpapi", "v0.3.0")
 	writeFakeGo(t,
 		`{"Path":"github.com/victorzhuk/gohan","Version":"v0.2.0"}`+"\n",
-		`{"Action":"pass","Package":"x","Test":"TestModelConformance"}`+"\n",
+		`{"Action":"pass","Package":"x","Test":"TestJevDecider"}`+"\n",
 	)
 
 	var out, errBuf bytes.Buffer
-	err := runIn(repo, []string{"-mod", "adapter/anthropic", "-mod", "adapter/httpapi"}, &out, &errBuf)
+	err := runIn(repo, []string{"-mod", "adapter/jev", "-mod", "adapter/httpapi"}, &out, &errBuf)
 	if err == nil {
 		t.Fatalf("runIn succeeded, want nonzero for the pending part of a mixed request; output = %q", out.String())
 	}
-	if !strings.Contains(out.String(), "adapter/anthropic PASS (") {
+	if !strings.Contains(out.String(), "PASS (github.com/victorzhuk/gohan/adapter/jev)") {
 		t.Fatalf("output = %q, want the eligible module still verified", out.String())
 	}
 	if !strings.Contains(out.String(), "UNVERIFIED (pending:root v0.4.0)") {

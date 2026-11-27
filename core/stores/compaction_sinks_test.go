@@ -109,8 +109,8 @@ func TestMemoryCompactionSinkAppend(t *testing.T) {
 		conflict := auditRecord()
 		conflict.Compaction.SummarySHA = "different"
 		inserted, err := audit.AppendCompactionAudit(ctx, conflict)
-		if inserted || !errors.Is(err, errCompactionConflict) {
-			t.Fatalf("conflict = (%v, %v), want (false, errCompactionConflict)", inserted, err)
+		if inserted || !errors.Is(err, ErrCompactionConflict) {
+			t.Fatalf("conflict = (%v, %v), want (false, ErrCompactionConflict)", inserted, err)
 		}
 		if errors.Is(err, types.ErrVersionConflict) {
 			t.Fatal("conflict wrapped types.ErrVersionConflict")
@@ -168,13 +168,13 @@ func TestMemoryCompactionSinkAppend(t *testing.T) {
 		audit := NewMemoryAuditLog()
 		bad := auditRecord()
 		bad.Compaction = nil
-		if inserted, err := audit.AppendCompactionAudit(ctx, bad); inserted || !errors.Is(err, errCompactionPayload) {
-			t.Fatalf("nil payload = (%v, %v), want (false, errCompactionPayload)", inserted, err)
+		if inserted, err := audit.AppendCompactionAudit(ctx, bad); inserted || !errors.Is(err, ErrCompactionPayload) {
+			t.Fatalf("nil payload = (%v, %v), want (false, ErrCompactionPayload)", inserted, err)
 		}
 		bad = auditRecord()
 		bad.Compaction.PublicationID = ""
-		if inserted, err := audit.AppendCompactionAudit(ctx, bad); inserted || !errors.Is(err, errCompactionPayload) {
-			t.Fatalf("empty publication = (%v, %v), want (false, errCompactionPayload)", inserted, err)
+		if inserted, err := audit.AppendCompactionAudit(ctx, bad); inserted || !errors.Is(err, ErrCompactionPayload) {
+			t.Fatalf("empty publication = (%v, %v), want (false, ErrCompactionPayload)", inserted, err)
 		}
 		var count int
 		for _, err := range audit.Read(ctx, "s-1") {
@@ -265,8 +265,8 @@ func TestMemoryCompactionSinkAppend(t *testing.T) {
 		changed.ToVersion = 9
 		conflict.Payload = changed
 		inserted, err := events.AppendCompactionEvent(ctx, pubID, "r-1", conflict)
-		if inserted || !errors.Is(err, errCompactionConflict) {
-			t.Fatalf("conflict = (%v, %v), want (false, errCompactionConflict)", inserted, err)
+		if inserted || !errors.Is(err, ErrCompactionConflict) {
+			t.Fatalf("conflict = (%v, %v), want (false, ErrCompactionConflict)", inserted, err)
 		}
 		var count int
 		for _, err := range events.Read(ctx, "r-1", 0) {
@@ -375,17 +375,17 @@ func TestMemoryCompactionSinkAppend(t *testing.T) {
 
 	t.Run(scenario+"/event-invalid-payload-refused", func(t *testing.T) {
 		events := NewMemoryEventLog()
-		if inserted, err := events.AppendCompactionEvent(ctx, "", "r-1", compactionEvent("x")); inserted || !errors.Is(err, errCompactionPayload) {
-			t.Fatalf("empty publication = (%v, %v), want (false, errCompactionPayload)", inserted, err)
+		if inserted, err := events.AppendCompactionEvent(ctx, "", "r-1", compactionEvent("x")); inserted || !errors.Is(err, ErrCompactionPayload) {
+			t.Fatalf("empty publication = (%v, %v), want (false, ErrCompactionPayload)", inserted, err)
 		}
 		bad := compactionEvent("declared")
 		bad.Payload = types.Done{}
-		if inserted, err := events.AppendCompactionEvent(ctx, "declared", "r-1", bad); inserted || !errors.Is(err, errCompactionPayload) {
-			t.Fatalf("wrong payload = (%v, %v), want (false, errCompactionPayload)", inserted, err)
+		if inserted, err := events.AppendCompactionEvent(ctx, "declared", "r-1", bad); inserted || !errors.Is(err, ErrCompactionPayload) {
+			t.Fatalf("wrong payload = (%v, %v), want (false, ErrCompactionPayload)", inserted, err)
 		}
 		bad = compactionEvent("declared")
-		if inserted, err := events.AppendCompactionEvent(ctx, "other", "r-1", bad); inserted || !errors.Is(err, errCompactionPayload) {
-			t.Fatalf("mismatched publication = (%v, %v), want (false, errCompactionPayload)", inserted, err)
+		if inserted, err := events.AppendCompactionEvent(ctx, "other", "r-1", bad); inserted || !errors.Is(err, ErrCompactionPayload) {
+			t.Fatalf("mismatched publication = (%v, %v), want (false, ErrCompactionPayload)", inserted, err)
 		}
 		var count int
 		for _, err := range events.Read(ctx, "r-1", 0) {

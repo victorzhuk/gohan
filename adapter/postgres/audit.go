@@ -28,14 +28,6 @@ func NewAuditLog(db *DB) *AuditLog {
 }
 
 var (
-	// errCompactionPayload rejects a malformed or unauthorized publication
-	// request before any identity lookup runs. It mirrors the memory
-	// store's sentinel of the same message.
-	errCompactionPayload = errors.New("gohan: invalid compaction publication")
-	// errCompactionConflict rejects a publication that reuses an accepted
-	// identity with different producer fields. It never wraps
-	// types.ErrVersionConflict.
-	errCompactionConflict = errors.New("gohan: conflicting compaction publication")
 	// errCompactionRetry marks the unique-constraint loss that loses a
 	// race: the caller rolls back, re-resolves the identity, and retries.
 	errCompactionRetry = errors.New("gohan: audit compaction retry")
@@ -249,16 +241,17 @@ func auditHash(r stores.AuditRecord) string {
 // AppendCompactionAudit records a compaction audit record once per
 // (SessionID, PublicationID) and reports whether a new record was sealed. An
 // identical duplicate returns false and changes nothing. A different
-// producer payload under the same identity returns errCompactionConflict and
-// changes nothing. At, PrevHash, and Hash are sink-owned: the chain read and
-// the insert share one transaction, and the partial unique index on
-// (session_id, publication_id) is the deduplication barrier.
+// producer payload under the same identity returns
+// stores.ErrCompactionConflict and changes nothing. At, PrevHash, and Hash
+// are sink-owned: the chain read and the insert share one transaction, and
+// the partial unique index on (session_id, publication_id) is the
+// deduplication barrier.
 func (a *AuditLog) AppendCompactionAudit(ctx context.Context, record stores.AuditRecord) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("audit compaction append: %w", err)
 	}
 	if record.Kind != stores.AuditCompacted || record.SessionID == "" || record.Compaction == nil || record.Compaction.PublicationID == "" {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 	pending := record
 	pending.Compaction = stores.CloneCompactionAudit(record.Compaction)
@@ -289,7 +282,7 @@ func (a *AuditLog) AppendCompactionAudit(ctx context.Context, record stores.Audi
 		}
 		return committed, nil
 	}
-	return false, fmt.Errorf("audit publication %s: %w", pending.Compaction.PublicationID, errCompactionConflict)
+	return false, fmt.Errorf("audit publication %s: %w", pending.Compaction.PublicationID, stores.ErrCompactionConflict)
 }
 
 // appendCompactionAuditTx resolves the identity, links and seals the chain,
@@ -351,7 +344,7 @@ func (a *AuditLog) appendCompactionAuditTx(ctx context.Context, tx pgx.Tx, pendi
 }
 
 // compactionAuditDuplicate resolves the identity inside tx: true when an
-// identical record is already sealed, errCompactionConflict when the
+// identical record is already sealed, stores.ErrCompactionConflict when the
 // identity carries different producer fields, false when the identity is
 // absent.
 func (a *AuditLog) compactionAuditDuplicate(ctx context.Context, tx pgx.Tx, pending stores.AuditRecord) (bool, error) {
@@ -370,7 +363,7 @@ func (a *AuditLog) compactionAuditDuplicate(ctx context.Context, tx pgx.Tx, pend
 		return false, fmt.Errorf("audit compaction append: %w", err)
 	}
 	if !auditCompactionEqual(sealed, pending) {
-		return false, fmt.Errorf("audit publication %s: %w", pending.Compaction.PublicationID, errCompactionConflict)
+		return false, fmt.Errorf("audit publication %s: %w", pending.Compaction.PublicationID, stores.ErrCompactionConflict)
 	}
 	return true, nil
 }

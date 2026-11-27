@@ -3,6 +3,10 @@ package types
 import (
 	"errors"
 	"fmt"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -246,6 +250,32 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // without being retryable.
 func (e *ModelError) Retryable() bool {
 	return e.Class == ClassRateLimited || e.Class == ClassTransient
+}
+
+// ParseRetryAfter reads the Retry-After header as positive delay seconds or
+// as a future HTTP date measured from now. It reports false for an absent,
+// malformed, nonpositive or expired value and for a delay that overflows a
+// time.Duration.
+func ParseRetryAfter(h http.Header, now time.Time) (time.Duration, bool) {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0, false
+	}
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if secs <= 0 || secs > int64(math.MaxInt64/time.Second) {
+			return 0, false
+		}
+		return time.Duration(secs) * time.Second, true
+	}
+	when, err := http.ParseTime(v)
+	if err != nil {
+		return 0, false
+	}
+	d := when.Sub(now)
+	if d <= 0 || d == math.MaxInt64 {
+		return 0, false
+	}
+	return d, true
 }
 
 type ErrManifestDrift struct{ Tool string }

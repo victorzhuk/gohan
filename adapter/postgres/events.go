@@ -130,7 +130,7 @@ func compactionEventFingerprint(e stores.Event) ([]byte, error) {
 // window, so window eviction and Expire cannot lift it: a duplicate after
 // eviction or expiry stays a no-op, never restores the expired event, and
 // never consumes another sequence. A different producer payload under the
-// same identity returns errCompactionConflict and changes nothing. The
+// same identity returns stores.ErrCompactionConflict and changes nothing. The
 // payload must be types.Compacted whose PublicationID matches the argument;
 // Meta.RunID is forced to the run partition. The sequence is allocated only
 // on insert. Tombstone, sequence, event and eviction commit in one
@@ -140,16 +140,16 @@ func (s *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 		return false, fmt.Errorf("event compaction append: %w", err)
 	}
 	if publicationID == "" || runID == "" {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 	compacted, ok := event.Payload.(types.Compacted)
 	if !ok || compacted.PublicationID != publicationID {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 	semantic := compactionEventSemantic(event, runID)
 	fingerprint, err := compactionEventFingerprint(semantic)
 	if err != nil {
-		return false, errCompactionPayload
+		return false, stores.ErrCompactionPayload
 	}
 
 	tx, err := s.db.pool.Begin(ctx)
@@ -177,7 +177,7 @@ func (s *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 			return false, fmt.Errorf("event compaction append: %w", err)
 		}
 		if !bytes.Equal(existing, fingerprint) {
-			return false, fmt.Errorf("event publication %s: %w", publicationID, errCompactionConflict)
+			return false, fmt.Errorf("event publication %s: %w", publicationID, stores.ErrCompactionConflict)
 		}
 		return false, nil
 	}

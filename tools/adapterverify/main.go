@@ -77,7 +77,7 @@ func (s moduleStatus) String() string {
 var moduleStatuses = map[string]moduleStatus{
 	"adkgo":       {},
 	"agui":        {kind: statusPending, reason: "root v0.3.0 lacks types.EventMeta.ChildRunID, types.AssistantMessage.MessageID, gohan.MetaStream"},
-	"anthropic":   {},
+	"anthropic":   {kind: statusPending, reason: "root v0.2.0 lacks adapter/internal/sse and types.ParseRetryAfter"},
 	"cel":         {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
 	"docker":      {},
 	"e2b":         {kind: statusBlocked, reason: "needs a live E2B cloud credential (E2B_API_KEY) and network transport"},
@@ -87,11 +87,11 @@ var moduleStatuses = map[string]moduleStatus{
 	"langfuse":    {kind: statusPending, reason: "root v0.3.0 lacks std/skills"},
 	"lispico":     {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
 	"mcp":         {},
-	"openai":      {},
+	"openai":      {kind: statusPending, reason: "root v0.2.0 lacks adapter/internal/sse and types.ParseRetryAfter"},
 	"openfeature": {},
 	"otel":        {},
-	"postgres":    {},
-	"redis":       {},
+	"postgres":    {kind: statusPending, reason: "root v0.2.0 lacks stores.ErrCompactionPayload and stores.ErrCompactionConflict"},
+	"redis":       {kind: statusPending, reason: "root v0.3.0 lacks stores.ErrCompactionPayload and stores.ErrCompactionConflict"},
 }
 
 // requiredConformance maps a module directory base name to the conformance

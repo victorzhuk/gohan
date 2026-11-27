@@ -430,28 +430,28 @@ func (s *SessionLog) Append(ctx context.Context, sessionID string, expectedVersi
 func compactionPublicationPayload(message types.Message, sessionID string) (stores.CompactionPublication, error) {
 	raw, ok := message.Meta[stores.MetadataPayloadKey]
 	if !ok {
-		return stores.CompactionPublication{}, fmt.Errorf("metadata %s: %w", stores.MetadataPayloadKey, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("metadata %s: %w", stores.MetadataPayloadKey, stores.ErrCompactionPayload)
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
-		return stores.CompactionPublication{}, fmt.Errorf("metadata %s: %w", stores.MetadataPayloadKey, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("metadata %s: %w", stores.MetadataPayloadKey, stores.ErrCompactionPayload)
 	}
 	var payload stores.CompactionPublication
 	if err := json.Unmarshal(encoded, &payload); err != nil {
-		return stores.CompactionPublication{}, fmt.Errorf("metadata %s: %w", stores.MetadataPayloadKey, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("metadata %s: %w", stores.MetadataPayloadKey, stores.ErrCompactionPayload)
 	}
 	if payload.SessionID != sessionID {
-		return stores.CompactionPublication{}, fmt.Errorf("payload session %s: %w", payload.SessionID, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("payload session %s: %w", payload.SessionID, stores.ErrCompactionPayload)
 	}
 	if payload.RunID == "" || payload.FromVersion < 0 || payload.ToVersion != payload.FromVersion+1 {
-		return stores.CompactionPublication{}, fmt.Errorf("payload versions %d..%d: %w", payload.FromVersion, payload.ToVersion, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("payload versions %d..%d: %w", payload.FromVersion, payload.ToVersion, stores.ErrCompactionPayload)
 	}
 	identity := stores.CompactionPublicationID(sessionID, payload.RunID, payload.FromVersion)
 	if payload.PublicationID != "" && payload.PublicationID != identity {
-		return stores.CompactionPublication{}, fmt.Errorf("payload publication %s: %w", payload.PublicationID, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("payload publication %s: %w", payload.PublicationID, stores.ErrCompactionPayload)
 	}
 	if message.ID != "" && message.ID != identity {
-		return stores.CompactionPublication{}, fmt.Errorf("message id %s: %w", message.ID, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("message id %s: %w", message.ID, stores.ErrCompactionPayload)
 	}
 	summary, err := compactionMessageSummary(message)
 	if err != nil {
@@ -459,10 +459,10 @@ func compactionPublicationPayload(message types.Message, sessionID string) (stor
 	}
 	checksum, err := stores.CompactionSummarySHA(summary)
 	if err != nil {
-		return stores.CompactionPublication{}, fmt.Errorf("summary checksum: %w", errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("summary checksum: %w", stores.ErrCompactionPayload)
 	}
 	if payload.SummarySHA != checksum {
-		return stores.CompactionPublication{}, fmt.Errorf("summary sha %s: %w", payload.SummarySHA, errCompactionPayload)
+		return stores.CompactionPublication{}, fmt.Errorf("summary sha %s: %w", payload.SummarySHA, stores.ErrCompactionPayload)
 	}
 	payload.PublicationID = identity
 	return payload, nil
@@ -479,13 +479,13 @@ func compactionMessageSummary(message types.Message) ([]types.Block, error) {
 			continue
 		}
 		if found {
-			return nil, fmt.Errorf("message blocks: multiple compaction blocks: %w", errCompactionPayload)
+			return nil, fmt.Errorf("message blocks: multiple compaction blocks: %w", stores.ErrCompactionPayload)
 		}
 		summary = cb.Summary
 		found = true
 	}
 	if !found {
-		return nil, fmt.Errorf("message blocks: no compaction block: %w", errCompactionPayload)
+		return nil, fmt.Errorf("message blocks: no compaction block: %w", stores.ErrCompactionPayload)
 	}
 	return summary, nil
 }
@@ -514,7 +514,7 @@ func compactionPublicationEnvelope(env stores.RecordEnvelope, payload stores.Com
 		return 0, false, nil
 	}
 	if stored != payload {
-		return 0, false, fmt.Errorf("compaction publication %s: %w", payload.PublicationID, errCompactionConflict)
+		return 0, false, fmt.Errorf("compaction publication %s: %w", payload.PublicationID, stores.ErrCompactionConflict)
 	}
 	// ToVersion is FromVersion + 1, the append version the original
 	// insert committed.

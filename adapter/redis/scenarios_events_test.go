@@ -110,8 +110,8 @@ func TestRedisEventLogScenarios(t *testing.T) {
 		}
 		other := event
 		other.Payload = types.Compacted{FromVersion: 3, ToVersion: 10, PublicationID: pubID}
-		if ok, err := log.AppendCompactionEvent(ctx, pubID, "run-1", other); err == nil {
-			t.Fatalf("conflicting payload accepted (ok=%v), want errCompactionConflict", ok)
+		if ok, err := log.AppendCompactionEvent(ctx, pubID, "run-1", other); ok || !errors.Is(err, stores.ErrCompactionConflict) {
+			t.Fatalf("conflicting payload = (%v, %v), want stores.ErrCompactionConflict", ok, err)
 		}
 		delivered = 0
 		for _, err := range log.Read(ctx, "run-1", 0) {
@@ -325,4 +325,10 @@ func TestRedisEventLogScenarios(t *testing.T) {
 		}
 		t.Fatalf("Read served nothing")
 	})
+}
+
+func TestEventLogCompactionRefusals(t *testing.T) {
+	ctx := context.Background()
+	log := redis.NewEventLog(newRedisClient(t), redis.WithPrefix(t.Name()+"-compaction"))
+	storetest.EventCompactionRefusals(t, ctx, log, "run-1")
 }

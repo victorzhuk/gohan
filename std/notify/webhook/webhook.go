@@ -119,7 +119,8 @@ func (n *Notifier) Notify(ctx context.Context, notice types.RunNotice) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	return Classify(resp.StatusCode, retryAfter(resp.Header.Get("retry-after")), nil)
+	delay, _ := types.ParseRetryAfter(resp.Header, n.now())
+	return Classify(resp.StatusCode, delay, nil)
 }
 
 // Sign computes the Standard Webhooks signature header value: v1, followed
@@ -155,12 +156,4 @@ func Classify(status int, retryAfter time.Duration, err error) *types.ModelError
 		m.Class = types.ClassPermanent
 	}
 	return m
-}
-
-func retryAfter(header string) time.Duration {
-	secs, err := strconv.Atoi(strings.TrimSpace(header))
-	if err != nil || secs < 0 {
-		return 0
-	}
-	return time.Duration(secs) * time.Second
 }

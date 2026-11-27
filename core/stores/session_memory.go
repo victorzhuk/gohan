@@ -464,7 +464,7 @@ func (s *MemorySessionLog) AppendCompaction(ctx context.Context, sessionID strin
 	}
 	if row, ok := s.publications[sessionID][payload.PublicationID]; ok {
 		if row.payload != payload {
-			return 0, fmt.Errorf("compaction publication %s: %w", payload.PublicationID, errCompactionConflict)
+			return 0, fmt.Errorf("compaction publication %s: %w", payload.PublicationID, ErrCompactionConflict)
 		}
 		return row.version, nil
 	}
@@ -511,28 +511,28 @@ func (s *MemorySessionLog) AppendCompaction(ctx context.Context, sessionID strin
 func decodeCompactionPublication(message types.Message, sessionID string) (CompactionPublication, error) {
 	raw, ok := message.Meta[MetadataPayloadKey]
 	if !ok {
-		return CompactionPublication{}, fmt.Errorf("metadata %s: %w", MetadataPayloadKey, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("metadata %s: %w", MetadataPayloadKey, ErrCompactionPayload)
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
-		return CompactionPublication{}, fmt.Errorf("metadata %s: %w", MetadataPayloadKey, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("metadata %s: %w", MetadataPayloadKey, ErrCompactionPayload)
 	}
 	var payload CompactionPublication
 	if err := json.Unmarshal(encoded, &payload); err != nil {
-		return CompactionPublication{}, fmt.Errorf("metadata %s: %w", MetadataPayloadKey, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("metadata %s: %w", MetadataPayloadKey, ErrCompactionPayload)
 	}
 	if payload.SessionID != sessionID {
-		return CompactionPublication{}, fmt.Errorf("payload session %s: %w", payload.SessionID, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("payload session %s: %w", payload.SessionID, ErrCompactionPayload)
 	}
 	if payload.RunID == "" || payload.FromVersion < 0 || payload.ToVersion != payload.FromVersion+1 {
-		return CompactionPublication{}, fmt.Errorf("payload versions %d..%d: %w", payload.FromVersion, payload.ToVersion, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("payload versions %d..%d: %w", payload.FromVersion, payload.ToVersion, ErrCompactionPayload)
 	}
 	identity := CompactionPublicationID(sessionID, payload.RunID, payload.FromVersion)
 	if payload.PublicationID != "" && payload.PublicationID != identity {
-		return CompactionPublication{}, fmt.Errorf("payload publication %s: %w", payload.PublicationID, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("payload publication %s: %w", payload.PublicationID, ErrCompactionPayload)
 	}
 	if message.ID != "" && message.ID != identity {
-		return CompactionPublication{}, fmt.Errorf("message id %s: %w", message.ID, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("message id %s: %w", message.ID, ErrCompactionPayload)
 	}
 	summary, err := compactionMessageSummary(message)
 	if err != nil {
@@ -540,10 +540,10 @@ func decodeCompactionPublication(message types.Message, sessionID string) (Compa
 	}
 	checksum, err := CompactionSummarySHA(summary)
 	if err != nil {
-		return CompactionPublication{}, fmt.Errorf("summary checksum: %w", errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("summary checksum: %w", ErrCompactionPayload)
 	}
 	if payload.SummarySHA != checksum {
-		return CompactionPublication{}, fmt.Errorf("summary sha %s: %w", payload.SummarySHA, errCompactionPayload)
+		return CompactionPublication{}, fmt.Errorf("summary sha %s: %w", payload.SummarySHA, ErrCompactionPayload)
 	}
 	payload.PublicationID = identity
 	return payload, nil
@@ -560,13 +560,13 @@ func compactionMessageSummary(message types.Message) ([]types.Block, error) {
 			continue
 		}
 		if found {
-			return nil, fmt.Errorf("message blocks: multiple compaction blocks: %w", errCompactionPayload)
+			return nil, fmt.Errorf("message blocks: multiple compaction blocks: %w", ErrCompactionPayload)
 		}
 		summary = cb.Summary
 		found = true
 	}
 	if !found {
-		return nil, fmt.Errorf("message blocks: no compaction block: %w", errCompactionPayload)
+		return nil, fmt.Errorf("message blocks: no compaction block: %w", ErrCompactionPayload)
 	}
 	return summary, nil
 }

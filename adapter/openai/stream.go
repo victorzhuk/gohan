@@ -1,13 +1,15 @@
 package openai
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/victorzhuk/gohan/adapter/internal/sse"
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/tokens"
@@ -77,12 +79,12 @@ type streamRun struct {
 	forced   bool
 
 	served    string
+	finish    string
 	streamed  strings.Builder
 	pending   map[int]*toolCall
 	order     []int
 	completed []types.ToolUse
 	wire      *wireUsage
-	usage     bool
 	reported  bool
 }
 
@@ -103,13 +105,34 @@ func (r *streamRun) reportCancel() bool {
 	return false
 }
 
-// finalize closes the stream with the terminal reason: a cancelled
-// context reports the cancellation instead of a success terminal.
-func (r *streamRun) finalize(raw string) bool {
+// stage records a recognized finish reason and defers the commit to
+// [DONE] or clean EOF. A provider error or an unknown reason fails at
+// once, before any pending call can be emitted.
+func (r *streamRun) stage(raw string) bool {
+	switch raw {
+	case "tool_calls", "length", "content_filter", "stop":
+		r.finish = raw
+		return true
+	case "error":
+		r.fail(types.ClassTransient, errors.New("provider ended the stream with an error"))
+		return false
+	default:
+		r.fail(types.ClassTransient, fmt.Errorf("provider ended the stream with an unknown reason %q", raw))
+		return false
+	}
+}
+
+// commit ends the stream at [DONE] (done) or at clean EOF. EOF without a
+// staged reason and without a pending call is a premature end.
+func (r *streamRun) commit(done bool) bool {
 	if r.canceled() {
 		return r.reportCancel()
 	}
-	return r.end(raw)
+	if !done && r.finish == "" && len(r.pending) == 0 {
+		r.fail(types.ClassTransient, errors.New("provider ended the stream without a finish reason"))
+		return false
+	}
+	return r.end(r.finish)
 }
 
 // stream decodes the SSE body and yields chunks on the caller's goroutine.
@@ -125,27 +148,29 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 		forced:   p.forcedSchema(req),
 		pending:  map[int]*toolCall{},
 	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for scanner.Scan() {
+	for frame, err := range sse.Frames(resp.Body) {
+		if err != nil {
+			if run.canceled() {
+				run.reportCancel()
+				return
+			}
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassTransient,
+				Provider: p.profile.Name,
+				Err:      fmt.Errorf("read stream: %w", err),
+			})
+			return
+		}
 		if run.canceled() {
 			run.reportCancel()
 			return
 		}
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(line[len("data:"):])
-		if payload == "[DONE]" {
-			run.finalize("")
+		if bytes.Equal(bytes.TrimSpace(frame.Data), []byte("[DONE]")) {
+			run.commit(true)
 			return
 		}
 		var chunk wireChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		if err := json.Unmarshal(frame.Data, &chunk); err != nil {
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassTransient,
 				Provider: p.profile.Name,
@@ -168,26 +193,11 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 		if chunk.Usage != nil {
 			run.wire = chunk.Usage
 		}
-		if finish == "" {
-			continue
-		}
-		if !run.finalize(finish) {
+		if finish != "" && !run.stage(finish) {
 			return
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		if run.canceled() {
-			run.reportCancel()
-			return
-		}
-		yield(types.ModelChunk{}, &types.ModelError{
-			Class:    types.ClassTransient,
-			Provider: p.profile.Name,
-			Err:      fmt.Errorf("read stream: %w", err),
-		})
-		return
-	}
-	run.finalize("")
+	run.commit(false)
 }
 
 // forcedSchema reports whether the request forces a structured response.
@@ -353,58 +363,50 @@ func (r *streamRun) end(raw string) bool {
 		if !r.completeBatch() {
 			return false
 		}
-		return r.terminal(types.FinishToolUse, false)
+		return r.terminal(types.FinishToolUse)
 	case "length":
 		r.abandon()
-		return r.terminal(types.FinishMaxTokens, false)
+		return r.terminal(types.FinishMaxTokens)
 	case "content_filter":
 		r.abandon()
-		return r.terminal(types.FinishRefusal, false)
+		return r.terminal(types.FinishRefusal)
 	case "stop":
 		if len(r.pending) > 0 {
 			r.abandon()
-			return r.terminal(types.FinishMaxTokens, false)
+			return r.terminal(types.FinishMaxTokens)
 		}
-		return r.terminal(types.FinishStop, false)
+		return r.terminal(types.FinishStop)
 	case "":
 		finish := types.FinishReason("")
 		if len(r.pending) > 0 {
 			r.abandon()
 			finish = types.FinishMaxTokens
 		}
-		return r.terminal(finish, true)
-	case "error":
-		r.fail(types.ClassTransient, fmt.Errorf("provider ended the stream with an error"))
-		return false
-	default:
-		r.fail(types.ClassTransient, fmt.Errorf("provider ended the stream with an unknown reason %q", raw))
-		return false
+		return r.terminal(finish)
 	}
+	return false
 }
 
 // terminal yields the last chunk of the stream: the finish reason and the
-// usage. The estimate fills a missing usage only at the clean end of a
-// stream, never at a finish reason.
-func (r *streamRun) terminal(finish types.FinishReason, estimate bool) bool {
+// usage, with the estimate filling a missing provider report at every
+// terminal. Both usage paths resolve the model version once here: the
+// served model when the stream named one, otherwise the configured version.
+func (r *streamRun) terminal(finish types.FinishReason) bool {
 	if r.canceled() {
 		return r.reportCancel()
 	}
-	out := types.ModelChunk{Finish: finish}
-	if !r.usage {
-		use := r.provider.usageFrom(r.wire, r.keyID, r.served)
-		if use == nil && estimate {
-			use = r.provider.estimatedUsage(r.req, r.keyID, r.streamed.String())
-		}
-		if use != nil {
-			gohan.CountProviderCalls(r.req.Tools, r.completed, use)
-			out.Usage = use
-			r.usage = true
-		}
+	version := r.served
+	if version == "" {
+		version = r.provider.profile.Version
 	}
-	if out == (types.ModelChunk{}) {
-		return true
+	use := r.provider.usageFrom(r.wire, r.keyID, version)
+	if use == nil {
+		use = r.provider.estimatedUsage(r.req, r.keyID, version, r.streamed.String())
 	}
-	return r.yield(out, nil)
+	if use != nil {
+		gohan.CountProviderCalls(r.req.Tools, r.completed, use)
+	}
+	return r.yield(types.ModelChunk{Finish: finish, Usage: use}, nil)
 }
 
 // fail reports one terminal model error. The stream ends with it: no usage
@@ -420,7 +422,7 @@ func (r *streamRun) fail(class types.ErrorClass, err error) {
 // usageFrom fills the usage the provider reported. A provider that reports
 // no usage leaves the report to the estimate rule: a zero report never
 // reaches the accounting.
-func (p *Provider) usageFrom(wire *wireUsage, keyID, served string) *types.Usage {
+func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usage {
 	if wire == nil || (wire.PromptTokens == 0 && wire.CompletionTokens == 0) {
 		return nil
 	}
@@ -428,7 +430,7 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, served string) *types.Usage
 		InputTokens:  wire.PromptTokens,
 		OutputTokens: wire.CompletionTokens,
 		KeyID:        keyID,
-		ModelVersion: served,
+		ModelVersion: version,
 	}
 	if wire.PromptTokensDetails != nil {
 		use.CachedInputTokens = wire.PromptTokensDetails.CachedTokens
@@ -448,7 +450,7 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, served string) *types.Usage
 	return use
 }
 
-func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, streamed string) *types.Usage {
+func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version, streamed string) *types.Usage {
 	caps := p.profile.Caps
 	out := tokens.Heuristic.Estimate(types.ModelRequest{
 		Messages: []types.Message{{Blocks: []types.Block{types.Text{Text: streamed}}}},
@@ -457,7 +459,7 @@ func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, streamed string
 		InputTokens:  tokens.Heuristic.Estimate(req, caps),
 		OutputTokens: out,
 		KeyID:        keyID,
-		ModelVersion: p.profile.Version,
+		ModelVersion: version,
 		Estimated:    true,
 	}
 }

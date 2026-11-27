@@ -5,7 +5,6 @@ package postgres_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/testkit/storetest"
 )
 
 const compactionBindTenant = "t1"
@@ -165,8 +165,8 @@ func TestSessionAppendCompaction(t *testing.T) {
 		altered := payload
 		altered.Policy = "policy-2"
 		conflicting.Meta[stores.MetadataPayloadKey] = altered
-		if _, err := s.AppendCompaction(ctx, "s1", committed, conflicting); err == nil || !strings.Contains(err.Error(), "conflicting compaction publication") {
-			t.Fatalf("conflicting payload error %v: want conflicting compaction publication", err)
+		if _, err := s.AppendCompaction(ctx, "s1", committed, conflicting); err == nil || !errors.Is(err, stores.ErrCompactionConflict) {
+			t.Fatalf("conflicting payload error %v: want stores.ErrCompactionConflict", err)
 		}
 		after, err := s.Load(ctx, "s1")
 		if err != nil {
@@ -247,8 +247,8 @@ func TestCompactionSinkAppend(t *testing.T) {
 		if err != nil || duplicate {
 			t.Fatalf("audit duplicate: %v inserted=%v", err, duplicate)
 		}
-		if _, err := audit.AppendCompactionAudit(ctx, auditRecord(sessionID, publicationID, "policy-2")); err == nil || !strings.Contains(err.Error(), "conflicting compaction publication") {
-			t.Fatalf("audit conflict error %v: want conflicting compaction publication", err)
+		if _, err := audit.AppendCompactionAudit(ctx, auditRecord(sessionID, publicationID, "policy-2")); err == nil || !errors.Is(err, stores.ErrCompactionConflict) {
+			t.Fatalf("audit conflict error %v: want stores.ErrCompactionConflict", err)
 		}
 		if got := count(t, db, `SELECT count(*) FROM `+schema+`.audit_record WHERE publication_id = $1`, publicationID); got != 1 {
 			t.Fatalf("audit rows = %d: want 1", got)
@@ -273,8 +273,8 @@ func TestCompactionSinkAppend(t *testing.T) {
 		if err != nil || duplicate {
 			t.Fatalf("event duplicate: %v inserted=%v", err, duplicate)
 		}
-		if _, err := events.AppendCompactionEvent(ctx, publicationID, "run-1", compactionEvent(sessionID, publicationID, "policy-2")); err == nil || !strings.Contains(err.Error(), "conflicting compaction publication") {
-			t.Fatalf("event conflict error %v: want conflicting compaction publication", err)
+		if _, err := events.AppendCompactionEvent(ctx, publicationID, "run-1", compactionEvent(sessionID, publicationID, "policy-2")); err == nil || !errors.Is(err, stores.ErrCompactionConflict) {
+			t.Fatalf("event conflict error %v: want stores.ErrCompactionConflict", err)
 		}
 		if got := tombstones(); got != 1 {
 			t.Fatalf("tombstone rows after conflict = %d: want 1", got)
@@ -629,5 +629,26 @@ func TestAuditCompactionHash(t *testing.T) {
 		if prev == "" {
 			t.Fatal("resealed chain holds no records")
 		}
+	})
+}
+
+func TestCompactionRefusalSentinels(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("session", func(t *testing.T) {
+		db := newDB(t, bindSchema("cmpsent1"))
+		s := newCompactionSessionLog(t, db)
+		version := seedSession(t, ctx, s, "s1")
+		storetest.SessionCompactionRefusals(t, ctx, s, "s1", version)
+	})
+
+	t.Run("audit", func(t *testing.T) {
+		db := newDB(t, bindSchema("cmpsent2"))
+		storetest.AuditCompactionRefusals(t, ctx, postgres.NewAuditLog(db), "s1")
+	})
+
+	t.Run("event", func(t *testing.T) {
+		db := newDB(t, bindSchema("cmpsent3"))
+		storetest.EventCompactionRefusals(t, ctx, postgres.NewEventLog(db), "run-1")
 	})
 }

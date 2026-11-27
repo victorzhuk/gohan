@@ -157,6 +157,44 @@ func TestNotifyRefusesNonHTTPScheme(t *testing.T) {
 	}
 }
 
+func TestNotifyRetryAfter(t *testing.T) {
+	base := time.Unix(1_760_000_000, 0)
+	secret := base64.StdEncoding.EncodeToString([]byte("k"))
+	cases := []struct {
+		name      string
+		header    string
+		wantDelay time.Duration
+	}{
+		{"seconds header", "7", 7 * time.Second},
+		{"future http date", base.Add(30 * time.Second).UTC().Format(http.TimeFormat), 30 * time.Second},
+		{"expired http date", base.Add(-time.Second).UTC().Format(http.TimeFormat), 0},
+		{"zero", "0", 0},
+		{"negative", "-3", 0},
+		{"malformed", "soon", 0},
+		{"absent", "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer server.Close()
+			n := New(func(string) (string, string, bool) { return server.URL, secret, true }, server.Client(), WithClock(func() time.Time { return base }))
+			err := n.Notify(context.Background(), types.RunNotice{ID: "nt", Tenant: "acme"})
+			var merr *types.ModelError
+			if !errors.As(err, &merr) || merr.Class != types.ClassRateLimited {
+				t.Fatalf("err = %v, want a rate-limited model error", err)
+			}
+			if merr.RetryAfter != tc.wantDelay {
+				t.Errorf("RetryAfter = %v, want %v", merr.RetryAfter, tc.wantDelay)
+			}
+		})
+	}
+}
+
 func TestNotifyNeverFollowsRedirects(t *testing.T) {
 	var followerHits int
 	follower := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

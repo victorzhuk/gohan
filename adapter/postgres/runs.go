@@ -327,18 +327,8 @@ func (s *Runs) Heartbeat(ctx context.Context, l stores.Lease) (stores.Lease, err
 	if ttl <= 0 {
 		ttl = stores.LeaseTTL
 	}
-	expires := now.Add(ttl)
-	run, err := s.decode(ctx, r)
+	expires, err := s.renew(ctx, tx, r, now, ttl)
 	if err != nil {
-		return stores.Lease{}, fmt.Errorf("heartbeat run %s: %w", l.RunID, err)
-	}
-	run.Heartbeat = now
-	r.heartbeatAt = now
-	r.leaseExpiry = &expires
-	if r.payload, err = s.encode(ctx, run); err != nil {
-		return stores.Lease{}, fmt.Errorf("heartbeat run %s: %w", l.RunID, err)
-	}
-	if err := s.persist(ctx, tx, r); err != nil {
 		return stores.Lease{}, fmt.Errorf("heartbeat run %s: %w", l.RunID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -354,6 +344,30 @@ func (s *Runs) persist(ctx context.Context, tx pgx.Tx, r *runRow) error {
 		return err
 	}
 	return nil
+}
+
+// renew persists one lease renewal inside tx: the decoded run takes the
+// row's state and the store instant as its heartbeat, and the row takes the
+// heartbeat instant and the new expiry. It never commits: the caller owns
+// the transaction end and has already applied its state, token and
+// generation guards to the row.
+func (s *Runs) renew(ctx context.Context, tx pgx.Tx, r *runRow, now time.Time, ttl time.Duration) (time.Time, error) {
+	run, err := s.decode(ctx, r)
+	if err != nil {
+		return time.Time{}, err
+	}
+	run.State = r.state
+	run.Heartbeat = now
+	expires := now.Add(ttl)
+	r.heartbeatAt = now
+	r.leaseExpiry = &expires
+	if r.payload, err = s.encode(ctx, run); err != nil {
+		return time.Time{}, err
+	}
+	if err := s.persist(ctx, tx, r); err != nil {
+		return time.Time{}, err
+	}
+	return expires, nil
 }
 
 // ByOperation returns the run recorded for the tenant and operation id;
@@ -425,21 +439,10 @@ func (s *Runs) Resuming(ctx context.Context, runID string, ttl time.Duration) (s
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("resume run %s: %w", runID, err)
 	}
-	run, err := s.decode(ctx, r)
-	if err != nil {
-		return stores.Lease{}, fmt.Errorf("resume run %s: %w", runID, err)
-	}
-	run.State = stores.Resuming
-	run.Heartbeat = now
 	r.state = stores.Resuming
-	r.heartbeatAt = now
 	r.generation = generation
-	expires := now.Add(ttl)
-	r.leaseExpiry = &expires
-	if r.payload, err = s.encode(ctx, run); err != nil {
-		return stores.Lease{}, fmt.Errorf("resume run %s: %w", runID, err)
-	}
-	if err := s.persist(ctx, tx, r); err != nil {
+	expires, err := s.renew(ctx, tx, r, now, ttl)
+	if err != nil {
 		return stores.Lease{}, fmt.Errorf("resume run %s: %w", runID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -511,21 +514,10 @@ func (s *Runs) ResumingCheckpoint(ctx context.Context, runID string, t types.Res
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("resume checkpoint %s: %w", runID, err)
 	}
-	run, err := s.decode(ctx, r)
-	if err != nil {
-		return stores.Lease{}, fmt.Errorf("resume checkpoint %s: %w", runID, err)
-	}
-	run.State = stores.Resuming
-	run.Heartbeat = now
 	r.state = stores.Resuming
-	r.heartbeatAt = now
 	r.generation = generation
-	expires := now.Add(ttl)
-	r.leaseExpiry = &expires
-	if r.payload, err = s.encode(ctx, run); err != nil {
-		return stores.Lease{}, fmt.Errorf("resume checkpoint %s: %w", runID, err)
-	}
-	if err := s.persist(ctx, tx, r); err != nil {
+	expires, err := s.renew(ctx, tx, r, now, ttl)
+	if err != nil {
 		return stores.Lease{}, fmt.Errorf("resume checkpoint %s: %w", runID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -642,20 +634,9 @@ func (s *Runs) Reclaim(ctx context.Context, r stores.Run, ttl time.Duration) (st
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("reclaim run %s: %w", r.RunID, err)
 	}
-	run, err := s.decode(ctx, row)
-	if err != nil {
-		return stores.Lease{}, fmt.Errorf("reclaim run %s: %w", r.RunID, err)
-	}
-	run.Heartbeat = now
-	row.state = run.State
-	row.heartbeatAt = now
 	row.generation = generation
-	expires := now.Add(ttl)
-	row.leaseExpiry = &expires
-	if row.payload, err = s.encode(ctx, run); err != nil {
-		return stores.Lease{}, fmt.Errorf("reclaim run %s: %w", r.RunID, err)
-	}
-	if err := s.persist(ctx, tx, row); err != nil {
+	expires, err := s.renew(ctx, tx, row, now, ttl)
+	if err != nil {
 		return stores.Lease{}, fmt.Errorf("reclaim run %s: %w", r.RunID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -102,18 +102,11 @@ func containsAny(list []string, code string) bool {
 	return false
 }
 
-// retryAfter prefers Retry-After seconds, then the rate-limit reset headers.
+// retryAfter accepts a positive or future Retry-After value, then falls
+// back to the rate-limit reset headers.
 func retryAfter(header http.Header, now time.Time) (time.Duration, bool) {
-	if v := strings.TrimSpace(header.Get("Retry-After")); v != "" {
-		if secs, err := strconv.Atoi(v); err == nil {
-			return time.Duration(secs) * time.Second, true
-		}
-		if when, err := http.ParseTime(v); err == nil {
-			if d := when.Sub(now); d > 0 {
-				return d, true
-			}
-			return 0, true
-		}
+	if d, ok := types.ParseRetryAfter(header, now); ok {
+		return d, true
 	}
 	for name, fallback := range map[string]string{
 		"X-Ratelimit-Reset-Tokens":   "1ms",

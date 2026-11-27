@@ -6,9 +6,17 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
+
+// retryDelay reads Retry-After against the wall clock: positive seconds or
+// a future HTTP date, zero otherwise.
+func retryDelay(header http.Header) time.Duration {
+	d, _ := types.ParseRetryAfter(header, time.Now())
+	return d
+}
 
 // mapError normalizes a non-2xx body: the provider error type runs through
 // the adapter's classifier, the Retry-After header becomes a duration. The
@@ -21,7 +29,7 @@ func mapError(status int, header http.Header, body io.Reader) error {
 		Provider:   providerName,
 		Status:     status,
 		Code:       code,
-		RetryAfter: parseRetryAfter(header),
+		RetryAfter: retryDelay(header),
 		Err:        ioLimit(message),
 	}
 }
