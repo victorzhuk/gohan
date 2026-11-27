@@ -173,8 +173,8 @@ func TestTokenCollision(t *testing.T) {
 		tok := tokenFor(key, "s1", types.EntityEmail, canonical(types.EntityEmail, value))
 		entries := map[string]types.Entity{tok: {Kind: types.EntityEmail, Value: "other@example.com"}}
 		_, _, err := unionToken(value, blockSpan{
-			start: 0,
-			end:   len(value),
+			start:        0,
+			end:          len(value),
 			contributors: []types.Span{{Block: 0, Start: 0, End: len(value), Kind: types.EntityEmail}},
 		}, types.RedactionPolicy{}, key, "s1", entries)
 		if !errors.Is(err, ErrTokenCollision) {
