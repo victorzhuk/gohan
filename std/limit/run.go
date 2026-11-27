@@ -54,38 +54,41 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				}
 				callCtx, cancel := context.WithTimeout(ctx, remaining)
 				defer cancel()
-				attempt, ok := chains.AttemptFrom(callCtx)
+				// One allocation carries the call's context, its attempt
+				// record and the usage it consumed, so the step's per-call
+				// cost stays at a single allocation.
+				state := &callState{Context: callCtx}
+				attempt, ok := chains.AttemptFrom(ctx)
 				if !ok {
-					attempt = chains.NewAttempt()
-					callCtx = chains.WithAttempt(callCtx, attempt)
+					attempt = state.AttemptRecord()
 				}
+				callCtx = state
 				attempt.Meter()
-				var usage types.Usage
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
-						settleUsage(st, ctx, usage, req, p, attempt)
+						settleUsage(st, ctx, state.usage, req, p, attempt)
 						yield(chunk, cerr)
 						return
 					}
 					if chunk.Usage != nil {
-						usage = *chunk.Usage
+						state.usage = *chunk.Usage
 					}
 					if !yield(chunk, nil) {
-						settleUsage(st, ctx, usage, req, p, attempt)
+						settleUsage(st, ctx, state.usage, req, p, attempt)
 						return
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
-						settleUsage(st, ctx, usage, req, p, attempt)
+						settleUsage(st, ctx, state.usage, req, p, attempt)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
-					settleUsage(st, ctx, usage, req, p, attempt)
+					settleUsage(st, ctx, state.usage, req, p, attempt)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
-				settleUsage(st, ctx, usage, req, p, attempt)
+				settleUsage(st, ctx, state.usage, req, p, attempt)
 				if err := st.AfterCharge(limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
@@ -93,6 +96,19 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 		}
 	}
 }
+
+// callState is one model call's per-call state: the call's context, the
+// attempt record the call settles under, and the usage the call consumed.
+// It is a single allocation, and it answers the attempt lookup, so the
+// limit step costs no separate context value for the record.
+type callState struct {
+	context.Context
+	attempt chains.Attempt
+	usage   types.Usage
+}
+
+// AttemptRecord reports the attempt record the call carries.
+func (c *callState) AttemptRecord() *chains.Attempt { return &c.attempt }
 
 // settleUsage charges the usage one model invocation consumed and records
 // the run cost. The cache mark folds in first, so a served prefix prices

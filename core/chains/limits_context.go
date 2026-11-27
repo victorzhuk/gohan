@@ -120,13 +120,25 @@ func WithAttempt(ctx context.Context, a *Attempt) context.Context {
 	return context.WithValue(ctx, attemptKey{}, a)
 }
 
+// attemptCarrier is a context that carries an attempt record without a
+// context value of its own. A step that fuses the record with the rest of
+// its per-call state answers the lookup here, so the record costs no
+// separate context allocation.
+type attemptCarrier interface {
+	AttemptRecord() *Attempt
+}
+
 // AttemptFrom reports the attempt record the context carries, if any.
 func AttemptFrom(ctx context.Context) (*Attempt, bool) {
-	a, ok := ctx.Value(attemptKey{}).(*Attempt)
-	if !ok || a == nil {
-		return nil, false
+	if a, ok := ctx.Value(attemptKey{}).(*Attempt); ok && a != nil {
+		return a, true
 	}
-	return a, true
+	if c, ok := ctx.(attemptCarrier); ok {
+		if a := c.AttemptRecord(); a != nil {
+			return a, true
+		}
+	}
+	return nil, false
 }
 
 // Serve records the profile now serving the call's current attempt.
