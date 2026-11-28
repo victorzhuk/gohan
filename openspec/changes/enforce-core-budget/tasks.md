@@ -12,7 +12,7 @@
 
 ## 3. Boundaries
 
-- [ ] 3.1 Encode package-boundary import rules in `.golangci.yml`. Preserve the leaf rule and Redis lint invocation. Test an allowed and denied import for each rule, including a lookalike prefix.
+- [x] 3.1 Encode package-boundary import rules in `.golangci.yml`. Preserve the leaf rule and Redis lint invocation. Test an allowed and denied import for each rule, including a lookalike prefix.
 - [x] 3.2 Move `KeySource` into `std/redact`. Extend `tools/apicheck -dump-ports` and `tools/gen_types_index.py` narrowly to check the qualified owner and full signature together. Update `tools/package_map.json` as needed. Test the exact owner and signature as a positive control. Test the same name in a wrong package and a wrong signature as separate negative controls. Keep `Block` and `Event` as vocabulary, outside port method sets.
 
 ## 4. Surface
@@ -28,7 +28,7 @@
 - [x] 5.2 Enumerate wave-wide v0 additions, removals and signature changes, including graph constructors and untagged modules. Run `task api:check` separately.
   - Include the new `core/permission.ErrGrantRefused` and the same-signature redefinition of `std/permission.ErrGrantRefused` as the same sentinel. Record the identity change separately from signature changes.
 - [ ] 5.3 Run required gates. Keep this row open until all pass.
-  - `task lint` exits at root type-check: the ignored `scratchpad/oldredact.go` still refers to `types.KeySource`. The repository configuration guard refused the `.golangci.yml` rewrite, so the approved rules are not installed. The positive and lookalike controls passed with a separate config input.
-  - `task spec` passed the types and provenance checks in the isolated checkout. The M4 gate covered 936 of 939 scenarios. The live Kafka, Temporal and Camunda load scenarios and their approved live bindings were absent.
-  - `task test` stopped in the root leg in the isolated checkout. `std/evals` `TestBudget/concurrent_burst_admits_under_budget_and_drains_on_shutdown` observed 60 tokens of window spend instead of 90.
+  - `task lint` passed with the installed boundary rules, including the Redis lint invocation and the synthetic control (19 files, 38 imports, zero violations). The lookalike mutation flagged only `corex`.
+  - `task spec` passed types, provenance and M4 coverage with the pinned live Kafka, Temporal and Camunda engines. All 939 scenarios were covered, with zero failed legs.
+  - `task test` stopped in the root leg in the isolated checkout. The `std/evals` concurrent budget burst test recorded 60 tokens instead of 90. The failure also reproduces before this change: workers can decide to exit before decrementing their live count, so concurrent admission can enqueue a job that no worker will take. Task 5.3 remains open until the race is fixed and the gate passes.
   - `task tools:test` passed (97 tests). `task api:check` passed in the isolated checkout without the stale ignored Go file.
