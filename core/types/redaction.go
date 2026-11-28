@@ -53,7 +53,3 @@ type RedactionMap struct {
 	Session string
 	Entries map[string]Entity
 }
-
-type KeySource interface {
-	Key(ctx context.Context, tenant string) ([]byte, error)
-}

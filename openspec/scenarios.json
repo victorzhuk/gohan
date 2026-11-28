@@ -4698,5 +4698,10 @@
     "capability": "streams",
     "origin": "repair-contract-guards",
     "title": "Negative stream capacity is refused"
+  },
+  "redaction.tokens-use-tenant-key": {
+    "capability": "redaction",
+    "origin": "ADR-0220",
+    "title": "Pseudonyms use the active tenant's key"
   }
 }

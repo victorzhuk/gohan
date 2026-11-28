@@ -185,3 +185,44 @@ func TestTokenCollision(t *testing.T) {
 		}
 	})
 }
+
+func TestTenantKeySource(t *testing.T) {
+	input := []types.Block{types.Text{Text: "Contact anna@example.com"}}
+	keys := map[string][]byte{
+		"tenant-a": []byte("key-a"),
+		"tenant-b": []byte("key-b"),
+	}
+	r := New(KeyFunc(func(_ context.Context, tenant string) ([]byte, error) {
+		key, ok := keys[tenant]
+		if !ok {
+			return nil, fmt.Errorf("redact: no key for tenant %q", tenant)
+		}
+		return key, nil
+	}))
+	t.Run("redaction.tokens-use-tenant-key", func(t *testing.T) {
+		tokens := map[string]string{}
+		for _, tenant := range []string{"tenant-a", "tenant-b"} {
+			key := keys[tenant]
+			ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: tenant}})
+			redacted, mapping, err := r.Redact(ctx, input, types.RedactionPolicy{})
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if mapping.Tenant != tenant {
+				t.Fatalf("mapping.Tenant = %q, want %q", mapping.Tenant, tenant)
+			}
+			want := "Contact " + tokenFor(key, "s1", types.EntityEmail, canonical(types.EntityEmail, "anna@example.com"))
+			text, ok := redacted[0].(types.Text)
+			if !ok {
+				t.Fatalf("redacted[0] is %T, want types.Text", redacted[0])
+			}
+			if text.Text != want {
+				t.Fatalf("text = %q, want %q", text.Text, want)
+			}
+			tokens[tenant] = text.Text
+		}
+		if tokens["tenant-a"] == tokens["tenant-b"] {
+			t.Fatalf("both tenants received the same token: %q", tokens["tenant-a"])
+		}
+	})
+}

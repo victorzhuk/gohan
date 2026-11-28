@@ -27,13 +27,13 @@ type Counter interface {
 type Option func(*Redactor)
 
 type Redactor struct {
-	keys    types.KeySource
+	keys    KeySource
 	counter Counter
 }
 
 func WithCounter(counter Counter) Option { return func(r *Redactor) { r.counter = counter } }
 
-func New(keys types.KeySource, opts ...Option) *Redactor {
+func New(keys KeySource, opts ...Option) *Redactor {
 	r := &Redactor{keys: keys}
 	for _, opt := range opts {
 		opt(r)

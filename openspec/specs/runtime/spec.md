@@ -1,6 +1,6 @@
 # Runtimes and stepper
 
-Capability: `runtime` · Spec v1.5 (ADR-0134) · Source of truth for this capability.
+Capability: `runtime` · Spec v1.6 (ADR-0220) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -86,7 +86,7 @@ Component-level events (`TextDelta`, `ToolStarted`, `ToolFinished`) and the turn
 
 Resume strategies:
 
-- `Replay` (all agent runtimes): `DriveResume` rebuilds `State` from the checkpoint, appends the resume input (approved, rejected, edited, or delivered tool result) and re-executes `Step` from there; completed calls are answered from the journal, never re-executed.
+- `Replay` (all agent runtimes): the caller rebuilds `State` from the checkpoint and applies the resume input (approved, rejected, edited, or delivered tool result) to that restored state before calling `DriveResume`, which re-executes `Step` from there; completed calls are answered from the journal, never re-executed.
 - `Native` (eino ADK and compose graphs): backend checkpoint bytes stored in `State.Backend` (serialized into `Checkpoint.Data` together with the rest of `State`) with `BackendVersion`, which the checkpoint records at suspension time from the suspending runtime through every driver wrapper. Before the token is consumed, gohan decodes the envelope, resolves the pinned effective runtime and validates the backend name against it. Equal versions resume natively when the runtime offers no backend decoder or its decoder accepts the bytes. Ordinary native empty/empty versions consult no decoder. If `BackendVersion` differs from the running adapter or the decoder rejects the bytes, agent flows fall back to `Replay` (`gohan.resume.fallback_replay` increments) and graph flows return `ErrCheckpointIncompatible`. A corrupt envelope is refused before either plan. `Explain` warns when a flow relies on `Native` with no `Replay` path.
 
 ### Run lifecycle (normative ordering)
@@ -260,7 +260,7 @@ ID: `runtime.production-loop-witness`
 
 ### Requirement: Run lifecycle ordering
 
-`Drive` MUST be the only loop for `native`, `eino` and `adkgo` alike: it applies `RunLimits`, emits events, persists per ADR-0048, runs `Replay` as re-execution of `Step` over recorded results, and re-drives `Resuming` runs from the stored `ResumeInput`. A runtime MUST NOT emit `Done`; the harness emits it after `Runs.Finish` returned.
+`Drive` MUST be the only loop for `native`, `eino` and `adkgo` alike: it applies `RunLimits`, emits events, persists per ADR-0048, runs `Replay` as re-execution of `Step` over recorded results, and re-drives `Resuming` runs from the stored `ResumeInput`. Callers MUST apply the resume input to the restored state before calling `DriveResume`. A runtime MUST NOT emit `Done`; the harness emits it after `Runs.Finish` returned.
 
 #### Scenario: suspend order
 ID: `runtime.suspend-order`
