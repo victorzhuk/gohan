@@ -1,0 +1,155 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'adapter/*/v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 45
+    outputs:
+      kind: ${{ steps.kind.outputs.kind }}
+      sha: ${{ steps.identity.outputs.sha }}
+      notes_digest: ${{ steps.notes.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v3.0.0
+        with:
+          version: 3.54.0
+      - name: validate the release tag
+        id: kind
+        run: |
+          kind="$(go run ./tools/release validate --tag "$TAG")"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+      - name: anchor the tagged commit on origin master
+        id: identity
+        run: |
+          sha="$(go run ./tools/release peel --tag "$TAG")"
+          head="$(git rev-parse HEAD)"
+          if [ "$head" != "$sha" ]; then
+            echo "verify: checkout HEAD $head does not match the peeled tag commit $sha" >&2
+            exit 1
+          fi
+          go run ./tools/release on-master --sha "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: verify the root module
+        if: steps.kind.outputs.kind == 'root'
+        timeout-minutes: 15
+        run: |
+          GOWORK=off go build -p 2 ./...
+          task api:check
+      - name: verify the adapter module
+        if: steps.kind.outputs.kind == 'adapter'
+        timeout-minutes: 25
+        run: |
+          go run ./tools/release witness --tag "$TAG"
+          task api:check
+      # The gate reads the recorded Actions attempt evidence at decision
+      # time. A re-run of the ci run replaces the run conclusion and the
+      # attempt job list: a re-run that turns a required job red fails the
+      # next release check, and only a re-run with every required job green
+      # passes.
+      - name: require ci for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 5
+        run: go run ./tools/release ci-gate --sha "${{ steps.identity.outputs.sha }}"
+      - name: prepare release notes
+        id: notes
+        run: |
+          go run ./tools/release notes --tag "$TAG" --out notes.txt
+          echo "digest=$(sha256sum notes.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          wc -c notes.txt
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: validate the release tag
+        id: kind
+        run: |
+          kind="$(go run ./tools/release validate --tag "$TAG")"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+      - name: bind the checkout and the remote tag to the verified commit
+        id: identity
+        run: |
+          expected="${{ needs.verify.outputs.sha }}"
+          head="$(git rev-parse HEAD)"
+          sha="$(go run ./tools/release peel --tag "$TAG")"
+          remote="$(go run ./tools/release remote-sha --tag "$TAG")"
+          if [ "$head" != "$expected" ] || [ "$sha" != "$expected" ] || [ "$remote" != "$expected" ]; then
+            echo "publish: verify pinned $expected, but checkout HEAD is $head, the local tag peels to $sha and the origin tag peels to $remote" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: require ci for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 5
+        run: go run ./tools/release ci-gate --sha "${{ steps.identity.outputs.sha }}"
+      - name: prepare release notes
+        run: |
+          go run ./tools/release notes --tag "$TAG" --out notes.txt
+          digest="$(sha256sum notes.txt | cut -d ' ' -f1)"
+          if [ "$digest" != "${{ needs.verify.outputs.notes_digest }}" ]; then
+            echo "publish: notes digest $digest does not match the verify digest ${{ needs.verify.outputs.notes_digest }}" >&2
+            exit 1
+          fi
+      - name: decide create or accept the existing release
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          action="$(go run ./tools/release accept --tag "$TAG" --sha "${{ steps.identity.outputs.sha }}" --notes notes.txt)"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+      - name: create the release
+        if: steps.decision.outputs.action == 'create'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.kind.outputs.kind }}" = root ]; then
+            gh release create "$TAG" --verify-tag --target "${{ steps.identity.outputs.sha }}" --latest --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" --verify-tag --target "${{ steps.identity.outputs.sha }}" --latest=false --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
+          fi
+      - name: confirm the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 5
+        run: |
+          action="$(go run ./tools/release accept --tag "$TAG" --sha "${{ steps.identity.outputs.sha }}" --notes notes.txt)"
+          if [ "$action" != noop ]; then
+            echo "publish: release $TAG reports $action after create; inspect before retrying" >&2
+            exit 1
+          fi

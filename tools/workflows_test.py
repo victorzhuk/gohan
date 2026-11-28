@@ -224,6 +224,38 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIsNotNone(first_spec, stripped)
         self.assertLess(setup, first_spec, stripped)
 
+    def test_ci_lint_job_installs_task_and_runs_task_lint(self):
+        steps = workflow_jobs(self.ci)["lint"]
+        installs = [s for s in steps if s.startswith("uses: golangci/golangci-lint-action@v9.3.0")]
+        self.assertEqual(len(installs), 1, steps)
+        self.assertIn("version: v2.14.0", installs[0])
+        self.assertIn("install-only: true", installs[0])
+        setup = [i for i, s in enumerate(steps) if s.startswith("uses: arduino/setup-task")]
+        self.assertEqual(len(setup), 1, steps)
+        self.assertIn("version: 3.54.0", steps[setup[0]])
+        lint = [i for i, s in enumerate(steps) if s == "run: task lint"]
+        self.assertEqual(len(lint), 1, steps)
+        self.assertLess(setup[0], lint[0], steps)
+        self.assertFalse(any(s.startswith("run: golangci-lint run") for s in steps), steps)
+
+    def test_ci_test_job_builds_before_tests(self):
+        steps = workflow_jobs(self.ci)["test"]
+        build = [i for i, s in enumerate(steps) if s.startswith("run: task build")]
+        self.assertEqual(len(build), 1, steps)
+        self.assertRegex(steps[build[0]], r"(?m)^timeout-minutes: \d+$", steps)
+        tests = [i for i, s in enumerate(steps) if "task test:race" in s]
+        self.assertEqual(len(tests), 1, steps)
+        self.assertLess(build[0], tests[0], steps)
+
+    def test_taskfile_build_targets_every_workspace_module(self):
+        block = raw_block(self.taskfile, "build")
+        self.assertIn("MODFMT: '{{\"{{.Dir}}\"}}'", block)
+        self.assertIn("go list -m -f '{{.MODFMT}}'", block)
+        self.assertIn("empty module inventory", block)
+        self.assertEqual(block.count('go -C "$dir" build -p 2 ./...'), 1, block)
+        self.assertNotIn("go test", block)
+        self.assertNotIn("tag", block)
+
     def test_race_module_legs_match_test_and_include_redis(self):
         tasks = taskfile_tasks(self.taskfile)
         test_legs = module_legs(tasks["test"])
@@ -273,6 +305,84 @@ class WorkflowsTest(unittest.TestCase):
                 for leg in legs:
                     self.assertLess(up, leg, steps)
                     self.assertLess(leg, down, steps)
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        self.ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+    def test_release_triggers_only_on_version_tags(self):
+        self.assertTrue(self.text.startswith("name: release"), self.text[:80])
+        head = self.text.split("jobs:", 1)[0]
+        self.assertNotIn("pull_request", head)
+        self.assertNotIn("workflow_dispatch", head)
+        self.assertIn("tags:", head)
+        self.assertIn("- 'v*'", head)
+        self.assertIn("- 'adapter/*/v*'", head)
+
+    def test_concurrency_serializes_one_tag_without_cancellation(self):
+        block = self.text.split("concurrency:", 1)[1].split("jobs:", 1)[0]
+        self.assertIn("group: release-${{ github.ref }}", block)
+        self.assertIn("cancel-in-progress: false", block)
+
+    def test_verify_job_is_read_only_and_checks_ci(self):
+        block = raw_block(self.text, "verify")
+        self.assertIn("contents: read", block)
+        self.assertIn("actions: read", block)
+        self.assertNotIn("contents: write", block)
+        self.assertRegex(block, r"(?m)^    timeout-minutes: \d+$")
+        self.assertIn("outputs:", block)
+        self.assertIn("git rev-parse HEAD", block)
+        self.assertIn("on-master --sha", block)
+        self.assertIn("GOWORK=off go build -p 2 ./...", block)
+        self.assertIn("task api:check", block)
+        self.assertIn("witness --tag", block)
+        self.assertIn("ci-gate --sha", block)
+        self.assertIn("notes --tag", block)
+        self.assertIn("notes_digest:", block)
+        self.assertNotIn("release create", block)
+
+    def test_publisher_needs_verify_and_holds_write(self):
+        publish = raw_block(self.text, "publish")
+        self.assertIn("needs: verify", publish)
+        self.assertIn("contents: write", publish)
+        self.assertIn("actions: read", publish)
+        self.assertRegex(publish, r"(?m)^    timeout-minutes: \d+$")
+        self.assertIn("needs.verify.outputs.sha", publish)
+        self.assertIn("git rev-parse HEAD", publish)
+        self.assertIn("remote-sha --tag", publish)
+        self.assertIn("sha256sum notes.txt", publish)
+        self.assertIn("needs.verify.outputs.notes_digest", publish)
+        self.assertIn("ci-gate --sha", publish)
+        self.assertIn("accept --tag", publish)
+
+    def test_publisher_creates_release_only_after_decision(self):
+        publish = raw_block(self.text, "publish")
+        self.assertIn("if: steps.decision.outputs.action == 'create'", publish)
+        self.assertIn(
+            'gh release create "$TAG" --verify-tag --target "${{ steps.identity.outputs.sha }}" --latest --notes-file notes.txt',
+            publish,
+        )
+        self.assertIn(
+            'gh release create "$TAG" --verify-tag --target "${{ steps.identity.outputs.sha }}" --latest=false --notes-file notes.txt',
+            publish,
+        )
+        self.assertIn('if [ "$action" != noop ]', publish)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", publish)
+
+    def test_publication_never_moves_a_tag(self):
+        self.assertNotIn("git push", self.text)
+        self.assertNotRegex(self.text, r"git tag (-f|--delete|-d )")
+        self.assertNotIn("--force", self.text)
+
+    def test_release_tool_required_jobs_match_ci_jobs(self):
+        src = (ROOT / "tools" / "release" / "main.go").read_text()
+        match = re.search(r"requiredJobs = \[\]string\{([^}]*)\}", src)
+        self.assertIsNotNone(match, src)
+        tool_jobs = set(re.findall(r'"([^"]+)"', match.group(1)))
+        ci_jobs = set(workflow_jobs(self.ci.split("\njobs:\n", 1)[1]).keys()) - {"bench"}
+        self.assertEqual(tool_jobs, ci_jobs)
 
 
 def docker_result(returncode, stdout="", stderr=""):

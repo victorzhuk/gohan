@@ -11,7 +11,7 @@ Normative process for `github.com/victorzhuk/gohan` and the `adapter/*` modules 
 
 - Publication evidence, dated 2026-11-10 (ADR-0173): root `v0.2.0` published; `adapter/otel/v0.1.0` is the only published adapter tag; the seven never-pushed local `v1.0.0` draft tags are retired. ADR-0173 set the adapters' first-publication identity at `v0.1.0`, with `adapter/otel` next publishing `v0.1.1`.
 - Publication evidence, dated 2026-11-15: root `v0.3.0` published (`CHANGELOG.md` `[0.3.0]`, tag `v0.3.0` on origin, module-proxy entry). It is the current published root identity.
-- Not published: root `v0.4.0`. It has no tag on origin and no module-proxy entry; `adapter/httpapi` requires it, and nothing calls it released before an isolated published root at that version exists. Per-adapter pins, verifier-required roots and statuses are recorded in `docs/design/architecture.md` §5; `task adapters:verify -- -list` prints the current status.
+- Current cut target: root `v0.4.0`. It is not yet published or downloadable. `adapter/httpapi` requires that version, but its current `go.mod` pin remains `v0.3.0`. Per-adapter pins, verifier-required roots and statuses are recorded in `docs/design/architecture.md` §5; `task adapters:verify -- -list` prints the current status.
 
 `examples/` remains a development workspace consumer, not a release baseline. Its workspace dependencies do not establish an independent release verdict.
 

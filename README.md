@@ -15,6 +15,18 @@
 
 **Status:** Early development, not production ready. Core contracts, driver components, memory stores, governance building blocks, and offline examples are implemented. The public governed native-agent path (`Build` + `WithNativeAgent` + `NewNativeConversation`), `Stack.Explain`, and its HTTP surface `std.ExplainHandler` are implemented. Integration and compatibility review is open. See the [hardening review and next plan](openspec/changes/archive/2026-10-05-m0-hardening/plan.md). Requires Go 1.27.1.
 
+## Install
+
+The next root release is `v0.4.0`. It is a cut target, not yet downloadable. Once published, add it from an existing Go module:
+
+```sh
+go get github.com/victorzhuk/gohan/core@v0.4.0
+```
+
+Import `github.com/victorzhuk/gohan/core` for the framework and `github.com/victorzhuk/gohan/std` for defaults. Optional integrations are separate modules with independent versions. The root release does not publish them.
+
+Before v1, breaking changes are possible. See the [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28) and [compatibility policy](docs/design/compatibility.md).
+
 - [Quickstart](#quickstart)
 - [What is implemented](#what-is-implemented)
 - [Adapter status](#adapter-status)
@@ -25,7 +37,7 @@
 
 ## Quickstart
 
-`examples/quickstart` runs offline: no network, no API keys, no provider account. It appends a user message to a memory session log, drives one scripted turn through `gohan.Drive`, streams text deltas and persists the assistant reply.
+From a repository checkout, `examples/quickstart` runs offline: no network, no API keys, no provider account. It appends a user message to a memory session log, drives one scripted turn through `gohan.Drive`, streams text deltas and persists the assistant reply. This checkout command is not an installation command.
 
 ```
 timeout 2m go -C examples run ./quickstart
@@ -58,7 +70,7 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The published root is `v0.3.0`. The `go.mod` pins for `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` are root `v0.3.0`; those for `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` are `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer. The verifier requires root `v0.4.0` for `adapter/httpapi`; that root version is not published.
+The last recorded published root is `v0.3.0`; `v0.4.0` is the next cut target, not a published dependency. The `go.mod` pins for `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` are root `v0.3.0`; those for `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` are `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer. The verifier requires root `v0.4.0` for `adapter/httpapi`.
 
 ## Task targets
 

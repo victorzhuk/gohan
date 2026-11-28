@@ -6,6 +6,20 @@ tasks:
     cmds:
       - task --list
 
+  build:
+    desc: Build every workspace module from go list -m
+    vars:
+      MODFMT: '{{"{{.Dir}}"}}'
+    cmds:
+      - |
+        set -euo pipefail
+        inventory="$(go list -m -f '{{.MODFMT}}')"
+        [ -n "$inventory" ] || { echo "build: empty module inventory" >&2; exit 1; }
+        for dir in $inventory; do
+          echo "build: $dir"
+          go -C "$dir" build -p 2 ./... || exit $?
+        done
+
   spec:types:
     desc: Generate the types index from docs
     cmds:
