@@ -143,7 +143,7 @@ func TestPreemptedResumeContinue(t *testing.T) {
 		}
 		appendsBeforeResume := log.count()
 
-		continued := collectStream(ResumePreempted(ctx, conv, sus.Token))
+		continued := collectStream(conv.Resume(ctx, sus.Token, Continue()))
 		if continued.err != nil {
 			t.Fatalf("resume: %v", continued.err)
 		}

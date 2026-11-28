@@ -30,9 +30,9 @@ const DefaultSunsetNoticeWindow = 30 * 24 * time.Hour
 
 // WithSunsetNoticeWindow sets how long before ModelProfile.Sunset a
 // pinned profile must still be at Build. A profile inside the window
-// fails the build unless WithSunsetWarnOnly is set. Core declares no
-// window of its own: without this option no sunset gate runs, and std
-// supplies the recommended window.
+// fails the build unless WithSunsetWarnOnly is set. Without this option
+// Build seeds DefaultSunsetNoticeWindow, the mirror of the std policy
+// value std.SunsetNoticeWindow.
 func WithSunsetNoticeWindow(d time.Duration) Option {
 	return func(c *config) error {
 		if d <= 0 {
@@ -54,8 +54,8 @@ func WithSunsetWarnOnly() Option {
 
 // WithControlWait sets how long the permission gate holds an
 // AwaitingControl suspension before the pending call is denied and the run
-// continues. Core declares no wait of its own: without this option the wake
-// is armed at once, and std supplies the recommended wait.
+// continues. Without this option Build seeds permission.DefaultControlWait,
+// the mirror of the std policy value std.ControlWait.
 func WithControlWait(d time.Duration) Option {
 	return func(c *config) error {
 		c.controlWait = d
@@ -64,10 +64,9 @@ func WithControlWait(d time.Duration) Option {
 }
 
 // WithStreamBuffer sets the per-call chunk capacity and the conversation
-// hand-off depth. Core declares no capacity of its own: without this option
-// a call hands one chunk over at a time, and std supplies the recommended
-// capacity. A negative value refuses the build; zero keeps the fallback a
-// consumer-side default covers.
+// hand-off depth. Without this option Build seeds DefaultStreamBuffer, the
+// mirror of the std policy value std.StreamBuffer. A negative value refuses
+// the build; zero keeps the fallback a consumer-side default covers.
 func WithStreamBuffer(capacity int) Option {
 	return func(c *config) error {
 		if capacity < 0 {
@@ -79,9 +78,9 @@ func WithStreamBuffer(capacity int) Option {
 }
 
 // WithLatencyTimeouts sets the per-class connect / first-chunk / idle table
-// a profile's zero ModelTimeout falls back to. Core declares no table of its
-// own: without this option a zero timeout stays a timeout of none, and std
-// supplies the recommended table.
+// a profile's zero ModelTimeout falls back to. Without this option Build
+// seeds defaultTimeouts, the mirror of the std policy value
+// std.LatencyTimeouts.
 func WithLatencyTimeouts(t map[types.LatencyClass][3]time.Duration) Option {
 	return func(c *config) error {
 		c.latencyTimeouts = t

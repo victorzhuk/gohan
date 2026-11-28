@@ -131,7 +131,7 @@ func TestRecoveryContract(t *testing.T) {
 		// continuation is consumed, the lease fails, the run stays
 		// Suspended.
 		var resumeErr error
-		for _, err := range ResumePreempted(ctx, conv, tok) {
+		for _, err := range conv.Resume(ctx, tok, Continue()) {
 			resumeErr = err
 		}
 		if !errors.Is(resumeErr, errFencedInject) {

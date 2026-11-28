@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -27,21 +29,30 @@ func (f *fakeSource) ProviderKey(_ context.Context, profile, _ string) (types.Pr
 	return types.ProviderCredential{}, types.ErrNoProviderKey
 }
 
-type fakeValidator struct {
-	err    error
+type validatingModel struct {
+	fakeModel
+	reject error
 	seen   []types.ProviderCredential
 	probes []string
+	calls  atomic.Int32
 }
 
-func (f *fakeValidator) Validate(_ context.Context, profile string, c types.ProviderCredential) error {
-	f.probes = append(f.probes, profile)
-	f.seen = append(f.seen, c)
-	return f.err
+func (m *validatingModel) Validate(_ context.Context, profile string, c types.ProviderCredential) error {
+	m.probes = append(m.probes, profile)
+	m.seen = append(m.seen, c)
+	return m.reject
+}
+
+func (m *validatingModel) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	m.calls.Add(1)
+	return m.fakeModel.Generate(ctx, req)
+}
+
+func keyModel(name string, mode types.KeyMode, reject error) *validatingModel {
+	return &validatingModel{fakeModel: fakeModel{profile: types.ModelProfile{Name: name, Keys: mode}}, reject: reject}
 }
 
 func TestBuildProviderKeys(t *testing.T) {
-	ctx := context.Background()
-
 	fixtureToken := strings.Join([]string{"t", "o", "k"}, "")
 	fixtureExpired := strings.Join([]string{"expi", "red"}, "")
 
@@ -49,45 +60,44 @@ func TestBuildProviderKeys(t *testing.T) {
 		src := &fakeSource{creds: map[string]types.ProviderCredential{
 			"gpt": {ID: "k1", Token: fixtureToken},
 		}}
-		val := &fakeValidator{err: errors.New("key rejected by provider")}
-		profiles := []types.ModelProfile{{Name: "gpt", Keys: types.PlatformKey}}
+		model := keyModel("gpt", types.PlatformKey, errors.New("key rejected by provider"))
 
-		err := ValidateProviderKeys(ctx, profiles, src, val)
+		_, err := testBuild(WithModels(model), WithProviderKeys(src))
 
-		if !errors.Is(err, val.err) {
-			t.Fatalf("ValidateProviderKeys() = %v, want the validator error", err)
+		if !errors.Is(err, model.reject) {
+			t.Fatalf("Build() = %v, want the validator error", err)
 		}
 		if !strings.Contains(err.Error(), "gpt") {
 			t.Fatalf("error %q does not name the profile", err)
+		}
+		if model.calls.Load() != 0 {
+			t.Fatalf("model generated %d times before the build failed", model.calls.Load())
 		}
 	})
 
 	t.Run("valid key passes", func(t *testing.T) {
 		cred := types.ProviderCredential{ID: "k1", Token: fixtureToken}
 		src := &fakeSource{creds: map[string]types.ProviderCredential{"gpt": cred}}
-		val := &fakeValidator{}
-		profiles := []types.ModelProfile{{Name: "gpt", Keys: types.PlatformKey}}
+		model := keyModel("gpt", types.PlatformKey, nil)
 
-		if err := ValidateProviderKeys(ctx, profiles, src, val); err != nil {
-			t.Fatalf("ValidateProviderKeys() = %v, want nil", err)
+		if _, err := testBuild(WithModels(model), WithProviderKeys(src)); err != nil {
+			t.Fatalf("Build() = %v, want nil", err)
 		}
-		if len(val.seen) != 1 || val.seen[0] != cred {
-			t.Fatalf("validator saw %v, want the resolved credential", val.seen)
+		if len(model.seen) != 1 || model.seen[0] != cred {
+			t.Fatalf("validator saw %v, want the resolved credential", model.seen)
 		}
 	})
 
 	t.Run("missing key fails closed", func(t *testing.T) {
-		src := &fakeSource{}
-		val := &fakeValidator{}
-		profiles := []types.ModelProfile{{Name: "gpt", Keys: types.PlatformKey}}
+		model := keyModel("gpt", types.PlatformKey, nil)
 
-		err := ValidateProviderKeys(ctx, profiles, src, val)
+		_, err := testBuild(WithModels(model), WithProviderKeys(&fakeSource{}))
 
 		if !errors.Is(err, types.ErrNoProviderKey) {
-			t.Fatalf("ValidateProviderKeys() = %v, want ErrNoProviderKey", err)
+			t.Fatalf("Build() = %v, want ErrNoProviderKey", err)
 		}
-		if len(val.probes) != 0 {
-			t.Fatalf("validator ran on a missing key: %v", val.probes)
+		if len(model.probes) != 0 {
+			t.Fatalf("validator ran on a missing key: %v", model.probes)
 		}
 	})
 
@@ -95,29 +105,37 @@ func TestBuildProviderKeys(t *testing.T) {
 		src := &fakeSource{creds: map[string]types.ProviderCredential{
 			"gpt": {ID: "k1", Token: fixtureExpired},
 		}}
-		val := &fakeValidator{err: fmt.Errorf("gohan: key expired for gpt")}
-		profiles := []types.ModelProfile{{Name: "gpt", Keys: types.PlatformKey}}
+		model := keyModel("gpt", types.PlatformKey, fmt.Errorf("gohan: key expired for gpt"))
 
-		err := ValidateProviderKeys(ctx, profiles, src, val)
+		_, err := testBuild(WithModels(model), WithProviderKeys(src))
 
-		if !errors.Is(err, val.err) {
-			t.Fatalf("ValidateProviderKeys() = %v, want the validator error", err)
+		if !errors.Is(err, model.reject) {
+			t.Fatalf("Build() = %v, want the validator error", err)
 		}
 	})
 
 	t.Run("tenant key not validated as platform key", func(t *testing.T) {
 		src := &fakeSource{}
-		val := &fakeValidator{}
-		profiles := []types.ModelProfile{
-			{Name: "tenant-only", Keys: types.TenantKey},
-			{Name: "tenant-or-platform", Keys: types.TenantOrPlatformKey},
-		}
+		only := keyModel("tenant-only", types.TenantKey, nil)
+		orPlatform := keyModel("tenant-or-platform", types.TenantOrPlatformKey, nil)
 
-		if err := ValidateProviderKeys(ctx, profiles, src, val); err != nil {
-			t.Fatalf("ValidateProviderKeys() = %v, want nil", err)
+		if _, err := testBuild(WithModels(only, orPlatform), WithProviderKeys(src)); err != nil {
+			t.Fatalf("Build() = %v, want nil", err)
 		}
-		if len(src.calls) != 0 || len(val.probes) != 0 {
-			t.Fatalf("tenant-key profiles resolved or validated: %v %v", src.calls, val.probes)
+		if len(src.calls) != 0 || len(only.probes) != 0 || len(orPlatform.probes) != 0 {
+			t.Fatalf("tenant-key profiles resolved or validated: %v %v %v", src.calls, only.probes, orPlatform.probes)
+		}
+	})
+
+	t.Run("adapter without validator is not asked", func(t *testing.T) {
+		model := fakeModel{profile: types.ModelProfile{Name: "gpt", Keys: types.PlatformKey}}
+		src := &fakeSource{err: errors.New("source must not be read")}
+
+		if _, err := testBuild(WithModels(model), WithProviderKeys(src)); err != nil {
+			t.Fatalf("Build() = %v, want nil", err)
+		}
+		if len(src.calls) != 0 {
+			t.Fatalf("source read without a validator: %v", src.calls)
 		}
 	})
 }

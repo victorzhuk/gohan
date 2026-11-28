@@ -12,7 +12,7 @@ import (
 
 // defaultTimeouts is the compatibility mirror of the std policy value
 // std.LatencyTimeouts: the per-class connect / first-chunk / idle table a
-// zero profile timeout falls back to when no WithStreamTimeouts option is
+// zero profile timeout falls back to when no WithLatencyTimeouts option is
 // given. It must not be changed independently of std.LatencyTimeouts.
 var defaultTimeouts = map[types.LatencyClass][3]time.Duration{
 	types.Interactive: {5 * time.Second, 10 * time.Second, 15 * time.Second},

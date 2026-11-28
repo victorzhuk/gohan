@@ -3,6 +3,7 @@ package gohan
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -47,6 +48,21 @@ func TestRunLimits(t *testing.T) {
 		}
 		if l.MaxCost != 0 || l.MaxSandboxSeconds != 0 {
 			t.Errorf("unbounded fields = %g/%g, want 0/0", l.MaxCost, l.MaxSandboxSeconds)
+		}
+	})
+
+	t.Run("zero-fields-take-spec-defaults", func(t *testing.T) {
+		s, err := Build(WithLimits("chat", types.RunLimits{MaxDepth: 2, MaxParallelChildren: 4, MaxParallelTools: 4}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		l, ok := s.Limits("chat")
+		if !ok {
+			t.Fatal("limits not installed")
+		}
+		if l.MaxTurns != 20 || l.MaxToolCalls != 50 || l.MaxWallClock != 10*time.Minute ||
+			l.SoftRatio != 0.8 || l.MaxBlobBytes != 256<<20 {
+			t.Errorf("resolved = %+v, want the documented defaults", l)
 		}
 	})
 

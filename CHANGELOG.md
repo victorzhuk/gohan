@@ -20,6 +20,9 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 - `Build` rejects a negative `WithStreamBuffer` value. Omitted, zero and positive values are unchanged.
 - `std/hedge.WithLedger` is removed. Hedge loser usage now charges the run ledger from the call context at the served endpoint's price.
 - A scoped resume without a grant store now also matches `ErrGrantRefused`. `std/permission.ErrGrantRefused` is the same value as `core/permission.ErrGrantRefused`.
+- `types.KeySource` moves to `std/redact.KeySource` with the same method; `std/redact.New` takes the `redact` type.
+- `core.ResumePreempted` is removed. `Conversation.Resume(ctx, token, Continue())` is the same call.
+- `gohan.ValidateProviderKeys` is unexported. `Build` now validates the platform key of every registered model that implements `types.ProviderKeyValidator` against the `WithProviderKeys` source and fails naming the profile.
 
 - A base flow with a private-read tool and a per-request untrusted exfiltration tool now fails conversation construction with `types.ErrTaintTrifecta` instead of running.
 - `Build` now resolves one effective `RunLimits` for every registered native and foreign flow, including definition-registered flows. A flow with neither a named `WithLimits` entry nor an installed baseline fails `Build` naming the flow; an all-zero named set without a baseline fails before defaults. Zero required fields inherit the baseline, then the documented defaults; zero `MaxCost`, `MaxSandboxSeconds` and `ConsumerStall` stay unbounded. `WithoutLimits()` still omits the preset's limit middleware and limit chain step, and therefore also its baseline, so a limit-less flow built through it is rejected rather than silently unbounded.

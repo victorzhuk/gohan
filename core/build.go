@@ -201,8 +201,9 @@ func promptRefs(natives []NativeSpec, foreign []ForeignSpec) []PromptRef {
 }
 
 // Build applies the options and validates everything knowable before the
-// first call: option bounds, and the strategy resolution each configured
-// flow resolves to. Flows validate further in their constructors.
+// first call: option bounds, the platform key of each model that
+// validates one, and the strategy resolution each configured flow
+// resolves to. Flows validate further in their constructors.
 func Build(opts ...Option) (*Stack, error) {
 	cfg := config{
 		logger:          slog.New(slog.DiscardHandler),
@@ -254,6 +255,11 @@ func Build(opts ...Option) (*Stack, error) {
 	for _, m := range cfg.models {
 		p := m.Profile()
 		profiles[p.Name] = p
+		if v, ok := m.(types.ProviderKeyValidator); ok && cfg.keys != nil {
+			if err := validateProviderKeys(context.Background(), []types.ModelProfile{p}, cfg.keys, v); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := checkSunsets(cfg.logger, cfg.telemetry, cfg.sunsetWindow, cfg.sunsetWarnOnly, profiles); err != nil {
 		return nil, err
