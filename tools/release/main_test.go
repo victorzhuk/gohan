@@ -25,6 +25,10 @@ func failRunner(stderr string) runner {
 	return func([]string) (string, string, error) { return "", stderr, errors.New("exit status 1") }
 }
 
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
 const testInventory = `adapter/adkgo       eligible   TestConformance
 adapter/agui        pending:root v0.3.0 lacks types.EventMeta.ChildRunID  -
 adapter/e2b         blocked:needs a live E2B cloud credential (E2B_API_KEY) and network transport  -
@@ -283,6 +287,12 @@ func TestWriteNotes(t *testing.T) {
 	}
 	if err := writeNotes("adapter/e2b/v0.1.0", "", &stdout); err == nil {
 		t.Fatal("notes for a blocked module accepted")
+	}
+	if err := writeNotes("v0.4.0", "", errWriter{}); err == nil {
+		t.Fatal("stdout write error swallowed for stdout notes")
+	}
+	if err := writeNotes("adapter/otel/v0.1.1", out, errWriter{}); err == nil {
+		t.Fatal("stdout write error swallowed for file notes")
 	}
 }
 
@@ -691,6 +701,9 @@ func TestRunDispatch(t *testing.T) {
 	if strings.TrimSpace(stdout.String()) != "adapter" {
 		t.Fatalf("validate printed %q", stdout.String())
 	}
+	if err := run([]string{"validate", "--tag", "adapter/otel/v0.1.1"}, errWriter{}); err == nil {
+		t.Fatal("validate with a failing writer accepted")
+	}
 	stdout.Reset()
 	if err := run([]string{"bogus"}, &stdout); err == nil {
 		t.Fatal("unknown subcommand accepted")
@@ -704,5 +717,18 @@ func TestRunDispatch(t *testing.T) {
 	}
 	if err := run([]string{}, &stdout); err == nil {
 		t.Fatal("empty invocation accepted")
+	}
+	notes := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(notes, []byte("Root note.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stubRunners(t,
+		okRunner(shaFlagTest+"\trefs/tags/v0.4.0^{}\n"),
+		failRunner("gh: Not Found (HTTP 404)"),
+		nil,
+		okRunner(testInventory),
+	)
+	if err := run([]string{"accept", "--repo", "owner/repo", "--tag", "v0.4.0", "--sha", shaFlagTest, "--notes", notes}, errWriter{}); err == nil {
+		t.Fatal("accept with a failing writer accepted")
 	}
 }

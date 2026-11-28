@@ -628,13 +628,17 @@ func writeNotes(tagFlag, outFlag string, stdout io.Writer) error {
 		}
 	}
 	if outFlag == "" {
-		fmt.Fprint(stdout, notes)
+		if _, err := fmt.Fprint(stdout, notes); err != nil {
+			return err
+		}
 		return nil
 	}
 	if err := os.WriteFile(outFlag, []byte(notes), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", outFlag, err)
 	}
-	fmt.Fprintf(stdout, "notes: wrote %d bytes to %s\n", len(notes), outFlag)
+	if _, err := fmt.Fprintf(stdout, "notes: wrote %d bytes to %s\n", len(notes), outFlag); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -658,19 +662,25 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(stdout, t.kind)
+		if _, err := fmt.Fprintln(stdout, t.kind); err != nil {
+			return err
+		}
 	case "peel":
 		sha, err := peelTag(*tagFlag)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(stdout, sha)
+		if _, err := fmt.Fprintln(stdout, sha); err != nil {
+			return err
+		}
 	case "remote-sha":
 		sha, err := remoteTagSHA(*tagFlag)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(stdout, sha)
+		if _, err := fmt.Fprintln(stdout, sha); err != nil {
+			return err
+		}
 	case "on-master":
 		if !shaRe.MatchString(*shaFlag) {
 			return fmt.Errorf("on-master needs the exact tagged commit sha, got %q", *shaFlag)
@@ -691,7 +701,9 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(stdout, action)
+		if _, err := fmt.Fprintln(stdout, action); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unknown subcommand %q", cmd)
 	}
