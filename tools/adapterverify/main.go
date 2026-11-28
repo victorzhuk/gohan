@@ -75,13 +75,13 @@ func (s moduleStatus) String() string {
 // exactly once: a module on disk without an entry here fails the run as
 // unknown, and a release-eligible module without witnesses fails the run.
 var moduleStatuses = map[string]moduleStatus{
-	"adkgo":       {},
+	"adkgo":       {kind: statusPending, reason: "root v0.2.0 lacks gohan.WithLimitBaseline and types.RunInfo.DefinitionVersion"},
 	"agui":        {kind: statusPending, reason: "root v0.3.0 lacks types.EventMeta.ChildRunID, types.AssistantMessage.MessageID, gohan.MetaStream"},
 	"anthropic":   {kind: statusPending, reason: "root v0.2.0 lacks adapter/internal/sse and types.ParseRetryAfter"},
 	"cel":         {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
-	"docker":      {},
+	"docker":      {kind: statusPending, reason: "root v0.2.0 lacks types.DeniedAddress"},
 	"e2b":         {kind: statusBlocked, reason: "needs a live E2B cloud credential (E2B_API_KEY) and network transport"},
-	"eino":        {},
+	"eino":        {kind: statusPending, reason: "root v0.2.0 lacks gohan.WithLimitBaseline and foreign checkpoint rejection"},
 	"httpapi":     {kind: statusPending, reason: "root " + httpapiPendingTag},
 	"jev":         {},
 	"langfuse":    {kind: statusPending, reason: "root v0.3.0 lacks std/skills"},

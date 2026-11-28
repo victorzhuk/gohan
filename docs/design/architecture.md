@@ -237,13 +237,13 @@ Release readiness is three separate facts per adapter, and none of them implies 
 
 | Adapter | `go.mod` pin | Verifier-required root | Verifier status |
 |---|---|---|---|
-| `adapter/adkgo` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/adkgo` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `gohan.WithLimitBaseline` and `types.RunInfo.DefinitionVersion` |
 | `adapter/agui` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `types.EventMeta.ChildRunID`, `types.AssistantMessage.MessageID`, `gohan.MetaStream` |
 | `adapter/anthropic` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `adapter/internal/sse` and `types.ParseRetryAfter` |
 | `adapter/cel` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `core/flowdef` |
-| `adapter/docker` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/docker` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `types.DeniedAddress` |
 | `adapter/e2b` | `v0.2.0` | `v0.2.0` | blocked: needs a live E2B cloud credential (`E2B_API_KEY`) and network transport |
-| `adapter/eino` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/eino` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `gohan.WithLimitBaseline` and the foreign-checkpoint refusal |
 | `adapter/httpapi` | `v0.3.0` | `v0.4.0` | pending: root `v0.4.0` |
 | `adapter/jev` | `v0.2.0` | `v0.2.0` | eligible |
 | `adapter/langfuse` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `std/skills` |
@@ -275,7 +275,7 @@ Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
 - The last recorded published root tag is `v0.3.0`; `v0.4.0` is the next cut target, not publication evidence. Adapter tags use the module-directory prefix; `adapter/otel/v0.1.0` is the only recorded published adapter tag. Publication evidence is dated in `docs/design/compatibility.md`.
-- `task adapters:verify` checks isolated copies with `GOWORK=off`, verifies the published dependency contract, builds and runs full conformance with required passing test events. CI's `release-verify` job invokes it and needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. The task creates no tag or publication; workspace replacements cannot satisfy its verdict.
+- `task adapters:verify` checks isolated copies with `GOWORK=off`, verifies the published dependency contract, builds and runs full conformance with required passing test events. CI's `release-verify` job invokes it; the default sweep skips pending and blocked modules, so the Docker sandbox and PostgreSQL testcontainer legs run only once those adapters verify against a root shipping their missing surface. The task creates no tag or publication; workspace replacements cannot satisfy its verdict.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.
 

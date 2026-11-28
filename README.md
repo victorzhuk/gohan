@@ -114,7 +114,7 @@ The v1-candidate declaration is a shape decision, not a passed gate. Read it as 
 
 - **HTTP API release is pending.** `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. The adapter's release awaits root `v0.4.0`; see [architecture](docs/design/architecture.md#5-repository-layout-and-modules) and [compatibility](docs/design/compatibility.md).
 - **A module with no tag is skipped, not compared.** `api:check` prints that it skipped a module and exits 0. An untagged module therefore reports no incompatibility, which is weaker evidence than a clean diff.
-- **Workspace success is not release verification.** `task adapters:verify` checks the published dependency contract and runs full conformance on isolated adapter copies with `GOWORK=off`. Required conformance entry points must pass; missing prerequisites fail verification. CI's `release-verify` job needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. The task runs independently of the examples workspace and creates no tag or publication.
+- **Workspace success is not release verification.** `task adapters:verify` checks the published dependency contract and runs full conformance on isolated adapter copies with `GOWORK=off`. Required conformance entry points must pass; missing prerequisites fail verification. CI's `release-verify` job runs the default sweep, which skips pending and blocked modules; the Docker sandbox and PostgreSQL testcontainer legs run only once those adapters verify against a root that ships their missing surface. The task runs independently of the examples workspace and creates no tag or publication.
 
 ## A note on exactly-once
 
