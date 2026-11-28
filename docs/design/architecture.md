@@ -32,7 +32,7 @@ tools ── are driving adapters: they call use cases / repositories, like HTTP
                          │ backend calls governed components
             ┌────────────▼───────────┐       ┌───────────▼────────────┐
             │ Governed Model chain   │       │ Governed Tool chain    │
-            │ (canonical order §6.8) │       │ (canonical order §6.8) │
+            │ (canonical chain     ) │       │ (canonical chain     ) │
             └────────────┬───────────┘       └───────────┬────────────┘
                          │                               │
           adapter/openai|anthropic|eino|adkgo      your tools, eino/adk tools, tool/exec
@@ -41,6 +41,8 @@ tools ── are driving adapters: they call use cases / repositories, like HTTP
                          │
      Stores: SessionLog · Checkpoints · Journal · Runs · AuditLog · EventLog    Telemetry: OTel spans + metrics
 ```
+
+The canonical chain is the `chains` requirement *Canonical chain* (`openspec/specs/chains/spec.md`).
 
 `Runs` keeps its frozen method set. The optional `CheckpointRuns` surface adds `SuspensionToken` and token-fenced `ResumingCheckpoint`; both `MemoryRuns` and PostgreSQL `Runs` implement it.
 
@@ -77,24 +79,7 @@ New capabilities are frozen until M0 ships; later grill rounds append to `docs/b
 
 A service registers its flow as a **native definition** and takes its handle from the constructor. Nothing passes a runtime or a stepper: the definition is the only thing a service writes, and the handle is what the conversation is obtained from.
 
-```go
-stack, err := gohan.Build(
-	gohan.WithModels(model),
-	gohan.WithStores(stores.Stores{SessionLog: sessions}),
-	gohan.WithNativeAgent(gohan.NativeSpec{
-		Request:  gohan.FlowRequest{Name: "quickstart"},
-		Profile:  "scripted",
-		Assemble: assemble,
-	}),
-)
-if err != nil {
-	return err
-}
-conv, err := gohan.NewNativeConversation(stack, "quickstart",
-	gohan.WithConversationRuns(stores.NewMemoryRuns()),
-	gohan.WithConversationEventLog(stores.NewMemoryEventLog()),
-)
-```
+The executable construction is the shipped quickstart: [`examples/quickstart/main.go`](../../examples/quickstart/main.go), function `Run`. It builds the stack from `std.Defaults()` plus `WithStores`, `WithModels`, `WithLimitBaseline` and `WithNativeAgent(gohan.NativeSpec{…})`, takes the conversation from `NewNativeConversation(stack, "quickstart", …)` and streams one `Send`. `TestQuickstartOffline` in `examples/quickstart/main_test.go` asserts that run, and `timeout 2m go -C examples run ./quickstart` runs it offline. The example is the reference for the exact option set: `Build` rejects a registered flow that has neither a named `WithLimits` entry nor an installed baseline (see *Per-run accounting*).
 
 `WithNativeAgent(gohan.NativeSpec)` is a `Build` option, so the definition is registered before `Build` runs. `NativeSpec` carries what the flow requests at build time and what it runs: the validated `FlowRequest` (whose name is the flow name), the model `Profile` name, the `Instruction` blocks, the `Tools`, the `Assemble` function, the `chains.ModelChain` and `chains.ToolChain` to run, and the flow's own `Decider` — the tool policy the batch gate consults before any call executes. The tool list has one source: `Request.Tools` is derived from `Tools` during resolution, never supplied independently. A nil `Decider` keeps the default gate — read-only and idempotent calls pass, side effects ask, a decider error asks rather than widening permission.
 
@@ -189,36 +174,88 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     taint/ (policy, matcher)  state/ (shared state, JSON Patch)  cache/  tokens/ (Heuristic estimator)
     flow/        recipes: Extract, Classify, Route, MapReduce, Pipeline, RAG, Judge/Refine; Compile(flowdef)
     flowdef/     JSON/YAML front-end (stdlib only)
+    flags/       static and env flag source, frozen-snapshot evaluation, freshness watcher
+    hedge/       second model attempt beside a slow primary
+    redact/      redaction rules, HMAC Redactor, KeySource, EraseSubject
+    tool/provider/      provider-executed tools: the model provider runs them inside the model call
+    notify/webhook/     run notices as signed Standard Webhooks POSTs
+    internal/yamlmini/  restricted YAML subset parser (stdlib only)
+  internal/                                   importable within the root import-path subtree
+    attemptkey/            context key for a model call's served attempt record
+    compat/requesthuman/   frozen legacy request_human descriptor for the deprecated core.NewRequestHumanTool
+    tooldefaults/          neutral tool baseline: per-effect timeout table and inline output cap
+  adapter/internal/sse                       SSE decoding for the provider adapters (root module)
+  tools/                                      gate tools: Go commands and Python scripts; import no project package
+    adapterverify/  apicheck/  apigencheck/  examplelint/  lintbudget/  loadgate/
+    performance_gate.go  spec_legs.py  spec_coverage.py  gen_types_index.py  live_engines.py
   testkit/
     gohantest/   scripted model, record/replay, fakes, fault injection, leak checks
     conformance/ runtime, chain, flow, model suites
     storetest/   SessionLog, Checkpoints, Journal, Runs, EventLog, AuditLog suites
     sandboxtest/ sandbox conformance suite (policy, egress, timeout)
+    loadtest/    fault injection over store ports and a bounded concurrent run driver
   adapter/                                    ← each directory is its OWN module with its own version
     anthropic/   Model                                                         ON DISK
     docker/      Sandbox (dev)                                                ON DISK     docker client
     eino/        runtime, graph flows, Model/Tool bridges         ON DISK     github.com/cloudwego/eino
+      einoflow/      public graph helpers: eino graphs as governed flows
+                     (FromRunnable, ModelNode, ToolsNode, Check)
     openai/      Model (OpenAI, vLLM, OpenAI-compatible gateways)             ON DISK
     otel/        telemetry: borrowed providers or owned export pipeline        ON DISK
     postgres/    Stores + CompleteTx                                          ON DISK  pgx, embedded SQL migrations
+      cmd/gohan-postgres/   migrate and maintain commands
+      internal/             history, migrate and maintain verbs, pgx transaction lint, container tests
     adkgo/       runtime, workflow flows, Model/Tool bridges      ON DISK     google.golang.org/adk
+      adkflow/       public graph helpers: adk-go v2 workflow graphs as governed flows
+                     (FromWorkflow, ModelNode, ToolsNode, Check)
     mcp/         client + server (2026-07-28)                    ON DISK     official go-sdk
+      internal/schema/    JSON Schema (2020-12) validation
     redis/       Limiter with quota pools + admission control, EventLog       ON DISK     go-redis
     jev/         Decider                                  ON DISK     blocked live transport (no official Jev API)
     langfuse/    PromptSource, SkillSource, RecordSink, datasets  ON DISK   OTLP
     openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
     agui/        AG-UI server transport (SSE, WebSocket)  ON DISK
-    httpapi/     REST + SSE transport generated from api/gohan.yaml  ON DISK  ogen; release pending root v0.4.0
+    httpapi/     REST + SSE transport generated from api/gohan.yaml  ON DISK  ogen; verifier pending root v0.4.0
+      gen/               ogen-generated server contracts
     cel/         ExprLang (default)                       ON DISK     cel-go
     lispico/     definition front-end, restricted ExprLang  ON DISK  go-lispico
     e2b/         Sandbox                                  ON DISK  live verification blocked
   examples/                                   ONE module depending on all adapters; each example is a runnable
                                               service with fixtures, cassettes and acceptance tests
     quickstart/  excursions/  kafka-refunds/  temporal-travel/  camunda-invoice/
+    data-analyst/  research-report/  support-triage/  invoice-extraction/  ops-agent/
+    pr-review/  catalog-enrichment/
+    testinfra/   shared Postgres test container for the full-tag example suites
   docs/
 ```
 
-All listed adapter modules exist on disk. Release-eligible modules have conformance witnesses in `tools/adapterverify`; this does not imply that a release verification run has passed. `adapter/e2b` has a blocked live admission pending an E2B credential and network transport. `adapter/jev` has offline fixture coverage; its live transport remains blocked pending official API documentation and an endpoint. The three live-load legs require Kafka, Temporal and Camunda/Zeebe infrastructure. Provider-live example legs also carry blocked admissions pending credentials. `adapter/httpapi` is pending root `v0.4.0`: its current `go.mod` requires `v0.3.0`, while its generated server contracts require the later release. `adapter/openai` and `adapter/anthropic` are pending the root release that ships `adapter/internal/sse` and `types.ParseRetryAfter`, and `adapter/postgres` and `adapter/redis` are pending the release that ships `stores.ErrCompactionPayload` and `stores.ErrCompactionConflict` (ADR-0217). Their `go.mod` pins stay at `v0.2.0`, `v0.2.0`, `v0.2.0` and `v0.3.0`. Bump each pin and restore its eligibility in `tools/adapterverify` only after that root is published, then verify the module with `GOWORK=off` and no replacement before its release.
+The map selectively lists packages across all nineteen workspace modules. It is descriptive, not an access rule: a package it does not name stays importable under Go's rules. A directory named `internal` restricts imports to the import-path subtree rooted at its parent: for example, `internal/` to the root import-path subtree, `std/internal/` to the `std/` subtree, and an adapter's `internal/` to that adapter's subtree.
+
+All listed adapter modules exist on disk. `adapter/e2b` has a blocked live admission pending an E2B credential and network transport. `adapter/jev` has offline fixture coverage; its live transport remains blocked pending official API documentation and an endpoint. The three live-load legs require Kafka, Temporal and Camunda/Zeebe infrastructure. Provider-live example legs also carry blocked admissions pending credentials.
+
+Release readiness is three separate facts per adapter, and none of them implies another: the root version the module's `go.mod` pins, the root version `task adapters:verify` requires (`expectedRoots` in `tools/adapterverify/main.go`), and the verifier's status. `task adapters:verify -- -list` prints the status: `eligible` means the verifier runs the module's full conformance from an isolated copy, `pending` names the root surface the pinned release lacks, and `blocked` names the missing credential or transport. An eligible status is not a passed verification run, and a local tag or a pin is not publication evidence. Publication evidence is dated in `docs/design/compatibility.md`.
+
+| Adapter | `go.mod` pin | Verifier-required root | Verifier status |
+|---|---|---|---|
+| `adapter/adkgo` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/agui` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `types.EventMeta.ChildRunID`, `types.AssistantMessage.MessageID`, `gohan.MetaStream` |
+| `adapter/anthropic` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `adapter/internal/sse` and `types.ParseRetryAfter` |
+| `adapter/cel` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `core/flowdef` |
+| `adapter/docker` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/e2b` | `v0.2.0` | `v0.2.0` | blocked: needs a live E2B cloud credential (`E2B_API_KEY`) and network transport |
+| `adapter/eino` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/httpapi` | `v0.3.0` | `v0.4.0` | pending: root `v0.4.0` |
+| `adapter/jev` | `v0.2.0` | `v0.2.0` | eligible |
+| `adapter/langfuse` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `std/skills` |
+| `adapter/lispico` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `core/flowdef` |
+| `adapter/mcp` | `v0.3.0` | `v0.3.0` | eligible |
+| `adapter/openai` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `adapter/internal/sse` and `types.ParseRetryAfter` |
+| `adapter/openfeature` | `v0.3.0` | `v0.3.0` | eligible |
+| `adapter/otel` | `v0.3.0` | `v0.3.0` | eligible |
+| `adapter/postgres` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `stores.ErrCompactionPayload` and `stores.ErrCompactionConflict` |
+| `adapter/redis` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `stores.ErrCompactionPayload` and `stores.ErrCompactionConflict` |
+
+`adapter/httpapi` is the one module whose required root differs from its pin: it stays pending until root `v0.4.0` is published, and its pin and its status move together with that release. A pending module becomes eligible only when the root release that ships its missing surface is published: bump its pin, replace its `moduleStatuses` entry in `tools/adapterverify/main.go`, then verify the module with `GOWORK=off` and no replacement. A default sweep that skips a pending or blocked module reports an incomplete result; an explicit `-mod` request for one exits nonzero.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 
@@ -237,7 +274,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The latest root tag is `v0.3.0`. Adapter tags use the module-directory prefix; `adapter/otel/v0.1.0` is present.
+- The latest published root tag is `v0.3.0`. Adapter tags use the module-directory prefix; `adapter/otel/v0.1.0` is the only published adapter tag. Publication evidence is dated in `docs/design/compatibility.md`.
 - `task adapters:verify` checks isolated copies with `GOWORK=off`, verifies the published dependency contract, builds and runs full conformance with required passing test events. CI's `release-verify` job invokes it and needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. The task creates no tag or publication; workspace replacements cannot satisfy its verdict.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.
@@ -251,4 +288,4 @@ Rules:
 5. Services should import adapters only from their infrastructure/wiring packages; the repository does not enforce this guidance. The examples lint leg enforces a narrower boundary: an example imports neither root-module internal packages nor another example's packages. Its own subpackages and `examples/testinfra` remain allowed.
 6. `Explain` is a library call. There is no external CLI: a service exposes it as its own `explain` subcommand and/or mounts `std.ExplainHandler` on a debug port.
 
-Tooling: Go 1.27 (see §6.0), `go.work`, Taskfile, golangci-lint and govulncheck via `task security:scan`, which scans every workspace module reported by `go list -m`, testcontainers, `-race` everywhere. Depguard encodes the package boundaries of §4.2a on the root module: `core` imports only the standard library and the `core` and `internal` trees, `std` additionally the `std` tree, `core/types` only the standard library, and the root `internal`, `tools` and `testkit` trees the standard library and the `core`, `std`, `internal` and `testkit` trees; leaf packages never import the driver or `core/runtime`. An entry names one package (`$` suffix) or one package tree (trailing slash), never a string prefix, test files are exempt, and `go run ./tools/lintbudget` in `task lint` proves each rule against allowed, denied and lookalike imports. Existing imports the lists admit: `std` packages import the driver package as well as the floor, `internal` imports only `core/types`, `tools` imports no project package, and `testkit` imports the driver, the floor, `std` and its own `gohantest`.
+Tooling: Go 1.27.1 (`go 1.27.1` in every workspace `go.mod`; shipped root-module packages use the standard library only, see `docs/design/go-baseline.md`), `go.work`, Taskfile, golangci-lint and govulncheck via `task security:scan`, which scans every workspace module reported by `go list -m`, testcontainers, `-race` everywhere. Depguard encodes the package boundaries of §4.2a on the root module: `core` imports only the standard library and the `core` and `internal` trees, `std` additionally the `std` tree, `core/types` only the standard library, and the root `internal`, `tools` and `testkit` trees the standard library and the `core`, `std`, `internal` and `testkit` trees; leaf packages never import the driver or `core/runtime`. An entry names one package (`$` suffix) or one package tree (trailing slash), never a string prefix, test files are exempt, and `go run ./tools/lintbudget` in `task lint` proves each rule against allowed, denied and lookalike imports. Existing imports the lists admit: `std` packages import the driver package as well as the floor, `internal` imports only `core/types`, `tools` imports no project package, and `testkit` imports the driver, the floor, `std` and its own `gohantest`.

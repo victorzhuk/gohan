@@ -52,20 +52,20 @@ Current boundaries: `std/flow.Extract` and `Classify` do more than a bare model 
 
 ## Adapter status
 
-No adapter module remains planned: all listed adapters are on disk. Release status is determined per adapter; see [architecture](docs/design/architecture.md#43-adapter-roles) for roles and limitations.
+No adapter module remains planned: all listed adapters are on disk. Release status is determined per adapter; see [architecture](docs/design/architecture.md#43-adapter-roles) for roles and limitations. Release readiness is three separate facts per adapter: the root version its `go.mod` pins, the root version `task adapters:verify` requires, and the verifier's status. `task adapters:verify -- -list` prints the status, and [architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) records all three.
 
 ## Modules
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The published root is `v0.3.0`. The `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` adapters require root `v0.3.0`; `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` require `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer.
+The published root is `v0.3.0`. The `go.mod` pins for `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` are root `v0.3.0`; those for `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` are `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer. The verifier requires root `v0.4.0` for `adapter/httpapi`; that root version is not published.
 
 ## Task targets
 
-[Task](https://taskfile.dev) v3, installed in CI at 3.54.0.
+[Task](https://taskfile.dev) v3, installed in CI at 3.54.0. `Taskfile.yml` is the authoritative inventory; `task --list` prints every target.
 
 ```
-task spec           # spec:types, then spec:gate
+task spec           # spec:types, then spec:ledger, then spec:gate
 task spec:types     # regenerate docs/design/types.md; fails on duplicate or undefined identifiers
 task spec:coverage  # scenarios without a subtest, and subtests named like an unregistered ID
 task spec:gate      # coverage gate across every module in the workspace (GATE overrides the milestone)

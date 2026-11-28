@@ -9,7 +9,7 @@ gohan fixes the structure, governance, identity, durability and telemetry of AI-
 _Avoid_: spec (bare), module, package
 
 **Scenario ID**:
-A stable `<capability>.<slug>` identifier registered in `openspec/scenarios.json`; exactly one subtest carries it as its name.
+A stable `<capability>.<slug>` identifier registered in `openspec/scenarios.json`. By default exactly one subtest carries it as its name. An approved multi-owner entry in `openspec/scenario_bindings.json` lists the packages and test paths that may also carry it, each with its reason; the gate rejects any other second owner, an approved entry whose owner did not run, and an entry without a reason.
 _Avoid_: requirement, test, case, tag
 
 **Contract tier**:
@@ -51,6 +51,7 @@ _Avoid_: integration test, example (each is also shipped as an `examples/` servi
 ## Relationships
 
 - A **capability spec** owns **scenario IDs**; a **change**'s **task rows** name the IDs they turn green.
+- A **scenario ID** has one owner by default; an approved multi-owner entry in `openspec/scenario_bindings.json` enumerates every package and test path that may carry it.
 - One **task row** contains several **chunks**; one **chunk** closes one to four **scenario IDs**.
 - A **milestone** gate is the set of **scenario IDs** that are neither green nor **deferred** to a later milestone.
 - The **core budget rule** decides which module a **chunk** lands in.
@@ -63,6 +64,6 @@ _Avoid_: integration test, example (each is also shipped as an `examples/` servi
 ## Flagged ambiguities
 
 - `origin` carries two meanings: the **acceptance source** of a scenario in `scenarios.json`, and the provenance of a stored block (`Origin`, `messages`). Name them separately.
-- "spec" names both a **capability spec** (normative) and the superseded v0.13 monolith at `docs/gohan-spec.md` and `docs/archive/gohan-spec-v0.13.md`. Name the file.
+- "spec" names both a **capability spec** (normative) and the superseded v0.13 monolith at `docs/archive/gohan-spec-v0.13.md`. Name the file.
 - "state" names a stepper's `State` (`runtime`), a run's `RunState` (`stores`), `SharedState` (`agui`) and durable **working state** (`working-state`). Name which.
 - "test" names both a Go test function and the subtest whose name is a **scenario ID**; only the latter satisfies scenario binding.
