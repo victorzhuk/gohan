@@ -125,16 +125,12 @@ func replayModelStep(ctx context.Context, st runtime.State, env *turnEnv, entry 
 	asst := types.Message{ID: assistantID(env.turn), Role: types.RoleAssistant, Blocks: []types.Block{types.Text{Text: reply.String()}}}
 	retainReasoning(&asst, reasoning.String())
 	env.msgs = append(env.msgs, asst)
-	if h, ok := historyAppenderFrom(ctx); ok {
-		appended := []types.Message{asst}
-		v, err := h.Append(ctx, st.HistoryVersion, appended...)
-		if err != nil {
-			return st, nil, runtime.Continue, err
-		}
-		st.HistoryVersion = v
-		asst = appended[0]
-		env.msgs[len(env.msgs)-1] = asst
+	appended := []types.Message{asst}
+	if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, appended...); err != nil {
+		return st, nil, runtime.Continue, err
 	}
+	asst = appended[0]
+	env.msgs[len(env.msgs)-1] = asst
 	env.flushDeltas(ctx)
 	return st, []types.Event{types.AssistantMessage{Turn: env.turn, Message: asst, MessageID: asst.ID}}, runtime.DoneStatus, nil
 }
@@ -153,15 +149,11 @@ func persistTruncatedTurn(ctx context.Context, st runtime.State, env *turnEnv, t
 		Repaired:  env.repaired,
 		MaxTokens: retry,
 	}}
-	if h, ok := historyAppenderFrom(ctx); ok {
-		appended := []types.Message{msg}
-		v, aerr := h.Append(ctx, st.HistoryVersion, appended...)
-		if aerr != nil {
-			return st, aerr
-		}
-		st.HistoryVersion = v
-		msg = appended[0]
+	appended := []types.Message{msg}
+	if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, appended...); err != nil {
+		return st, err
 	}
+	msg = appended[0]
 	env.truncated = attempt
 	env.maxTokens = retry
 	env.msgs = append(env.msgs, msg)
@@ -188,15 +180,11 @@ func persistRepairedTurn(ctx context.Context, st runtime.State, env *turnEnv, re
 		Repaired:  attempt,
 		MaxTokens: env.maxTokens,
 	}
-	if h, ok := historyAppenderFrom(ctx); ok {
-		appended := []types.Message{asst, prompt}
-		v, aerr := h.Append(ctx, st.HistoryVersion, appended...)
-		if aerr != nil {
-			return st, aerr
-		}
-		st.HistoryVersion = v
-		asst, prompt = appended[0], appended[1]
+	appended := []types.Message{asst, prompt}
+	if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, appended...); err != nil {
+		return st, err
 	}
+	asst, prompt = appended[0], appended[1]
 	env.repaired = attempt
 	env.msgs = append(env.msgs, asst, prompt)
 	if err := writeRetryProgress(&st, nativeRetry{Truncated: env.truncated, Repaired: attempt, MaxTokens: env.maxTokens}); err != nil {

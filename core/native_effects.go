@@ -20,8 +20,8 @@ import (
 // model, the assembler with the resolved PromptSet as the single system
 // insertion point, the tool registry, the governed call path through the
 // resolved tool chain, the run limits and the batch scheduler strategy.
-// The approval gate and the batch reservation hook stay unwired: the
-// conversation wiring supplies both per run.
+// The approval gate and the batch reservation hook stay unwired: the run's
+// wiring supplies both.
 func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 	toolset := nativeToolset(cfg.tools)
 	tc := turnConfig{
@@ -148,6 +148,38 @@ func nativeRun(c turnConfig, history, input []types.Message) runtime.AgentRun {
 			}
 			return batchEffect(ctx, st)
 		},
+	}
+}
+
+// nativeAgentRun binds the resolved model, tools, assembler and history
+// onto the turn loop nativeRun builds over the loaded history.
+func nativeAgentRun(tc turnConfig, cfg *resolvedNativeConfig, hist stores.History) runtime.AgentRun {
+	ag := nativeRun(tc, hist.Messages, nil)
+	ag.Model = cfg.model
+	ag.Tools = cfg.tools
+	ag.Assemble = tc.assemble
+	ag.History = hist
+	return ag
+}
+
+// restoringReserve re-admits the durable admitted total on the ledger once,
+// before the first batch reserves its own slots: a re-entered drive
+// restores every earlier admission instead of only this batch's.
+func restoringReserve(ledger *chains.LimitsState, limits types.RunLimits) func(context.Context, int) (context.Context, func(), error) {
+	restored := false
+	return func(ctx context.Context, n int) (context.Context, func(), error) {
+		if !restored {
+			restored = true
+			if u, ok := admittedToolTotalFrom(ctx); ok && u > 0 {
+				if _, _, err := ledger.ReserveBatch(ctx, types.RunLimits{}, u); err != nil {
+					return ctx, func() {}, err
+				}
+			}
+		}
+		if n == 0 {
+			return ctx, func() {}, nil
+		}
+		return ledger.ReserveBatch(ctx, limits, n)
 	}
 }
 

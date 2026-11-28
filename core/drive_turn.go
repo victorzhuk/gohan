@@ -282,15 +282,11 @@ func appendFailedPartial(ctx context.Context, st runtime.State, env *turnEnv, re
 		asst.Blocks = append(asst.Blocks, call)
 	}
 	retainReasoning(&asst, reasoning)
-	if h, ok := historyAppenderFrom(ctx); ok {
-		appended := []types.Message{asst}
-		v, err := h.Append(ctx, st.HistoryVersion, appended...)
-		if err != nil {
-			return err
-		}
-		st.HistoryVersion = v
-		asst = appended[0]
+	appended := []types.Message{asst}
+	if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, appended...); err != nil {
+		return err
 	}
+	asst = appended[0]
 	env.msgs = append(env.msgs, asst)
 	return nil
 }
@@ -653,17 +649,13 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	asst := types.Message{ID: assistantID(env.turn), Role: types.RoleAssistant, Blocks: []types.Block{modelText(reply)}}
 	retainReasoning(&asst, reasoning.String())
 	env.msgs = append(env.msgs, asst)
-	if h, ok := historyAppenderFrom(ctx); ok {
-		appended := []types.Message{asst}
-		v, aerr := h.Append(ctx, st.HistoryVersion, appended...)
-		if aerr != nil {
-			env.flushDeltas(ctx)
-			return st, nil, runtime.Continue, aerr
-		}
-		st.HistoryVersion = v
-		asst = appended[0]
-		env.msgs[len(env.msgs)-1] = asst
+	appended := []types.Message{asst}
+	if aerr := appendHistory(ctx, historyAppenderFrom(ctx), &st, appended...); aerr != nil {
+		env.flushDeltas(ctx)
+		return st, nil, runtime.Continue, aerr
 	}
+	asst = appended[0]
+	env.msgs[len(env.msgs)-1] = asst
 	if c.resultPreview != nil {
 		for _, d := range c.resultPreview(asst) {
 			env.emitDelta(ctx, types.ResultDelta{Turn: env.turn, MessageID: asst.ID, Delta: d})
@@ -850,9 +842,9 @@ func withHistoryAppender(ctx context.Context, h HistoryAppender) context.Context
 	return context.WithValue(ctx, appenderKey{}, h)
 }
 
-func historyAppenderFrom(ctx context.Context) (HistoryAppender, bool) {
-	h, ok := ctx.Value(appenderKey{}).(HistoryAppender)
-	return h, ok
+func historyAppenderFrom(ctx context.Context) HistoryAppender {
+	h, _ := ctx.Value(appenderKey{}).(HistoryAppender)
+	return h
 }
 
 // admittedToolKey carries the tool-call total a run already admitted from
@@ -953,12 +945,8 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	*msgs = append(*msgs, asst)
 
 	if shape == ShapeBeforeBatch {
-		if h, ok := historyAppenderFrom(ctx); ok {
-			v, aerr := AppendBeforeBatch(ctx, h, st.HistoryVersion, asst)
-			if aerr != nil {
-				return st, nil, runtime.Continue, aerr
-			}
-			st.HistoryVersion = v
+		if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, asst); err != nil {
+			return st, nil, runtime.Continue, err
 		}
 	}
 
@@ -1055,18 +1043,8 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			})
 		}
 		*msgs = append(*msgs, aborted)
-		if h, ok := historyAppenderFrom(ctx); ok {
-			var v int64
-			var aerr error
-			if shape == ShapeBeforeBatch {
-				v, aerr = h.Append(ctx, st.HistoryVersion, aborted)
-			} else {
-				v, aerr = AppendStepEnd(ctx, h, st.HistoryVersion, asst, aborted)
-			}
-			if aerr != nil {
-				return st, nil, runtime.Continue, errors.Join(err, fmt.Errorf("append aborted batch results: %w", aerr))
-			}
-			st.HistoryVersion = v
+		if aerr := appendHistory(ctx, historyAppenderFrom(ctx), &st, batchAppendMessages(shape, asst, aborted)...); aerr != nil {
+			return st, nil, runtime.Continue, errors.Join(err, fmt.Errorf("append aborted batch results: %w", aerr))
 		}
 		return st, nil, runtime.Continue, err
 	}
@@ -1191,18 +1169,8 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	// a resume cannot find in the session log was never settled. A
 	// step-end turn joins the assistant message and the results into one
 	// append.
-	if h, ok := historyAppenderFrom(ctx); ok {
-		var v int64
-		var aerr error
-		if shape == ShapeBeforeBatch {
-			v, aerr = h.Append(ctx, st.HistoryVersion, results)
-		} else {
-			v, aerr = AppendStepEnd(ctx, h, st.HistoryVersion, asst, results)
-		}
-		if aerr != nil {
-			return st, nil, runtime.Continue, aerr
-		}
-		st.HistoryVersion = v
+	if aerr := appendHistory(ctx, historyAppenderFrom(ctx), &st, batchAppendMessages(shape, asst, results)...); aerr != nil {
+		return st, nil, runtime.Continue, aerr
 	}
 	if env.sink != nil {
 		for _, res := range settled {
@@ -1427,12 +1395,8 @@ func governedAskExec(ctx context.Context, env *turnEnv, exec func(context.Contex
 // session log agree on what is durable.
 func persistAskResult(ctx context.Context, st *runtime.State, res types.ToolResult) error {
 	msg := types.Message{ID: resultID(st.Turn) + "-" + res.ID, Role: types.RoleUser, Blocks: []types.Block{res}}
-	if h, ok := historyAppenderFrom(ctx); ok {
-		v, err := h.Append(ctx, st.HistoryVersion, msg)
-		if err != nil {
-			return fmt.Errorf("append ask result: %w", err)
-		}
-		st.HistoryVersion = v
+	if err := appendHistory(ctx, historyAppenderFrom(ctx), st, msg); err != nil {
+		return fmt.Errorf("append ask result: %w", err)
 	}
 	if env := turnEnvFrom(ctx); env != nil {
 		env.msgs = append(env.msgs, msg)

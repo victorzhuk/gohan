@@ -1,6 +1,7 @@
 package gohan
 
 import (
+	"strings"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -37,7 +38,7 @@ type openDelta struct {
 	key   previewKey
 	until time.Time
 	event types.Event
-	delta string
+	delta strings.Builder
 }
 
 type previewKey struct {
@@ -67,11 +68,12 @@ func (c *DeltaCoalescer) Add(ev types.Event) []types.Event {
 	}
 	now := c.now()
 	if c.open != nil && c.open.key == key && now.Before(c.open.until) {
-		c.open.delta += deltaOf(ev)
+		c.open.delta.WriteString(deltaOf(ev))
 		return nil
 	}
 	out := c.Flush()
-	c.open = &openDelta{key: key, until: now.Add(time.Duration(c.window)), event: ev, delta: deltaOf(ev)}
+	c.open = &openDelta{key: key, until: now.Add(time.Duration(c.window)), event: ev}
+	c.open.delta.WriteString(deltaOf(ev))
 	return out
 }
 
@@ -83,13 +85,13 @@ func (c *DeltaCoalescer) Flush() []types.Event {
 	ev := c.open.event
 	switch e := ev.(type) {
 	case types.TextDelta:
-		e.Delta = c.open.delta
+		e.Delta = c.open.delta.String()
 		ev = e
 	case types.ToolArgsDelta:
-		e.Delta = c.open.delta
+		e.Delta = c.open.delta.String()
 		ev = e
 	case types.ResultDelta:
-		e.Delta = c.open.delta
+		e.Delta = c.open.delta.String()
 		ev = e
 	}
 	c.open = nil

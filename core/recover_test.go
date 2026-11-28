@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -524,5 +525,227 @@ func TestAbandonedRunStopReason(t *testing.T) {
 		if run.State != stores.Failed {
 			t.Fatalf("run state = %v, want %v", run.State, stores.Failed)
 		}
+	})
+}
+
+// unboundVerifier is a verifier whose audit log is unbound: every
+// Reconcile fails with ErrVerifyAuditUnbound.
+type unboundVerifier struct{}
+
+func (unboundVerifier) Reconcile(context.Context, string, json.RawMessage, types.CallKey, types.ToolResult) (types.ToolResult, bool, error) {
+	return types.ToolResult{}, false, types.ErrVerifyAuditUnbound
+}
+
+// sweepOnlyHandles is a sandbox handle set whose sweep closes nothing, so
+// a witness wires handles without a coordinator.
+type sweepOnlyHandles struct{}
+
+func (sweepOnlyHandles) Acquire(context.Context, string, types.WorkspaceOwner) (types.Workspace, error) {
+	return nil, nil
+}
+
+func (sweepOnlyHandles) Publish(context.Context, string, types.WorkspaceOwner) (types.WorkspaceSnapshot, error) {
+	return types.WorkspaceSnapshot{}, nil
+}
+
+func (sweepOnlyHandles) Release(context.Context, string, types.WorkspaceOwner) error { return nil }
+
+func (sweepOnlyHandles) Sweep(context.Context, int) error { return nil }
+
+// recordingStack rebuilds the fixture's stack over a runs store that
+// records the state and stop reason each terminal write lands.
+func (f *recoverFixture) recordingStack(t *testing.T, extra ...Option) (*Stack, *reasonRuns) {
+	t.Helper()
+	rec := &reasonRuns{MemoryRuns: f.runs}
+	st, err := testBuild(append([]Option{
+		WithStores(stores.Stores{SessionLog: f.log, Runs: rec, Checkpoints: f.cps, Journal: f.jnl}),
+		WithRecoveryRuntime("agent", f.rt),
+	}, extra...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, rec
+}
+
+// seedConsumed parks runID on a checkpoint a client already consumed with
+// in: the crash interval the consumed pass re-drives.
+func (f *recoverFixture) seedConsumed(t *testing.T, runID string, cp stores.Checkpoint, in stores.ResumeInput) {
+	t.Helper()
+	_, lease := f.seedRunLease(t, stores.Run{SessionID: "s1", RunID: runID, Flow: "agent", State: stores.Running, Turn: 1, Seq: 1})
+	cp.RunID = runID
+	ctx := types.WithRunInfo(f.reaperCtx(), types.RunInfo{SessionID: "s1", RunID: runID, Flow: "agent"})
+	token, err := f.cps.Put(ctx, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runs.Suspend(t.Context(), lease, token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cps.Consume(t.Context(), token, in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantAbandoned asserts one terminal write closed the run Failed with
+// StopFailed and nothing was driven.
+func (f *recoverFixture) wantAbandoned(t *testing.T, rec *reasonRuns, runID string) {
+	t.Helper()
+	if rec.calls != 1 || rec.state != stores.Failed || rec.reason != types.StopFailed {
+		t.Fatalf("terminal writes = %d state = %v reason = %v, want one %v/%v", rec.calls, rec.state, rec.reason, stores.Failed, types.StopFailed)
+	}
+	run, err := f.runs.ByID(t.Context(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.State != stores.Failed {
+		t.Fatalf("run state = %v, want %v", run.State, stores.Failed)
+	}
+	if exec, _ := f.rt.calls(); len(exec) != 0 || f.rt.modelCalls() != 0 {
+		t.Fatalf("abandoned run drove work: executed %v, model calls %d", exec, f.rt.modelCalls())
+	}
+}
+
+func TestRecoverAbandonmentRoutes(t *testing.T) {
+	u1 := types.Principal{Subject: "u1", Tenant: "t1"}
+	reaper := types.Principal{Subject: "reaper", Tenant: "t1"}
+	running := stores.Run{SessionID: "s1", RunID: "r1", Flow: "agent", State: stores.Running, Turn: 1, Seq: 1}
+	plain := mustJSON(t, runtime.State{Turn: 1})
+
+	t.Run("reclaimed run with an unreplayable checkpoint is abandoned", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t)
+		_, lease := f.seedRunLease(t, running)
+		token, err := f.cps.Put(types.WithRunInfo(f.reaperCtx(), types.RunInfo{SessionID: "s1", RunID: "r1", Flow: "agent"}), stores.Checkpoint{RunID: "r1", SessionID: "s1", Flow: "agent", Originator: u1, Data: []byte("not a checkpoint")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.runs.Suspend(t.Context(), lease, token); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.runs.Resuming(t.Context(), "r1", stores.LeaseTTL); err != nil {
+			t.Fatal(err)
+		}
+		f.expire()
+
+		if err := st.Recover(f.reaperCtx(), 10); err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("consumed checkpoint that cannot replay is abandoned", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t)
+		f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "s1", Originator: u1, Data: []byte("not a checkpoint")}, Continue())
+
+		if err := st.Recover(f.reaperCtx(), 10); err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("reclaimed run with an unresolved recovery context is abandoned", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		sealed := errors.New("vault sealed")
+		st, rec := f.recordingStack(t, WithCredentialSource(&recordingCreds{err: sealed}))
+		f.seedHistory(t, 1)
+		f.seedRun(t, running)
+		f.expire()
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if !errors.Is(err, sealed) {
+			t.Fatalf("recover error = %v, want vault sealed", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("consumed checkpoint with an unresolved recovery context is abandoned", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		sealed := errors.New("vault sealed")
+		st, rec := f.recordingStack(t, WithCredentialSource(&recordingCreds{err: sealed}))
+		f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "s1", Originator: u1, Data: plain}, Continue())
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if !errors.Is(err, sealed) {
+			t.Fatalf("recover error = %v, want vault sealed", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("missing checkpoint store abandons the run", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t)
+		st.stores.Checkpoints = nil
+		f.seedHistory(t, 1)
+		f.seedRun(t, running)
+		f.expire()
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if err == nil || !strings.Contains(err.Error(), "no checkpoint store to suspend through") {
+			t.Fatalf("recover error = %v, want no checkpoint store to suspend through", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("receipt recording failure abandons the run", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t)
+		data, derr := encodeCheckpoint(checkpointEnvelope{Run: types.RunInfo{SessionID: "missing", RunID: "r1", Flow: "agent"}, Generation: 1, State: runtime.State{Turn: 1, Pending: pendingCalls("c1")}})
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "missing", Flow: "agent", Backend: f.rt.Name(), Reason: types.AwaitingBatch, Originator: u1, Data: data}, stores.ResumeInput{Approver: &u1})
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if !errors.Is(err, stores.ErrSessionNotFound) {
+			t.Fatalf("recover error = %v, want ErrSessionNotFound", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("chained decision failure abandons the run", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t)
+		if _, err := f.log.Append(WithPrincipal(t.Context(), u1), "s1", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "m"}}}); err != nil {
+			t.Fatal(err)
+		}
+		f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "s1", Child: "cp_child", Originator: u1, Data: plain}, Continue())
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if !errors.Is(err, types.ErrCheckpointIncompatible) {
+			t.Fatalf("recover error = %v, want ErrCheckpointIncompatible", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("journal reconciliation failure abandons the run", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t, WithVerifier(unboundVerifier{}))
+		f.seedHistory(t, 1)
+		if _, _, err := f.jnl.Reserve(f.reaperCtx(), types.CallKey{SessionID: "s1", CallID: "c1"}, "create_booking", stores.Fingerprint("fp-c1"), nil); err != nil {
+			t.Fatal(err)
+		}
+		f.seedRun(t, running)
+		f.expire()
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if !errors.Is(err, types.ErrVerifyAuditUnbound) {
+			t.Fatalf("recover error = %v, want ErrVerifyAuditUnbound", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
+	})
+
+	t.Run("workspace restore failure abandons the run", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		st, rec := f.recordingStack(t)
+		st.sandboxHandles = sweepOnlyHandles{}
+		f.seedHistory(t, 1)
+		f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "s1", Originator: reaper, Data: plain, Workspace: "ref-1", WorkspaceGeneration: 2}, Continue())
+
+		err := st.Recover(f.reaperCtx(), 10)
+		if !errors.Is(err, types.ErrVersionConflict) {
+			t.Fatalf("recover error = %v, want ErrVersionConflict", err)
+		}
+		f.wantAbandoned(t, rec, "r1")
 	})
 }

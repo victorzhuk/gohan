@@ -21,15 +21,9 @@ import (
 // instance and its own accounting ledger, so
 // concurrent sessions share neither runtime state nor spend.
 func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption) (Conversation, error) {
-	if stack == nil {
-		return nil, fmt.Errorf("gohan: native conversation: no stack")
-	}
-	if _, foreign := stack.foreign[name]; foreign {
-		return nil, fmt.Errorf("gohan: flow %q is registered foreign, not native", name)
-	}
-	cfg, ok := stack.resolvedNative(name)
-	if !ok {
-		return nil, fmt.Errorf("gohan: flow %q is not a registered native definition", name)
+	cfg, err := nativeConversationConfig(stack, name)
+	if err != nil {
+		return nil, err
 	}
 	return newNativeConversationWithConfig(stack, name, cfg, opts...)
 }
@@ -38,15 +32,9 @@ func NewNativeConversation(stack *Stack, name string, opts ...ConversationOption
 // the resolved flow's tools plus the per-request tools. The resolved
 // configuration is cloned; the stack's registered flow is untouched.
 func NewNativeConversationWithTools(stack *Stack, name string, tools []types.Tool, opts ...ConversationOption) (Conversation, error) {
-	if stack == nil {
-		return nil, fmt.Errorf("gohan: native conversation: no stack")
-	}
-	if _, foreign := stack.foreign[name]; foreign {
-		return nil, fmt.Errorf("gohan: flow %q is registered foreign, not native", name)
-	}
-	base, ok := stack.resolvedNative(name)
-	if !ok {
-		return nil, fmt.Errorf("gohan: flow %q is not a registered native definition", name)
+	base, err := nativeConversationConfig(stack, name)
+	if err != nil {
+		return nil, err
 	}
 	for _, t := range tools {
 		spec := t.Spec()
@@ -111,46 +99,10 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 		}
 		ctx = c.loadSessionState(ctx, sessionID)
 
-		tc := stack.nativeTurnConfig(cfg)
-		prctx, blocks, perr := stack.resolvePrompt(ctx, cfg, sessionID)
-		if perr != nil {
-			return ctx, runtime.AgentRun{}, perr
+		ctx, ag, err := c.prepareNativeRun(ctx, cfg, sessionID, hist, ledger)
+		if err != nil {
+			return ctx, runtime.AgentRun{}, err
 		}
-		ctx = prctx
-		if blocks != nil {
-			tc.instruction = blocks
-		}
-		if info, ok := types.RunInfoFrom(ctx); ok && info.Mode == types.Shadow {
-			// A shadow run never rewrites the primary history, so the
-			// compaction stage and its publication seams stay unwired.
-			tc.compactor = nil
-			tc.compactionAppend = nil
-			tc.compactionAudit = nil
-			tc.compactionEvents = nil
-			tc.compactionLoad = nil
-		}
-		tc.gate = nativeBatchGate(cfg, hist, c.approvalGrants)
-		restored := false
-		tc.reserve = func(ctx context.Context, n int) (context.Context, func(), error) {
-			if !restored {
-				restored = true
-				if u, ok := admittedToolTotalFrom(ctx); ok && u > 0 {
-					if _, _, err := ledger.ReserveBatch(ctx, types.RunLimits{}, u); err != nil {
-						return ctx, func() {}, err
-					}
-				}
-			}
-			if n == 0 {
-				return ctx, func() {}, nil
-			}
-			return ledger.ReserveBatch(ctx, cfg.limits, n)
-		}
-
-		ag := nativeRun(tc, hist.Messages, nil)
-		ag.Model = cfg.model
-		ag.Tools = cfg.tools
-		ag.Assemble = tc.assemble
-		ag.History = hist
 		ag.Input = input
 		return ctx, ag, nil
 	}
@@ -160,46 +112,10 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 		ctx = chains.WithRunLimits(ctx, cfg.limits)
 		ctx = c.loadSessionState(ctx, sessionID)
 
-		tc := stack.nativeTurnConfig(cfg)
-		prctx, blocks, perr := stack.resolvePrompt(ctx, cfg, sessionID)
-		if perr != nil {
-			return ctx, runtime.NewNative(), runtime.AgentRun{}, nil, perr
+		ctx, ag, err := c.prepareNativeRun(ctx, cfg, sessionID, hist, ledger)
+		if err != nil {
+			return ctx, runtime.NewNative(), runtime.AgentRun{}, nil, err
 		}
-		ctx = prctx
-		if blocks != nil {
-			tc.instruction = blocks
-		}
-		if info, ok := types.RunInfoFrom(ctx); ok && info.Mode == types.Shadow {
-			// A shadow run never rewrites the primary history, so the
-			// compaction stage and its publication seams stay unwired.
-			tc.compactor = nil
-			tc.compactionAppend = nil
-			tc.compactionAudit = nil
-			tc.compactionEvents = nil
-			tc.compactionLoad = nil
-		}
-		tc.gate = nativeBatchGate(cfg, hist, c.approvalGrants)
-		restored := false
-		tc.reserve = func(ctx context.Context, n int) (context.Context, func(), error) {
-			if !restored {
-				restored = true
-				if u, ok := admittedToolTotalFrom(ctx); ok && u > 0 {
-					if _, _, err := ledger.ReserveBatch(ctx, types.RunLimits{}, u); err != nil {
-						return ctx, func() {}, err
-					}
-				}
-			}
-			if n == 0 {
-				return ctx, func() {}, nil
-			}
-			return ledger.ReserveBatch(ctx, cfg.limits, n)
-		}
-
-		ag := nativeRun(tc, hist.Messages, nil)
-		ag.Model = cfg.model
-		ag.Tools = cfg.tools
-		ag.Assemble = tc.assemble
-		ag.History = hist
 		return ctx, runtime.NewNative(), ag, ledger, nil
 	}
 	for _, opt := range opts {
@@ -218,6 +134,52 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 		return nil, errConversationEvents
 	}
 	return c, nil
+}
+
+// nativeConversationConfig resolves the configuration a native
+// conversation runs over. A nil stack, a foreign registration and an
+// unknown name are refused in that order.
+func nativeConversationConfig(stack *Stack, name string) (*resolvedNativeConfig, error) {
+	if stack == nil {
+		return nil, fmt.Errorf("gohan: native conversation: no stack")
+	}
+	if _, foreign := stack.foreign[name]; foreign {
+		return nil, fmt.Errorf("gohan: flow %q is registered foreign, not native", name)
+	}
+	cfg, ok := stack.resolvedNative(name)
+	if !ok {
+		return nil, fmt.Errorf("gohan: flow %q is not a registered native definition", name)
+	}
+	return cfg, nil
+}
+
+// prepareNativeRun builds the run one native conversation drive steps
+// through: the resolved prompt, the shadow run's unwired compaction seams,
+// the approval gate over the loaded history and the reservation that
+// restores the durable admitted total on the ledger. The caller owns the
+// ledger and the loaded history.
+func (c *conversation) prepareNativeRun(ctx context.Context, cfg *resolvedNativeConfig, sessionID string, hist stores.History, ledger *chains.LimitsState) (context.Context, runtime.AgentRun, error) {
+	tc := c.stack.nativeTurnConfig(cfg)
+	prctx, blocks, perr := c.stack.resolvePrompt(ctx, cfg, sessionID)
+	if perr != nil {
+		return ctx, runtime.AgentRun{}, perr
+	}
+	ctx = prctx
+	if blocks != nil {
+		tc.instruction = blocks
+	}
+	if info, ok := types.RunInfoFrom(ctx); ok && info.Mode == types.Shadow {
+		// A shadow run never rewrites the primary history, so the
+		// compaction stage and its publication seams stay unwired.
+		tc.compactor = nil
+		tc.compactionAppend = nil
+		tc.compactionAudit = nil
+		tc.compactionEvents = nil
+		tc.compactionLoad = nil
+	}
+	tc.gate = nativeBatchGate(cfg, hist, c.approvalGrants)
+	tc.reserve = restoringReserve(ledger, cfg.limits)
+	return ctx, nativeAgentRun(tc, cfg, hist), nil
 }
 
 // nativeBatchGate wires the permission seam into the batch gate: every call

@@ -4,6 +4,10 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ## [Unreleased]
 
+### Changed
+
+- The `core` driver appends session history through one shared path and adopts the version the store returns on every write, native conversation constructors share one refusal and preparation path, recovery shares one redrive tail, and preview deltas accumulate in a string builder. Behavior is unchanged.
+
 ### Breaking
 
 - `std/hedge.WithLedger` is removed. Hedge loser usage now charges the run ledger from the call context at the served endpoint's price.

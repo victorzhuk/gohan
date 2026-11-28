@@ -151,20 +151,8 @@ func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) er
 		}
 		return s.recoverStepFailed(ctx, opResumeLease, run, err)
 	}
-	rt, ok := s.recoveryBackend(run.Flow)
-	if !ok {
-		return s.abandonRun(ctx, lease, run)
-	}
 	run.State = stores.Resuming
-	st, rcp, rin, err := s.replayState(ctx, run, rt)
-	if err != nil {
-		return s.abandonRun(ctx, lease, run)
-	}
-	rctx, cctx, p, err := s.recoveryContext(ctx, run, st, rcp)
-	if err != nil {
-		return s.abandonWith(ctx, lease, run, err)
-	}
-	return s.driveRecovered(rctx, cctx, lease, run, rt, st, rcp, rin, p)
+	return s.redriveRecovered(ctx, lease, run)
 }
 
 // orderTreeRootsFirst lists depth-zero runs before their children, so a
@@ -232,6 +220,14 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 		}
 		return s.recoverStepFailed(ctx, opReclaim, run, err)
 	}
+	return s.redriveRecovered(ctx, lease, run)
+}
+
+// redriveRecovered replays a reclaimed or consumed run through its
+// recovery backend and drives it. A flow without a backend or a state the
+// checkpoint cannot replay is abandoned; an unresolved recovery authority
+// abandons the run with its cause.
+func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run stores.Run) error {
 	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
 		return s.abandonRun(ctx, lease, run)
@@ -415,26 +411,8 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 			tc.instruction = blocks
 		}
 		tc.gate = nativeBatchGate(cfg, hist)
-		restored := false
-		tc.reserve = func(ctx context.Context, n int) (context.Context, func(), error) {
-			if !restored {
-				restored = true
-				if u, ok := admittedToolTotalFrom(ctx); ok && u > 0 {
-					if _, _, err := ledger.ReserveBatch(ctx, types.RunLimits{}, u); err != nil {
-						return ctx, func() {}, err
-					}
-				}
-			}
-			if n == 0 {
-				return ctx, func() {}, nil
-			}
-			return ledger.ReserveBatch(ctx, cfg.limits, n)
-		}
-		native := nativeRun(tc, hist.Messages, nil)
-		native.Model = cfg.model
-		native.Tools = cfg.tools
-		native.Assemble = tc.assemble
-		native.History = hist
+		tc.reserve = restoringReserve(ledger, cfg.limits)
+		native := nativeAgentRun(tc, cfg, hist)
 		native.Save = s.stores.Checkpoints.Put
 		ag = native
 		rt = runtime.NewNative()

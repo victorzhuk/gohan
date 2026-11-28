@@ -66,6 +66,32 @@ func AppendStepEnd(ctx context.Context, h HistoryAppender, expected int64, asst 
 	return h.Append(ctx, expected, msgs...)
 }
 
+// appendHistory appends msgs through h at st's history version and adopts
+// the version the store returned. A nil h appends nothing. msgs holds the
+// messages as the store recorded them; a failed append leaves st unchanged.
+func appendHistory(ctx context.Context, h HistoryAppender, st *runtime.State, msgs ...types.Message) error {
+	if h == nil {
+		return nil
+	}
+	v, err := h.Append(ctx, st.HistoryVersion, msgs...)
+	if err != nil {
+		return err
+	}
+	st.HistoryVersion = v
+	return nil
+}
+
+// batchAppendMessages returns what one batch outcome appends: a
+// before-batch turn already appended its assistant message, so only the
+// outcome follows; a step-end turn joins the assistant message and the
+// outcome into one append, so one Append advances the version once.
+func batchAppendMessages(shape TurnShape, asst, outcome types.Message) []types.Message {
+	if shape == ShapeBeforeBatch {
+		return []types.Message{outcome}
+	}
+	return []types.Message{asst, outcome}
+}
+
 // WithLifecycleAppender binds the history port a drained steer is appended
 // through.
 func WithLifecycleAppender(h HistoryAppender) LifecycleOption {
@@ -159,12 +185,10 @@ func (lc *Lifecycle) applySignals(ctx context.Context, st runtime.State, sigs []
 			msg = redacted[0]
 			msg.ID = messageID
 		}
-		v, aerr := lc.appender.Append(ctx, st.HistoryVersion, msg)
-		if aerr != nil {
+		if aerr := appendHistory(ctx, lc.appender, &st, msg); aerr != nil {
 			return st, false, false, nil, aerr
 		}
 		sig.Message = msg
-		st.HistoryVersion = v
 		if n := steerNotesFrom(ctx); n != nil {
 			n.add(sig.Message)
 		}

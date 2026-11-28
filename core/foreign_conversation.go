@@ -173,7 +173,7 @@ func (s *Stack) foreignAgentRun(ctx context.Context, sessionID string, name stri
 			refund()
 			return ctx, func() {}, merr
 		}
-		if h, ok := historyAppenderFrom(ctx); ok {
+		if h := historyAppenderFrom(ctx); h != nil {
 			v, aerr := h.Append(ctx, fs.currentVersion(), msg)
 			if aerr != nil {
 				refund()
