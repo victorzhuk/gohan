@@ -1,6 +1,6 @@
 ## 7. Adapter mapping
 
-Verified against eino v0.9.x (`adk`, `compose`, `components/tool`) and adk-go v1.7.0 (`agent/llmagent`, `model`, `agent/workflowagents/sequentialagent`).
+The eino mapping (§7.1) was verified against eino v0.9.x (`adk`, `compose`, `components/tool`). The adk-go mapping (§7.2) describes the adapter pinned at `google.golang.org/adk/v2 v2.7.1`; its v1 predecessor was verified against adk-go v1.7.0 (`agent/llmagent`, `model`, `agent/workflowagents/sequentialagent`), retained here as dated evidence only.
 
 ### 7.1 eino
 
@@ -24,19 +24,20 @@ Governed tool batches run sequentially (`ToolsNodeConfig.ExecuteSequentially`): 
 
 ### 7.2 adk-go (v2)
 
-Target: `google.golang.org/adk/v2` (Go 1.25+). v1 is backport-only.
+`adapter/adkgo` pins `google.golang.org/adk/v2 v2.7.1` and targets v2 only; v1 is backport-only. Two packages ship: `adkgo` (runtime and bridges) and `adkgo/adkflow` (workflow graphs as governed flows). Both run a turn or a graph only through a real adk invocation and never fabricate an `agent.InvocationContext`.
 
 | gohan | adk-go v2 |
 |---|---|
-| agent runtime | LLM agent constructed per run with governed `Model` and `Tool`s exported through the adapter; callbacks not used for governance (*verify* v2 constructor and config names) |
-| `agent.Context` | adapter derives it from gohan `ctx`; `RunInfo`/`Principal` remain in the Go `ctx` so governed components read them unchanged |
-| workflow flow | v2 graph engine (conditional routing, parallel workers) → `adkflow.FromGraph[In, Out]` (*verify* API) |
-| suspension | v2 native human-in-the-loop pause/resume → `Native` strategy; `Replay` fallback per ADR-0054 (*verify* pause payload and resume input shapes) |
-| session / memory | adapter implements the v2 session service over `SessionLog`; memory services are `ContextProvider`s (*verify* interface) |
-| Model export/import | `model.LLM{Name(); GenerateContent(ctx, *LLMRequest, stream bool) iter.Seq2[*LLMResponse, error]}` ↔ `Model` (*verify* unchanged in v2) |
-| Message | `*genai.Content` parts ↔ ordered `Block`s; thought parts ↔ `Reasoning{Provider: "gemini"}` |
-| Tool export/import | v2 tool interface (*verify*) |
-| multi-user | one agent instance per run, never a shared root agent; principal scoping verified by a conformance scenario |
+| agent runtime | `adkgo.New(ctx, adkgo.WithStreaming(on))` returns a `*adkgo.Runtime`; one instance drives one run (`Start` binds it). `Granularity()` is `runtime.GranularityTurn`: one `Step` is one `runner.NewInMemory` invocation whose agent body performs one governed model call plus its tool batch. `Name()` is `adkgo`, `FlowKind()` is `stores.FlowAgent` (an agent flow replays from the journal across an adapter upgrade), and `BackendVersion()` is `adkgo-v2`, the checkpoint envelope `State.Backend` carries |
+| agent context | the agent is `agent.New(agent.Config{Name: "adkgo", Run: …})` over the adapter's own turn node; governed components receive the runner's context and the Go `ctx` unchanged, so `RunInfo`, `Principal`, the run-scoped sink and the limits ledger stay live |
+| message bridge | `EncodeMessages` and `DecodeMessages` convert between `types.Message` and `*genai.Content`; a block kind the content schema cannot carry fails with `bridge: cannot carry block kind … through adk-go` |
+| tool bridge | `NewForeignTool` and `NewForeignToolWithEnvelope` import an adk `tool.Tool` into the `types.Tool` port; the bridge reads no governance field, the supplied `types.ToolSpec` is the construction choice, and `ErrAdkContextRequired` reports a foreign tool called outside a live adk context. `NewAdkTool` exports a governed gohan tool as an adk `tool.Tool` |
+| workflow flow | `adkflow.FromWorkflow[In, Out](*workflow.Workflow) gohan.Flow[In, Out]` presents a workflow graph as a governed `Flow` at `GranularityTurn`. `adkflow.ModelNode` and `adkflow.ToolsNode` are the only supported way to place governed components, `adkflow.Check` audits by execution through a real adk invocation and reports nodes the builders did not build, and `Invoke` refuses with `types.ErrNoPrincipal` before any node executes |
+| suspension | a live native pause with recorded interrupt ids resumes through the runner: the `FunctionResponse` answer re-runs the paused node and the approved calls execute inside the resumed activation. adk v2.7.1 routes no resume payload to a custom root agent, so when the native path carries no answer the step falls back to replay: the checkpointed pending calls execute under their recorded ids before another model invocation, and an approved call never regenerates through the model. A fresh process loses the in-memory pause to the same replay path |
+| declared fallbacks | `adkgo.DeclaredFallbacks()` lists every capability gap v2.7.1 carries no mechanism for, each covered by `adkgo.FallbackReplay` (journal replay): `journal-fingerprint`, `step-notices`, `block-origin-sequence`, `cache-breakpoints` and `native-pause-resume`. An undeclared gap fails closed with `adkgo.ErrUndeclaredFallback` |
+| session | sessions are the runner's in-memory sessions (`runner.NewInMemory`); durable state is gohan's: the checkpoint envelope carries the messages, the turn and the interrupt ids |
+
+The module's release facts are in `docs/design/architecture.md` §5.
 
 ### 7.3 native
 

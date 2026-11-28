@@ -4,12 +4,14 @@ Normative process for `github.com/victorzhuk/gohan` and the `adapter/*` modules 
 
 ## Versions and timeline
 
-- The root module is `v0.x` through M2 and is tagged `v1.0.0` when M2's exit criteria pass. Within `v0`, breaking changes are allowed but every one is listed in the changelog under *Breaking*.
+- The root module is `v0.x` through M2. The plan to tag `v1.0.0` at the M2 exit is retired (ADR-0173, below), and the `v1.0.0` line is superseded and unpublished. Within `v0`, breaking changes are allowed but every one is listed in the changelog under *Breaking*.
 - Each adapter is its own module and its own version line (`adapter/openai/v0.4.0`). An adapter reaches `v1.0.0` when its conformance suite passes against core `v1`. An adapter's `go.mod` requires the lowest core version its conformance suite ran against.
 - Release order is core, then adapters. `examples/` is a development workspace consumer. `go.work` is not the source of truth for released versions.
 - Major bumps are reserved for overhauls, never for a single removal.
 
-Published root identity is `v0.3.0`. `adapter/otel` requires `v0.3.0` for the telemetry export contracts; the other adapters require `v0.2.0`. Their first-publication identity is `v0.1.0`, except that the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 retires the seven unpublished local `v1.0.0` drafts and supersedes the M2 per-module tag plan below for publication identity only.
+- Publication evidence, dated 2026-11-10 (ADR-0173): root `v0.2.0` published; `adapter/otel/v0.1.0` is the only published adapter tag; the seven never-pushed local `v1.0.0` draft tags are retired. ADR-0173 set the adapters' first-publication identity at `v0.1.0`, with `adapter/otel` next publishing `v0.1.1`.
+- Publication evidence, dated 2026-11-15: root `v0.3.0` published (`CHANGELOG.md` `[0.3.0]`, tag `v0.3.0` on origin, module-proxy entry). It is the current published root identity.
+- Not published: root `v0.4.0`. It has no tag on origin and no module-proxy entry; `adapter/httpapi` requires it, and nothing calls it released before an isolated published root at that version exists. Per-adapter pins, verifier-required roots and statuses are recorded in `docs/design/architecture.md` §5; `task adapters:verify -- -list` prints the current status.
 
 `examples/` remains a development workspace consumer, not a release baseline. Its workspace dependencies do not establish an independent release verdict.
 
@@ -58,7 +60,7 @@ Drain old side-effect workers before transferring ownership to the new fingerpri
 - `task api:check` compares each tagged root or adapter module with its latest tag using separate, module-aware `go/types` graphs. It reports generic method removals and inferred variable type changes, and permits additive fields under the keyed-struct rule. Incompatibilities are reported without failing for `v0` and fail at `v1` or later. Untagged modules are skipped.
 - The compatibility contract requires detection of package-path-qualified imported type identity changes. Unrelated load errors must fail comparison.
 - Only the verified published `adapter/otel/v0.1.0` baseline may receive a historical correction. Its tag and root `v0.1.0` must peel to the same release commit. The correction changes root `v0.0.0` and its workspace replacement to published root `v0.1.0` in a temporary comparison copy, prints the exception and changes no other dependencies.
-- `task adapters:verify` checks isolated copies with `GOWORK=off`. It requires each adapter's declared published root dependency (`v0.3.0` for `adapter/otel`, `v0.2.0` for the rest), rejects replacements and module-graph errors, checks `go mod tidy -diff`, downloads and verifies dependencies, and requires copied manifests to remain byte-identical. It builds and runs full conformance, requiring passing test events for each adapter's required entry points. CI's `release-verify` job invokes the same task and needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. It creates no tag or publication, and the historical comparison correction does not apply to it.
+- `task adapters:verify` checks isolated copies with `GOWORK=off`. It requires each adapter's `go.mod` to pin the root version named in `expectedRoots` (`tools/adapterverify/main.go`): `v0.4.0` for `adapter/httpapi`, otherwise the module's current pin. It rejects replacements and module-graph errors, checks `go mod tidy -diff`, downloads and verifies dependencies, and requires copied manifests to remain byte-identical. It builds and runs full conformance for `eligible` modules only, requiring passing test events for each adapter's required entry points. `pending` and `blocked` modules (`moduleStatuses`) are listed and skipped: a default sweep that includes one reports an incomplete result, an explicit `-mod` request for one exits nonzero, and `-list` prints the inventory without verifying. CI's `release-verify` job invokes the same task and needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. It creates no tag or publication, and the historical comparison correction does not apply to it.
 - `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` with ogen v1.25.0 in an isolated temp directory and fails on any missing, unexpected or divergent generated file, naming a divergent route; a missing document or generation failure also fails; the tagged-module comparison is unchanged; the check needs module-proxy access.
 - `task spec:types` records the kind of every interface and emits the `## Port method sets` table in `docs/design/types.md`, with declared and shipped sets marked `match`, `not shipped` or `drift`. It fails when a port with both a normative declaration and a shipped interface gains or loses an explicit method; only `drift` fails, while `not shipped` stays green. The shipped set comes from `go run ./tools/apicheck -dump-ports` over the root module, so the task requires the Go toolchain. For a port whose requirement states it MUST be owned by an import path, the run also requires the shipped interface in that package and each declared method's full signature; a wrong owner or a wrong signature fails the run.
 
@@ -74,7 +76,7 @@ Core types and ports are declared **v1-candidate** in `docs/design/api-review-m0
 
 ## M2 freeze
 
-M2's exit criteria pass, so the shapes recorded as v1-candidate above are frozen and every module in the release order is tagged. The stance is `openspec/changes/m2/tasks.md:53`: the port shapes recorded in the three first-wave designs are settled before the freeze — `runtime.Runtime` unchanged, `runtime.AgentRun` grown only when two shipped backends need it, `State.Backend` the only backend state carrier, `StepGranularity` two values, the sandbox port and `SecretResolver` as declared.
+M2's exit criteria passed, so the shapes recorded as v1-candidate above are frozen. The `v1.0.0` tags cut at that exit were never pushed and are retired as drafts (ADR-0173); the tag plan and the observed transcript below are their historical record. The stance is recorded at `openspec/changes/archive/2026-11-08-m2/tasks.md:63`: the port shapes recorded in the three first-wave designs are settled before the freeze — `runtime.Runtime` unchanged, `runtime.AgentRun` grown only when two shipped backends need it, `State.Backend` the only backend state carrier, `StepGranularity` two values, the sandbox port and `SecretResolver` as declared.
 
 ### Frozen port shapes
 
@@ -90,7 +92,7 @@ M2's exit criteria pass, so the shapes recorded as v1-candidate above are frozen
 
 Every row names a `core/...` file:line that ships its method set. Growth beyond these sets arrives only as a new optional interface reached by type assertion (`WorkspaceLister`, `SandboxResources`, `SandboxHandles`, `stores.SessionWorkspaceMeta`), as the section above records, never as a new method on a frozen port.
 
-### Per-module `v1.0.0` tag plan
+### Historical: per-module `v1.0.0` tag plan (retired local drafts)
 
 This table and the transcript below record the retired local drafts, not published release identity. See ADR-0173 for the superseding identity.
 
@@ -109,11 +111,11 @@ This table and the transcript below record the retired local drafts, not publish
 
 `adapter/e2b` has not landed (`m2-e2b-sandbox` is open), so the freeze cuts seven tags and leaves that row conditional: the module carries no version line and no tag yet, exactly as the loop's `[ -f "$dir/go.mod" ] || continue` guard reports.
 
-### `examples/` exclusion
+### Historical: `examples/` exclusion at the freeze
 
 The `api:check` loop visits `.` and `adapter/*` only (`Taskfile.yml:58`), so the `examples` module has no version line to baseline and carries no tag after the freeze; `task examples:test` and `task examples:run` are its witnesses (`Taskfile.yml:124-132`). The `tools/apicheck` loader skips any directory that holds its own `go.mod` (`tools/apicheck/main.go:205-244`), so a root run reports no `examples/**` or `adapter/**` symbol under the root module.
 
-### Observed `api:check` after the freeze
+### Historical: observed `api:check` at the retired drafts
 
 `timeout 5m task api:check` at the frozen HEAD:
 
