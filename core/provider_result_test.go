@@ -142,7 +142,7 @@ func TestProviderToolTrifecta(t *testing.T) {
 		t.Helper()
 		private, err := NewTool[struct{}, struct{}]("private_read", "", func(context.Context, struct{}) (struct{}, error) {
 			return struct{}{}, nil
-		}, WithPrivateRead())
+		}, WithPrivateRead(), WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatal(err)
 		}

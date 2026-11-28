@@ -495,17 +495,25 @@ func (s *MemoryRuns) Stale(ctx context.Context, staleAfter time.Duration, limit 
 	return stale, nil
 }
 
-// SessionLeaseActive answers whether the session currently holds a live run
-// lease. The session store consults it before a fork or a delete.
-func (s *MemoryRuns) SessionLeaseActive(ctx context.Context, sessionID string) bool {
+// SessionLease implements SessionLeaseProbe: the same live-lease predicate
+// SessionLeaseActive answers, with an explicit error slot so the session
+// store can tell "no live lease" from "the probe failed".
+func (s *MemoryRuns) SessionLease(ctx context.Context, sessionID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	runID, ok := s.onSess[sessionID]
 	if !ok {
-		return false
+		return false, nil
 	}
 	rec := s.runs[runID]
-	return rec.active(s.now())
+	return rec.active(s.now()), nil
+}
+
+// SessionLeaseActive answers whether the session currently holds a live run
+// lease. The session store consults it before a fork or a delete.
+func (s *MemoryRuns) SessionLeaseActive(ctx context.Context, sessionID string) bool {
+	held, _ := s.SessionLease(ctx, sessionID)
+	return held
 }
 
 func (s *MemoryRuns) heldLocked(l Lease) (*runRecord, error) {

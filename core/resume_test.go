@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/runtime"
@@ -43,6 +44,106 @@ func (f *resumeCreds) Credentials(_ context.Context, p types.Principal) (types.C
 	f.calls++
 	f.subj = p.Subject
 	return types.Credential{Token: "fresh"}, nil
+}
+
+// tokenOnlyCheckpoints exposes the conditional token operations without
+// the recovery ready-list: the embedded interfaces cannot promote
+// MemoryCheckpoints' ResumeReady.
+type tokenOnlyCheckpoints struct {
+	stores.Checkpoints
+	stores.CheckpointResumer
+	consumes atomic.Int32
+}
+
+func (t *tokenOnlyCheckpoints) ConsumeIf(ctx context.Context, tok types.ResumeToken, expected stores.Checkpoint, in stores.ResumeInput) (stores.Checkpoint, error) {
+	t.consumes.Add(1)
+	return t.CheckpointResumer.ConsumeIf(ctx, tok, expected, in)
+}
+
+// unfencedRuns hides the token-fenced resume surface behind the embedded
+// interface.
+type unfencedRuns struct {
+	stores.Runs
+}
+
+// checkpointsOnlyCheckpoints hides the conditional token operations,
+// keeping the plain store surface.
+type checkpointsOnlyCheckpoints struct {
+	stores.Checkpoints
+}
+
+// TestResumeTokenOperationsOnly pins the direct resume seam guards: a
+// checkpoints store with conditional token operations but no ready list
+// resumes over a fenced runs store, and a missing token or lease surface
+// refuses before the token is consumed.
+func TestResumeTokenOperationsOnly(t *testing.T) {
+	t.Run("suspension.resume-needs-token-operations-only", func(t *testing.T) {
+		h := newAuthHarness(t)
+		token := h.token(t, 1)
+		conv := h.conv(t, &authPolicySource{}, &resumeCreds{})
+		tokOnly := &tokenOnlyCheckpoints{Checkpoints: h.cps, CheckpointResumer: h.cps}
+		conv.(*conversation).cps = tokOnly
+
+		var done bool
+		for ev, err := range conv.Resume(types.WithPrincipal(context.Background(), authOp), token, Approve()) {
+			if err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			if _, ok := ev.(types.Done); ok {
+				done = true
+			}
+		}
+		if !done {
+			t.Fatal("resume: no Done event")
+		}
+		if got := tokOnly.consumes.Load(); got != 1 {
+			t.Fatalf("conditional consumes = %d, want 1", got)
+		}
+		if _, err := h.cps.Consume(context.Background(), token, Approve()); !errors.Is(err, types.ErrTokenConsumed) {
+			t.Errorf("second consume = %v, want ErrTokenConsumed", err)
+		}
+	})
+
+	t.Run("missing surfaces refuse before consuming", func(t *testing.T) {
+		h := newAuthHarness(t)
+		token := h.token(t, 1)
+		conv := h.conv(t, &authPolicySource{}, &resumeCreds{})
+		c := conv.(*conversation)
+		tokOnly := &tokenOnlyCheckpoints{Checkpoints: h.cps, CheckpointResumer: h.cps}
+
+		c.runs = &unfencedRuns{Runs: h.runs}
+		res := collectStream(conv.Resume(types.WithPrincipal(context.Background(), authOp), token, Approve()))
+		if !errors.Is(res.err, types.ErrCheckpointIncompatible) {
+			t.Fatalf("unfenced runs resume = %v, want ErrCheckpointIncompatible", res.err)
+		}
+		if got := tokOnly.consumes.Load(); got != 0 {
+			t.Fatalf("conditional consumes = %d, want 0 before the fenced refusal", got)
+		}
+
+		c.cps = &checkpointsOnlyCheckpoints{Checkpoints: h.cps}
+		c.runs = h.runs
+		res = collectStream(conv.Resume(types.WithPrincipal(context.Background(), authOp), token, Approve()))
+		if !errors.Is(res.err, types.ErrCheckpointIncompatible) {
+			t.Fatalf("token-less checkpoints resume = %v, want ErrCheckpointIncompatible", res.err)
+		}
+
+		c.cps = tokOnly
+		var done bool
+		for ev, err := range conv.Resume(types.WithPrincipal(context.Background(), authOp), token, Approve()) {
+			if err != nil {
+				t.Fatalf("resume after refusals: %v", err)
+			}
+			if _, ok := ev.(types.Done); ok {
+				done = true
+			}
+		}
+		if !done {
+			t.Fatal("resume after refusals: no Done event; a refusal consumed the token")
+		}
+		if got := tokOnly.consumes.Load(); got != 1 {
+			t.Fatalf("conditional consumes = %d, want 1", got)
+		}
+	})
 }
 
 func TestApprovalResume(t *testing.T) {

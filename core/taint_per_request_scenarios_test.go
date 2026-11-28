@@ -20,7 +20,7 @@ func TestTaintPerRequestScenarios(t *testing.T) {
 		t.Helper()
 		private, err := gohan.NewTool("private_read", "", func(context.Context, struct{}) (struct{}, error) {
 			return struct{}{}, nil
-		}, gohan.WithPrivateRead())
+		}, gohan.WithPrivateRead(), gohan.WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatal(err)
 		}

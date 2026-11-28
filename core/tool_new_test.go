@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func TestNewToolExecution(t *testing.T) {
 					types.Image{MIME: "image/png", Data: []byte{1, 2}},
 					types.Text{Text: "hello"},
 				}, nil
-			})
+			}, WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +48,7 @@ func TestNewToolExecution(t *testing.T) {
 					Outcome: types.Failed,
 					Ref:     "out://1",
 				}, nil
-			})
+			}, WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,6 +107,7 @@ func TestNewToolExecution(t *testing.T) {
 		}
 		explicit, err := NewTool("timeout_explicit", "explicit timeout",
 			func(ctx context.Context, _ struct{}) (string, error) { return "", nil },
+			WithEffect(types.ReadOnly),
 			WithTimeout(1500*time.Millisecond))
 		if err != nil {
 			t.Fatal(err)
@@ -121,6 +123,7 @@ func TestNewToolExecution(t *testing.T) {
 				<-ctx.Done()
 				return "", ctx.Err()
 			},
+			WithEffect(types.ReadOnly),
 			WithTimeout(50*time.Millisecond))
 		if err != nil {
 			t.Fatal(err)
@@ -141,12 +144,97 @@ func TestNewToolExecution(t *testing.T) {
 
 	t.Run("max-output-default", func(t *testing.T) {
 		tool, err := NewTool("output_probe", "default inline cap",
-			func(ctx context.Context, _ struct{}) (string, error) { return "", nil })
+			func(ctx context.Context, _ struct{}) (string, error) { return "", nil },
+			WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := tool.Spec().MaxOutput; got != 64<<10 {
 			t.Fatalf("MaxOutput = %d, want %d", got, 64<<10)
+		}
+	})
+
+	t.Run("tools.effect-declaration-required", func(t *testing.T) {
+		const name = "undeclared_probe"
+		_, err := NewTool(name, "omits the effect",
+			func(ctx context.Context, _ struct{}) (string, error) { return "", nil })
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "WithEffect") {
+			t.Fatalf("err = %v, want a refusal naming %q and WithEffect", err, name)
+		}
+		declared, err := NewTool("declared_probe", "explicit ReadOnly",
+			func(ctx context.Context, _ struct{}) (string, error) { return "", nil },
+			WithEffect(types.ReadOnly))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if declared.Spec().Effect != types.ReadOnly || declared.Spec().Risk != types.RiskLow {
+			t.Fatalf("spec = %v/%v, want ReadOnly/RiskLow", declared.Spec().Effect, declared.Spec().Risk)
+		}
+
+		riskFirst, err := NewTool("risk_first", "risk before effect",
+			func(ctx context.Context, _ struct{}) (string, error) { return "", nil },
+			WithRisk(types.RiskHigh), WithEffect(types.ReadOnly))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if riskFirst.Spec().Effect != types.ReadOnly || riskFirst.Spec().Risk != types.RiskHigh {
+			t.Fatalf("risk-first spec = %v/%v, want ReadOnly/RiskHigh", riskFirst.Spec().Effect, riskFirst.Spec().Risk)
+		}
+		riskLast, err := NewTool("risk_last", "risk after effect",
+			func(ctx context.Context, _ struct{}) (string, error) { return "", nil },
+			WithEffect(types.Idempotent), WithRisk(types.RiskLow))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if riskLast.Spec().Effect != types.Idempotent || riskLast.Spec().Risk != types.RiskLow {
+			t.Fatalf("risk-last spec = %v/%v, want Idempotent/RiskLow", riskLast.Spec().Effect, riskLast.Spec().Risk)
+		}
+
+		factory, err := NewRequestHumanTool()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := factory.Spec().Effect; got != types.ReadOnly {
+			t.Fatalf("factory effect = %v, want ReadOnly", got)
+		}
+	})
+
+	t.Run("tools.result-error-without-outcome-refused", func(t *testing.T) {
+		errored, err := NewTool("errored_success", "succeeds with an error",
+			func(ctx context.Context, _ struct{}) (types.ToolResult, error) {
+				return types.ToolResult{
+					Outcome: types.Succeeded,
+					Error:   &types.ToolError{Kind: types.Permanent, Message: "lost write"},
+				}, nil
+			}, WithEffect(types.ReadOnly))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := errored.Call(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "non-nil error") {
+			t.Fatalf("err = %v, want the refusal for a succeeded result with an error", err)
+		}
+		if res.Error != nil || len(res.Content) != 0 {
+			t.Fatalf("result = %+v, want the zero result", res)
+		}
+
+		failed, err := NewTool("failed_pass", "fails with an error",
+			func(ctx context.Context, _ struct{}) (types.ToolResult, error) {
+				return types.ToolResult{
+					Outcome: types.Failed,
+					Error:   &types.ToolError{Kind: types.Retryable, Message: "gateway down"},
+					Ref:     "out://9",
+				}, nil
+			}, WithEffect(types.ReadOnly))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := failed.Call(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Outcome != types.Failed || got.Error == nil || got.Error.Kind != types.Retryable || got.Error.Message != "gateway down" || got.Ref != "out://9" {
+			t.Fatalf("result = %+v, want the Failed result passed through unchanged", got)
 		}
 	})
 }

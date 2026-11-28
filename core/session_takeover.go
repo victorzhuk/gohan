@@ -74,7 +74,9 @@ const (
 // TakeOver pauses the agent: the live run is cancelled at its next safe
 // point, a pending human-approval token is expired with the handoff
 // verdict, control moves to the operator and the transition lands in the
-// audit trail under the operator's subject.
+// audit trail under the operator's subject. A lease inspection error from
+// the wait propagates; the signal, expiry, control and audit effects
+// stand.
 func (c *conversation) TakeOver(ctx context.Context, sessionID string, token types.ResumeToken, operator types.Principal) error {
 	if operator.Subject == "" {
 		return types.ErrNoPrincipal
@@ -102,7 +104,9 @@ func (c *conversation) TakeOver(ctx context.Context, sessionID string, token typ
 		return err
 	}
 	if live {
-		c.waitForStop(ctx, sessionID)
+		if err := c.waitForStop(ctx, sessionID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -201,13 +205,10 @@ func (c *conversation) auditControl(ctx context.Context, sessionID, runID string
 }
 
 // waitForStop blocks until the runs store releases the session's lease or
-// the lease TTL elapses, mirroring Cancel's bounded wait.
-func (c *conversation) waitForStop(ctx context.Context, sessionID string) {
-	h, ok := c.runs.(stores.SessionLeaseHolder)
-	if !ok {
-		return
-	}
-	waitLeaseDrop(ctx, h, sessionID)
+// the lease TTL elapses, mirroring Cancel's bounded wait. A lease
+// inspection error propagates to the takeover caller.
+func (c *conversation) waitForStop(ctx context.Context, sessionID string) error {
+	return waitLeaseDrop(ctx, c.runs, sessionID)
 }
 
 // SessionController is the operator control surface of a conversation.

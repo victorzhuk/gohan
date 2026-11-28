@@ -1,6 +1,6 @@
 # Events, cancellation and streams
 
-Capability: `streams` · Spec v1.7 (ADR-0133) · Source of truth for this capability.
+Capability: `streams` · Spec v1.8 (ADR-0219) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -113,7 +113,7 @@ Default (**attached**): a run lives under the caller's `ctx`. Cancellation stops
 **Slow consumers.** The iterator body runs on the consumer's goroutine (`model` iterator contract), so a consumer that stops taking events stops the loop. Three run-owned protections make that safe:
 
 1. *Heartbeat is never a consumer duty.* `Drive` starts a lease-heartbeat helper goroutine for the run's lifetime; it terminates before the iterator returns. A stalled consumer cannot let the lease expire.
-2. *Provider reads are decoupled.* The model chain reads the provider stream on a helper goroutine into a per-call buffer of `StreamBuffer` chunks (default 64) that `yield` drains; `ModelProfile.Timeout.Idle` is measured on the provider read, never on the consumer, so a slow client cannot cause an idle-timeout retry. When the buffer is full the provider read blocks; a provider that then closes the stream is not retried (the turn re-runs under rule 3), and `gohan.stream.buffer_full` increments.
+2. *Provider reads are decoupled.* The model chain reads the provider stream on a helper goroutine into a per-call buffer of `StreamBuffer` chunks (default 64) that `yield` drains; `ModelProfile.Timeout.Idle` is measured on the provider read, never on the consumer, so a slow client cannot cause an idle-timeout retry. When the buffer is full the provider read blocks; a provider that then closes the stream is not retried (the turn re-runs under rule 3), and `gohan.stream.buffer_full` increments. `Build` rejects a negative `WithStreamBuffer` capacity; omitted, zero and positive values are unchanged.
 3. *A stalled consumer is a preemption.* When no event is taken for `RunLimits.ConsumerStall` (interactive 30 s, agentic 120 s, batch 0 = disabled), the run is preempted at its next safe point exactly as under `Stack.Shutdown` (`runtime`): `Suspended{Preempted, Token}` is the last event the consumer receives, the lease is released, and the client resumes with `Resume(token, Continue())`. A flow built with `agent.OnStall(Detach)` and an `EventLog` instead continues as `Detached` and the client reattaches from its last `Seq`. `gohan.stream.consumer_stalled{action}` counts both.
 
 Transports set a per-event write deadline equal to `ConsumerStall` when it is non-zero, so a stall surfaces as a failed write rather than a hung goroutine; with `ConsumerStall` 0 (stall-preemption disabled, e.g. `BatchLimits`) no per-event deadline is set (`examples/` SSE recipe). These protections assume the run progresses while its consumer has stopped taking events, which the `model` iterator contract permits only through the single harness-owned run worker described there.
@@ -339,4 +339,14 @@ ID: `streams.detached-run-discoverable`
 #### Scenario: nested event carries its child run
 - WHEN a nested run emits an event through the parent's stream
 - THEN the parent's log record carries `ChildRunID` equal to the child run ID, with `ParentRunID` and `Depth` set
+
+### Requirement: Stream capacity admission
+
+`Build` SHALL reject a negative `WithStreamBuffer` value. Omitted, zero and positive values SHALL retain their existing behavior.
+
+#### Scenario: Negative stream capacity is refused
+ID: `streams.negative-buffer-refused`
+- WHEN a caller builds a stack with a negative `WithStreamBuffer` value
+- THEN `Build` returns an error
+- AND omitted, zero and positive values retain their existing behavior
 

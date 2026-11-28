@@ -1,6 +1,6 @@
 # gohan — overview
 
-The capability specs under `openspec/specs/` each carry their own version — from the `v1.0 baseline` specs restructured from gohan-spec v0.13 on 2026-09-29 to `stores` at v1.10 — and evolve independently through their ADRs. This file is the map; it is not normative.
+The capability specs under `openspec/specs/` each carry their own version — from the `v1.0 baseline` specs restructured from gohan-spec v0.13 on 2026-09-29 to `stores` at v1.11 — and evolve independently through their ADRs. This file is the map; it is not normative.
 
 ## 1. Purpose
 
@@ -68,7 +68,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
 | `flags` | Feature flags | 7 |
-| `flow` | Flow and Conversation | 39 |
+| `flow` | Flow and Conversation | 43 |
 | `guards` | Guards and provenance | 11 |
 | `identity` | Identity, approval and run trees | 32 |
 | `interop` | Interop: MCP client and server | 23 |
@@ -87,14 +87,14 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `sandbox` | Sandboxed execution | 60 |
 | `skills` | Skills | 16 |
 | `smoke` | No spec dir: send through each constructor | 1 |
-| `stores` | Store ports | 121 |
-| `streams` | Events, cancellation and streams | 29 |
+| `stores` | Store ports | 122 |
+| `streams` | Events, cancellation and streams | 30 |
 | `structured-output` | Structured output | 16 |
 | `subflows` | Sub-flows | 31 |
-| `suspension` | Suspension and resume | 8 |
+| `suspension` | Suspension and resume | 9 |
 | `taint` | Information-flow control (taint) | 21 |
 | `telemetry` | Telemetry and prompt sources | 22 |
-| `tools` | Tools | 62 |
+| `tools` | Tools | 64 |
 | `working-state` | Durable working state | 15 |
 <!-- scenario-counts:end -->
 
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 929 scenarios in `openspec/scenarios.json`.
+Total: 938 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

@@ -20,5 +20,6 @@ func NewRequestHumanTool() (types.Tool, error) {
 	return NewTool(RequestHumanName, requesthuman.Description,
 		func(ctx context.Context, args requesthuman.Args) (struct{}, error) {
 			return struct{}{}, &types.HandoffError{Context: requesthuman.Context(args)}
-		})
+		},
+		WithEffect(types.ReadOnly))
 }

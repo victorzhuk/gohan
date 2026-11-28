@@ -17,7 +17,8 @@ func TestToolNames(t *testing.T) {
 			}
 		}
 		for _, name := range []string{"a", "orders_get", "get_booking"} {
-			tl, err := NewTool(name, "d", func(context.Context, struct{}) (string, error) { return "", nil })
+			tl, err := NewTool(name, "d", func(context.Context, struct{}) (string, error) { return "", nil },
+				WithEffect(types.ReadOnly))
 			if err != nil {
 				t.Errorf("NewTool(%q) unexpected error: %v", name, err)
 			}

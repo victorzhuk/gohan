@@ -28,8 +28,10 @@ func withEgressClient(ctx context.Context, c *http.Client) context.Context {
 // tool value carries and the schema derivation knobs the driver maps onto
 // the types.SchemaBuilder.
 type toolConfig struct {
-	spec   types.ToolSpec
-	schema []types.SchemaOption
+	spec      types.ToolSpec
+	schema    []types.SchemaOption
+	hasEffect bool
+	hasRisk   bool
 }
 
 // ToolOption adjusts a tool at construction. NewTool maps each option onto
@@ -37,11 +39,17 @@ type toolConfig struct {
 type ToolOption func(*toolConfig)
 
 // WithEffect sets the declared effect and defaults the risk from it:
-// ReadOnly→Low, Idempotent→Medium, SideEffect→High.
+// ReadOnly→Low, Idempotent→Medium, SideEffect→High. The declaration is
+// required: NewTool refuses a tool built without one, even though
+// ReadOnly is the zero value. An explicit WithRisk keeps the risk in
+// either option order.
 func WithEffect(e types.Effect) ToolOption {
 	return func(c *toolConfig) {
 		c.spec.Effect = e
-		c.spec.Risk = defaultRisk(e)
+		c.hasEffect = true
+		if !c.hasRisk {
+			c.spec.Risk = defaultRisk(e)
+		}
 	}
 }
 
@@ -55,9 +63,13 @@ func WithTimeout(d time.Duration) ToolOption {
 	return func(c *toolConfig) { c.spec.Timeout = d }
 }
 
-// WithRisk overrides the effect-derived risk classification.
+// WithRisk overrides the effect-derived risk classification, in either
+// order relative to WithEffect.
 func WithRisk(r types.RiskTier) ToolOption {
-	return func(c *toolConfig) { c.spec.Risk = r }
+	return func(c *toolConfig) {
+		c.spec.Risk = r
+		c.hasRisk = true
+	}
 }
 
 // Deferred registers the tool as governed but not prompt-loaded until
@@ -151,7 +163,8 @@ func (t *tool[In, Out]) Call(ctx context.Context, args json.RawMessage) (types.T
 // NewTool builds a tool value from an input struct type and a function.
 // The schema is derived from In once, here, in strict-compatible shape.
 // The name grammar is enforced at construction: an invalid name returns
-// types.ErrToolName and the tool never reaches Build.
+// types.ErrToolName and the tool never reaches Build. An omitted effect
+// refuses construction: every tool declares its effect with WithEffect.
 //
 // Build owns the cross-tool checks: CheckToolCollisions for name and
 // reserved-name collisions, CheckToolSet for manifest renames.
@@ -162,12 +175,13 @@ func NewTool[In, Out any](name, desc string, fn func(context.Context, In) (Out, 
 	cfg := toolConfig{spec: types.ToolSpec{
 		Name:        name,
 		Description: desc,
-		Effect:      types.ReadOnly,
-		Risk:        types.RiskLow,
 		MaxOutput:   tooldefaults.MaxOutput,
 	}}
 	for _, opt := range opts {
 		opt(&cfg)
+	}
+	if !cfg.hasEffect {
+		return nil, fmt.Errorf("gohan: tool %q declares no effect; pass WithEffect", name)
 	}
 	if cfg.spec.Timeout == 0 {
 		cfg.spec.Timeout = tooldefaults.Timeout(cfg.spec.Effect)

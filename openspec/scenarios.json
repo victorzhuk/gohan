@@ -4653,5 +4653,50 @@
     "capability": "release",
     "origin": "repair-std-policy-ownership",
     "title": "judge cost matches ledger"
+  },
+  "tools.effect-declaration-required": {
+    "capability": "tools",
+    "origin": "repair-contract-guards",
+    "title": "New tools declare their effects"
+  },
+  "tools.result-error-without-outcome-refused": {
+    "capability": "tools",
+    "origin": "repair-contract-guards",
+    "title": "An errored success is refused"
+  },
+  "flow.active-run-trusts-store-clock": {
+    "capability": "flow",
+    "origin": "repair-contract-guards",
+    "title": "Store reports a live run"
+  },
+  "flow.eino-graph-principal-admission": {
+    "capability": "flow",
+    "origin": "repair-contract-guards",
+    "title": "Runnable graph principal admission"
+  },
+  "flow.adk-graph-principal-admission": {
+    "capability": "flow",
+    "origin": "repair-contract-guards",
+    "title": "Workflow graph principal admission"
+  },
+  "flow.cancel-wait-ends-on-context": {
+    "capability": "flow",
+    "origin": "repair-contract-guards",
+    "title": "Cancellation wait ends when caller cancels"
+  },
+  "suspension.resume-needs-token-operations-only": {
+    "capability": "suspension",
+    "origin": "repair-contract-guards",
+    "title": "Token-capable stores without listing can resume"
+  },
+  "stores.lease-status-unavailable-refuses": {
+    "capability": "stores",
+    "origin": "repair-contract-guards",
+    "title": "Lease status is unavailable"
+  },
+  "streams.negative-buffer-refused": {
+    "capability": "streams",
+    "origin": "repair-contract-guards",
+    "title": "Negative stream capacity is refused"
   }
 }

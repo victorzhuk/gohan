@@ -78,13 +78,15 @@ Wiring diff: profiles, strategies, guards, redis limiter.
 ### S4 — Advanced backends
 
 - RAG + pre-processing as an eino graph built from governed nodes → `einoflow.FromRunnable[askIn, askOut]`.
-- Itinerary building as sub-flows via `FlowAsTool` (the direction eino v0.9 itself converged on after removing its transfer-based workflow agents), or as adk-go workflow agents → `adkflow.FromAgent`.
+- Itinerary building as sub-flows via `FlowAsTool` (the direction eino v0.9 itself converged on after removing its transfer-based workflow agents), or as an adk-go workflow graph → `adkflow.FromWorkflow[askIn, askOut]`.
 
 Wiring diff:
 
 ```go
-flow, err := einoflow.FromRunnable[askIn, askOut](stack, graph)
+flow := einoflow.FromRunnable[askIn, askOut](graph)
 ```
+
+Both graph constructors take only the graph. `Invoke` requires a principal in context and refuses with `ErrNoPrincipal` before any node executes.
 
 Domain, use cases, tools, transport: unchanged. Governance, telemetry and suspension behave identically (R3, R4, R12).
 

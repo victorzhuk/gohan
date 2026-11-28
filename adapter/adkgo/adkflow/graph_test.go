@@ -99,8 +99,8 @@ func TestGraphFlow(t *testing.T) {
 		fake := gohantest.NewFakeTool("ping")
 		tool := gatedTool{inner: fake, steps: steps}
 		wf := buildGraph(t, guardedModel{inner: m, steps: steps, sinkSeen: &sinkSeen}, tool)
-		f := FromWorkflow[types.ModelRequest, []types.ToolResult](nil, wf)
-		out, err := f.Invoke(ctx, types.ModelRequest{})
+		f := FromWorkflow[types.ModelRequest, []types.ToolResult](wf)
+		out, err := f.Invoke(types.WithPrincipal(ctx, types.Principal{Subject: "alice", Tenant: "t1"}), types.ModelRequest{})
 		if err != nil {
 			t.Fatalf("Invoke: %v", err)
 		}
@@ -130,7 +130,7 @@ func TestGraphFlow(t *testing.T) {
 		m := gohantest.NewScriptedModel(testProfile, gohantest.ToolCall("ping", nil))
 		tool := gatedTool{inner: gohantest.NewFakeTool("ping"), steps: steps}
 		wf := buildGraph(t, guardedModel{inner: m, steps: steps, sinkSeen: new(bool)}, tool)
-		fl, ok := FromWorkflow[types.ModelRequest, []types.ToolResult](nil, wf).(*workflowFlow[types.ModelRequest, []types.ToolResult])
+		fl, ok := FromWorkflow[types.ModelRequest, []types.ToolResult](wf).(*workflowFlow[types.ModelRequest, []types.ToolResult])
 		if !ok {
 			t.Fatal("FromWorkflow returned an unexpected flow type")
 		}
@@ -197,6 +197,50 @@ func TestGraphFlow(t *testing.T) {
 	})
 }
 
+// TestGraphFlowAdmission exercises flow.adk-graph-principal-admission on a
+// real workflow graph: a principal runs it end to end, a missing principal
+// refuses before any node executes.
+func TestGraphFlowAdmission(t *testing.T) {
+	t.Run("flow.adk-graph-principal-admission", func(t *testing.T) {
+		ctx := context.Background()
+		steps := &[]string{}
+		m := gohantest.NewScriptedModel(testProfile, gohantest.ToolCall("ping", nil))
+		fake := gohantest.NewFakeTool("ping")
+		tool := gatedTool{inner: fake, steps: steps}
+		wf := buildGraph(t, guardedModel{inner: m, steps: steps, sinkSeen: new(bool)}, tool)
+		f := FromWorkflow[types.ModelRequest, []types.ToolResult](wf)
+
+		auth := types.WithPrincipal(ctx, types.Principal{Subject: "alice", Tenant: "t1"})
+		out, err := f.Invoke(auth, types.ModelRequest{})
+		if err != nil {
+			t.Fatalf("authorized Invoke: %v", err)
+		}
+		if len(out) != 1 || out[0].ID != "ping-1" || out[0].Outcome != types.Succeeded {
+			t.Fatalf("out = %+v, want one successful ping result", out)
+		}
+		if got := *steps; len(got) != 3 || got[0] != "model-guard" || got[1] != "gate" || got[2] != "guard" {
+			t.Fatalf("chain steps = %v, want model-guard, gate, guard", got)
+		}
+		if calls := fake.Calls(); len(calls) != 1 {
+			t.Fatalf("tool calls = %d, want one", len(calls))
+		}
+
+		denied, err := f.Invoke(ctx, types.ModelRequest{})
+		if !errors.Is(err, types.ErrNoPrincipal) {
+			t.Fatalf("denied Invoke err = %v, want ErrNoPrincipal", err)
+		}
+		if denied != nil {
+			t.Errorf("denied out = %+v, want no result", denied)
+		}
+		if got := *steps; len(got) != 3 {
+			t.Fatalf("chain steps after denial = %v, want the authorized run only", got)
+		}
+		if calls := fake.Calls(); len(calls) != 1 {
+			t.Errorf("tool calls after denial = %d, want still one", len(calls))
+		}
+	})
+}
+
 var graphRunLimits = types.RunLimits{
 	MaxTurns:            1 << 20,
 	MaxToolCalls:        1 << 20,
@@ -244,7 +288,7 @@ func seedGraphResume(t *testing.T, backend []byte) (gohan.Conversation, *stores.
 	steps := &[]string{}
 	tool := gatedTool{inner: gohantest.NewFakeTool("ping"), steps: steps}
 	wf := buildGraph(t, guardedModel{inner: m, steps: steps, sinkSeen: new(bool)}, tool)
-	fl, ok := FromWorkflow[types.ModelRequest, []types.ToolResult](nil, wf).(*workflowFlow[types.ModelRequest, []types.ToolResult])
+	fl, ok := FromWorkflow[types.ModelRequest, []types.ToolResult](wf).(*workflowFlow[types.ModelRequest, []types.ToolResult])
 	if !ok {
 		t.Fatal("FromWorkflow returned an unexpected flow type")
 	}

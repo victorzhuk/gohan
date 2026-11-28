@@ -1,6 +1,6 @@
 # Suspension and resume
 
-Capability: `suspension` · Spec v1.3 (ADR-0133) · Source of truth for this capability.
+Capability: `suspension` · Spec v1.4 (ADR-0219) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -90,6 +90,8 @@ Sources of suspension:
 
 Rules: a token is single-use and is consumed by the first `Resume` that decides the suspension — `Approve` reaching quorum, `Reject`, `EditArgs`, `Deliver` or `Continue`; a `Resume` refused for approver eligibility or recorded as a partial approval while `Quorum > 1` does not consume it and the run stays suspended (`permission`); a suspension inside a sub-flow surfaces as the parent's suspension with a chained token (`subflows`); resume on another pod works; `Resume` with a token from a different flow or runtime returns `ErrTokenMismatch` before any component runs. A checkpoint consumption error carries the applicable token sentinel and never the supplied token or a substring of it.
 
+Direct `Resume` requires `CheckpointResumer` on `Checkpoints` and `CheckpointRuns` on `Runs`. It does not require `ResumeReadyLister` on `Checkpoints`. Recovery retains ready-checkpoint listing and conditional token consumption.
+
 
 ## Requirements
 
@@ -144,3 +146,12 @@ Memory and PostgreSQL checkpoint consumption errors SHALL omit the supplied resu
 ID: `suspension.token-absent-from-store-errors`
 - WHEN checkpoint consumption fails for a mismatched, consumed or expired resume token
 - THEN the error chain contains the applicable sentinel and no token material
+
+### Requirement: Direct resume needs token operations only
+
+Direct `Resume` SHALL require conditional token operations on checkpoints and fenced resume leases on runs. It SHALL NOT require a ready checkpoint listing capability. Recovery SHALL retain ready checkpoint listing.
+
+#### Scenario: Token-capable stores without listing can resume
+ID: `suspension.resume-needs-token-operations-only`
+- WHEN the checkpoints store implements `CheckpointResumer` without `ResumeReadyLister` and the runs store implements `CheckpointRuns`
+- THEN `Resume` proceeds with conditional token consumption

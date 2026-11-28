@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -107,11 +108,6 @@ type takeoverFixture struct {
 
 func takeoverSetup(t *testing.T, rt *takeoverRT, log *takeoverLog) *takeoverFixture {
 	t.Helper()
-	stack, err := testBuild()
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-	stack.stores = stores.Stores{SessionLog: log}
 	runs := stores.NewMemoryRuns(
 		stores.WithMemoryRunClock(time.Now),
 		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
@@ -119,6 +115,18 @@ func takeoverSetup(t *testing.T, rt *takeoverRT, log *takeoverLog) *takeoverFixt
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
+	return takeoverSetupWithRuns(t, rt, log, runs)
+}
+
+// takeoverSetupWithRuns binds a caller-supplied runs store, so the lease
+// wait can be observed through a probe-recording wrapper.
+func takeoverSetupWithRuns(t *testing.T, rt *takeoverRT, log *takeoverLog, runs stores.Runs) *takeoverFixture {
+	t.Helper()
+	stack, err := testBuild()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	stack.stores = stores.Stores{SessionLog: log}
 	expirer := &takeoverExpirer{}
 	audit := stores.NewMemoryAuditLog()
 	conv, err := NewConversation(stack, "chat", rt,
@@ -132,7 +140,11 @@ func takeoverSetup(t *testing.T, rt *takeoverRT, log *takeoverLog) *takeoverFixt
 	if !ok {
 		t.Fatalf("NewConversation returned %T, want *conversation", conv)
 	}
-	return &takeoverFixture{conv: c, rt: rt, log: log, runs: runs, expirer: expirer, audit: audit}
+	f := &takeoverFixture{conv: c, rt: rt, log: log, expirer: expirer, audit: audit}
+	if mem, ok := runs.(*stores.MemoryRuns); ok {
+		f.runs = mem
+	}
+	return f
 }
 
 var takeoverOperator = types.Principal{
@@ -314,6 +326,159 @@ func TestSessionTakeover(t *testing.T) {
 		}
 		if n := rt.modelCalls(); n != 0 {
 			t.Fatalf("model calls = %d, want 0", n)
+		}
+	})
+}
+
+// TestTakeOverLeaseInspection pins the takeover wait's contract
+// (stores.lease-status-unavailable-refuses): a probe error propagates
+// after one signal while the expiry, control and audit effects stand, and
+// a store with neither lease reader ends the takeover without polling.
+func TestTakeOverLeaseInspection(t *testing.T) {
+	t.Run("probe error propagates without undoing effects", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-t"
+			rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+			log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			probe := newCancelProbe()
+			probeErr := errors.New("gohan: lease inspection failed")
+			probe.leaseErr = probeErr
+			f := takeoverSetupWithRuns(t, rt, log, probe)
+			ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+			streamDone := make(chan streamResult, 1)
+			go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+			<-rt.entered
+
+			taken := make(chan error, 1)
+			go func() { taken <- f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator) }()
+			if err := <-taken; !errors.Is(err, probeErr) {
+				t.Fatalf("takeover = %v, want the probe error", err)
+			}
+			signals := probe.cancelSignals()
+			if len(signals) != 1 || signals[0].kind != stores.SignalCancel {
+				t.Fatalf("signals = %+v, want one SignalCancel", signals)
+			}
+			if probe.boolPolls() != 0 {
+				t.Fatal("takeover fell back to the bool holder after a probe error")
+			}
+			if got := f.expirer.expired(); len(got) != 1 || got[0] != "tok-1" {
+				t.Fatalf("expired = %v, want [tok-1]", got)
+			}
+			if got := log.controlSets(); len(got) != 1 || got[0] != stores.ControlHuman {
+				t.Fatalf("control sets = %v, want [ControlHuman]", got)
+			}
+			if kinds := auditKinds(t, f); len(kinds) != 1 || kinds[0] != auditHandoffAccepted {
+				t.Fatalf("audit kinds = %v, want [handoff_accepted]", kinds)
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+	})
+
+	t.Run("caller cancellation ends the wait without an inspection error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-t"
+			rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+			log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			probe := newCancelProbe()
+			probe.leaseStub = func(context.Context, string) bool { return true }
+			f := takeoverSetupWithRuns(t, rt, log, probe)
+			ctx, cancel := context.WithCancel(takeoverCtx(principalCtx(context.Background()), f))
+
+			streamDone := make(chan streamResult, 1)
+			go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+			<-rt.entered
+
+			taken := make(chan error, 1)
+			go func() { taken <- f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator) }()
+			synctest.Wait()
+			cancel()
+
+			if err := <-taken; err != nil {
+				t.Fatalf("takeover = %v, want the caller cancellation to end the wait without an inspection error", err)
+			}
+			if polls := len(probe.leasePolls()); polls == 0 {
+				t.Fatal("takeover never inspected the lease")
+			}
+			if n := len(probe.cancelSignals()); n != 1 {
+				t.Fatalf("signals = %d, want one SignalCancel", n)
+			}
+			if got := log.controlSets(); len(got) != 1 || got[0] != stores.ControlHuman {
+				t.Fatalf("control sets = %v, want [ControlHuman]", got)
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+	})
+
+	t.Run("probe-reported cancellation propagates", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-t"
+			rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+			log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			probe := newCancelProbe()
+			probe.leaseErr = context.Canceled
+			f := takeoverSetupWithRuns(t, rt, log, probe)
+			ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+			streamDone := make(chan streamResult, 1)
+			go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+			<-rt.entered
+
+			taken := make(chan error, 1)
+			go func() { taken <- f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator) }()
+			if err := <-taken; !errors.Is(err, context.Canceled) {
+				t.Fatalf("takeover = %v, want the probe's cancellation error to propagate", err)
+			}
+			if probe.boolPolls() != 0 {
+				t.Fatal("takeover fell back to the bool holder after a probe cancellation")
+			}
+			if got := log.controlSets(); len(got) != 1 || got[0] != stores.ControlHuman {
+				t.Fatalf("control sets = %v, want [ControlHuman]", got)
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+	})
+
+	t.Run("neither lease reader does not poll", func(t *testing.T) {
+		sid := "sess-t"
+		rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+		log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+		runs := newNoReaderRuns()
+		f := takeoverSetupWithRuns(t, rt, log, runs)
+		ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+		streamDone := make(chan streamResult, 1)
+		go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+		<-rt.entered
+
+		if err := f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator); err != nil {
+			t.Fatalf("takeover: %v", err)
+		}
+		if n := runs.signalCount(); n != 1 {
+			t.Fatalf("signals = %d, want one", n)
+		}
+		if !runs.held(ctx, sid) {
+			t.Fatal("takeover returned only after the lease dropped; a store with neither lease reader must not wait")
+		}
+		if got := log.controlSets(); len(got) != 1 || got[0] != stores.ControlHuman {
+			t.Fatalf("control sets = %v, want [ControlHuman]", got)
+		}
+
+		close(rt.gate)
+		if res := <-streamDone; res.err != nil {
+			t.Fatalf("send: %v", res.err)
 		}
 	})
 }

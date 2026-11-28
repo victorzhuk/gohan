@@ -39,7 +39,8 @@ func NewSearchTools(registry func() []types.ToolSpec) (types.Tool, error) {
 				}
 			}
 			return out, nil
-		})
+		},
+		gohan.WithEffect(types.ReadOnly))
 }
 
 func matches(spec types.ToolSpec, query string) bool {

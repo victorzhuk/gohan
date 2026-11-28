@@ -1,6 +1,6 @@
 # Store ports
 
-Capability: `stores` · Spec v1.10 (ADR-0133) · Source of truth for this capability.
+Capability: `stores` · Spec v1.11 (ADR-0219) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -95,6 +95,11 @@ type SessionRunFinder interface {
 	RunForSession(ctx context.Context, sessionID string) (Run, error)
 }
 
+// SessionLeaseProbe is the optional error-returning lease inspection on Runs.
+type SessionLeaseProbe interface {
+	SessionLease(ctx context.Context, sessionID string) (bool, error)
+}
+
 // Optional surfaces on Checkpoints, discovered by type assertion
 // (docs/design/compatibility.md). Checkpoint carries the run it belongs to.
 type CheckpointResumer interface {
@@ -150,21 +155,25 @@ const (
 )
 
 type Run struct {
-	SessionID   string
-	RunID       string
-	Flow        string
-	Backend     string
-	OperationID string
-	Mode        RunMode
-	State       RunState
-	Uncertain   []CallKey
-	Turn        int
-	Seq         int64
-	Pending     []ToolUse
-	Cost        float64
-	ResultRef   string
-	StartedAt   time.Time
-	Heartbeat   time.Time
+	SessionID      string
+	RunID          string
+	RootRunID      string
+	ParentRunID    string
+	Depth          int
+	Flow           string
+	Backend        string
+	OperationID    string
+	Mode           RunMode
+	State          RunState
+	Uncertain      []CallKey
+	Turn           int
+	Seq            int64
+	Pending        []ToolUse
+	Cost           float64
+	ResultRef      string
+	StartedAt      time.Time
+	Heartbeat      time.Time
+	NoticeEndpoint string
 }
 
 const (
@@ -419,7 +428,7 @@ Contracts:
 
 - `Append` with a stale version returns `ErrVersionConflict`; the harness reloads and retries once for pure appends, otherwise surfaces the error.
 - `Consume` is atomic; the second caller gets `ErrTokenConsumed`; expired checkpoints return `ErrTokenExpired`.
-- **Conditional resume.** An external `Resume` inspects a token before consuming it: `Peek` returns an owned snapshot and changes no token state; `ConsumeIf` and `UpdatePending` compare that snapshot against the stored record atomically across every field including `Data` bytes and originator scopes, return `ErrVersionConflict` when the record moved, and never overwrite collected approvals. `ConsumeIf` records the input and consumes the token in one transaction; `UpdatePending` may change only `Data`. Every read path returns copies — `Put`'s result, `Peek`, `Consume`, `ConsumeIf`, `PendingInput`, `ResumeReady` — so no caller can mutate store-owned bytes. A conversation with approvals requires both optional interfaces and is refused with `ErrCheckpointIncompatible` when the store has none, rather than falling back to unconditional `Consume`.
+- **Conditional resume.** An external `Resume` inspects a token before consuming it: `Peek` returns an owned snapshot and changes no token state; `ConsumeIf` and `UpdatePending` compare that snapshot against the stored record atomically across every field including `Data` bytes and originator scopes, return `ErrVersionConflict` when the record moved, and never overwrite collected approvals. `ConsumeIf` records the input and consumes the token in one transaction; `UpdatePending` may change only `Data`. Every read path returns copies — `Put`'s result, `Peek`, `Consume`, `ConsumeIf`, `PendingInput`, `ResumeReady` — so no caller can mutate store-owned bytes. An external `Resume` requires `CheckpointResumer`; it does not require `ResumeReadyLister`. A store without the required interface is refused with `ErrCheckpointIncompatible` rather than falling back to unconditional `Consume`. Recovery retains the listing path below.
 - **Recovery discovery.** `ResumeReady` lists consumed checkpoints whose runs are still `Suspended`. `Recover` invokes it after the stale pass when `ResumeReadyLister` is present, before checking `CheckpointRuns` per candidate. Discovery errors propagate from `Recover`. Unbound memory checkpoint discovery returns an error matching `types.ErrCheckpointIncompatible`. After successful discovery, recovery skips consumed candidates without `CheckpointRuns`; otherwise it takes a `ResumingCheckpoint` lease fenced to the already-consumed token without consuming it again. Exactly one driver wins, and a `Finished` run is never re-executed. For a current `Preempted` checkpoint, recovery uses `ConsumeIf` before taking the token-fenced lease; it skips that path without `CheckpointRuns`. The stale pass does not require `CheckpointRuns`, though later discovery can still fail.
 - **Lease generation.** `Lease.Generation` is a nonzero ownership token minted by `Start`, `Resuming` and `Reclaim`; `Heartbeat` changes only `Expires`. `Heartbeat`, `Finish`, `Suspend` and `Drain` require the run id *and* the current generation of an active, unexpired record; a stale generation fails with `ErrRunNotActive` and mutates nothing, so a driver that was reclaimed cannot heartbeat, finish, suspend or drain the new driver's run. `Expires` stays informational and is never an ownership token. Implementations allocate generations that do not repeat for the same run and refuse rather than wrap when the counter is exhausted.
 - `Reserve` returns `created=true` for a new reservation. Existing `Completed` → decorator returns the recorded result without executing (`ToolFinished.Replayed=true`). Existing `Reserved` → outcome unknown; the tool re-executes with the same pinned key. A key presented with a fingerprint that differs from the stored entry's is refused with `ErrJournalFingerprintMismatch`, so a reused call id cannot inherit another call's outcome. `Complete` refuses a key with no live reservation — expired or never reserved — with `ErrJournalCompleteMissed`, so a write that outlived its journal entry fails the call instead of a clean run being reported over an unrecorded result (ADR-0149). `Reserve` also records the call's tool name and its canonical argument bytes in the entry, and the journal lists a session's entries whose outcome is still `Unknown` together with both, so a reconciliation resolves the tool and reads the arguments the effect was attempted with rather than reconstructing them from a history that projection and compaction are allowed to change (`tools` Verification).
@@ -431,7 +440,8 @@ Contracts:
 - `Suspend` releases the lease and records the token. The checkpoint's retention is its `ExpiresAt`. `ConsumeIf(t, expected, in)` stores the resume input atomically with conditional consumption, and `CheckpointRuns.ResumingCheckpoint` takes the lease fenced to that token. Recovery can acquire a token-fenced lease for a consumed checkpoint while its run remains `Suspended`. A crash after lease acquisition leaves a `Resuming` run whose input `Recover` reads back with `PendingInput` and re-drives. The frozen `Consume` and `Resuming(runID)` methods remain available. Only `Running` and `Resuming` runs are reclaimed by the stale pass.
 - `Runs.Start` fails with `ErrRunActive` if the session has an unexpired lease. Leases are refreshed by the harness at least every `HeartbeatEvery`, through the run's heartbeat goroutine and, where the store supports it, the per-turn writes (`recovery`). `Stale` lists runs whose heartbeat is older than `staleAfter` by the store's clock and state `Running` or `Resuming`, so a run left `Resuming` by a crash is reclaimed like a stale `Running` one. `PreemptedLister` is an optional interface on `Runs` (`docs/design/compatibility.md`): when the store implements it, `Recover` discovers preempted runs before stale runs; when it does not, recovery skips preempted discovery. `Preempted` lists `Suspended` runs whose checkpoint reason is `Preempted`, oldest first. The core memory store and `adapter/postgres` implement it. `Reclaim` atomically takes over a stale run (exactly one reaper wins).
 - **Forking.** `Stores.ForkSession(from, upTo)` creates a new session whose history is the parent's prefix through message `upTo` (message IDs, origins and compaction blocks preserved), with the same `SessionOwner`, `History.ForkedFrom` set, an audit record `session_fork` and `gohan.session.forked{tenant}`. It fails with `ErrRunActive` while the parent has a live lease; a suspended parent forks (its token stays with the parent). Inheritance: owner yes; session grants no (the child starts with none); notes and shared state copied as of fork time (shared state at version 1 with a full-snapshot `StateChanged`); journal, checkpoints and runs no; subject memory is owner-scoped and unchanged; taint is computed over the child's own history. A store may implement copy-on-write with a parent pointer, but a fork is not a dependent record: `DeleteSession(parent)` leaves it readable, and `EraseSubject` covers parent and forks alike. `stack.Reconstruct(child)` prepends the parent's trail through `UpTo` with a fork marker. Assembly is prefix-stable, so a fork's first model call reuses the parent's provider cache.
-- **Session run discovery.** `SessionRunFinder` is an optional interface on `Runs` (`docs/design/compatibility.md`): it returns the session's active run — state `Running` or `Resuming` with a live lease — or `ErrRunNotFound`. `Suspended`, terminal, lease-expired and null-lease runs are excluded, and the store judges the lease on its own clock. A store that does not implement it keeps every other operation unchanged; run discovery over it simply reports no run.
+- **Session run discovery.** `SessionRunFinder` is an optional interface on `Runs` (`docs/design/compatibility.md`). It returns the session's active run (state `Running` or `Resuming` with a live lease) or `ErrRunNotFound`. It excludes suspended, terminal, lease-expired and null-lease runs using the store's clock. Without the finder, `ActiveRun` can still resolve locally tracked runs through its local fallback, but cannot discover runs started elsewhere.
+- **Lease inspection.** `SessionLeaseProbe` is an optional interface on `Runs` (`docs/design/compatibility.md`): `SessionLease(ctx, sessionID) (bool, error)` reports whether the session holds a live lease and whether the store could decide. `(false, nil)` means an absent lease; a non-nil error means inspection failed. Where lease inspection controls progress — `Cancel`, `TakeOver`, session delete, fork, erasure and the workspace-cleanup claim — a probe error propagates and the operation refuses; core does not fall back to the bool-only `SessionLeaseActive` path. A store without the probe keeps the bool-only path for existing implementers.
 - **Session index.** `SessionIndex` is an optional interface on `SessionLog` (`docs/design/compatibility.md`; the core memory store and `adapter/postgres` implement it). `Append` maintains `Messages` and `LastActivity` (store clock); `ForkSession`, `subflows` and `release` set `Kind`; `Sessions` lists by `LastActivity` descending with cursor pagination (`Limit` default 25, max 200) and, with an empty `Kinds`, returns only `SessionPrimary` and `SessionFork`; `Archived == nil` means not archived. `Stack.Sessions` scopes the query to `PrincipalFrom(ctx)`'s owner (or a tenant with `session:read`); `Stack.UpdateSession` is owner-checked like `Send`, and a title set by a user sets `TitleLocked`. Without the index, `Stack.Sessions` returns `ErrSessionIndexRequired`. Retention: `Purge` skips `Pinned` sessions and applies `ArchivedRetention` (default 180 days) to archived ones; `DeleteSession` and `EraseSubject` remove index rows; `Reconstruct` reads archived sessions.
 - **Two clocks.** Store time is authoritative for every instant that is persisted and later compared: lease `Expires`, staleness, `Checkpoint.ExpiresAt` (enforced at `Consume`), journal expiry, operation retention, catalog `ttlMs`. Stores compute and compare these from their own clock (`now()` in Postgres, server `TIME` in Redis, the process clock in `core/memory`); callers pass durations (`Start(ttl)`, `Reclaim(ttl)`, `Stale(staleAfter)`), never instants, so a pod with a skewed clock cannot shorten or extend anyone's lease. `Lease.Expires` is store time and informational: the harness heartbeats on `ttl/3` and never compares it. Retention sweeps (`Purge`, `Expire(olderThan)`) keep instants because they are coarse and operator-driven. Harness time is monotonic-only, for budgets and timeouts (`RunLimits.MaxWallClock`, `ToolSpec.Timeout`, `ModelProfile.Timeout`, `HeartbeatEvery`, `ReaperEvery`) via `time.Since` and `context.WithTimeout`; no rule compares a harness instant to a stored one. `EventMeta.Time` and audit timestamps are harness wall time, informational; `Seq` orders. `WakeAt` is UTC read by the scheduler; `Sunset` is UTC read at `Build`. `memory.New(memory.WithNow(func() time.Time))` lets tests move the memory stores' clock; there is no clock port in core.
 - Every stored shape (`Message`, `State`, `Checkpoint`, `AuditRecord`, `Event`, journal `Entry`, `Run`, `RedactionMap`) is persisted in a record envelope that names the shape and carries the `SchemaVersion` the record was written at, with the payload beside it. Domain types carry no schema metadata, because a record is versioned where it is stored. `Checkpoint` is the single recorded exception: `PlanResume` refuses a newer-schema checkpoint using its domain value, because the envelope version does not reach that path. Core keeps a registry of pure upcasters N→N+1 (no clocks, lookups or randomness) applied on read: a reader decodes through the envelope, upcasts a copy of the payload to the current version, and emits `gohan.schema.upcast{from,to}` once per successful chain, so a reader that drops the record or fails the chain emits nothing. Stores never rewrite records in place; additive changes need no upcaster. `storetest.Schemas` replays recorded fixtures from every released schema version through the current readers.
@@ -792,7 +802,7 @@ ID: `stores.daily-pool-budget`
 
 ### Requirement: Postgres contract
 
-`adapter/postgres` MUST implement every store port the core declares in its own module `github.com/victorzhuk/gohan/adapter/postgres`: `SessionLog` (with `SessionIndex` and `SessionWorkspaceMeta`), `Checkpoints` (with `CheckpointResumer` and `ResumeReadyLister`), `Journal` (with `CompleteTx` and `ModelCompleter`), `Runs` (with `PreemptedLister`, `SuspendReasonRecorder` and `FinishReasonRecorder`), `AuditLog`, `OutputStore`, `EventLog`, `NotesStore` and `RedactionMaps`.
+`adapter/postgres` MUST implement every store port the core declares in its own module `github.com/victorzhuk/gohan/adapter/postgres`: `SessionLog` (with `SessionIndex` and `SessionWorkspaceMeta`), `Checkpoints` (with `CheckpointResumer` and `ResumeReadyLister`), `Journal` (with `CompleteTx` and `ModelCompleter`), `Runs` (with `PreemptedLister`, `SuspendReasonRecorder`, `FinishReasonRecorder`, `SessionRunFinder` and `SessionLeaseProbe`), `AuditLog`, `OutputStore`, `EventLog`, `NotesStore` and `RedactionMaps`.
 
 #### Scenario: schema owned by the adapter
 ID: `stores.pg-schema-owned`
@@ -1058,7 +1068,7 @@ ID: `stores.migration-requires-up-marker`
 
 ### Requirement: Postgres session run discovery
 
-`adapter/postgres.Runs` MUST implement `gohan.SessionRunFinder` through `RunForSession(ctx context.Context, sessionID string) (stores.Run, error)`. It MUST return the session's most recent run whose state is `Running` or `Resuming` and whose non-null lease expires strictly after the store clock, and MUST return `stores.ErrRunNotFound` when no row is eligible. `Suspended`, terminal, expired and null-lease runs MUST be excluded.
+`adapter/postgres.Runs` MUST implement `gohan.SessionRunFinder` through `RunForSession(ctx context.Context, sessionID string) (stores.Run, error)`. It MUST return the session's most recent run whose state is `Running` or `Resuming` and whose non-null lease expires strictly after the store clock, and MUST return `stores.ErrRunNotFound` when no row is eligible. `Suspended`, terminal, expired and null-lease runs MUST be excluded. `adapter/postgres.Runs` MUST also implement `stores.SessionLeaseProbe`: `SessionLease` MUST return `(false, nil)` only for no matching row and MUST propagate database and cancellation errors.
 
 #### Scenario: live run found for another pod
 ID: `stores.pg-run-for-session-active`
@@ -1099,6 +1109,16 @@ ID: `stores.run-for-session-absent`
 ID: `stores.run-for-session-terminal`
 - WHEN the session's run is `Suspended`, terminal, or its lease expired
 - THEN `RunForSession` returns `stores.ErrRunNotFound`
+
+### Requirement: A failed lease probe refuses
+
+The optional `SessionLease(ctx, sessionID) (bool, error)` probe SHALL report lease inspection errors. A failed probe SHALL block progress and SHALL NOT fall back to the bool-only probe. Memory and PostgreSQL runs SHALL implement it. PostgreSQL SHALL return `(false, nil)` only for no matching row and SHALL propagate database and cancellation errors. Existing bool-only implementations remain supported.
+
+#### Scenario: Lease status is unavailable
+ID: `stores.lease-status-unavailable-refuses`
+- WHEN lease inspection returns an error after cancellation signals the run
+- THEN cancellation returns the inspection error without signaling again or reporting lease release
+- AND takeover also returns an inspection error from its lease wait without undoing earlier effects
 
 ### Requirement: Finish reason reporting
 

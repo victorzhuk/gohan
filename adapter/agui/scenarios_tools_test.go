@@ -249,6 +249,7 @@ func newApprovalFixture(t *testing.T) *fixture {
 			}
 			return "", gohan.SuspendTool(types.HumanApproval, map[string]any{"why": "approve"})
 		},
+		gohan.WithEffect(types.ReadOnly),
 	)
 	if err != nil {
 		t.Fatalf("build ask tool: %v", err)

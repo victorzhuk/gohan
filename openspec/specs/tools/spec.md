@@ -1,6 +1,6 @@
 # Tools
 
-Capability: `tools` · Spec v1.4 (ADR-0129) · Source of truth for this capability.
+Capability: `tools` · Spec v1.5 (ADR-0219) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -103,14 +103,14 @@ func NewTool[In, Out any](name, desc string, fn func(context.Context, In) (Out, 
 **Tool author contract.**
 
 - `In` is an infrastructure type (never a domain type): a struct whose fields carry `json` (name; `omitempty` ⇒ optional, otherwise required), `desc` (description), `enum` (comma-separated allowed values), `min`/`max` (numeric bounds, or length for strings and slices) and `pattern` (regexp) tags. Nested structs, slices and maps with string keys are allowed to depth 4; `any`, `map[string]any` and `json.RawMessage` fields are rejected at `Build` unless the tool is built with `WithRawArgs()`. The schema walker is a reflection walker in `core` over `encoding/json/v2` naming; no third-party schema library (Q2 resolved).
-- `Out` mapping: `[]Block` passes through unchanged; `ToolResult` passes through (the tool sets `Ref`, `Outcome`, `Error` itself); `string` becomes one `Text` block; any other value is marshalled to JSON in one `Text` block (or `Raw` for providers with native structured results).
+- `Out` mapping: `[]Block` passes through unchanged; a valid `ToolResult` passes through (the tool sets `Ref`, `Outcome`, `Error` itself), except a `Succeeded` result with a non-nil `Error`, which is refused; `Failed` with a non-nil `Error` passes through unchanged; `string` becomes one `Text` block; any other value is marshalled to JSON in one `Text` block (or `Raw` for providers with native structured results).
 - Panics inside `fn` are recovered by the tool step: `Failed(Permanent)` for `ReadOnly`/`Idempotent`, `Outcome: Unknown` for `SideEffect`; the stack is written to the audit record (never to the model) and `gohan.tool.panic{tool}` increments.
 - Defaults: `Timeout` by effect — `ReadOnly` 10 s, `Idempotent` 30 s, `SideEffect` 60 s; `MaxOutput` 64 KiB. Both are overridable per tool.
 - Context available to `fn`: `RunInfoFrom`, `PrincipalFrom`, `CredentialFrom`, `IdempotencyKey`, `SharedState` (the closed set of `identity` rule 8); none of these is derivable from `In`, and `fn` never calls a context setter.
 
 `NewTool` derives the JSON schema from `In` once at construction, in strict-compatible shape: `additionalProperties: false`, explicit `required`, no `$ref` recursion; `Build` warns at depth > 4 or enums > 50 and suggests tiering. Providers with a strict mode receive `strict: true`. `Out` is marshaled into a `Text` block (or `Raw` for providers with native structured results).
 
-Options: `WithEffect`, `WithScopes`, `WithTimeout`, `WithRisk`, `Deferred()`, `WithFingerprintFields(...)`. `Risk` defaults from `Effect` (`ReadOnly`→Low, `Idempotent`→Medium, `SideEffect`→High) and feeds the gate's defaults and the `ApprovalRequest`. `SideEffect` tools SHALL use `IdempotencyKey(ctx)` for external calls; `NewTool` with `SideEffect` requires `WithIdempotency()` acknowledgement or `WithJournalTx()` (postgres).
+Options: `WithEffect`, `WithScopes`, `WithTimeout`, `WithRisk`, `Deferred()`, `WithFingerprintFields(...)`. `NewTool` requires `WithEffect`; omission fails construction with an error naming the tool. `Risk` defaults from `Effect` (`ReadOnly`→Low, `Idempotent`→Medium, `SideEffect`→High) and feeds the gate's defaults and the `ApprovalRequest`; an explicit `WithRisk` remains effective before or after `WithEffect`. `SideEffect` tools SHALL use `IdempotencyKey(ctx)` for external calls; `NewTool` with `SideEffect` requires `WithIdempotency()` acknowledgement or `WithJournalTx()` (postgres).
 
 ```go
 type Trust int
@@ -350,9 +350,18 @@ ID: `tools.notes-survive-reset`
 - WHEN the agent writes to `notes_write` and the run ends; a new run starts in the same session with truncated history
 - THEN the first model request of the new run contains the notes in `SlotSession`
 
+### Requirement: Effect declaration is explicit
+
+`NewTool` SHALL require an explicit effect and continue deriving default risk from that effect. Explicit risk SHALL remain effective before or after `WithEffect`.
+
+#### Scenario: New tools declare their effects
+ID: `tools.effect-declaration-required`
+- WHEN `NewTool` is called without `WithEffect`
+- THEN it returns an error naming the tool, and the same tool with `WithEffect(types.ReadOnly)` builds
+
 ### Requirement: Tool author contract
 
-`NewTool` MUST derive a JSON schema from `In` at construction. It MUST pass `[]Block` and `ToolResult` through unchanged. It MUST map a `string` to one `Text` block and marshal other values to JSON.
+`NewTool` MUST derive a JSON schema from `In` at construction. It MUST pass `[]Block` through unchanged. It MUST refuse a `ToolResult` with `Succeeded` and a non-nil `Error`. It MUST pass `Failed` with a non-nil `Error` and every other valid `ToolResult` through unchanged. It MUST map a `string` to one `Text` block and marshal other values to JSON.
 
 #### Scenario: schema from tags
 ID: `tools.schema-from-tags`
@@ -378,6 +387,12 @@ ID: `tools.panic-recovered`
 ID: `tools.default-timeout`
 - WHEN a `ReadOnly` tool without `WithTimeout` blocks for 11 s
 - THEN it is cancelled at 10 s and the result is `Failed(Retryable)`
+
+#### Scenario: An errored success is refused
+ID: `tools.result-error-without-outcome-refused`
+- WHEN a tool returns `Succeeded` with a non-nil `Error`
+- THEN the call fails with the refusal error
+- AND a `Failed` result with a non-nil `Error` passes through unchanged
 
 ### Requirement: Tool spec pinning
 

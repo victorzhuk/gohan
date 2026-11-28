@@ -207,3 +207,37 @@ func TestRunsState(t *testing.T) {
 		}
 	})
 }
+
+func TestMemoryRunsSessionLeaseProbe(t *testing.T) {
+	s, now, ctx := newTestRuns(t, 30*time.Second)
+	if _, ok := any(s).(SessionLeaseProbe); !ok {
+		t.Fatal("MemoryRuns does not implement SessionLeaseProbe")
+	}
+	held, err := s.SessionLease(ctx, "s1")
+	if held || err != nil {
+		t.Fatalf("absent lease = %v, %v, want false, nil", held, err)
+	}
+	l, err := startRun(s, ctx, "s1", "op1")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if held, err := s.SessionLease(ctx, "s1"); !held || err != nil {
+		t.Fatalf("live lease = %v, %v, want true, nil", held, err)
+	}
+	if !s.SessionLeaseActive(ctx, "s1") {
+		t.Fatal("bool view lost the live lease")
+	}
+	if err := s.Finish(ctx, l, Finished, nil, "ref-1"); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if held, err := s.SessionLease(ctx, "s1"); held || err != nil {
+		t.Fatalf("finished lease = %v, %v, want false, nil", held, err)
+	}
+	if _, err := startRun(s, ctx, "s1", "op2"); err != nil {
+		t.Fatalf("Start after finish: %v", err)
+	}
+	*now = now.Add(31 * time.Second)
+	if held, err := s.SessionLease(ctx, "s1"); held || err != nil {
+		t.Fatalf("expired lease = %v, %v, want false, nil", held, err)
+	}
+}

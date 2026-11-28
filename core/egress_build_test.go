@@ -51,9 +51,10 @@ func buildEgressTestStackUsingModel(t *testing.T, tool types.Tool, model types.M
 
 func newEgressBuildTool(t *testing.T, name string, specOptions ...ToolOption) types.Tool {
 	t.Helper()
+	opts := append([]ToolOption{WithEffect(types.ReadOnly)}, specOptions...)
 	tool, err := NewTool[struct{}, struct{}](name, "", func(context.Context, struct{}) (struct{}, error) {
 		return struct{}{}, nil
-	}, specOptions...)
+	}, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestNativeEgressClientBinding(t *testing.T) {
 	tool, err := NewTool[struct{}, struct{}]("bound", "", func(ctx context.Context, _ struct{}) (struct{}, error) {
 		got = EgressClient(ctx)
 		return struct{}{}, nil
-	}, WithEgress(types.EgressPolicy{Allow: []string{"example.com"}}))
+	}, WithEffect(types.ReadOnly), WithEgress(types.EgressPolicy{Allow: []string{"example.com"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestNativeEgressClientBinding(t *testing.T) {
 	plain, err := NewTool[struct{}, struct{}]("plain", "", func(ctx context.Context, _ struct{}) (struct{}, error) {
 		plainClient = EgressClient(ctx)
 		return struct{}{}, nil
-	})
+	}, WithEffect(types.ReadOnly))
 	if err != nil {
 		t.Fatal(err)
 	}

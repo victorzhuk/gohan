@@ -39,7 +39,7 @@ func TestToolCallEgressDenied(t *testing.T) {
 			const refusal = "gohan: egress to https://user:secret@example.test/path?token=secret refused: private range"
 			tool, err := NewTool("fetch_secret", "fetch data", func(context.Context, struct{}) (struct{}, error) {
 				return struct{}{}, types.EgressDenied{URL: "https://user:secret@example.test/path?token=secret", Reason: "private range"}
-			})
+			}, WithEffect(types.ReadOnly))
 			if err != nil {
 				t.Fatal(err)
 			}

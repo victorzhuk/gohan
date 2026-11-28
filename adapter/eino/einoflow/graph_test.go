@@ -146,8 +146,8 @@ func TestGraphFlow(t *testing.T) {
 		steps := &[]string{}
 		m := &scriptGraphModel{chunks: []types.ModelChunk{toolUseChunk()}}
 		r := compileGraph(t, ctx, m, gatedTool{inner: rawTool{steps: steps}, steps: steps})
-		f := FromRunnable[string, []*schema.Message](nil, r)
-		out, err := f.Invoke(ctx, "hi")
+		f := FromRunnable[string, []*schema.Message](r)
+		out, err := f.Invoke(types.WithPrincipal(ctx, types.Principal{Subject: "alice", Tenant: "t1"}), "hi")
 		if err != nil {
 			t.Fatalf("Invoke: %v", err)
 		}
@@ -186,7 +186,7 @@ func TestGraphFlowGoverning(t *testing.T) {
 		steps := &[]string{}
 		m := &scriptGraphModel{chunks: []types.ModelChunk{toolUseChunk()}}
 		r := compileGraph(t, ctx, m, gatedTool{inner: rawTool{steps: steps}, steps: steps})
-		fl, ok := FromRunnable[string, []*schema.Message](nil, r).(*graphFlow[string, []*schema.Message])
+		fl, ok := FromRunnable[string, []*schema.Message](r).(*graphFlow[string, []*schema.Message])
 		if !ok {
 			t.Fatal("FromRunnable returned an unexpected flow type")
 		}
@@ -230,13 +230,54 @@ func TestGraphFlowGoverning(t *testing.T) {
 	})
 }
 
+// TestGraphFlowAdmission exercises flow.eino-graph-principal-admission on
+// a real compiled graph: a principal runs it end to end, a missing
+// principal refuses before any node executes.
+func TestGraphFlowAdmission(t *testing.T) {
+	t.Run("flow.eino-graph-principal-admission", func(t *testing.T) {
+		ctx := context.Background()
+		steps := &[]string{}
+		m := &scriptGraphModel{chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "ok"}}}
+		f := FromRunnable[string, string](compileGraphText(t, ctx, m, steps))
+
+		auth := types.WithPrincipal(ctx, types.Principal{Subject: "alice", Tenant: "t1"})
+		out, err := f.Invoke(auth, "hi")
+		if err != nil {
+			t.Fatalf("authorized Invoke: %v", err)
+		}
+		if out != "ok" {
+			t.Fatalf("out = %q, want the scripted model text", out)
+		}
+		if got := *steps; len(got) != 2 || got[0] != "in" || got[1] != "out" {
+			t.Fatalf("executed nodes = %v, want in then out", got)
+		}
+		if m.calls != 1 {
+			t.Errorf("model calls = %d, want one", m.calls)
+		}
+
+		denied, err := f.Invoke(ctx, "hi")
+		if !errors.Is(err, types.ErrNoPrincipal) {
+			t.Fatalf("denied Invoke err = %v, want ErrNoPrincipal", err)
+		}
+		if denied != "" {
+			t.Errorf("denied out = %q, want the zero result", denied)
+		}
+		if got := *steps; len(got) != 2 {
+			t.Fatalf("executed nodes after denial = %v, want the authorized run only", got)
+		}
+		if m.calls != 1 {
+			t.Errorf("model calls after denial = %d, want still one", m.calls)
+		}
+	})
+}
+
 func TestFromRunnableGuards(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {
 			t.Error("FromRunnable without a runnable: no panic")
 		}
 	}()
-	FromRunnable[string, string](nil, nil)
+	FromRunnable[string, string](nil)
 }
 
 // seedEnvelope mirrors the checkpoint envelope key layout the core decoder
@@ -286,7 +327,7 @@ func TestGraphRuntimeDecodeBackend(t *testing.T) {
 		seed := func(backend []byte) (gohan.Conversation, types.ResumeToken, *stores.MemoryRuns, *stores.MemoryCheckpoints) {
 			t.Helper()
 			m := &scriptGraphModel{chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "ok"}}}
-			flw, ok := FromRunnable[string, string](nil, compileGraphText(t, ctx, m)).(*graphFlow[string, string])
+			flw, ok := FromRunnable[string, string](compileGraphText(t, ctx, m, nil)).(*graphFlow[string, string])
 			if !ok {
 				t.Fatal("FromRunnable returned an unexpected flow type")
 			}

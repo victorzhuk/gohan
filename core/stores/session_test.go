@@ -492,3 +492,158 @@ func firstMsgID(t *testing.T, store *MemorySessionLog, ctx context.Context, sess
 	}
 	return h.Messages[0].ID
 }
+
+// probeLeases layers a SessionLeaseProbe over the bool-only fakeLeases, so
+// precedence and failure paths are observable without the runs store.
+type probeLeases struct {
+	*fakeLeases
+	err error
+}
+
+func (f *probeLeases) SessionLease(_ context.Context, _ string) (bool, error) {
+	return false, f.err
+}
+
+func sessionProbeStore(now *time.Time) (*MemorySessionLog, *MemoryRuns) {
+	clock := func() time.Time { return *now }
+	runs := NewMemoryRuns(WithMemoryRunClock(clock))
+	store := NewMemorySessionLog(
+		WithMemorySessionClock(clock),
+		WithSessionPrincipals(principalFromTestCtx),
+		WithSessionLeases(runs),
+	)
+	return store, runs
+}
+
+func TestSessionLeaseProbeGuards(t *testing.T) {
+	t.Run("probe-refuses-live-delete-and-fork", func(t *testing.T) {
+		now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+		store, runs := sessionProbeStore(&now)
+		ctx := withTestPrincipal(context.Background(), ownerTenantA)
+		if _, err := store.Append(ctx, "p", 0, types.Message{Role: types.RoleUser}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		if _, err := startRun(runs, ctx, "p", "op1"); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		if err := store.Delete(ctx, "p"); !errors.Is(err, types.ErrRunActive) {
+			t.Fatalf("delete under live lease: %v", err)
+		}
+		if _, err := store.Fork(ctx, "p", firstMsgID(t, store, ctx, "p")); !errors.Is(err, types.ErrRunActive) {
+			t.Fatalf("fork under live lease: %v", err)
+		}
+	})
+
+	t.Run("probe-passes-absent-lease", func(t *testing.T) {
+		now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+		store, _ := sessionProbeStore(&now)
+		ctx := withTestPrincipal(context.Background(), ownerTenantA)
+		if _, err := store.Append(ctx, "p", 0, types.Message{Role: types.RoleUser}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		forkID, err := store.Fork(ctx, "p", firstMsgID(t, store, ctx, "p"))
+		if err != nil {
+			t.Fatalf("fork without lease: %v", err)
+		}
+		if err := store.Delete(ctx, "p"); err != nil {
+			t.Fatalf("delete without lease: %v", err)
+		}
+		if _, err := store.Load(ctx, forkID); err != nil {
+			t.Fatalf("load fork: %v", err)
+		}
+	})
+
+	t.Run("probe-error-aborts-delete-fork-erasure-claim", func(t *testing.T) {
+		now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+		store, deps, _ := sessionTestStore(&now)
+		probeErr := errors.New("lease probe down")
+		store.leases = &probeLeases{fakeLeases: &fakeLeases{active: map[string]bool{}}, err: probeErr}
+		ctx := withTestPrincipal(context.Background(), ownerTenantA)
+		if _, err := store.Append(ctx, "p", 0, types.Message{Role: types.RoleUser}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		rec := WorkspaceCleanupRecord{SessionID: "p", Owner: ownerA(1), ResourceRef: "res-1"}
+		store.cleanups["p"] = []WorkspaceCleanupRecord{rec}
+
+		if err := store.Delete(ctx, "p"); !errors.Is(err, probeErr) {
+			t.Fatalf("delete probe err = %v, want %v", err, probeErr)
+		}
+		if _, err := store.Fork(ctx, "p", firstMsgID(t, store, ctx, "p")); !errors.Is(err, probeErr) {
+			t.Fatalf("fork probe err = %v, want %v", err, probeErr)
+		}
+		if _, err := store.EraseSessions(ctx, "t-a", "u1"); !errors.Is(err, probeErr) {
+			t.Fatalf("erase probe err = %v, want %v", err, probeErr)
+		}
+		claimed, err := store.ClaimWorkspaceCleanup(ctx, rec)
+		if !errors.Is(err, probeErr) || claimed {
+			t.Fatalf("claim = %v, err = %v, want false, %v", claimed, err, probeErr)
+		}
+		if _, err := store.Load(ctx, "p"); err != nil {
+			t.Fatalf("session mutated by probe failure: %v", err)
+		}
+		if len(deps.deleted) != 0 || len(store.cleanupLocks["p"]) != 0 {
+			t.Fatalf("probe failure mutated state: deps = %v, locks = %v", deps.deleted, store.cleanupLocks)
+		}
+	})
+
+	t.Run("probe-precedes-bool-holder", func(t *testing.T) {
+		now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+		store, _, _ := sessionTestStore(&now)
+		store.leases = &probeLeases{fakeLeases: &fakeLeases{active: map[string]bool{"p": true}}}
+		ctx := withTestPrincipal(context.Background(), ownerTenantA)
+		if _, err := store.Append(ctx, "p", 0, types.Message{Role: types.RoleUser}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		// The bool predicate says live, the probe says absent: the probe wins.
+		if err := store.Delete(ctx, "p"); err != nil {
+			t.Fatalf("delete with probe-absent lease: %v", err)
+		}
+	})
+
+	t.Run("legacy-bool-holder-still-guards", func(t *testing.T) {
+		now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+		store, _, leases := sessionTestStore(&now)
+		if _, ok := any(leases).(SessionLeaseProbe); ok {
+			t.Fatal("bool-only holder unexpectedly implements SessionLeaseProbe")
+		}
+		ctx := withTestPrincipal(context.Background(), ownerTenantA)
+		if _, err := store.Append(ctx, "p", 0, types.Message{Role: types.RoleUser}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		leases.active["p"] = true
+		if err := store.Delete(ctx, "p"); !errors.Is(err, types.ErrRunActive) {
+			t.Fatalf("bool-holder delete under lease: %v", err)
+		}
+		leases.active["p"] = false
+		if err := store.Delete(ctx, "p"); err != nil {
+			t.Fatalf("bool-holder delete without lease: %v", err)
+		}
+	})
+
+	t.Run("probe-guards-cleanup-claim", func(t *testing.T) {
+		now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+		store, runs := sessionProbeStore(&now)
+		ctx := withTestPrincipal(context.Background(), ownerTenantA)
+		if _, err := store.Append(ctx, "p", 0, types.Message{Role: types.RoleUser}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		rec := WorkspaceCleanupRecord{SessionID: "p", Owner: ownerA(1), ResourceRef: "res-1"}
+		store.cleanups["p"] = []WorkspaceCleanupRecord{rec}
+		l, err := startRun(runs, ctx, "p", "op1")
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		if claimed, err := store.ClaimWorkspaceCleanup(ctx, rec); err != nil || claimed {
+			t.Fatalf("live-lease claim = %v, err = %v, want false, nil", claimed, err)
+		}
+		if len(store.cleanupLocks["p"]) != 0 {
+			t.Fatalf("live refusal left claims: %v", store.cleanupLocks)
+		}
+		if err := runs.Finish(ctx, l, Finished, nil, ""); err != nil {
+			t.Fatalf("finish: %v", err)
+		}
+		if claimed, err := store.ClaimWorkspaceCleanup(ctx, rec); err != nil || !claimed {
+			t.Fatalf("absent-lease claim = %v, err = %v, want true, nil", claimed, err)
+		}
+	})
+}

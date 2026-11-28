@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -19,6 +20,9 @@ func outBlocks[Out any](out Out) (types.ToolResult, error) {
 	case []types.Block:
 		return types.ToolResult{Content: v, Outcome: types.Succeeded}, nil
 	case types.ToolResult:
+		if v.Error != nil && v.Outcome == types.Succeeded {
+			return types.ToolResult{}, errors.New("gohan: tool result: outcome Succeeded with non-nil error")
+		}
 		return v, nil
 	case string:
 		return textResult(v), nil

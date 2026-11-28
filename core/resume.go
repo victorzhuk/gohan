@@ -301,10 +301,6 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			yield(nil, fmt.Errorf("resume: checkpoints store cannot inspect tokens: %w", types.ErrCheckpointIncompatible))
 			return
 		}
-		if _, ok := c.cps.(stores.ResumeReadyLister); !ok {
-			yield(nil, fmt.Errorf("resume: checkpoints store cannot list ready checkpoints: %w", types.ErrCheckpointIncompatible))
-			return
-		}
 		// The lease must be fenced to this exact token before anything
 		// consumes it: a runs store without the optional surface cannot
 		// guarantee that, so resume refuses with the token untouched.

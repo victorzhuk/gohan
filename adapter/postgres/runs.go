@@ -645,10 +645,12 @@ func (s *Runs) Reclaim(ctx context.Context, r stores.Run, ttl time.Duration) (st
 	return stores.Lease{RunID: r.RunID, Generation: generation, Expires: expires}, nil
 }
 
-// SessionLeaseActive answers whether the session currently holds a live
-// run lease: any Running or Resuming row whose lease is unexpired,
-// regardless of which run started first.
-func (s *Runs) SessionLeaseActive(ctx context.Context, sessionID string) bool {
+// SessionLease implements SessionLeaseProbe: the same live-lease predicate
+// SessionLeaseActive answers, with an explicit error slot so the session
+// store can tell "no live lease" from "the probe failed". Only a session
+// without a live run maps to (false, nil); database and cancellation
+// errors propagate.
+func (s *Runs) SessionLease(ctx context.Context, sessionID string) (bool, error) {
 	tsExpr, tsArgs := s.db.clockExpr(4)
 	var liveID string
 	err := s.db.pool.QueryRow(ctx,
@@ -656,7 +658,21 @@ func (s *Runs) SessionLeaseActive(ctx context.Context, sessionID string) bool {
 		 WHERE session_id = $1 AND state IN ($2, $3) AND lease_expires IS NOT NULL AND lease_expires > `+tsExpr+`
 		 LIMIT 1`,
 		append([]any{sessionID, stores.Running, stores.Resuming}, tsArgs...)...).Scan(&liveID)
-	return err == nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("probe session %s lease: %w", sessionID, err)
+	}
+	return true, nil
+}
+
+// SessionLeaseActive answers whether the session currently holds a live
+// run lease: any Running or Resuming row whose lease is unexpired,
+// regardless of which run started first.
+func (s *Runs) SessionLeaseActive(ctx context.Context, sessionID string) bool {
+	live, _ := s.SessionLease(ctx, sessionID)
+	return live
 }
 
 // Signal appends one mailbox entry for a running run; the bound and the
@@ -750,6 +766,8 @@ type sessionRunFinder interface {
 }
 
 var _ sessionRunFinder = (*Runs)(nil)
+
+var _ stores.SessionLeaseProbe = (*Runs)(nil)
 
 // RunForSession returns the session's most recent run whose state is
 // Running or Resuming and whose non-null lease expires strictly after the

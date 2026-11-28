@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -23,16 +24,24 @@ type cancelSignalRecord struct {
 
 // cancelProbeRuns wraps the memory runs store so a cancel's target and its
 // lease wait are observable: every run Start is keyed by session, every
-// Signal and SessionLeaseActive call is recorded. leaseStub, when set,
-// replaces the lease answer.
+// Signal and lease poll — probe or bool holder — is recorded. leaseStub,
+// when set, replaces the lease answer; leaseErr, when set, makes every
+// SessionLease probe fail.
 type cancelProbeRuns struct {
 	*stores.MemoryRuns
 	mu        sync.Mutex
 	starts    map[string]string
 	signals   []cancelSignalRecord
 	leaseHits []string
+	boolHits  []string
 	leaseStub func(context.Context, string) bool
+	leaseErr  error
 }
+
+var (
+	_ stores.Runs              = (*cancelProbeRuns)(nil)
+	_ stores.SessionLeaseProbe = (*cancelProbeRuns)(nil)
+)
 
 func newCancelProbe() *cancelProbeRuns {
 	return &cancelProbeRuns{
@@ -58,9 +67,26 @@ func (p *cancelProbeRuns) Signal(ctx context.Context, runID string, sig stores.S
 	return p.MemoryRuns.Signal(ctx, runID, sig)
 }
 
+// SessionLease intercepts the probe the embedded MemoryRuns would
+// otherwise promote, so the wait's polls land in the same record the bool
+// holder kept.
+func (p *cancelProbeRuns) SessionLease(ctx context.Context, sessionID string) (bool, error) {
+	p.mu.Lock()
+	p.leaseHits = append(p.leaseHits, sessionID)
+	p.mu.Unlock()
+	if p.leaseErr != nil {
+		return false, p.leaseErr
+	}
+	if p.leaseStub != nil {
+		return p.leaseStub(ctx, sessionID), nil
+	}
+	return p.MemoryRuns.SessionLease(ctx, sessionID)
+}
+
 func (p *cancelProbeRuns) SessionLeaseActive(ctx context.Context, sessionID string) bool {
 	p.mu.Lock()
 	p.leaseHits = append(p.leaseHits, sessionID)
+	p.boolHits = append(p.boolHits, sessionID)
 	p.mu.Unlock()
 	if p.leaseStub != nil {
 		return p.leaseStub(ctx, sessionID)
@@ -97,6 +123,12 @@ func (p *cancelProbeRuns) leasePolls() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.leaseHits...)
+}
+
+func (p *cancelProbeRuns) boolPolls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.boolHits)
 }
 
 // cancelGateTool is a read-only tool whose Call blocks on gate, so a run
@@ -314,6 +346,230 @@ func TestConversationCancelMode(t *testing.T) {
 			}
 			if probe.SessionLeaseActive(ctx, sid) {
 				t.Fatal("run still holds the lease after cancel")
+			}
+		})
+	})
+}
+
+// boolOnlyRuns exposes only the legacy bool lease holder: the embedded
+// interface cannot promote MemoryRuns' SessionLease probe, so a wait on
+// it must ride SessionLeaseActive.
+type boolOnlyRuns struct {
+	stores.Runs
+	mem       *stores.MemoryRuns
+	mu        sync.Mutex
+	leaseHits []string
+}
+
+var (
+	_ stores.Runs               = (*boolOnlyRuns)(nil)
+	_ stores.SessionLeaseHolder = (*boolOnlyRuns)(nil)
+)
+
+func newBoolOnlyRuns() *boolOnlyRuns {
+	mem := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now))
+	return &boolOnlyRuns{Runs: mem, mem: mem}
+}
+
+func (b *boolOnlyRuns) SessionLeaseActive(ctx context.Context, sessionID string) bool {
+	b.mu.Lock()
+	b.leaseHits = append(b.leaseHits, sessionID)
+	b.mu.Unlock()
+	return b.mem.SessionLeaseActive(ctx, sessionID)
+}
+
+func (b *boolOnlyRuns) polls() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.leaseHits)
+}
+
+func (b *boolOnlyRuns) held(ctx context.Context, sessionID string) bool {
+	return b.mem.SessionLeaseActive(ctx, sessionID)
+}
+
+// noReaderRuns exposes neither lease reader: after one signal the wait must
+// return without polling.
+type noReaderRuns struct {
+	stores.Runs
+	mem     *stores.MemoryRuns
+	mu      sync.Mutex
+	signals int
+}
+
+var _ stores.Runs = (*noReaderRuns)(nil)
+
+func newNoReaderRuns() *noReaderRuns {
+	mem := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now))
+	return &noReaderRuns{Runs: mem, mem: mem}
+}
+
+func (b *noReaderRuns) Signal(ctx context.Context, runID string, sig stores.Signal) error {
+	b.mu.Lock()
+	b.signals++
+	b.mu.Unlock()
+	return b.mem.Signal(ctx, runID, sig)
+}
+
+func (b *noReaderRuns) signalCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.signals
+}
+
+func (b *noReaderRuns) held(ctx context.Context, sessionID string) bool {
+	return b.mem.SessionLeaseActive(ctx, sessionID)
+}
+
+// TestConversationCancelLeaseInspection pins the lease wait's reader
+// choice and error contract: the probe wins over the bool holder and its
+// error refuses without a second signal or a bool fallback, a caller
+// cancellation ends the wait without an inspection error, a cancellation
+// the probe itself reports propagates, the bool-only holder keeps its
+// live-to-absent wait, and a store with neither reader does not poll
+// (flow.cancel-wait-ends-on-context,
+// stores.lease-status-unavailable-refuses).
+func TestConversationCancelLeaseInspection(t *testing.T) {
+	startPrimary := func(t *testing.T, sid string, runs stores.Runs) (*convRT, Conversation, chan streamResult, context.Context) {
+		t.Helper()
+		ctx := principalCtx(context.Background())
+		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+		rt := &convRT{gate: make(chan struct{}), entered: make(chan struct{})}
+		events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
+		conv := cancelPrimaryConversation(t, rt, log, runs, events)
+		streamDone := make(chan streamResult, 1)
+		go func() { streamDone <- collectStream(conv.Send(ctx, sid, userMsg("hi"))) }()
+		<-rt.entered
+		return rt, conv, streamDone, ctx
+	}
+
+	t.Run("stores.lease-status-unavailable-refuses", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-probe-fail"
+			probe := newCancelProbe()
+			probeErr := errors.New("gohan: lease inspection failed")
+			probe.leaseErr = probeErr
+			rt, conv, streamDone, ctx := startPrimary(t, sid, probe)
+
+			cancelDone := make(chan error, 1)
+			go func() { cancelDone <- conv.Cancel(ctx, sid) }()
+			if err := <-cancelDone; !errors.Is(err, probeErr) {
+				t.Fatalf("cancel = %v, want the probe error without a lease release", err)
+			}
+			signals := probe.cancelSignals()
+			if len(signals) != 1 || signals[0].kind != stores.SignalCancel {
+				t.Fatalf("signals = %+v, want one SignalCancel before the failed wait", signals)
+			}
+			if polls := len(probe.leasePolls()); polls == 0 {
+				t.Fatal("cancel never inspected the lease")
+			}
+			if bools := probe.boolPolls(); bools != 0 {
+				t.Fatalf("bool holder polled %d times after a probe error, want no fallback", bools)
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+	})
+
+	t.Run("flow.cancel-wait-ends-on-context", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-cancel-wait"
+			probe := newCancelProbe()
+			probe.leaseStub = func(context.Context, string) bool { return true }
+			rt, conv, streamDone, ctx := startPrimary(t, sid, probe)
+			ctx, cancel := context.WithCancel(ctx)
+
+			cancelDone := make(chan error, 1)
+			go func() { cancelDone <- conv.Cancel(ctx, sid) }()
+			synctest.Wait()
+			cancel()
+
+			if err := <-cancelDone; err != nil {
+				t.Fatalf("cancel = %v, want the caller cancellation to end the wait without an inspection error", err)
+			}
+			if polls := len(probe.leasePolls()); polls == 0 {
+				t.Fatal("cancel never inspected the lease")
+			}
+			if n := len(probe.cancelSignals()); n != 1 {
+				t.Fatalf("signals = %d, want one", n)
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-probe-canceled"
+			probe := newCancelProbe()
+			probe.leaseErr = context.Canceled
+			rt, conv, streamDone, ctx := startPrimary(t, sid, probe)
+
+			cancelDone := make(chan error, 1)
+			go func() { cancelDone <- conv.Cancel(ctx, sid) }()
+			if err := <-cancelDone; !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancel = %v, want the probe's cancellation error to propagate", err)
+			}
+			if n := len(probe.cancelSignals()); n != 1 {
+				t.Fatalf("signals = %d, want one", n)
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+	})
+
+	t.Run("bool-only holder waits live-to-absent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-bool-cancel"
+			runs := newBoolOnlyRuns()
+			rt, conv, streamDone, ctx := startPrimary(t, sid, runs)
+
+			cancelDone := make(chan error, 1)
+			go func() { cancelDone <- conv.Cancel(ctx, sid) }()
+			synctest.Wait()
+			if runs.polls() == 0 {
+				t.Fatal("cancel skipped the bool-only lease wait")
+			}
+
+			close(rt.gate)
+			if err := <-cancelDone; err != nil {
+				t.Fatalf("cancel: %v", err)
+			}
+			if runs.held(ctx, sid) {
+				t.Fatal("run still holds the lease after cancel")
+			}
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+		})
+	})
+
+	t.Run("neither lease reader does not poll", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-bare-cancel"
+			runs := newNoReaderRuns()
+			rt, conv, streamDone, ctx := startPrimary(t, sid, runs)
+
+			if err := conv.Cancel(ctx, sid); err != nil {
+				t.Fatalf("cancel: %v", err)
+			}
+			if n := runs.signalCount(); n != 1 {
+				t.Fatalf("signals = %d, want one", n)
+			}
+			if !runs.held(ctx, sid) {
+				t.Fatal("cancel returned only after the lease dropped; a store with neither lease reader must not wait")
+			}
+
+			close(rt.gate)
+			if res := <-streamDone; res.err != nil {
+				t.Fatalf("send: %v", res.err)
 			}
 		})
 	})

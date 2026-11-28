@@ -15,10 +15,14 @@ import (
 )
 
 // compileGraphText compiles a model-only graph: string in, string out.
-func compileGraphText(t *testing.T, ctx context.Context, m types.Model) compose.Runnable[string, string] {
+// steps, when non-nil, records node execution in graph order.
+func compileGraphText(t *testing.T, ctx context.Context, m types.Model, steps *[]string) compose.Runnable[string, string] {
 	t.Helper()
 	g := compose.NewGraph[string, string]()
 	in := compose.InvokableLambda(func(_ context.Context, s string) ([]*schema.Message, error) {
+		if steps != nil {
+			*steps = append(*steps, "in")
+		}
 		return []*schema.Message{{Role: schema.User, Content: s}}, nil
 	})
 	if err := g.AddLambdaNode("in", in); err != nil {
@@ -27,8 +31,11 @@ func compileGraphText(t *testing.T, ctx context.Context, m types.Model) compose.
 	if err := g.AddChatModelNode("model", ModelNode(m)); err != nil {
 		t.Fatalf("AddChatModelNode: %v", err)
 	}
-	out := compose.InvokableLambda(func(_ context.Context, m *schema.Message) (string, error) {
-		return m.Content, nil
+	out := compose.InvokableLambda(func(_ context.Context, msg *schema.Message) (string, error) {
+		if steps != nil {
+			*steps = append(*steps, "out")
+		}
+		return msg.Content, nil
 	})
 	if err := g.AddLambdaNode("out", out); err != nil {
 		t.Fatalf("AddLambdaNode: %v", err)
@@ -89,8 +96,8 @@ func TestNativeResume(t *testing.T) {
 
 	t.Run("same_version_resumes_natively", func(t *testing.T) {
 		m := &scriptGraphModel{chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "ok"}}}
-		r := compileGraphText(t, ctx, m)
-		fl := FromRunnable[string, string](nil, r)
+		r := compileGraphText(t, ctx, m, nil)
+		fl := FromRunnable[string, string](r)
 		flw, ok := fl.(*graphFlow[string, string])
 		if !ok {
 			t.Fatalf("FromRunnable returned %T", fl)

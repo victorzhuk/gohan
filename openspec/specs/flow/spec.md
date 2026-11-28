@@ -1,6 +1,6 @@
 # Flow and Conversation
 
-Capability: `flow` · Spec v1.5 (ADR-0131) · Source of truth for this capability.
+Capability: `flow` · Spec v1.6 (ADR-0219) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -80,8 +80,15 @@ it returns the id of the session's active run, where active means state
 `Running` or `Resuming` with a live lease, and `ErrRunNotActive` when no such
 run exists or its lease expired. It resolves a run another pod started through
 the optional `SessionRunFinder` and discloses no run id to a principal that
-fails the `Cancel` owner check. It changes no `Send` semantics and requires no
-idempotency key.
+fails the `Cancel` owner check. When the finder is present its liveness
+decision is authoritative: a locally held candidate is accepted only when its
+run id matches the finder's result. A store without the finder falls back to
+the local run state and `RunActive`. It changes no `Send` semantics and
+requires no idempotency key.
+
+Neither graph constructor accepts a stack. A graph flow refuses `Invoke`
+without a principal with `ErrNoPrincipal` before any node executes; a failure
+in the constructor's nil-input guard is unchanged.
 
 Implementations:
 
@@ -91,8 +98,8 @@ Implementations:
 | `gohan.WithNativeAgent(gohan.NativeSpec)` | registers a native definition before `Build`, which resolves its profile, chains and tools once |
 | `gohan.NewNativeConversation(stack, name, opts...)` | streaming chat on the resolved native definition |
 | `gohan.NewForeignConversation(stack, name, opts...)` | streaming chat over a foreign-runtime definition (`einoflow`, `adkflow`) |
-| `einoflow.FromRunnable[In, Out](stack, r, opts...)` | eino `compose.Runnable[I, O]` |
-| `adkflow.FromAgent[In, Out](stack, a, opts...)` | adk-go `agent.Agent` incl. workflow agents |
+| `einoflow.FromRunnable[In, Out](r compose.Runnable[In, Out])` | eino `compose.Runnable[In, Out]` graph; `Invoke` requires a principal |
+| `adkflow.FromWorkflow[In, Out](wf *workflow.Workflow)` | adk-go `workflow.Workflow` graph; `Invoke` requires a principal |
 | `flow.Extract[Out](stack, profile string, opts...) Flow[[]Block, Out]` | single model call with `StructuredOutput`; no tools (M0) |
 | `flow.Classify[L ~string](stack, profile string, labels []L, opts...) Flow[[]Block, L]` | constrained single-label choice (M0) |
 | `flow.Quarantine[Out](stack, profile string, opts...) Flow[[]Block, types.Quarantined[Out]]` | untrusted-content extraction that carries the origins of the blocks it read (M1) |
@@ -115,7 +122,7 @@ Streams returned by `Send`, `Resume` and `Attach` follow the error-tuple protoco
 
 Concurrency and idempotency at the seam:
 
-- `Send`/`Invoke` on a session with a live lease returns `ErrRunActive`; core never queues. `Cancel(ctx, sessionID)` is owner-checked, posts `SignalCancel` to the run's mailbox (`stores`), which the lease holder observes at its next safe point (the `SideEffect` cancel shield is unchanged), and returns when `Runs` shows the run finished or `LeaseTTL` elapses.
+- `Send`/`Invoke` on a session with a live lease returns `ErrRunActive`; core never queues. `Cancel(ctx, sessionID)` is owner-checked, posts `SignalCancel` to the run's mailbox (`stores`), which the lease holder observes at its next safe point (the `SideEffect` cancel shield is unchanged), and signals once. It waits for a primary run only when the runs store exposes a lease reader; lease release, `LeaseTTL` or caller cancellation ends the wait. A lease inspection error, including a cancellation error returned by the reader, propagates from the wait without a second signal and without a fallback to the bool-only path. Shadow cancellation retains its no-wait behavior, and a store with no lease reader does not poll after the signal.
 - **Steering.** `Steer(ctx, sessionID, msg)` is owner-checked, runs `msg` through the `StageInput` guard exactly as `Send` does, and posts `SignalSteer{msg}` to the live run's mailbox; it returns `ErrRunNotActive` when the session has no `Running` run (the client then calls `Send`) and `ErrMailboxFull` past `MaxPendingSignals`. A suspended run (`HumanApproval`, `AwaitingInput`, …) is not `Running`. The runtime appends drained steers to history at the next safe point (`runtime`); a steer is never lost: steers arriving after the model's final reply make the run take one more turn while `MaxTurns` has turns left, otherwise the run ends with `Done(StopLimit)` (`limits`). A transport's three modes are therefore: *steer* → `Steer`; *interrupt* → `Cancel` then `Send`; *queue* → wait for `Done`, then `Send` — the queue lives in the client, never in core.
 - With `IdempotencyKey(ctx)` set, `Send`/`Invoke` dedup through `Runs.ByOperation(key)`: an existing run is reattached (`Conversation`, via `EventLog` from `Seq` 1) or its stored result returned (`Flow`, via `ResultRef`), and no message is appended; without a key there is no dedup.
 
@@ -245,6 +252,41 @@ ID: `flow.not-suspendable`
 ID: `flow.backend-swap`
 - WHEN the S1 acceptance test suite runs against the S1 native flow and the S4 eino graph flow with the same scripted model
 - THEN both pass without changes to test code
+
+### Requirement: Active run trusts the store clock
+
+`ActiveRun` SHALL accept the store's liveness decision when `RunForSession` is available. A locally held candidate SHALL be accepted only when its run id matches the returned run. A store without the finder SHALL keep the `ByID` and `RunActive` fallback.
+
+#### Scenario: Store reports a live run
+ID: `flow.active-run-trusts-store-clock`
+- WHEN `RunForSession` reports a live run
+- THEN `ActiveRun` returns its id without a second liveness check
+
+### Requirement: Graph flow constructors
+
+`einoflow.FromRunnable[In, Out]` SHALL accept a `compose.Runnable[In, Out]` and return `gohan.Flow[In, Out]`. `adkflow.FromWorkflow[In, Out]` SHALL accept a `*workflow.Workflow` and return `gohan.Flow[In, Out]`. Neither constructor accepts a stack. Graph invocation SHALL require a principal before any node executes.
+
+#### Scenario: Runnable graph principal admission
+ID: `flow.eino-graph-principal-admission`
+- WHEN a caller with a principal constructs and invokes a real runnable graph
+- THEN the graph executes and returns its result
+- AND invocation without a principal fails before any node executes
+
+#### Scenario: Workflow graph principal admission
+ID: `flow.adk-graph-principal-admission`
+- WHEN a caller with a principal constructs and invokes a real workflow graph
+- THEN the graph executes and returns its result
+- AND invocation without a principal fails before any node executes
+
+### Requirement: Cancellation reports failed lease inspection
+
+`Cancel` SHALL signal a live run once. It SHALL wait for a primary run only if the runs store exposes a lease reader. Lease release, the deadline or caller cancellation ends the wait. A lease inspection error, including a cancellation error returned by the reader, SHALL propagate without a second signal or a fallback. Shadow cancellation SHALL retain its no-wait behavior.
+
+#### Scenario: Cancellation wait ends when caller cancels
+ID: `flow.cancel-wait-ends-on-context`
+- WHEN a caller cancels its context during a live primary run's lease wait
+- THEN `Cancel` stops waiting without reporting an inspection error
+- AND a cancellation error returned by lease inspection is propagated instead
 
 ### Requirement: Route selects a subflow
 

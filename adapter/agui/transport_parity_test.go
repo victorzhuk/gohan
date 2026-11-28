@@ -25,7 +25,7 @@ func TestTransportParity(t *testing.T) {
 	lookup, err := gohan.NewTool[struct{ Q string }, string]("lookup", "lookup",
 		func(_ context.Context, in struct{ Q string }) (string, error) {
 			return "answer to " + in.Q, nil
-		})
+		}, gohan.WithEffect(types.ReadOnly))
 	if err != nil {
 		t.Fatalf("build lookup tool: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestTransportParity(t *testing.T) {
 			ctx = gohan.WithStatePatch(ctx, []types.PatchOp{{Op: "replace", Path: "/Count", Value: 7}})
 			_, err := gohan.SetSharedState(ctx, struct{ Count int }{Count: 7})
 			return "ok", err
-		})
+		}, gohan.WithEffect(types.ReadOnly))
 	if err != nil {
 		t.Fatalf("build set_count tool: %v", err)
 	}

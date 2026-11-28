@@ -196,10 +196,9 @@ func toolUses(input any) ([]types.ToolUse, error) {
 
 // FromWorkflow presents a constructed adk-go workflow as a gohan Flow. One
 // Step is one whole graph run, so Drive owns the limits, the events, the
-// journal, checkpoint publication, preemption and Done. The stack parameter
-// is kept for registration symmetry; the flow drives through gohan.Drive
-// and needs no stack state, and a nil stack yields a standalone flow.
-func FromWorkflow[In, Out any](stack *gohan.Stack, wf *workflow.Workflow) gohan.Flow[In, Out] {
+// journal, checkpoint publication, preemption and Done. Invoke requires a
+// principal and refuses with types.ErrNoPrincipal before any node runs.
+func FromWorkflow[In, Out any](wf *workflow.Workflow) gohan.Flow[In, Out] {
 	if wf == nil {
 		panic("adkflow: FromWorkflow without a workflow")
 	}
@@ -215,6 +214,9 @@ type workflowFlow[In, Out any] struct {
 
 func (f *workflowFlow[In, Out]) Invoke(ctx context.Context, in In) (Out, error) {
 	var out Out
+	if _, ok := types.PrincipalFrom(ctx); !ok {
+		return out, types.ErrNoPrincipal
+	}
 	run := &graphRun[In, Out]{f: f, in: in}
 	for _, err := range f.drive(ctx, run) {
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -176,11 +177,13 @@ func TestActiveRunAnonymousMatchesCancelRefusal(t *testing.T) {
 	}
 }
 
-// rawFinderRuns answers RunForSession with a caller-set row, standing in
-// for a finder without store-side liveness filtering.
+// rawFinderRuns answers RunForSession with a caller-set row judged on the
+// fixture's store clock, standing in for a finder that filters liveness on
+// its own clock.
 type rawFinderRuns struct {
 	*stores.MemoryRuns
 	mu  sync.Mutex
+	now func() time.Time
 	row stores.Run
 }
 
@@ -192,8 +195,11 @@ func (f *rawFinderRuns) setRow(r stores.Run) {
 
 func (f *rawFinderRuns) RunForSession(_ context.Context, sessionID string) (stores.Run, error) {
 	f.mu.Lock()
-	r := f.row
+	r, now := f.row, f.now()
 	f.mu.Unlock()
+	if !stores.RunActive(r, now) {
+		return stores.Run{}, fmt.Errorf("%w: session %s", stores.ErrRunNotFound, sessionID)
+	}
 	r.SessionID = sessionID
 	return r, nil
 }
@@ -208,10 +214,13 @@ func TestActiveRunFinderJudgesLiveness(t *testing.T) {
 	if _, err := log.Append(types.WithPrincipal(context.Background(), owner), "sess-finder", 0, userMsg("hi")); err != nil {
 		t.Fatalf("seed history: %v", err)
 	}
-	runs := &rawFinderRuns{MemoryRuns: stores.NewMemoryRuns(
-		stores.WithMemoryRunClock(func() time.Time { return now }),
-		stores.WithMemoryRunInfo(types.RunInfoFrom),
-	)}
+	runs := &rawFinderRuns{
+		MemoryRuns: stores.NewMemoryRuns(
+			stores.WithMemoryRunClock(func() time.Time { return now }),
+			stores.WithMemoryRunInfo(types.RunInfoFrom),
+		),
+		now: func() time.Time { return now },
+	}
 	stack := &Stack{stores: stores.Stores{SessionLog: log}}
 	conv, err := NewConversation(stack, "chat", &convRT{},
 		WithConversationRuns(runs),
@@ -256,8 +265,203 @@ func TestActiveRunFinderJudgesLiveness(t *testing.T) {
 	})
 }
 
-// leaseProbe keeps the lease alive forever and counts every poll.
-type leaseProbe struct{ calls atomic.Int32 }
+// countingFinderRuns counts RunForSession calls over a caller-set row.
+type countingFinderRuns struct {
+	*rawFinderRuns
+	calls atomic.Int32
+}
+
+func (f *countingFinderRuns) RunForSession(ctx context.Context, sessionID string) (stores.Run, error) {
+	f.calls.Add(1)
+	return f.rawFinderRuns.RunForSession(ctx, sessionID)
+}
+
+// byIDRuns hides the finder and the lease readers behind the embedded
+// interface, leaving ByID as the only liveness witness for a local
+// candidate.
+type byIDRuns struct {
+	stores.Runs
+	byIDCalls atomic.Int32
+}
+
+func newByIDRuns(now func() time.Time) *byIDRuns {
+	return &byIDRuns{Runs: stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(now),
+		stores.WithMemoryRunInfo(types.RunInfoFrom),
+	)}
+}
+
+func (b *byIDRuns) mem() *stores.MemoryRuns { return b.Runs.(*stores.MemoryRuns) }
+
+func (b *byIDRuns) ByID(ctx context.Context, runID string) (stores.Run, error) {
+	b.byIDCalls.Add(1)
+	return b.mem().ByID(ctx, runID)
+}
+
+// TestActiveRunTrustsStoreClock pins the finder branch's clock contract:
+// one RunForSession call decides, its live result is authoritative over
+// the local live map, and a store without the finder answers a local
+// candidate through ByID.
+func TestActiveRunTrustsStoreClock(t *testing.T) {
+	owner := types.Principal{Tenant: "t-a", Subject: "u1"}
+	newConv := func(t *testing.T, runs stores.Runs) *conversation {
+		t.Helper()
+		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+		if _, err := log.Append(types.WithPrincipal(context.Background(), owner), "sess-clock", 0, userMsg("hi")); err != nil {
+			t.Fatalf("seed history: %v", err)
+		}
+		stack := &Stack{stores: stores.Stores{SessionLog: log}}
+		conv, err := NewConversation(stack, "chat", &convRT{},
+			WithConversationRuns(runs),
+			WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+		)
+		if err != nil {
+			t.Fatalf("new conversation: %v", err)
+		}
+		return conv.(*conversation)
+	}
+	newFinder := func(now time.Time) *countingFinderRuns {
+		return &countingFinderRuns{rawFinderRuns: &rawFinderRuns{
+			MemoryRuns: stores.NewMemoryRuns(
+				stores.WithMemoryRunClock(func() time.Time { return now }),
+				stores.WithMemoryRunInfo(types.RunInfoFrom),
+			),
+			now: func() time.Time { return now },
+		}}
+	}
+
+	t.Run("finder live result is authoritative", func(t *testing.T) {
+		now := time.Now()
+		runs := newFinder(now)
+		c := newConv(t, runs)
+		c.track("sess-clock", "run-local")
+		runs.setRow(stores.Run{RunID: "run-other", State: stores.Running, StartedAt: now, Heartbeat: now})
+
+		id, err := c.ActiveRun(types.WithPrincipal(context.Background(), owner), "sess-clock")
+		if err != nil {
+			t.Fatalf("live finder run: %v", err)
+		}
+		if id != "run-other" {
+			t.Fatalf("id = %q, want the finder's run-other; the differing local run-local candidate is not accepted", id)
+		}
+		if n := runs.calls.Load(); n != 1 {
+			t.Fatalf("RunForSession calls = %d, want exactly one liveness check", n)
+		}
+	})
+
+	t.Run("matching local candidate rides the same check", func(t *testing.T) {
+		now := time.Now()
+		runs := newFinder(now)
+		c := newConv(t, runs)
+		c.track("sess-clock", "run-live")
+		runs.setRow(stores.Run{RunID: "run-live", State: stores.Running, StartedAt: now, Heartbeat: now})
+
+		id, err := c.ActiveRun(types.WithPrincipal(context.Background(), owner), "sess-clock")
+		if err != nil {
+			t.Fatalf("live finder run: %v", err)
+		}
+		if id != "run-live" {
+			t.Fatalf("id = %q, want run-live", id)
+		}
+		if n := runs.calls.Load(); n != 1 {
+			t.Fatalf("RunForSession calls = %d, want exactly one liveness check", n)
+		}
+	})
+
+	t.Run("dead finder row refuses a live local candidate", func(t *testing.T) {
+		now := time.Now()
+		runs := newFinder(now)
+		c := newConv(t, runs)
+		c.track("sess-clock", "run-live")
+		runs.setRow(stores.Run{
+			RunID:     "run-live",
+			State:     stores.Running,
+			StartedAt: now.Add(-2 * stores.LeaseTTL),
+			Heartbeat: now.Add(-2 * stores.LeaseTTL),
+		})
+
+		id, err := c.ActiveRun(types.WithPrincipal(context.Background(), owner), "sess-clock")
+		if id != "" {
+			t.Fatalf("stale run reported id %q", id)
+		}
+		if !errors.Is(err, types.ErrRunNotActive) {
+			t.Fatalf("stale run: %v, want ErrRunNotActive", err)
+		}
+	})
+
+	t.Run("flow.active-run-trusts-store-clock", func(t *testing.T) {
+		storeNow := time.Now().Add(-time.Hour)
+		runs := &countingFinderRuns{rawFinderRuns: &rawFinderRuns{
+			MemoryRuns: stores.NewMemoryRuns(
+				stores.WithMemoryRunClock(func() time.Time { return storeNow }),
+				stores.WithMemoryRunInfo(types.RunInfoFrom),
+			),
+			now: func() time.Time { return storeNow },
+		}}
+		c := newConv(t, runs)
+		c.track("sess-clock", "run-local")
+		runs.setRow(stores.Run{
+			RunID:     "run-store",
+			State:     stores.Running,
+			StartedAt: storeNow,
+			Heartbeat: storeNow,
+		})
+
+		id, err := c.ActiveRun(types.WithPrincipal(context.Background(), owner), "sess-clock")
+		if err != nil {
+			t.Fatalf("store-clock live run: %v", err)
+		}
+		if id != "run-store" {
+			t.Fatalf("id = %q, want the finder's run-store; wall time rejects this heartbeat and the mismatched local run-local is not accepted", id)
+		}
+		if n := runs.calls.Load(); n != 1 {
+			t.Fatalf("RunForSession calls = %d, want exactly one liveness check", n)
+		}
+	})
+
+	t.Run("store without the finder answers through ByID", func(t *testing.T) {
+		now := time.Now()
+		runs := newByIDRuns(func() time.Time { return now })
+		c := newConv(t, runs)
+		ctx := types.WithPrincipal(context.Background(), owner)
+		lease, err := runs.mem().Start(ctx, stores.Run{SessionID: "sess-clock", RunID: "run-live", Flow: "chat"}, stores.LeaseTTL)
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		c.track("sess-clock", "run-live")
+
+		id, err := c.ActiveRun(ctx, "sess-clock")
+		if err != nil {
+			t.Fatalf("live local run: %v", err)
+		}
+		if id != "run-live" {
+			t.Fatalf("id = %q, want run-live", id)
+		}
+		if runs.byIDCalls.Load() == 0 {
+			t.Fatal("local candidate judged without ByID")
+		}
+
+		if err := runs.mem().Finish(ctx, lease, stores.Finished, nil, ""); err != nil {
+			t.Fatalf("finish: %v", err)
+		}
+		id, err = c.ActiveRun(ctx, "sess-clock")
+		if id != "" || !errors.Is(err, types.ErrRunNotActive) {
+			t.Fatalf("finished run = (%q, %v), want ErrRunNotActive with no id", id, err)
+		}
+	})
+}
+
+// leaseProbe keeps the lease alive forever and counts every poll. The
+// embedded interface cannot promote MemoryRuns' SessionLease probe, so
+// the wait rides the legacy bool holder.
+type leaseProbe struct {
+	stores.Runs
+	calls atomic.Int32
+}
+
+func newLeaseProbe() *leaseProbe {
+	return &leaseProbe{Runs: stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now))}
+}
 
 func (p *leaseProbe) SessionLeaseActive(context.Context, string) bool {
 	p.calls.Add(1)
@@ -265,19 +469,21 @@ func (p *leaseProbe) SessionLeaseActive(context.Context, string) bool {
 }
 
 // TestWaitLeaseDropStopsOnContextCancel pins the bounded wait: a cancelled
-// caller returns after the first poll instead of spinning out the lease
+// caller returns before the first poll instead of spinning out the lease
 // TTL.
 func TestWaitLeaseDropStopsOnContextCancel(t *testing.T) {
-	p := &leaseProbe{}
+	p := newLeaseProbe()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	waitLeaseDrop(ctx, p, "sess-wait")
+	if err := waitLeaseDrop(ctx, p, "sess-wait"); err != nil {
+		t.Fatalf("waitLeaseDrop = %v, want a caller cancellation without an inspection error", err)
+	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("waitLeaseDrop took %v after cancel, want an immediate return", elapsed)
 	}
-	if n := p.calls.Load(); n == 0 || n > 3 {
-		t.Fatalf("polled %d times after cancel, want one or two", n)
+	if n := p.calls.Load(); n != 0 {
+		t.Fatalf("polled %d times after cancel, want no poll on an already-cancelled caller", n)
 	}
 }
 

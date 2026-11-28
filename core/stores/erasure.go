@@ -150,7 +150,9 @@ func (s *MemoryNotes) CopySessionDependents(_ context.Context, _, _ string) erro
 	return nil
 }
 
-// EraseSessions implements SessionEraser on the memory session log.
+// EraseSessions implements SessionEraser on the memory session log. A live
+// lease refuses the erase with types.ErrRunActive; a failed probe aborts
+// with the probe error.
 func (s *MemorySessionLog) EraseSessions(ctx context.Context, tenant, subject string) (ErasedSessions, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,7 +165,11 @@ func (s *MemorySessionLog) EraseSessions(ctx context.Context, tenant, subject st
 			out.Held = append(out.Held, id)
 			continue
 		}
-		if s.leases != nil && s.leases.SessionLeaseActive(context.Background(), id) {
+		held, err := s.leaseHeld(context.Background(), id)
+		if err != nil {
+			return ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
+		}
+		if held {
 			return ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, types.ErrRunActive)
 		}
 		out.Deleted = append(out.Deleted, id)

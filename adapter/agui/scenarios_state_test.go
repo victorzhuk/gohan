@@ -35,7 +35,7 @@ func TestScenariosState(t *testing.T) {
 				ctx = gohan.WithStatePatch(ctx, []types.PatchOp{{Op: "replace", Path: "/A", Value: 2}})
 				_, err := gohan.SetSharedState(ctx, struct{ A, B, C int }{A: 2})
 				return "ok", err
-			})
+			}, gohan.WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("build set_state tool: %v", err)
 		}
@@ -146,7 +146,7 @@ func TestScenariosState(t *testing.T) {
 				Q string
 			}) (string, error) {
 				return "answer to " + in.Q, nil
-			})
+			}, gohan.WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatalf("build lookup tool: %v", err)
 		}

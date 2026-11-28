@@ -146,7 +146,11 @@ func (s *SessionLog) EraseSessions(ctx context.Context, tenant, subject string) 
 			out.Held = append(out.Held, id)
 			continue
 		}
-		if s.leases != nil && s.leases.SessionLeaseActive(ctx, id) {
+		held, err := s.leaseHeld(ctx, id)
+		if err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
+		}
+		if held {
 			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, types.ErrRunActive)
 		}
 		out.Deleted = append(out.Deleted, id)

@@ -44,5 +44,6 @@ func NewRequestHumanTool() (types.Tool, error) {
 				Skill:  args.Skill,
 				Fields: args.Fields,
 			}}
-		})
+		},
+		gohan.WithEffect(types.ReadOnly))
 }

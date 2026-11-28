@@ -16,14 +16,13 @@
 //
 // FromWorkflow presents a constructed *workflow.Workflow as a gohan Flow:
 //
-//	func FromWorkflow[In, Out any](stack *gohan.Stack, wf *workflow.Workflow) gohan.Flow[In, Out]
+//	func FromWorkflow[In, Out any](wf *workflow.Workflow) gohan.Flow[In, Out]
 //
 // The flow declares runtime.GranularityTurn: one Step is one whole graph
 // run, so gohan.Drive owns the limits, the events, the journal, checkpoint
-// publication, preemption and Done. The stack parameter is kept for
-// registration symmetry with agent.New; the flow itself drives through
-// gohan.Drive and needs no stack state. A nil stack yields a standalone
-// flow.
+// publication, preemption and Done. Invocation requires a principal:
+// without one, Invoke refuses with types.ErrNoPrincipal before any node
+// executes. A nil workflow fails construction with a panic.
 //
 // Graphs run only through a real adk invocation. Every run wraps the
 // workflow in agent.New(agent.Config{Name: "adkflow", Run: wf-shaped}) and

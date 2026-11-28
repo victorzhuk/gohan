@@ -39,7 +39,7 @@ func TestTaintTrifectaScenarios(t *testing.T) {
 		t.Helper()
 		private, err := gohan.NewTool[struct{}, struct{}]("private_read", "", func(context.Context, struct{}) (struct{}, error) {
 			return struct{}{}, nil
-		}, gohan.WithPrivateRead())
+		}, gohan.WithPrivateRead(), gohan.WithEffect(types.ReadOnly))
 		if err != nil {
 			t.Fatal(err)
 		}

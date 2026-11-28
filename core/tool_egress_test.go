@@ -38,7 +38,7 @@ func TestToolEgressDeclarations(t *testing.T) {
 	schemes := []string{"https"}
 	tool, err := NewTool[struct{}, struct{}]("egress", "", func(context.Context, struct{}) (struct{}, error) {
 		return struct{}{}, nil
-	}, WithEgress(types.EgressPolicy{Allow: allow, Schemes: schemes}))
+	}, WithEffect(types.ReadOnly), WithEgress(types.EgressPolicy{Allow: allow, Schemes: schemes}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestToolEgressDeclarations(t *testing.T) {
 
 	networkTool, err := NewTool[struct{}, struct{}]("http", "", func(context.Context, struct{}) (struct{}, error) {
 		return struct{}{}, nil
-	}, WithHTTP())
+	}, WithEffect(types.ReadOnly), WithHTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestToolEgressDeclarations(t *testing.T) {
 
 	exfilTool, err := NewTool[struct{}, struct{}]("exfil", "", func(context.Context, struct{}) (struct{}, error) {
 		return struct{}{}, nil
-	}, WithExfil())
+	}, WithEffect(types.ReadOnly), WithExfil())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestToolEgressDeclarations(t *testing.T) {
 
 	privateReadTool, err := NewTool[struct{}, struct{}]("private_read", "", func(context.Context, struct{}) (struct{}, error) {
 		return struct{}{}, nil
-	}, WithPrivateRead())
+	}, WithEffect(types.ReadOnly), WithPrivateRead())
 	if err != nil {
 		t.Fatal(err)
 	}

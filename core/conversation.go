@@ -610,7 +610,11 @@ func (c *conversation) checkAnonymousSession(ctx context.Context, sessionID stri
 }
 
 // Cancel posts SignalCancel to the session's run and returns once the runs
-// store shows the run finished or the lease TTL elapsed.
+// store shows the run finished or the lease TTL elapsed. A lease
+// inspection error, including a cancellation the probe reports, propagates
+// without a second signal and without a bool-holder fallback; a caller
+// cancellation observed between polls ends the wait without an
+// inspection error.
 func (c *conversation) Cancel(ctx context.Context, sessionID string) error {
 	if err := requirePrincipal(ctx, c.allowAnonymous); err != nil {
 		return err
@@ -625,31 +629,52 @@ func (c *conversation) Cancel(ctx context.Context, sessionID string) error {
 	if err := c.runs.Signal(ctx, run.RunID, stores.Signal{Kind: stores.SignalCancel}); err != nil {
 		return err
 	}
-	h, ok := c.runs.(stores.SessionLeaseHolder)
-	if !ok {
-		return nil
-	}
 	if run.Mode == types.Shadow {
 		return nil
 	}
-	waitLeaseDrop(ctx, h, sessionID)
-	return nil
+	return waitLeaseDrop(ctx, c.runs, sessionID)
 }
 
 // waitLeaseDrop polls the session lease until the store releases it, the
-// lease TTL elapses or ctx ends. The poll backs off from 1 ms to 50 ms, so
-// a still-leased session costs bounded store traffic instead of a 1 ms
-// spin, and a cancelled caller stops waiting immediately.
-func waitLeaseDrop(ctx context.Context, h stores.SessionLeaseHolder, sessionID string) {
+// lease TTL elapses or ctx ends, and reports lease inspection failures.
+// The SessionLeaseProbe wins over the bool holder and its error propagates
+// without a bool fallback. The probe inspects on the caller's context: a
+// cancellation it reports there is an inspection error and propagates,
+// while a cancellation observed between polls ends the wait without one. A
+// store with neither reader does not poll. The poll backs off from 1 ms to
+// 50 ms, so a still-leased session costs bounded store traffic instead of
+// a 1 ms spin.
+func waitLeaseDrop(ctx context.Context, runs stores.Runs, sessionID string) error {
+	probe, hasProbe := runs.(stores.SessionLeaseProbe)
+	holder, hasHolder := runs.(stores.SessionLeaseHolder)
+	if !hasProbe && !hasHolder {
+		return nil
+	}
 	deadline := time.Now().Add(stores.LeaseTTL)
 	delay := time.Millisecond
-	for h.SessionLeaseActive(ctx, sessionID) {
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		var active bool
+		if hasProbe {
+			ok, err := probe.SessionLease(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			active = ok
+		} else {
+			active = holder.SessionLeaseActive(ctx, sessionID)
+		}
+		if !active {
+			return nil
+		}
 		if !time.Now().Before(deadline) {
-			return
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-time.After(delay):
 		}
 		if delay < 50*time.Millisecond {
@@ -662,11 +687,14 @@ func waitLeaseDrop(ctx context.Context, h stores.SessionLeaseHolder, sessionID s
 }
 
 // ActiveRun reports the id of the run the session currently drives. The
-// owner check matches Cancel's, then the in-process live map resolves
-// first and the optional SessionRunFinder names a run another pod
-// started. A candidate counts only while its state is Running or
-// Resuming with a live lease; a stale local entry, a suspended run and a
-// terminal run all report types.ErrRunNotActive without an id.
+// owner check matches Cancel's. A runs store with SessionRunFinder judges
+// liveness on its own clock: its result is authoritative without a second
+// check, and its id wins over a mismatched local candidate. A store
+// without the finder
+// answers a local entry through ByID and the shared active rule; one that
+// can report neither keeps the local answer. A stale local entry, a
+// suspended run and a terminal run all report types.ErrRunNotActive
+// without an id.
 func (c *conversation) ActiveRun(ctx context.Context, sessionID string) (string, error) {
 	if err := requirePrincipal(ctx, c.allowAnonymous); err != nil {
 		return "", err
@@ -674,34 +702,27 @@ func (c *conversation) ActiveRun(ctx context.Context, sessionID string) (string,
 	if err := c.checkSteerOwner(ctx, sessionID); err != nil {
 		return "", err
 	}
+	if f, ok := c.runs.(SessionRunFinder); ok {
+		r, err := f.RunForSession(ctx, sessionID)
+		if err != nil {
+			return "", types.ErrRunNotActive
+		}
+		return r.RunID, nil
+	}
 	c.mu.Lock()
 	runID, ok := c.live[sessionID]
 	c.mu.Unlock()
-	if ok && c.runActive(ctx, sessionID, runID) {
+	if ok && c.runActive(ctx, runID) {
 		return runID, nil
-	}
-	if f, ok := c.runs.(SessionRunFinder); ok {
-		r, err := f.RunForSession(ctx, sessionID)
-		if err == nil {
-			if stores.RunActive(r, time.Now()) {
-				return r.RunID, nil
-			}
-			return "", types.ErrRunNotActive
-		}
 	}
 	return "", types.ErrRunNotActive
 }
 
-// runActive validates a local live-map entry against the runs store. A
-// store with SessionRunFinder judges the lease on its own clock; one
-// without it answers through ByID and the shared active rule. A store
-// that can report neither keeps the local answer, matching the lookup
-// Cancel performs.
-func (c *conversation) runActive(ctx context.Context, sessionID, runID string) bool {
-	if f, ok := c.runs.(SessionRunFinder); ok {
-		r, err := f.RunForSession(ctx, sessionID)
-		return err == nil && r.RunID == runID && stores.RunActive(r, time.Now())
-	}
+// runActive validates a local live-map entry against the runs store when
+// no SessionRunFinder can judge liveness: a store with ByID answers
+// through the shared active rule, and one that can report neither keeps
+// the local answer, matching the lookup Cancel performs.
+func (c *conversation) runActive(ctx context.Context, runID string) bool {
 	b, ok := c.runs.(interface {
 		ByID(context.Context, string) (stores.Run, error)
 	})

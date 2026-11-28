@@ -54,6 +54,16 @@ type SessionLeaseHolder interface {
 	SessionLeaseActive(ctx context.Context, sessionID string) bool
 }
 
+// SessionLeaseProbe answers whether a session currently holds a live run
+// lease and reports a probe failure as an error instead of a silent false.
+// Consumer-owned: the runs store adapter satisfies it. A lease holder wired
+// through WithSessionLeases that also implements this interface takes
+// precedence: delete, fork, erasure and a workspace-cleanup claim abort
+// with the probe error; bool-only holders keep the silent predicate.
+type SessionLeaseProbe interface {
+	SessionLease(ctx context.Context, sessionID string) (bool, error)
+}
+
 type SessionKind int
 
 const (

@@ -258,6 +258,7 @@ func TestCallAuthorityScenarios(t *testing.T) {
 				return "ok", nil
 			},
 			ExcludeFields("user_id", "tenant", "subject"),
+			WithEffect(types.ReadOnly),
 		)
 		if err != nil {
 			t.Fatalf("NewTool: unexpected error: %v", err)
@@ -311,6 +312,7 @@ func TestCallAuthorityScenarios(t *testing.T) {
 				return "ok", nil
 			},
 			ExcludeFields("user_id", "tenant", "subject"),
+			WithEffect(types.ReadOnly),
 		)
 		if err != nil {
 			t.Fatalf("NewTool: unexpected error: %v", err)

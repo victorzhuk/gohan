@@ -125,8 +125,10 @@ func WithSessionDependents(d ...SessionDependent) MemorySessionOption {
 	return func(s *MemorySessionLog) { s.dependents = append(s.dependents, d...) }
 }
 
-// WithSessionLeases injects the lease holder consulted before a fork or a
-// delete.
+// WithSessionLeases injects the lease holder consulted before a delete, a
+// fork, an erasure and a cleanup claim. A holder that also implements
+// SessionLeaseProbe takes precedence: a probe failure aborts the operation.
+// Bool-only holders keep the silent predicate.
 func WithSessionLeases(l SessionLeaseHolder) MemorySessionOption {
 	return func(s *MemorySessionLog) { s.leases = l }
 }
@@ -612,8 +614,17 @@ func (s *MemorySessionLog) Link(ctx context.Context, parentID, childID string, k
 	return nil
 }
 
-func (s *MemorySessionLog) leaseActive(ctx context.Context, sessionID string) bool {
-	return s.leases != nil && s.leases.SessionLeaseActive(ctx, sessionID)
+// leaseHeld reports whether the wired lease holder keeps a live lease on
+// sessionID. A holder that also implements SessionLeaseProbe takes
+// precedence: a probe failure aborts the calling operation.
+func (s *MemorySessionLog) leaseHeld(ctx context.Context, sessionID string) (bool, error) {
+	if s.leases == nil {
+		return false, nil
+	}
+	if probe, ok := s.leases.(SessionLeaseProbe); ok {
+		return probe.SessionLease(ctx, sessionID)
+	}
+	return s.leases.SessionLeaseActive(ctx, sessionID), nil
 }
 
 func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string) {
@@ -644,7 +655,11 @@ func (s *MemorySessionLog) Delete(ctx context.Context, sessionID string) error {
 	if rec.meta.Hold != "" {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrSessionHeld)
 	}
-	if s.leaseActive(ctx, sessionID) {
+	held, err := s.leaseHeld(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
+	if held {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrRunActive)
 	}
 	s.removeLocked(ctx, sessionID)
@@ -704,7 +719,11 @@ func (s *MemorySessionLog) Fork(ctx context.Context, from, upTo string) (string,
 	if err != nil {
 		return "", err
 	}
-	if s.leaseActive(ctx, from) {
+	held, err := s.leaseHeld(ctx, from)
+	if err != nil {
+		return "", fmt.Errorf("fork session %s: %w", from, err)
+	}
+	if held {
 		return "", fmt.Errorf("fork session %s: %w", from, types.ErrRunActive)
 	}
 	cut := -1
@@ -1220,15 +1239,20 @@ func (s *MemorySessionLog) CleanupCandidates(ctx context.Context, limit int) ([]
 
 // ClaimWorkspaceCleanup atomically claims the exact record: a live session
 // lease or an existing claim on the same record reports claimed == false
-// and changes nothing. The session mutex is held across the lease check and
-// the claim assignment.
+// and changes nothing. A failed lease probe aborts the claim with its
+// error. The session mutex is held across the lease check and the claim
+// assignment.
 func (s *MemorySessionLog) ClaimWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.hasCleanupLocked(rec) {
 		return false, nil
 	}
-	if s.leaseActive(ctx, rec.SessionID) {
+	held, err := s.leaseHeld(ctx, rec.SessionID)
+	if err != nil {
+		return false, fmt.Errorf("cleanup claim session %s: %w", rec.SessionID, err)
+	}
+	if held {
 		return false, nil
 	}
 	locks := s.cleanupLocks[rec.SessionID]

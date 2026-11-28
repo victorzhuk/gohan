@@ -825,6 +825,19 @@ func concatHistory(existing json.RawMessage, fresh json.RawMessage) (json.RawMes
 	return out, nil
 }
 
+// leaseHeld reports whether the wired lease holder keeps a live lease on
+// sessionID. A holder that also implements SessionLeaseProbe takes
+// precedence: a probe failure aborts the calling operation.
+func (s *SessionLog) leaseHeld(ctx context.Context, sessionID string) (bool, error) {
+	if s.leases == nil {
+		return false, nil
+	}
+	if probe, ok := s.leases.(stores.SessionLeaseProbe); ok {
+		return probe.SessionLease(ctx, sessionID)
+	}
+	return s.leases.SessionLeaseActive(ctx, sessionID), nil
+}
+
 // Delete removes the session, its blob ledger rows and the dependents,
 // refusing a held session or a live run lease first.
 func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
@@ -845,7 +858,11 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	if meta.Hold != "" {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrSessionHeld)
 	}
-	if s.leases != nil && s.leases.SessionLeaseActive(ctx, sessionID) {
+	held, err := s.leaseHeld(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
+	if held {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrRunActive)
 	}
 	if err := s.removeSession(ctx, tx, sessionID); err != nil {
@@ -1040,7 +1057,11 @@ func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived boo
 	} else if !meta.LastActivity.Before(olderThan) {
 		return false, nil
 	}
-	if s.leases != nil && s.leases.SessionLeaseActive(ctx, id) {
+	held, err := s.leaseHeld(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
+	if held {
 		return false, nil
 	}
 	if err := s.removeSession(ctx, tx, id); err != nil {

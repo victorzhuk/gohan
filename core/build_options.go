@@ -66,9 +66,13 @@ func WithControlWait(d time.Duration) Option {
 // WithStreamBuffer sets the per-call chunk capacity and the conversation
 // hand-off depth. Core declares no capacity of its own: without this option
 // a call hands one chunk over at a time, and std supplies the recommended
-// capacity.
+// capacity. A negative value refuses the build; zero keeps the fallback a
+// consumer-side default covers.
 func WithStreamBuffer(capacity int) Option {
 	return func(c *config) error {
+		if capacity < 0 {
+			return fmt.Errorf("gohan: stream buffer capacity must not be negative, got %d", capacity)
+		}
 		c.streamBuffer = capacity
 		return nil
 	}

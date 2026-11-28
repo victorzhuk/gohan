@@ -143,6 +143,7 @@ func TestScenariosBoundary(t *testing.T) {
 				return "", errors.New("fixture: private tool must not run")
 			},
 			gohan.WithPrivateRead(),
+			gohan.WithEffect(types.ReadOnly),
 		)
 		if err != nil {
 			t.Fatalf("build vault tool: %v", err)

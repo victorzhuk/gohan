@@ -17,17 +17,17 @@
 // FromRunnable presents a compiled eino compose.Runnable[In, Out] as a
 // gohan Flow:
 //
-//	func FromRunnable[In, Out any](stack *gohan.Stack, r compose.Runnable[In, Out], opts ...Option) gohan.Flow[In, Out]
+//	func FromRunnable[In, Out any](r compose.Runnable[In, Out]) gohan.Flow[In, Out]
 //
 // The flow declares runtime.GranularityTurn: one Step is one whole graph
 // run, so gohan.Drive owns the limits, the events, the journal, checkpoint
 // publication, preemption and Done. The graph runtime declares the graph
 // flow kind (stores.FlowGraph) and its checkpoint envelope version, so the
 // harness resume plan can refuse a foreign BackendVersion instead of
-// replaying a compiled shape the running adapter can no longer decode. The
-// stack parameter is kept for registration symmetry with agent.New; the
-// flow itself drives through gohan.Drive and needs no stack state. A nil
-// stack yields a standalone flow.
+// replaying a compiled shape the running adapter can no longer decode.
+// Invocation requires a principal: without one, Invoke refuses with
+// types.ErrNoPrincipal before any node executes. A nil runnable fails
+// construction with a panic.
 //
 // Check reports a component a graph carries outside the builders:
 //

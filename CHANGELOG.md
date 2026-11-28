@@ -6,11 +6,18 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Changed
 
+- A `ToolResult` with `Succeeded` and a non-nil `Error` is refused; `Failed` with an error and valid results pass through unchanged.
+- `ActiveRun` trusts `RunForSession` liveness and accepts a local candidate only when its run id matches; stores without the finder keep the `ByID`/`RunActive` fallback.
+- `Cancel`, `TakeOver`, session delete, fork, erasure and the workspace-cleanup claim propagate a failed lease probe instead of treating it as an absent lease. Bool-only stores keep their behavior.
 - The `core` driver appends session history through one shared path and adopts the version the store returns on every write, native conversation constructors share one refusal and preparation path, recovery shares one redrive tail, and preview deltas accumulate in a string builder. Behavior is unchanged.
 - `std/telemetry` passes export pipeline and spool records through one attribute admission and redaction path, and `std/evals` online evaluation decides admission through one predicate under its lock. Behavior is unchanged.
 
 ### Breaking
 
+- `core.NewTool` requires `WithEffect`; omission fails construction with an error naming the tool. Effect-derived risk and an explicit `WithRisk` apply in either option order.
+- Direct `Resume` no longer requires `ResumeReadyLister` on the checkpoints store. It requires `CheckpointResumer` and the runs store's `CheckpointRuns`; recovery still lists ready checkpoints.
+- `einoflow.FromRunnable` and `adkflow.FromWorkflow` no longer take the stack argument. Both require a principal at `Invoke` and refuse with `ErrNoPrincipal` before any node executes.
+- `Build` rejects a negative `WithStreamBuffer` value. Omitted, zero and positive values are unchanged.
 - `std/hedge.WithLedger` is removed. Hedge loser usage now charges the run ledger from the call context at the served endpoint's price.
 - A scoped resume without a grant store now also matches `ErrGrantRefused`. `std/permission.ErrGrantRefused` is the same value as `core/permission.ErrGrantRefused`.
 
@@ -26,6 +33,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Added
 
+- `stores.SessionLeaseProbe` adds an optional error-returning `SessionLease` inspection to `Runs`, implemented by memory and PostgreSQL runs without changing the frozen port.
 - Property tests generated with `pgregory.net/rapid` v1.3.0, a test-only dependency of the root module: message block codec round trip, YAML subset parsers, flow definition front-ends, shared-state patches, pinned manifests and the token estimator. `FuzzParse` and `FuzzDecode` in `std/internal/yamlmini` seed the coverage-guided lane.
 - `core/permission.ErrGrantRefused` identifies scoped approvals that produced no grant.
 - `chains.Attempt`, `NewAttempt`, `WithAttempt` and `AttemptFrom` carry the served endpoint and metering state for one model attempt. `chains.UsageCost` exposes the ledger's usage pricing rule.
