@@ -15,7 +15,7 @@ Published root identity is `v0.3.0`. `adapter/otel` requires `v0.3.0` for the te
 
 ## Ports and handles
 
-Every exported interface is one of two kinds, recorded in `docs/design/types.md`:
+Every exported interface is one of three kinds, recorded in `docs/design/types.md`:
 
 - **Port** — implemented by users or adapters (`Model`, `Tool`, `Decider`, `SessionLog`, `Runs`, `Checkpoints`, `Journal`, `AuditLog`, `EventLog`, `OutputStore`, `NotesStore`, `Sandbox`, `Workspace`, `Waker`, `CredentialSource`, `ContextProvider`, `Runtime`, `Stepper`, and the rest). From `v1` a port never gains, loses or changes a method. New capability arrives as a **new optional interface** discovered by type assertion, and the spec that introduces it states core's behaviour when the assertion fails. `storetest` and `conformance.*` exercise both paths. `PreemptedLister` (`stores`) and `MemoryStore` (`working-state`) are the first two.
 
@@ -25,6 +25,7 @@ Every exported interface is one of two kinds, recorded in `docs/design/types.md`
 
 The sandbox lifecycle work (ADR-0168) adds no method to any port: `Sandbox` and `Workspace` keep their exact method sets, and the growth is the optional `types.SandboxHandles` coordinator port and the optional `stores.SessionWorkspaceMeta` surface (with its `SessionWorkspaceOwnerGuard` seam and `ImportWorkspaceMeta` operation), each discovered by type assertion with core's absent-assertion behaviour stated in its capability spec. `stores.Checkpoint` gains only the additive `WorkspaceGeneration` field, which its zero value preserves.
 - **Handle** — implemented by gohan only and called by users (`Conversation`, `Flow[In, Out]`). Handles may gain methods in a minor release. Users do not implement handles; `testkit/gohantest` ships the fakes.
+- **Vocabulary** — a sealed interface only gohan's own value types implement (`types.Block`, `types.Event`). Users match on it and never implement it; the types index records kind `vocabulary` and no port method set (ADR-0220).
 
 Before `v1` a port may still change, but every growth is expressed as an optional interface from the start so the pattern is real, not aspirational.
 
@@ -59,7 +60,7 @@ Drain old side-effect workers before transferring ownership to the new fingerpri
 - Only the verified published `adapter/otel/v0.1.0` baseline may receive a historical correction. Its tag and root `v0.1.0` must peel to the same release commit. The correction changes root `v0.0.0` and its workspace replacement to published root `v0.1.0` in a temporary comparison copy, prints the exception and changes no other dependencies.
 - `task adapters:verify` checks isolated copies with `GOWORK=off`. It requires each adapter's declared published root dependency (`v0.3.0` for `adapter/otel`, `v0.2.0` for the rest), rejects replacements and module-graph errors, checks `go mod tidy -diff`, downloads and verifies dependencies, and requires copied manifests to remain byte-identical. It builds and runs full conformance, requiring passing test events for each adapter's required entry points. CI's `release-verify` job invokes the same task and needs Docker for PostgreSQL testcontainers and Docker sandbox conformance. It creates no tag or publication, and the historical comparison correction does not apply to it.
 - `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` with ogen v1.25.0 in an isolated temp directory and fails on any missing, unexpected or divergent generated file, naming a divergent route; a missing document or generation failure also fails; the tagged-module comparison is unchanged; the check needs module-proxy access.
-- `task spec:types` records the kind of every interface and emits the `## Port method sets` table in `docs/design/types.md`, with declared and shipped sets marked `match`, `not shipped` or `drift`. It fails when a port with both a normative declaration and a shipped interface gains or loses an explicit method; only `drift` fails, while `not shipped` stays green. The shipped set comes from `go run ./tools/apicheck -dump-ports` over the root module, so the task requires the Go toolchain.
+- `task spec:types` records the kind of every interface and emits the `## Port method sets` table in `docs/design/types.md`, with declared and shipped sets marked `match`, `not shipped` or `drift`. It fails when a port with both a normative declaration and a shipped interface gains or loses an explicit method; only `drift` fails, while `not shipped` stays green. The shipped set comes from `go run ./tools/apicheck -dump-ports` over the root module, so the task requires the Go toolchain. For a port whose requirement states it MUST be owned by an import path, the run also requires the shipped interface in that package and each declared method's full signature; a wrong owner or a wrong signature fails the run.
 
 ## v1-candidate (M0.5)
 

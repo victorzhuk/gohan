@@ -39,16 +39,31 @@ type Port interface {
 ```
 """
 
+REDACTION = """### Requirement: Tenant redaction key source
+
+The redaction key source MUST be owned by `github.com/victorzhuk/gohan/std/redact` and MUST provide this interface:
+
+```go
+type KeySource interface {
+	Key(ctx context.Context, tenant string) ([]byte, error)
+}
+```
+"""
+
+
 MESSAGES = ""
 
 
 TOOLS = ""
 
 
-def make_tree(tmp, stores=STORES, messages=MESSAGES, tools=TOOLS, catalog=CATALOG, dump=''):
-    for rel in ('openspec/specs/messages', 'openspec/specs/stores', 'tools', 'docs/design'):
+def make_tree(tmp, stores=STORES, messages=MESSAGES, tools=TOOLS, catalog=CATALOG,
+              redaction='', dump=''):
+    for rel in ('openspec/specs/messages', 'openspec/specs/stores',
+                'openspec/specs/redaction', 'tools', 'docs/design'):
         (tmp / rel).mkdir(parents=True, exist_ok=True)
     (tmp / 'openspec/specs/stores/spec.md').write_text(stores)
+    (tmp / 'openspec/specs/redaction/spec.md').write_text(redaction)
     (tmp / 'openspec/specs/messages/spec.md').write_text(messages + catalog)
     if tools:
         (tmp / 'openspec/specs/tools').mkdir(parents=True, exist_ok=True)
@@ -176,7 +191,7 @@ class GenTypesIndexTest(unittest.TestCase):
 
     def test_port_method_sets_all_match(self):
         make_tree(self.tmp, stores=STORES + PORT_SPEC,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\tRead(context.Context) (string, error)\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         doc = (self.tmp / 'docs/design/types.md').read_text()
@@ -189,7 +204,7 @@ class GenTypesIndexTest(unittest.TestCase):
 
     def test_shipped_extra_method_drifts(self):
         make_tree(self.tmp, stores=STORES + PORT_SPEC,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Extra\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Extra\tRead(context.Context) (string, error);Extra()()\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 1)
         self.assertIn('port method-set drift: Port (capability stores)', r.stdout)
@@ -207,7 +222,7 @@ type Port interface {
 ```
 """
         make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\tRead(context.Context) (string, error)\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 1)
         self.assertIn('declared but not shipped: Other', r.stdout)
@@ -227,7 +242,7 @@ type Conversation interface {
 ```
 """
         make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tConversation\tSend\n')
+                  dump='github.com/victorzhuk/gohan/stores\tConversation\tSend\tSend(context.Context) error\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         doc = (self.tmp / 'docs/design/types.md').read_text()
@@ -246,14 +261,14 @@ type Port interface {
 ```
 """
         make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\tRead(context.Context) (string, error)\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 1)
         self.assertIn('port parse:', r.stdout)
 
     def test_duplicate_dump_prefers_package_map_basename(self):
-        dump = ('github.com/victorzhuk/gohan/elsewhere\tPort\tWrite\n'
-                'github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+        dump = ('github.com/victorzhuk/gohan/elsewhere\tPort\tWrite\tWrite(context.Context) error\n'
+                'github.com/victorzhuk/gohan/stores\tPort\tRead\tRead(context.Context) (string, error)\n')
         make_tree(self.tmp, stores=STORES + PORT_SPEC, dump=dump)
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -265,7 +280,7 @@ type Port interface {
         # informational `not declared` row and the run passes. Declaring the
         # same interface only in an illustrative block must not create a
         # declared row or a drift.
-        dump = 'github.com/victorzhuk/gohan/stores\tPort\tWrite\n'
+        dump = 'github.com/victorzhuk/gohan/stores\tPort\tWrite\tWrite(context.Context) error\n'
         make_tree(self.tmp, stores=STORES, dump=dump)
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -308,7 +323,7 @@ type Port interface {
 ```
 """
         make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead\tRead(context.Context) (string, error)\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn('port parse:', r.stdout)
@@ -328,8 +343,8 @@ type Mirror interface {
 }
 ```
 """
-        dump = ('github.com/victorzhuk/gohan/stores\tPort\tRead,Extra\n'
-                'github.com/victorzhuk/gohan/stores\tMirror\tSend,Lost\n')
+        dump = ('github.com/victorzhuk/gohan/stores\tPort\tRead,Extra\tRead(context.Context) (string, error);Extra()()\n'
+                'github.com/victorzhuk/gohan/stores\tMirror\tSend,Lost\tSend(context.Context) error;Lost()()\n')
         make_tree(self.tmp, stores=STORES + spec, dump=dump)
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 1)
@@ -341,8 +356,8 @@ type Mirror interface {
         # Neither basename matches package_map['stores'], so the fewest-segment
         # candidate must win; lexicographic order would pick the deep one and
         # wrongly render match.
-        dump = ('github.com/victorzhuk/gohan/aaa/deep/x\tPort\tRead\n'
-                'github.com/victorzhuk/gohan/zzz\tPort\tWrite\n')
+        dump = ('github.com/victorzhuk/gohan/aaa/deep/x\tPort\tRead\tRead(context.Context) (string, error)\n'
+                'github.com/victorzhuk/gohan/zzz\tPort\tWrite\tWrite(context.Context) error\n')
         make_tree(self.tmp, stores=STORES + PORT_SPEC, dump=dump)
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 1)
@@ -360,7 +375,7 @@ type Port interface {
 ```
 """
         make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Write\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Write\tRead(context.Context) (string, error);Write(context.Context) error\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn('port parse:', r.stdout)
@@ -384,6 +399,53 @@ type Port interface {
         self.assertEqual(r.returncode, 1)
         self.assertIn('port parse:', r.stdout)
         self.assertEqual(doc_path.read_bytes(), before)
+
+    def test_qualified_port_accepts_owner_and_signature(self):
+        make_tree(self.tmp, redaction=REDACTION,
+                  dump='github.com/victorzhuk/gohan/std/redact\tKeySource\tKey\t'
+                       'Key(context.Context, string) ([]byte, error)\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        self.assertIn('| `KeySource` | `redaction` | `Key` | `Key` | match |', doc)
+
+    def test_qualified_port_rejects_wrong_owner(self):
+        make_tree(self.tmp, redaction=REDACTION,
+                  dump='github.com/victorzhuk/gohan/core/types\tKeySource\tKey\t'
+                       'Key(context.Context, string) ([]byte, error)\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port owner drift: KeySource (capability redaction)', r.stdout)
+
+    def test_qualified_port_rejects_wrong_signature(self):
+        make_tree(self.tmp, redaction=REDACTION,
+                  dump='github.com/victorzhuk/gohan/std/redact\tKeySource\tKey\t'
+                       'Key(context.Context) ([]byte, error)\n')
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port signature drift: KeySource.Key (capability redaction)', r.stdout)
+
+    def test_vocabulary_interfaces_are_not_ports(self):
+        spec = """```go
+type Block interface {
+	isBlock()
+}
+```
+"""
+        dump = ('github.com/victorzhuk/gohan/core/types\tBlock\tisBlock\tisBlock()()\n'
+                'github.com/victorzhuk/gohan/core/types\tEvent\tisEvent\tisEvent()()\n')
+        make_tree(self.tmp, messages=spec, dump=dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        start = doc.index('## Interfaces')
+        section = doc[start:doc.index('\n## ', start)]
+        self.assertIn('| `Block` | `messages` | vocabulary |', section)
+        self.assertIn('| `Event` | `streams` | vocabulary |', section)
+        start = doc.index('## Port method sets')
+        section = doc[start:doc.index('\n## ', start)]
+        self.assertNotIn('| `Block` |', section)
+        self.assertNotIn('| `Event` |', section)
 
 
 if __name__ == '__main__':

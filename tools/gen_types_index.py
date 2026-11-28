@@ -17,15 +17,21 @@ def parse_port_dump(text):
     for line in text.splitlines():
         if not line:
             continue
-        ipath, name, methods = line.split('\t')
-        dumped.setdefault(name, []).append((ipath, [m for m in methods.split(',') if m]))
+        ipath, name, methods, sigs = line.split('\t')
+        signatures = {}
+        for entry in sigs.split(';'):
+            sm = re.match(r'^(\w+)\(', entry)
+            if sm:
+                signatures[sm.group(1)] = entry
+        dumped.setdefault(name, []).append(
+            (ipath, [m for m in methods.split(',') if m], signatures))
     return dumped
 
 
 def load_port_dump(root, dump_path):
     if dump_path is not None:
         text = dump_path.read_text()
-        bad = [ln for ln in text.splitlines() if ln and len(ln.split('\t')) != 3]
+        bad = [ln for ln in text.splitlines() if ln and len(ln.split('\t')) != 4]
         if bad:
             print(f'port dump failed: {dump_path} emitted malformed lines:')
             for ln in bad:
@@ -38,7 +44,7 @@ def load_port_dump(root, dump_path):
         print('port dump failed: ' + ' '.join(cmd))
         print(r.stderr[-2000:])
         sys.exit(1)
-    bad = [ln for ln in r.stdout.splitlines() if ln and len(ln.split('\t')) != 3]
+    bad = [ln for ln in r.stdout.splitlines() if ln and len(ln.split('\t')) != 4]
     if bad:
         print('port dump failed: ' + ' '.join(cmd) + ' emitted malformed lines:')
         for ln in bad:
@@ -50,12 +56,22 @@ def load_port_dump(root, dump_path):
 def declared_ports(root):
     ports = {}
     parse_errors = []
+    owner_re = re.compile(r'MUST be owned by `([^`]+)`')
+    heading_re = re.compile(r'^#{2,3} [^\n]*$', re.M)
     for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
         cap = p.parent.name
         rel = f'openspec/specs/{cap}/spec.md'
-        for block in re.findall(r'```go\n(.*?)```', p.read_text(), re.S):
+        text = p.read_text()
+        for bm in re.finditer(r'```go\n(.*?)```', text, re.S):
+            block = bm.group(1)
             if '(illustrative)' in block:
                 continue
+            owner = ''
+            heads = list(heading_re.finditer(text[:bm.start()]))
+            if heads:
+                om = owner_re.search(text[heads[-1].end():bm.start()])
+                if om:
+                    owner = om.group(1)
             lines = block.splitlines()
             i = 0
             while i < len(lines):
@@ -66,6 +82,7 @@ def declared_ports(root):
                 name = m.group(1)
                 i += 1
                 methods = []
+                sigs = {}
                 depth = 1
                 while i < len(lines) and depth > 0:
                     line = lines[i].strip()
@@ -75,7 +92,7 @@ def declared_ports(root):
                         continue
                     # Skip signature-internal lines; a wrapped struct/interface
                     # literal would otherwise read as unclassifiable.
-                    if depth > 1 or name in HANDLES:
+                    if depth > 1 or name in HANDLES or name in VOCABULARY:
                         depth += line.count('{') - line.count('}')
                         continue
                     mm = re.match(r'^(\w+)\(', line)
@@ -83,15 +100,17 @@ def declared_ports(root):
                         pass
                     elif mm:
                         methods.append(mm.group(1))
+                        sigs[mm.group(1)] = line
                     elif re.match(r'^\w+(\.\w+)?$', line):
                         pass
                     else:
                         parse_errors.append(f'port parse: {rel}: {line}')
                     depth += line.count('{') - line.count('}')
-                if depth > 0 and name not in HANDLES:
+                if depth > 0 and name not in HANDLES and name not in VOCABULARY:
                     parse_errors.append(f'port parse: {rel}: unbalanced interface body: {name}')
-                if name not in HANDLES:
-                    ports[name] = {'capability': cap, 'file': rel, 'methods': methods}
+                if name not in HANDLES and name not in VOCABULARY:
+                    ports[name] = {'capability': cap, 'file': rel, 'methods': methods,
+                                   'sigs': sigs, 'owner': owner}
     return ports, parse_errors
 
 
@@ -106,6 +125,57 @@ def pick_candidate(cands, pkg_name):
     fewest = min(c[0].count('/') for c in cands)
     cands = [c for c in cands if c[0].count('/') == fewest]
     return min(cands, key=lambda c: c[0])
+
+
+def split_params(params):
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(params):
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            parts.append(params[start:i])
+            start = i + 1
+    parts.append(params[start:])
+    return parts
+
+
+def declared_signature(line):
+    """Normalise a declared method line to the shipped "Name(params) (results)" shape."""
+    line = line.strip()
+    open_paren = line.find('(')
+    if open_paren < 0:
+        return line
+    name = line[:open_paren]
+    depth = 0
+    params, results = '', '()'
+    for i, ch in enumerate(line[open_paren:], start=open_paren):
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+            if depth == 0:
+                params = line[open_paren + 1:i]
+                results = line[i + 1:].strip()
+                break
+    else:
+        return line
+    if results and not results.startswith('('):
+        results = f'({results})'
+    elif not results:
+        results = '()'
+    parts = []
+    for param in split_params(params):
+        param = param.strip()
+        if not param:
+            continue
+        param = re.sub(r'^[A-Za-z_]\w*\s+(?!(?:chan|func|map|interface|struct)\b)', '', param)
+        parts.append(param)
+    rendered = f'{name}({", ".join(parts)})'
+    if results == '()':
+        return rendered + '()'
+    return f'{rendered} {results}'
 
 
 rows = collections.defaultdict(list)
@@ -139,17 +209,25 @@ for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
             for m in re.finditer(r'^\t*(?!func\b)(\w+)\(', ib, re.M):
                 iface_methods.add(m.group(1))
 HANDLES = {'Conversation', 'Flow'}
+# Sealed interfaces only gohan's own value types implement: users match on
+# them and never implement them, so they carry no port method set.
+VOCABULARY = {'Block': 'messages', 'Event': 'streams'}
 ifaces = []
 for p_ in sorted((root / 'openspec/specs').glob('*/spec.md')):
     for m in re.finditer(r'^type (\w+)(?:\[[^\]]*\])? interface \{', p_.read_text(), re.M):
         ifaces.append((m.group(1), p_.parent.name, 'handle' if m.group(1) in HANDLES else 'port'))
+ifaces = [(n, c, 'vocabulary' if n in VOCABULARY else k) for n, c, k in ifaces]
+listed = {n for n, _, _ in ifaces}
+for vname, vcap in VOCABULARY.items():
+    if vname not in listed:
+        ifaces.append((vname, vcap, 'vocabulary'))
 out = ['# Types index', '', 'Generated by `tools/gen_types_index.py` from the capability specs. Every exported identifier the specs declare, with its defining capability and contract tier. Regenerate after editing any `openspec/specs/*/spec.md`; M0 task 1 diffs this against the `gohan` package.', '']
 for kind, title in [('type','Types'),('func','Functions'),('const','Constants'),('error','Sentinel errors')]:
     out += [f'## {title}', '', '| Name | Capability | Tier |', '|---|---|---|']
     for name, cap, tier in sorted(set(rows[kind])):
         out.append(f'| `{name}` | `{cap}` | {tier} |')
     out.append('')
-out += ['## Interfaces', '', 'Kind per `docs/design/compatibility.md`: a *port* is implemented by users or adapters and is frozen at v1 (new capability comes as an optional interface); a *handle* is implemented by gohan only and may gain methods.', '', '| Name | Capability | Kind |', '|---|---|---|']
+out += ['## Interfaces', '', 'Kind per `docs/design/compatibility.md`: a *port* is implemented by users or adapters and is frozen at v1 (new capability comes as an optional interface); a *handle* is implemented by gohan only and may gain methods. *vocabulary* is a sealed interface only gohan\'s own value types implement (`Block`, `Event`): users match on it and never implement it, so it has no port method set.', '', '| Name | Capability | Kind |', '|---|---|---|']
 for name, cap, kind in sorted(set(ifaces)):
     out.append(f'| `{name}` | `{cap}` | {kind} |')
 out.append('')
@@ -167,15 +245,17 @@ dumped = parse_port_dump(load_port_dump(root, dump_path))
 # internal-only interfaces stay out, as on the declared side.
 shipped_only = {}
 for name, cands in dumped.items():
-    if name in HANDLES or name in ports_declared:
+    if name in HANDLES or name in VOCABULARY or name in ports_declared:
         continue
-    ipath, methods = pick_candidate(cands, '')
+    ipath, methods, _ = pick_candidate(cands, '')
     if '/internal/' in ipath + '/':
         continue
     shipped_only[name] = (ipath, methods)
 drift_rows = []
+owner_drift = []
+sig_drift = []
 out += ['## Port method sets', '',
-        'Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. The table covers the union of the declared ports and the shipped interfaces. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. A shipped interface that no normative spec block declares gets a row with capability `-` and status `not declared`; like `not shipped`, that is informational and does not fail the run, because `docs/design/compatibility.md` records these optional interfaces. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, as are interfaces in `internal/` packages, so a port declared only in an illustrative block has no row.', '',
+        'Method sets compare each port interface block in the capability specs with the exported interface types `tools/apicheck -dump-ports` dumps from the shipped tree. The table covers the union of the declared ports and the shipped interfaces. `match` means the declared and shipped method sets agree, `not shipped` means nothing implements the port yet, and `drift` means a shipped method set differs from the spec; only `drift` fails the run. A shipped interface that no normative spec block declares gets a row with capability `-` and status `not declared`; like `not shipped`, that is informational and does not fail the run, because `docs/design/compatibility.md` records these optional interfaces. Illustrative-tier blocks and the handles `Conversation` and `Flow` are excluded, as are interfaces in `internal/` packages, so a port declared only in an illustrative block has no row. The vocabulary interfaces `Block` and `Event` are excluded.', '',
         '| Port | Capability | Spec methods | Shipped methods | Status |', '|---|---|---|---|---|']
 for name in sorted(ports_declared.keys() | shipped_only.keys()):
     if name in ports_declared:
@@ -184,10 +264,32 @@ for name in sorted(ports_declared.keys() | shipped_only.keys()):
         spec_set = set(spec_methods)
         cands = dumped.get(name)
         if not cands:
-            ipath, shipped, status = '', [], 'not shipped'
+            ipath, shipped, sigs, status = '', [], {}, 'not shipped'
         else:
-            ipath, shipped = pick_candidate(cands, pkg_of.get(info['capability'], ''))
+            owner = info.get('owner', '')
+            kept, owner_ok = cands, True
+            if owner:
+                kept = [c for c in cands if c[0] == owner]
+                if not kept:
+                    owner_ok = False
+                    owner_drift.append(
+                        f'port owner drift: {name} (capability {info["capability"]}): '
+                        f'declared owner {owner}, shipped '
+                        + ', '.join(sorted({c[0] for c in cands})))
+                    kept = cands
+            ipath, shipped, sigs = pick_candidate(kept, pkg_of.get(info['capability'], ''))
             status = 'match' if set(shipped) == spec_set else 'drift'
+            if owner and owner_ok:
+                for method in sorted(info.get('sigs', {})):
+                    want = declared_signature(info['sigs'][method])
+                    got = sigs.get(method)
+                    if got != want:
+                        status = 'drift'
+                        sig_drift.append(
+                            f'port signature drift: {name}.{method} '
+                            f'(capability {info["capability"]})\n'
+                            f'  spec    {want}\n'
+                            f'  shipped {got if got else "(none)"}')
         spec_cell = ', '.join(f'`{m}`' for m in spec_methods) or '-'
         capability = info['capability']
     else:
@@ -321,7 +423,11 @@ for name, info, ipath, spec_methods, shipped in drift_rows:
         print(f'  shipped but not declared: {m}')
     for m in sorted(spec_set - shipped_set):
         print(f'  declared but not shipped: {m}')
+for line in owner_drift:
+    print(line)
+for line in sig_drift:
+    print(line)
 for e in port_parse:
     print(e)
 print({**{k: len(set(v)) for k, v in rows.items()}, 'port-drift': [n for n, *_ in drift_rows]}, 'dups:', d, 'undefined:', sorted(undefined), 'uncatalogued:', uncatalogued, 'missing-rows:', missing_rows, 'empty-source:', empty_source, 'undeclared-source:', undeclared_source, 'collisions:', collisions, 'unmapped-capabilities:', unmapped)
-sys.exit(1 if d or undefined or uncatalogued or missing_rows or empty_source or undeclared_source or collisions or unmapped or drift_rows or port_parse else 0)
+sys.exit(1 if d or undefined or uncatalogued or missing_rows or empty_source or undeclared_source or collisions or unmapped or drift_rows or owner_drift or sig_drift or port_parse else 0)

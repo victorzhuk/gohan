@@ -223,7 +223,7 @@ func TestDumpPorts(t *testing.T) {
 	// exercise the unexported, alias and non-interface filters.
 	dir := writeTree(t, map[string]string{
 		"go.mod":     "module example.com/m\n\ngo 1.27\n",
-		"api.go":     "package m\n\ntype Base interface {\n\tZeta()\n}\n\ntype Port interface {\n\tBeta() error\n\tBase\n\tAlpha(n int) string\n}\n\ntype hidden interface {\n\tNope()\n}\n\ntype Alias = Port\n\ntype Plain struct{}\n\ntype Flow[T any] interface {\n\tRun(T) error\n}\n",
+		"api.go":     "package m\n\ntype Base interface {\n\tZeta()\n}\n\ntype Port interface {\n\tBeta()\n\tBase\n\tAlpha(n int) string\n}\n\ntype hidden interface {\n\tNope()\n}\n\ntype Alias = Port\n\ntype Plain struct{}\n\ntype Flow[T any] interface {\n\tRun(T) error\n}\n",
 		"sub/sub.go": "package sub\n\ntype Other interface {\n\tGamma()\n}\n",
 	})
 	out := captureStdout(t)
@@ -232,10 +232,10 @@ func TestDumpPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "example.com/m\tBase\tZeta\n" +
-		"example.com/m\tFlow\tRun\n" +
-		"example.com/m\tPort\tAlpha,Beta\n" +
-		"example.com/m/sub\tOther\tGamma\n"
+	want := "example.com/m\tBase\tZeta\tZeta()()\n" +
+		"example.com/m\tFlow\tRun\tRun(T) (error)\n" +
+		"example.com/m\tPort\tAlpha,Beta\tAlpha(int) (string);Beta()()\n" +
+		"example.com/m/sub\tOther\tGamma\tGamma()()\n"
 	if got != want {
 		t.Fatalf("dump-ports printed:\n%q\nwant:\n%q", got, want)
 	}

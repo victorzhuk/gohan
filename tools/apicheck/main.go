@@ -451,9 +451,28 @@ func loadPackages(dir, modMode string) (map[string]map[string]*symbol, error) {
 	return pkgs, nil
 }
 
+// methodSignature renders one explicit method as "Name(params) (results)"
+// with package-relative type names; parameter names are not part of the
+// surface, and an empty result tuple renders as "()".
+func methodSignature(m *types.Func, q types.Qualifier) string {
+	sig := m.Type().(*types.Signature)
+	var b strings.Builder
+	b.WriteString(m.Name())
+	b.WriteString(tupleString(sig.Params(), q))
+	if sig.Results().Len() == 0 {
+		b.WriteString("()")
+	} else {
+		b.WriteString(" ")
+		b.WriteString(tupleString(sig.Results(), q))
+	}
+	return b.String()
+}
+
 // dumpPortSets prints one tab-separated line per exported named interface of
-// the tree rooted at dir: import path, type name and the sorted explicit
-// method names. The generator joins on this output, so it stays a pure
+// the tree rooted at dir: import path, type name, the sorted explicit method
+// names and a fourth column holding each method's signature rendered as
+// "Name(params) (results)", joined by ";" and empty when the interface
+// declares no method. The generator joins on this output, so it stays a pure
 // printer: no exceptions, no comparison, and load errors fail the run rather
 // than printing a partial dump. The api:check comparison covers the
 // completed method set including embedded interfaces, which is a superset
@@ -486,16 +505,24 @@ func dumpPortSets(dir string) error {
 			if !ok {
 				continue
 			}
-			methods := make([]string, 0, it.NumExplicitMethods())
+			type method struct {
+				name, sig string
+			}
+			methods := make([]method, 0, it.NumExplicitMethods())
 			for i := range it.NumExplicitMethods() {
 				m := it.ExplicitMethod(i)
 				if _, ok := m.Type().(*types.Signature); !ok {
 					continue
 				}
-				methods = append(methods, m.Name())
+				methods = append(methods, method{m.Name(), methodSignature(m, types.RelativeTo(pkg))})
 			}
-			sort.Strings(methods)
-			lines = append(lines, pkg.Path()+"\t"+name+"\t"+strings.Join(methods, ","))
+			sort.Slice(methods, func(i, j int) bool { return methods[i].name < methods[j].name })
+			names := make([]string, len(methods))
+			sigs := make([]string, len(methods))
+			for i, m := range methods {
+				names[i], sigs[i] = m.name, m.sig
+			}
+			lines = append(lines, pkg.Path()+"\t"+name+"\t"+strings.Join(names, ",")+"\t"+strings.Join(sigs, ";"))
 		}
 	}
 	sort.Strings(lines)
