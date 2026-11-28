@@ -40,5 +40,5 @@ Q22 closes positively: the restricted evaluation mode exists at the pinned versi
 - `docs/adr/0085-lang-port-with-a-declared-capability-set-deterministic.md` — the `Lang` port, the capability set and the two admission roles this record amends.
 - `docs/adr/0080-embedded-languages-v1-flow-definitions-plus-bounded.md` — the v1 tier: definitions plus bounded expressions, no host calls.
 - `docs/adr/0081-definitions-are-deployment-pinned-validated-at-build-hashed.md` — the manifest hash the front-end equivalence compares.
-- `openspec/changes/m4/design.md` — milestone decision 11, the frozen lispico contract.
+- `openspec/changes/archive/2026-11-20-m4/design.md` — milestone decision 11, the frozen lispico contract.
 - `docs/overview.md:137,140` — Q21 (scripts tier, later) and Q22 (restricted evaluation mode, resolved here).

@@ -106,7 +106,7 @@ Core ports by package (verified by `grep -rn '^type [A-Z][A-Za-z]* interface' co
 
 **Freeze rule.** From v1, a port never gains, loses or changes a method. New capability arrives as a new optional interface discovered by type assertion; the spec that introduces it states core's behaviour when the assertion fails (`docs/design/compatibility.md`, "Ports and handles"). The pattern is already real, not aspirational — two shipped instances:
 
-- `stores.PreemptedLister` (`core/stores/runs.go:121`): optional on `Runs`. `RecoverPreempted` asserts it (`core/recover_preempted.go:17`); when the assertion fails the recovery path degrades gracefully — the preemption tree is simply unavailable, no error — and `storetest` exercises both paths (`core/stores` tests, row 33.90 of `openspec/changes/m0-core/tasks.md`).
+- `stores.PreemptedLister` (`core/stores/runs.go:121`): optional on `Runs`. `RecoverPreempted` asserts it (`core/recover_preempted.go:17`); when the assertion fails the recovery path degrades gracefully — the preemption tree is simply unavailable, no error — and `storetest` exercises both paths (`core/stores` tests, row 33.90 of `openspec/changes/archive/2026-10-05-m0-core/tasks.md`).
 - `stores.MemoryStore` (`core/stores/optional.go`): optional on `NotesStore`. Session notes work on every `NotesStore`; subject memory needs `MemoryStore`, and registering the memory tool on a store without it fails with `types.ErrMemoryStoreRequired` ("gohan: subject memory needs a MemoryStore").
 
 ### Handles (implemented by gohan only; may gain methods in a minor)
@@ -138,7 +138,7 @@ Core ports by package (verified by `grep -rn '^type [A-Z][A-Za-z]* interface' co
 - `api/gohan.yaml` and the generated `adapter/httpapi` server (M4) — the HTTP half of the `api:check` gate (above).
 - `engines.definition-pinned-across-deploy` and `engines.expression-cannot-reach-a-host-call` — deferred to M4 with `languages` (ADR-0136).
 - Live-engine runs of the three acceptance processes — M3, with the adapters they need (ADR-0136).
-- `adapter/postgres` returning the same sentinel errors as the memory stores — M3; the store-level sentinels (`ErrRunNotFound`, `ErrHoldScopeMissing`, …) are declared where first needed per the row 7 note in `openspec/changes/m0-core/tasks.md`.
+- `adapter/postgres` returning the same sentinel errors as the memory stores — M3; the store-level sentinels (`ErrRunNotFound`, `ErrHoldScopeMissing`, …) are declared where first needed per the row 7 note in `openspec/changes/archive/2026-10-05-m0-core/tasks.md`.
 - `flowdef` definition front-end — `core/flowdef` is declared in the layout (`docs/design/architecture.md` §5) but lands in M4.
 
 ## Review verdict

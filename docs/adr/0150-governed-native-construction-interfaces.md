@@ -4,7 +4,7 @@ Status: accepted
 
 ## Context
 
-`Build` records models, middleware and resolved strategies that no public execution path reads; the governed turn loop exists but only tests reach it; and no reusable native `Stepper` ships, so every example hand-writes one. `openspec/changes/m0-hardening/design-native-path.md` splits the repair into sixteen chunks. Several of them touch one interface, so the interface is sealed here before they are dispatched in parallel.
+`Build` records models, middleware and resolved strategies that no public execution path reads; the governed turn loop exists but only tests reach it; and no reusable native `Stepper` ships, so every example hand-writes one. `openspec/changes/archive/2026-10-05-m0-hardening/design-native-path.md` splits the repair into sixteen chunks. Several of them touch one interface, so the interface is sealed here before they are dispatched in parallel.
 
 ## Decision
 

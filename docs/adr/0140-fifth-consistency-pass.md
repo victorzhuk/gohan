@@ -32,4 +32,4 @@ Two lenses re-read all 56 findings rows after the edits, independently of the pa
 
 ## Consequences
 
-Every open BLOCKER and MAJOR from the review is now closed, and `docs/design/review-2026-10-04-findings.md` is the table of what each lens found, with `closed` marked per row. `python3 tools/gen_types_index.py` exits 0 and `docs/design/types.md` is regenerated. The corpus remains a specification without an implementation, so nothing here was executed: the gates that would exercise these contracts are `task spec:coverage` and the M0 chunks, and they arrive with the module in `openspec/changes/m0-core/tasks.md` row 1.
+Every open BLOCKER and MAJOR from the review is now closed, and `docs/design/review-2026-10-04-findings.md` is the table of what each lens found, with `closed` marked per row. `python3 tools/gen_types_index.py` exits 0 and `docs/design/types.md` is regenerated. The corpus remains a specification without an implementation, so nothing here was executed: the gates that would exercise these contracts are `task spec:coverage` and the M0 chunks, and they arrive with the module in `openspec/changes/archive/2026-10-05-m0-core/tasks.md` row 1.

@@ -31,7 +31,7 @@ The stub's exit line also overstated what the milestone can prove. It asked for 
 
 ## References
 
-- `openspec/changes/m4/design.md` — the frozen child contract and the 45-id ownership map.
+- `openspec/changes/archive/2026-11-20-m4/design.md` — the frozen child contract and the 45-id ownership map.
 - `openspec/changes/archive/2026-11-16-m3/tasks.md` — the blocked-floor acceptance pattern this milestone copies.
 - `openspec/changes/archive/2026-11-16-m3-s3-loadtest/lane-report.md` — the live-engine admissions.
 - `docs/design/scenarios.md:180-194` — the example catalog.

@@ -52,7 +52,7 @@ The approval covers these five design choices only. It does not approve the deco
 
 ## Related records
 
-- [Parent design](../../openspec/changes/repair-runtime-safety-contracts/design.md): decisions 2, 5, 6, 9 and 10 define the approved choices.
-- [Child design](../../openspec/changes/repair-call-authority/design.md): baseline ownership and exact-identity transition.
-- [Child proposal](../../openspec/changes/repair-call-authority/proposal.md): scope and exclusions.
-- [Child tasks](../../openspec/changes/repair-call-authority/tasks.md): task 1.1 records this approval. Task 1.2 retains the remaining baseline synchronization work.
+- [Parent design](../../openspec/changes/archive/2026-11-12-repair-runtime-safety-contracts/design.md): decisions 2, 5, 6, 9 and 10 define the approved choices.
+- [Child design](../../openspec/changes/archive/2026-11-17-repair-call-authority/design.md): baseline ownership and exact-identity transition.
+- [Child proposal](../../openspec/changes/archive/2026-11-17-repair-call-authority/proposal.md): scope and exclusions.
+- [Child tasks](../../openspec/changes/archive/2026-11-17-repair-call-authority/tasks.md): task 1.1 records this approval. Task 1.2 retains the remaining baseline synchronization work.

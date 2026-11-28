@@ -48,9 +48,9 @@ No release publication, tag rewrite, production migration or third-party upgrade
 
 ## Related records
 
-- [Parent design](../../openspec/changes/repair-runtime-safety-contracts/design.md): the twelve parent decisions define the full repair set and finding coverage.
+- [Parent design](../../openspec/changes/archive/2026-11-12-repair-runtime-safety-contracts/design.md): the twelve parent decisions define the full repair set and finding coverage.
 - [Implementation order](../../openspec/changes/IMPLEMENTATION_ORDER.md): declares the six-child execution order and the parent's integration role.
 - [ADR-0170](0170-governed-call-authority-and-runtime-repair-baseline.md): records the approved parent decisions 2, 5, 6, 9 and 10.
-- [Child design](../../openspec/changes/repair-call-authority/design.md): source of the four decisions restated above.
-- [Child proposal](../../openspec/changes/repair-call-authority/proposal.md): scope, capabilities and exclusions.
-- [Child tasks](../../openspec/changes/repair-call-authority/tasks.md): task 1.2 owns this record and the delta synchronization.
+- [Child design](../../openspec/changes/archive/2026-11-17-repair-call-authority/design.md): source of the four decisions restated above.
+- [Child proposal](../../openspec/changes/archive/2026-11-17-repair-call-authority/proposal.md): scope, capabilities and exclusions.
+- [Child tasks](../../openspec/changes/archive/2026-11-17-repair-call-authority/tasks.md): task 1.2 owns this record and the delta synchronization.

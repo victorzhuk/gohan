@@ -12,7 +12,7 @@ Supersedes: none
 
 ### Research-report record takes 0177
 
-Rename the research-report record to `docs/adr/0177-research-report-resume-and-cost-evidence.md`. Its old path has no citation outside `openspec/changes/records-map-integrity/`. The record keeps its existing heading form with the new number.
+Rename the research-report record to `docs/adr/0177-research-report-resume-and-cost-evidence.md`. Its old path has no citation outside `openspec/changes/archive/2026-11-17-records-map-integrity/`. The record keeps its existing heading form with the new number.
 
 `docs/adr/0170-governed-call-authority-and-runtime-repair-baseline.md` keeps 0170, its heading and its eight citing sites outside this change.
 

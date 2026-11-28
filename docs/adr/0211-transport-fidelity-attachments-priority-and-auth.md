@@ -27,4 +27,4 @@ An `Image`, `Audio` or `File` block with neither a provider ID nor data encoded 
 
 - `openspec/specs/model/spec.md` - attachment resolvability, priority wire field and drop counts.
 - `openspec/specs/identity/spec.md` - HTTP transport authentication.
-- [ADR-0104](0104-model-timeouts-and-mid-stream-failure.md) - provider call failure classes.
+- [ADR-0104](0104-runtime-edges.md) - provider call failure classes.

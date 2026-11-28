@@ -31,4 +31,4 @@ The pass read all 35 capability specs, `openspec/scenarios.json` and the ADRs th
 
 ## Consequences
 
-Each reconciled site now agrees with the scenario that tests it. The generated index reported no duplicates before this pass and after it, because it never compared a `type` against a `const` of the same name — task 5 in `openspec/changes/m0-core/tasks.md` adds that check. The pass does not clear the corpus: the same review's narrower lenses found further contradictions, recorded with their evidence under *Spec consistency debt* in `docs/design/risks.md`.
+Each reconciled site now agrees with the scenario that tests it. The generated index reported no duplicates before this pass and after it, because it never compared a `type` against a `const` of the same name — task 5 in `openspec/changes/archive/2026-10-05-m0-core/tasks.md` adds that check. The pass does not clear the corpus: the same review's narrower lenses found further contradictions, recorded with their evidence under *Spec consistency debt* in `docs/design/risks.md`.

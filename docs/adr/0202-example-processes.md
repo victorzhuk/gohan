@@ -52,4 +52,4 @@ No live leg can be evidenced in this change. The provider-live legs have no cred
 - `openspec/specs/identity/spec.md:99` — the examples' rule banning raw `context.WithValue` outside the identity seam.
 - `openspec/changes/archive/2026-11-16-m3-s3-loadtest/lane-report.md`, "Live-engine legs — blocked admission" — the M3 blocked admission for the three live load legs.
 - `docs/adr/0201-jev-decider.md` — the Jev contract and its blocked transport.
-- `openspec/changes/m4/design.md`, "Frozen contract decisions", item 13 — the frozen scope of this change.
+- `openspec/changes/archive/2026-11-20-m4/design.md`, "Frozen contract decisions", item 13 — the frozen scope of this change.

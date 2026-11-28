@@ -11,7 +11,7 @@ Status: Proposed (m4-spec-types-portcheck)
 
 `task api:check` does not cover the gap. It diffs one module against its own tag and fails only from `v1.0.0` (`tools/apicheck/main.go:134-160`). Its two inputs are two trees of the same module, so a spec that declares a method the shipped interface lacks is outside its comparison.
 
-`m2-api-freeze` recorded the check as deliberately unimplemented and M4-facing (`openspec/changes/m2-api-freeze/design.md:24-26`, D1); its Non-Goals name "the `spec:types` port-method-set generator clause (`docs/design/compatibility.md:38`, M4-facing)". This records the implementation.
+`m2-api-freeze` recorded the check as deliberately unimplemented and M4-facing (`openspec/changes/archive/2026-11-17-m2-api-freeze/design.md:24-26`, D1); its Non-Goals name "the `spec:types` port-method-set generator clause (`docs/design/compatibility.md:38`, M4-facing)". This records the implementation.
 
 ## Decision
 
@@ -46,4 +46,4 @@ Every method set the check compares is frozen at v1 as it ships. The change adds
 - `tools/gen_types_index.py` — the `ifaces` scan and the `HANDLES` classification the declared-set extractor extends.
 - `tools/apicheck/main.go:341-388`, `:594-640`, `:803-826` — `loadPackages`, `packageSymbols` and `interfaceShape`, the machinery `-dump-ports` reuses.
 - `tools/package_map.json` — the capability-to-package map used to locate the shipped package in the drift report.
-- `openspec/changes/m2-api-freeze/design.md:24-26` — D1, which recorded the clause as unimplemented and M4-facing.
+- `openspec/changes/archive/2026-11-17-m2-api-freeze/design.md:24-26` — D1, which recorded the clause as unimplemented and M4-facing.

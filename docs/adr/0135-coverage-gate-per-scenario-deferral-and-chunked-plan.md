@@ -4,7 +4,7 @@ Status: accepted · Origin: review round, 2026-10-04
 
 ## Decision
 
-`openspec/scenarios.json` carries a third traceability field per scenario, `deferred_to: <milestone>`, set only where a scenario is deliberately not turned green in the milestone being gated. `task spec:coverage` fails when a registered scenario has no matching subtest and no `deferred_to` later than the gated milestone, and fails on a subtest named like a scenario ID that the registry does not hold. `openspec/changes/m0-core/tasks.md` keeps its reviewed task rows as the scope record and is cut underneath them into chunk rows: one package or type-cluster, one to four scenario IDs, the files the chunk touches, and one literal verify command.
+`openspec/scenarios.json` carries a third traceability field per scenario, `deferred_to: <milestone>`, set only where a scenario is deliberately not turned green in the milestone being gated. `task spec:coverage` fails when a registered scenario has no matching subtest and no `deferred_to` later than the gated milestone, and fails on a subtest named like a scenario ID that the registry does not hold. `openspec/changes/archive/2026-10-05-m0-core/tasks.md` keeps its reviewed task rows as the scope record and is cut underneath them into chunk rows: one package or type-cluster, one to four scenario IDs, the files the chunk touches, and one literal verify command.
 
 ## Context and evidence
 

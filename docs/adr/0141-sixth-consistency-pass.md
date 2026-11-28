@@ -4,7 +4,7 @@ Status: accepted
 
 ## Context
 
-Row 3 of `openspec/changes/m0-core` lands the event vocabulary and the error catalog, and three contradictions stopped it.
+Row 3 of `openspec/changes/archive/2026-10-05-m0-core` lands the event vocabulary and the error catalog, and three contradictions stopped it.
 
 The catalog requirement says every sentinel a spec defines has a row and `spec:types` fails when one does not. Read the other way, the catalog cited four sentinels that no spec declares — `ErrNotSuspendable`, `ErrVersionConflict`, `ErrToolDescription`, `ErrStructuredOutput` — while scenarios assert all four (`flow.not-suspendable`, `stores.optimistic-append`, `tools.description-injection`, `structured-output.validate-and-repair`). Six declared typed errors had no row, and `gohan.guard_blocked` cited `GuardBlocked`, which is the event, not the error.
 

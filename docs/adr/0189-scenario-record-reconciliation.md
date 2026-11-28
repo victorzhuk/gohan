@@ -77,4 +77,4 @@ The engines rows `frozen-flag-on-replay`, `live-deny-beats-approval` and `stale-
 
 - `docs/overview.md` section 12 and `docs/design/architecture.md` — milestone scope.
 - `openspec/scenarios.json` and `tools/spec_coverage.py` — scenario records and ranks.
-- `openspec/changes/scenario-record-reconciliation/design.md` — reconciliation decisions and evidence.
+- `openspec/changes/archive/2026-11-17-scenario-record-reconciliation/design.md` — reconciliation decisions and evidence.

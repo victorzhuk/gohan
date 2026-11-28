@@ -78,8 +78,8 @@ a later release.
 
 ## References
 
-- `openspec/changes/repair-postgres-storage-bounds`
+- `openspec/changes/archive/2026-11-25-repair-postgres-storage-bounds`
 - [ADR-0133](0133-stores-capability-freeze.md) - store ports and compatibility.
-- [ADR-0205](0205-spec-port-method-set-check.md) - port method-set checks.
+- [ADR-0205](0205-declarations-sync-with-shipped-ports.md) - port method-set checks.
 - `adapter/postgres/migrations/00003_checkpoint_input_bytea.sql` - immutable
   historical file.

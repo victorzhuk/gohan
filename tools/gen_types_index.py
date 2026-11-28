@@ -374,7 +374,7 @@ out += ['## Example listings', '', ('all `gohan.*` identifiers in docs/design/sc
 # Same name, different kind or shape, in one Go package: the collision class
 # ADR-0139 removed by splitting the single core package. Package per capability
 # comes from tools/package_map.json (the machine-readable form of the package
-# plan in openspec/changes/m0-core/design.md).
+# plan in openspec/changes/archive/2026-10-05-m0-core/design.md).
 # Names the driver package `gohan` declares directly (ADR-0139): what users
 # call. A declaration whose name and kind match here routes to `gohan` even
 # when its capability maps to a leaf package, so it cannot collide with a

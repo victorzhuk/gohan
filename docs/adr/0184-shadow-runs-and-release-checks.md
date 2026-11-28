@@ -1,6 +1,6 @@
 # ADR-0184: Shadow runs and manifest-driven release checks
 
-Status: proposed · Source change: `openspec/changes/m3-release-shadow` · Governs ADR-0096 scope completion for M3
+Status: proposed · Source change: `openspec/changes/archive/2026-11-15-m3-release-shadow` · Governs ADR-0096 scope completion for M3
 
 ## Decision
 

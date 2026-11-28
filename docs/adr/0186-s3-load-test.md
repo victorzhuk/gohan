@@ -26,4 +26,4 @@ The `performance` capability owns the benchmark gate: frozen budgets on a refere
 
 - `openspec/specs/performance/spec.md` — the benchmark gate this change extends.
 - `openspec/specs/engines/spec.md` — the exactly-once scenarios the live legs assert.
-- `openspec/changes/m2-e2b-sandbox/proposal.md` — the blocked-admission pattern.
+- `openspec/changes/archive/2026-11-16-m2-e2b-sandbox/proposal.md` — the blocked-admission pattern.
