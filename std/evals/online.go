@@ -468,17 +468,16 @@ func (o *Online) Rates() Rates {
 // worker on the next offer while live workers stay under Limits.Workers.
 func (o *Online) worker(ctx context.Context, first *evalJob) {
 	defer o.wg.Done()
-	defer func() {
-		o.mu.Lock()
-		o.live--
-		o.mu.Unlock()
-	}()
 	o.run(ctx, first)
 	for {
+		o.mu.Lock()
 		select {
 		case job := <-o.pending:
+			o.mu.Unlock()
 			o.run(ctx, job)
 		default:
+			o.live--
+			o.mu.Unlock()
 			return
 		}
 	}

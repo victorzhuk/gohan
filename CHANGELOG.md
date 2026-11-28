@@ -92,6 +92,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Fixed
 
+- Online evaluation no longer strands queued jobs when the last worker exits concurrently with a new admission.
 - `std/state.Patch` emits one `replace` when a member changes from an object to a non-object value, from an array or scalar to an object, or from null to an empty object. AG-UI patches include an explicit JSON `null` for `add` and `replace` when the value is null.
 - The YAML flow definition front-end preserves quoted ` #` in sequence mappings and no longer misreads a colon after an escaped quote as a mapping delimiter.
 - Breaker and fallback share one failover classification table in `std/route`; behavior is unchanged — rate-limited, transient and version-drift errors fail over, and every other class surfaces. `ModelError.Retryable` is documented as rate-limited/transient only, distinct from both the failover table and `std/retry`'s same-endpoint policy.
