@@ -331,6 +331,42 @@ type evalJob struct {
 	judgeCost   float64
 }
 
+// admitLocked decides under o.mu whether one offered completion becomes
+// a job and accounts the refusal. The capacity bound it checks stays
+// sound only while the dispatch that consumes the slot holds the same
+// lock.
+func (o *Online) admitLocked() bool {
+	if o.state == stateClosed {
+		o.rates.Skipped++
+		return false
+	}
+	o.rates.Eligible++
+	if o.Rate <= 0 {
+		o.rates.Skipped++
+		return false
+	}
+	o.rollWindowLocked()
+	if o.tokensUsed >= o.limits.TokenBudget || o.costUsed >= o.limits.CostBudget {
+		o.rates.Skipped++
+		return false
+	}
+	// Ruling: spend from judge calls in flight when the budget is reached
+	// may overshoot by at most the admitted, unfinished jobs. While such
+	// jobs are outstanding the window cannot promise budget room, so
+	// admission refuses once spend has accrued, and outstanding admitted
+	// work never exceeds the Workers+QueueCapacity bound.
+	if o.rates.Unknown >= int64(o.limits.Workers+o.limits.QueueCapacity) ||
+		(o.rates.Unknown > 0 && (o.tokensUsed > 0 || o.costUsed > 0)) {
+		o.rates.Skipped++
+		return false
+	}
+	if o.Rate < 1 && o.drawSample() >= o.Rate {
+		o.rates.Skipped++
+		return false
+	}
+	return true
+}
+
 // Evaluate implements gohan.RunEvaluator. It samples, mints the
 // evaluation ID, records the sampling decision and enqueues; it never
 // waits on judge work. A full queue or exhausted budget produces a
@@ -352,36 +388,7 @@ func (o *Online) Evaluate(ctx context.Context, c gohan.RunCompletion) error {
 		return err
 	}
 	o.mu.Lock()
-	if o.state == stateClosed {
-		o.rates.Skipped++
-		o.mu.Unlock()
-		return nil
-	}
-	o.rates.Eligible++
-	if o.Rate <= 0 {
-		o.rates.Skipped++
-		o.mu.Unlock()
-		return nil
-	}
-	o.rollWindowLocked()
-	if o.tokensUsed >= o.limits.TokenBudget || o.costUsed >= o.limits.CostBudget {
-		o.rates.Skipped++
-		o.mu.Unlock()
-		return nil
-	}
-	// Ruling: spend from judge calls in flight when the budget is reached
-	// may overshoot by at most the admitted, unfinished jobs. While such
-	// jobs are outstanding the window cannot promise budget room, so
-	// admission refuses once spend has accrued, and outstanding admitted
-	// work never exceeds the Workers+QueueCapacity bound.
-	if o.rates.Unknown >= int64(o.limits.Workers+o.limits.QueueCapacity) ||
-		(o.rates.Unknown > 0 && (o.tokensUsed > 0 || o.costUsed > 0)) {
-		o.rates.Skipped++
-		o.mu.Unlock()
-		return nil
-	}
-	if o.Rate < 1 && o.drawSample() >= o.Rate {
-		o.rates.Skipped++
+	if !o.admitLocked() {
 		o.mu.Unlock()
 		return nil
 	}

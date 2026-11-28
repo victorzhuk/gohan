@@ -237,11 +237,10 @@ func (p *Pipeline) Ingest(ctx context.Context, dest string, recs []types.ExportR
 
 	dropped := make([]string, 0, len(recs))
 	kept := make([]types.ExportRecord, 0, len(recs))
-	for _, rec := range recs {
-		rec, keys := p.admit(ctx, rec)
-		dropped = append(dropped, keys...)
-		if hasPayload(rec) {
-			kept = append(kept, rec)
+	for i := range recs {
+		dropped = append(dropped, admitRecord(ctx, &recs[i], p.cfg.content, p.cfg.redactor, p.cfg.policy, p.cfg.diag)...)
+		if hasPayload(recs[i]) {
+			kept = append(kept, recs[i])
 		}
 	}
 	for _, key := range dropped {
@@ -306,16 +305,19 @@ func hasPayload(rec types.ExportRecord) bool {
 	return rec.Span != nil || rec.Metric != nil || rec.Eval != nil
 }
 
-// admit runs the content policy and the redactor over one record's
-// attributes and returns the record with the surviving keys.
-func (p *Pipeline) admit(ctx context.Context, rec types.ExportRecord) (types.ExportRecord, []string) {
+// admitRecord runs the content mapping and the redactor over one
+// record's span attributes and metric dimensions, drops the forbidden
+// metric dimensions and returns the content keys removed. Redaction
+// refusals are reported through diag as they happen; the caller owns
+// reporting the returned keys.
+func admitRecord(ctx context.Context, rec *types.ExportRecord, content ContentMapping, redactor types.Redactor, policy types.RedactionPolicy, diag types.Diagnostics) []string {
 	var dropped []string
 	apply := func(attrs []types.Attr) ([]types.Attr, []string) {
 		out := make([]types.Attr, 0, len(attrs))
 		var keys []string
 		for _, a := range attrs {
 			if isContentKey(a.Key) {
-				switch p.cfg.content {
+				switch content {
 				case ContentNone:
 					keys = append(keys, a.Key)
 					continue
@@ -332,33 +334,32 @@ func (p *Pipeline) admit(ctx context.Context, rec types.ExportRecord) (types.Exp
 	if rec.Span != nil {
 		attrs, keys := apply(rec.Span.Attrs)
 		dropped = append(dropped, keys...)
-		rec.Span.Attrs, _ = p.redact(ctx, attrs)
+		rec.Span.Attrs = redactAttrs(ctx, attrs, redactor, policy, diag)
 	}
 	if rec.Metric != nil {
 		dims, keys := apply(rec.Metric.Dimensions)
 		dropped = append(dropped, keys...)
-		redacted, _ := p.redact(ctx, dims)
-		rec.Metric.Dimensions = dropForbiddenDimensions(redacted)
+		rec.Metric.Dimensions = dropForbiddenDimensions(redactAttrs(ctx, dims, redactor, policy, diag))
 	}
-	return rec, dropped
+	return dropped
 }
 
-// redact round-trips every surviving string attribute value through the
-// configured redactor when one is set. Redaction fails closed: an unusable
-// result drops the attribute and reports a rejection, never the raw value.
-func (p *Pipeline) redact(ctx context.Context, attrs []types.Attr) ([]types.Attr, []string) {
-	if p.cfg.redactor == nil {
-		return attrs, nil
+// redactAttrs round-trips every string attribute value through the
+// redactor when one is set. Redaction fails closed: an unusable result
+// drops the attribute and reports a rejection through diag, never the
+// raw value.
+func redactAttrs(ctx context.Context, attrs []types.Attr, redactor types.Redactor, policy types.RedactionPolicy, diag types.Diagnostics) []types.Attr {
+	if redactor == nil {
+		return attrs
 	}
 	out := make([]types.Attr, 0, len(attrs))
-	var dropped []string
 	for _, a := range attrs {
 		v, ok := a.Value.(string)
 		if !ok {
 			out = append(out, a)
 			continue
 		}
-		blocks, _, err := p.cfg.redactor.Redact(ctx, []types.Block{types.Text{Text: v}}, p.cfg.policy)
+		blocks, _, err := redactor.Redact(ctx, []types.Block{types.Text{Text: v}}, policy)
 		var t types.Text
 		var isText bool
 		if len(blocks) > 0 {
@@ -368,14 +369,13 @@ func (p *Pipeline) redact(ctx context.Context, attrs []types.Attr) ([]types.Attr
 			if err == nil {
 				err = errors.New("gohan/telemetry: redaction returned no usable result")
 			}
-			p.report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: a.Key, Err: err})
-			dropped = append(dropped, a.Key)
+			diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: a.Key, Err: err})
 			continue
 		}
 		a.Value = t.Text
 		out = append(out, a)
 	}
-	return out, dropped
+	return out
 }
 
 func dropForbiddenDimensions(attrs []types.Attr) []types.Attr {

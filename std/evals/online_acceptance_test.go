@@ -473,6 +473,144 @@ func TestReleaseOnline(t *testing.T) {
 		})
 	})
 
+	t.Run("shutdown deadline cancels admitted work", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			closure     ClosurePolicy
+			wantRecords int
+			wantFailed  int64
+			wantSkipped int64
+		}{
+			{name: "unscored", closure: CloseUnscored, wantRecords: 1, wantFailed: 1},
+			{name: "skipped", closure: CloseSkipped, wantSkipped: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					rec := &sinkRecorder{}
+					gate := make(chan struct{})
+					defer close(gate)
+					judge := NewJudge(types.EvalQuality, &gateModel{gate: gate}, "judge-v1",
+						Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
+					eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+						WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
+					if err != nil {
+						t.Fatalf("NewOnline: %v", err)
+					}
+					eng.Limits = OnlineLimits{QueueCapacity: 4, Workers: 1, JobDeadline: time.Hour}
+					eng.Closure = tc.closure
+
+					if err := eng.Evaluate(context.Background(), evalCompletion("cx1")); err != nil {
+						t.Fatalf("Evaluate: %v", err)
+					}
+					synctest.Wait()
+					if got := eng.Rates().Unknown; got != 1 {
+						t.Fatalf("Rates().Unknown = %d; want the offered job admitted and blocked in its judge call", got)
+					}
+
+					shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					if err := eng.Shutdown(shutdownCtx); err != nil {
+						t.Fatalf("Shutdown: %v", err)
+					}
+					synctest.Wait()
+
+					rates := eng.Rates()
+					records := rec.snapshot()
+					if rates.Unknown != 0 || eng.live != 0 {
+						t.Fatalf("after Shutdown Unknown = %d, live workers = %d; the cancelled job must be fully retired", rates.Unknown, eng.live)
+					}
+					if len(records) != tc.wantRecords {
+						t.Fatalf("%d eval records settled; want %d", len(records), tc.wantRecords)
+					}
+					if rates.Eligible != 1 || rates.Evaluated != 0 || rates.Failed != tc.wantFailed || rates.Skipped != tc.wantSkipped {
+						t.Errorf("Rates() = %+v; want Eligible 1, Evaluated 0, Failed %d, Skipped %d", rates, tc.wantFailed, tc.wantSkipped)
+					}
+					for _, r := range records {
+						ev := r.Eval
+						if ev == nil {
+							t.Fatal("settled record carries no eval payload")
+						}
+						for _, res := range ev.Results {
+							if res.Status != types.EvalUnscored || res.ErrorCategory != types.EvalErrTimeout || res.Reason == "" {
+								t.Errorf("cancelled result = %+v; want unscored timeout with a reason", res)
+							}
+						}
+						if settle := ev.CompletedAt.Sub(ev.StartedAt); settle >= time.Hour {
+							t.Errorf("cancelled job settled after %v; the shutdown deadline must cancel it before the %v JobDeadline", settle, time.Hour)
+						}
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("concurrent close retires every admitted job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rec := &sinkRecorder{}
+			judge := NewJudge(types.EvalQuality, &countingModel{}, "judge-v1",
+				Rubric{Version: "rub-v1", Instruction: "score quality"})
+			eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
+			if err != nil {
+				t.Fatalf("NewOnline: %v", err)
+			}
+			// Capacity 68 exceeds every offer below, so queue-full never
+			// skips and each offer ends in exactly one counter.
+			eng.Limits = OnlineLimits{QueueCapacity: 64, Workers: 4}
+
+			const offered, racing = 5, 16
+			for i := range offered {
+				if err := eng.Evaluate(context.Background(), evalCompletion(fmtSession("cc", i))); err != nil {
+					t.Fatalf("Evaluate cc%d: %v", i, err)
+				}
+			}
+
+			var wg sync.WaitGroup
+			errs := make(chan error, racing+1)
+			for i := range racing {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					errs <- eng.Evaluate(context.Background(), evalCompletion(fmtSession("cd", i)))
+				}()
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs <- eng.Shutdown(context.Background())
+			}()
+			wg.Wait()
+			close(errs)
+			var closedErrs int64
+			for err := range errs {
+				switch {
+				case err == nil:
+				case errors.Is(err, ErrEngineClosed):
+					// An offer that loses the race between the closed
+					// pre-check and start returns the engine error instead
+					// of a skip; it is neither eligible nor skipped.
+					closedErrs++
+				default:
+					t.Errorf("Evaluate or Shutdown: %v", err)
+				}
+			}
+
+			rates := eng.Rates()
+			if rates.Eligible < offered {
+				t.Errorf("Rates().Eligible = %d; want at least the %d offers admitted before the close", rates.Eligible, offered)
+			}
+			if rates.Eligible+rates.Skipped+closedErrs != offered+racing {
+				t.Errorf("Eligible %d + Skipped %d + closed errors %d; want %d, one outcome per offer", rates.Eligible, rates.Skipped, closedErrs, offered+racing)
+			}
+			if rates.Unknown != 0 || eng.live != 0 {
+				t.Errorf("after Shutdown Unknown = %d, live workers = %d; close must retire every admitted job", rates.Unknown, eng.live)
+			}
+			if got := len(rec.snapshot()); got != int(rates.Eligible) {
+				t.Errorf("%d eval records settled; want one per admitted offer (%d)", got, rates.Eligible)
+			}
+		})
+	})
+
 	t.Run("release.online-provenance", func(t *testing.T) {
 		dir := t.TempDir()
 		outage := &outcomeDest{

@@ -442,10 +442,7 @@ func (s *Spool) Append(ctx context.Context, dest string, recs []types.ExportReco
 		if err := validateRecord(&recs[i]); err != nil {
 			return err
 		}
-		dropped := s.admitOne(ctx, &recs[i])
-		for _, key := range dropped {
-			s.sc.diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: key})
-		}
+		s.admitOne(ctx, &recs[i])
 	}
 	if err := s.writeRecords(ctx, st, recs); err != nil {
 		s.rejected++
@@ -476,10 +473,7 @@ func (s *Spool) Admit(ctx context.Context, dest string, recs []types.ExportRecor
 		if err := validateRecord(&recs[i]); err != nil {
 			return err
 		}
-		dropped := s.admitOne(ctx, &recs[i])
-		for _, key := range dropped {
-			s.sc.diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: key})
-		}
+		s.admitOne(ctx, &recs[i])
 		if hasPayload(recs[i]) {
 			kept = append(kept, recs[i])
 		}
@@ -494,68 +488,12 @@ func (s *Spool) Admit(ctx context.Context, dest string, recs []types.ExportRecor
 	return nil
 }
 
-func (s *Spool) admitOne(ctx context.Context, rec *types.ExportRecord) []string {
-	var dropped []string
-	apply := func(attrs []types.Attr) []types.Attr {
-		out := make([]types.Attr, 0, len(attrs))
-		for _, a := range attrs {
-			if isContentKey(a.Key) {
-				switch s.sc.content {
-				case ContentNone:
-					dropped = append(dropped, a.Key)
-					continue
-				case ContentHashes:
-					a.Value = hashAttr(a.Value)
-				case ContentRedacted:
-					a.Value = "[redacted]"
-				}
-			}
-			out = append(out, a)
-		}
-		return out
+// admitOne runs admission over rec and reports every content key it
+// removed; redaction refusals are reported as they happen.
+func (s *Spool) admitOne(ctx context.Context, rec *types.ExportRecord) {
+	for _, key := range admitRecord(ctx, rec, s.sc.content, s.sc.redactor, s.sc.policy, s.sc.diag) {
+		s.sc.diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: key})
 	}
-	if rec.Span != nil {
-		attrs := apply(rec.Span.Attrs)
-		rec.Span.Attrs, _ = s.redact(ctx, attrs)
-	}
-	if rec.Metric != nil {
-		dims := apply(rec.Metric.Dimensions)
-		redacted, _ := s.redact(ctx, dims)
-		rec.Metric.Dimensions = dropForbiddenDimensions(redacted)
-	}
-	return dropped
-}
-
-func (s *Spool) redact(ctx context.Context, attrs []types.Attr) ([]types.Attr, []string) {
-	if s.sc.redactor == nil {
-		return attrs, nil
-	}
-	out := make([]types.Attr, 0, len(attrs))
-	var lost []string
-	for _, a := range attrs {
-		v, ok := a.Value.(string)
-		if !ok {
-			out = append(out, a)
-			continue
-		}
-		blocks, _, err := s.sc.redactor.Redact(ctx, []types.Block{types.Text{Text: v}}, s.sc.policy)
-		var t types.Text
-		var isText bool
-		if len(blocks) > 0 {
-			t, isText = blocks[0].(types.Text)
-		}
-		if err != nil || len(blocks) == 0 || !isText {
-			if err == nil {
-				err = errors.New("gohan/telemetry: redaction returned no usable result")
-			}
-			s.sc.diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: a.Key, Err: err})
-			lost = append(lost, a.Key)
-			continue
-		}
-		a.Value = t.Text
-		out = append(out, a)
-	}
-	return out, lost
 }
 
 // writeRecords frames and persists recs into the destination stream under

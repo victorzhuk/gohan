@@ -7,6 +7,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 ### Changed
 
 - The `core` driver appends session history through one shared path and adopts the version the store returns on every write, native conversation constructors share one refusal and preparation path, recovery shares one redrive tail, and preview deltas accumulate in a string builder. Behavior is unchanged.
+- `std/telemetry` passes export pipeline and spool records through one attribute admission and redaction path, and `std/evals` online evaluation decides admission through one predicate under its lock. Behavior is unchanged.
 
 ### Breaking
 
