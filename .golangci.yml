@@ -48,6 +48,13 @@ linters:
               desc: leaf packages never import the driver package
             - pkg: "github.com/victorzhuk/gohan/core/runtime"
               desc: leaf packages never import core/runtime
+        rapid-test-only:
+          files:
+            - "**/*.go"
+            - "!$test"
+          deny:
+            - pkg: "pgregory.net/rapid"
+              desc: rapid is test-only; import it from _test.go files only
 
 formatters:
   enable:

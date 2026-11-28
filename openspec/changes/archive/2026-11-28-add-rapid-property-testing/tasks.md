@@ -1,0 +1,24 @@
+# Tasks
+
+- [x] 1.1 Pin rapid v1.3.0 in the root module.
+- [x] 1.2 Ignore nested rapid failure files.
+- [x] 1.3 Deny rapid imports in non-test files.
+- [x] 1.4 Exercise the depguard denial with a temporary production import.
+- [x] 2.1 Record ADR-0222.
+- [x] 2.2 Update the architecture dependency baseline.
+- [x] 3.1 Check the message wire round trip and verify failure replay.
+- [x] 4.1 Check the core JSON definition decoder on arbitrary input.
+- [x] 5.1 Check YAML parser totality, result shape and entry round trips.
+- [x] 5.2 Add standard-library fuzz seed corpora for both YAML subset parsers.
+- [x] 6.1 Check front-end totality, agreement and layout invariance.
+- [x] 6.2 Preserve quoted hash characters in sequence mappings and keep them in the agreement generator.
+- [x] 6.3 Preserve escaped quotes before colons in sequence scalars.
+- [x] 7.1 Demonstrate the shared-state shape mismatch in regression tests.
+- [x] 7.2 Fix patch routing and verify the regression cases.
+- [x] 7.3 Verify patch application against an independent reader.
+- [x] 8.1 Check pin-file round trips and stability under tool reordering.
+- [x] 9.1 Check monotonicity on ASCII-only input.
+- [x] 9.2 Correct mixed-text estimator comments without changing the formula.
+- [x] 10.1 Document property testing conventions.
+- [x] 11.1 Tidy and verify the root module manifests.
+- [x] 12.1 Run required gates.

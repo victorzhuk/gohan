@@ -185,7 +185,8 @@ func (d *decoder) parseSeq(indent int) (any, error) {
 		if !isItemLine(ln.text) {
 			return nil, errAt(ln.no, "expected list item")
 		}
-		body := stripComment(ln.text[1:])
+		raw := ln.text[1:]
+		body := stripComment(raw)
 		kStart := strings.IndexFunc(body, func(r rune) bool { return r != ' ' && r != '\t' })
 		if kStart < 0 {
 			d.pos++
@@ -209,7 +210,7 @@ func (d *decoder) parseSeq(indent int) (any, error) {
 				map[string]any{},
 				indent+1+kStart,
 				key,
-				strings.Trim(body[colon+1:], " \t"),
+				strings.Trim(stripComment(raw[colon+1:]), " \t"),
 				ln.no,
 			)
 			if err != nil {
@@ -366,7 +367,7 @@ func closeQuote(s string, start int, q byte) int {
 
 func colonOutsideQuotes(s string) int {
 	var inSingle, inDouble bool
-	for i := range len(s) {
+	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\'':
 			if !inDouble {
@@ -375,6 +376,10 @@ func colonOutsideQuotes(s string) int {
 		case '"':
 			if !inSingle {
 				inDouble = !inDouble
+			}
+		case '\\':
+			if inDouble {
+				i++
 			}
 		case ':':
 			if !inSingle && !inDouble {

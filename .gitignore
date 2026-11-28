@@ -14,3 +14,6 @@ go.work.sum
 
 __pycache__/
 *.pyc
+
+# rapid writes minimized failing cases here; they stay local until fixed
+**/testdata/rapid/

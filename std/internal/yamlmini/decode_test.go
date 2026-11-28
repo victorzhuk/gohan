@@ -112,6 +112,26 @@ d: 'sq # too'
 			},
 		},
 		{
+			name: "quoted hash in sequence mapping",
+			src: `items:
+  - name: "a # b" # note
+`,
+			want: map[string]any{
+				"items": []any{
+					map[string]any{"name": "a # b"},
+				},
+			},
+		},
+		{
+			name: "escaped quote and colon in sequence item",
+			src: `labels:
+  - "\":"
+`,
+			want: map[string]any{
+				"labels": []any{"\":"},
+			},
+		},
+		{
 			name: "apostrophe in plain scalar",
 			src:  "note: don't # note\n",
 			want: map[string]any{"note": "don't"},

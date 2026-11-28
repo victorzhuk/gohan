@@ -20,8 +20,11 @@ const imageTokens = 85
 const overheadTokens = 4
 
 // Heuristic is the default deterministic TokenEstimator: identical input
-// always yields an identical count, and the count is monotonic in the length
-// of any text input.
+// always yields an identical count, and appending ASCII text to a
+// starting value of ASCII bytes never decreases the count. The density
+// rule is not monotonic over mixed text: appending ASCII text to a
+// string just over the quarter non-ASCII threshold can switch its
+// divisor from 2 to 4 and lower the count.
 var Heuristic types.TokenEstimator = estimator{}
 
 type estimator struct{}
@@ -84,7 +87,8 @@ func blockTokens(b types.Block) int {
 
 // textTokens applies the spec's per-text rules: JSON-like text bytes/3,
 // text with more than a quarter non-ASCII bytes bytes/2, otherwise bytes/4.
-// Division rounds up so the estimate is monotonic in length.
+// Division rounds up, so the estimate grows with length for a fixed
+// divisor; crossing the density threshold can lower it.
 func textTokens(s string) int {
 	if jsonLike(s) {
 		return div(len(s), 3)

@@ -91,7 +91,13 @@ func (m *StreamMapper) Map(ev types.Event, meta types.EventMeta) []any {
 	case types.StateChanged:
 		ops := make([]PatchOp, len(e.Patch))
 		for i, p := range e.Patch {
-			ops[i] = PatchOp{Op: p.Op, Path: p.Path, Value: p.Value}
+			v := p.Value
+			if v == nil && (p.Op == "add" || p.Op == "replace") {
+				// The wire op marks Value omitempty, so an add or replace
+				// without a value needs a typed nil to survive as null.
+				v = json.RawMessage(nil)
+			}
+			ops[i] = PatchOp{Op: p.Op, Path: p.Path, Value: v}
 		}
 		out = append(out, StateDelta{Type: TypeStateDelta, Delta: ops})
 	case types.GuardBlocked:

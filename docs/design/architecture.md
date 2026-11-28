@@ -144,7 +144,7 @@ Three parts: **core** (contracts and driver code), **std** (the recommended beha
 
 ```
 github.com/victorzhuk/gohan                 ← module A: core + std + testkit
-  go.mod                                      deps: stdlib only; telemetry deps live in adapter/otel; tool schemas use the core reflection walker
+  go.mod                                      deps: stdlib only for shipped packages, tests use pgregory.net/rapid (ADR-0222); telemetry deps live in adapter/otel; tool schemas use the core reflection walker
   go.work                                     dev only
   core/          package gohan                driver: Build/Stack/options, Flow/FlowFunc/Conversation,
                                               Drive/DriveResume, Recover, Inspect, Explain, NewTool and type
@@ -219,7 +219,7 @@ Release rules for the multi-module repository:
 
 Rules:
 
-1. "Adapter" means "imports a third-party dependency". Core and std never do. Providers and stores are adapters like frameworks are.
+1. An adapter may import third-party dependencies in production. Core and std production code use only the standard library and packages from the root module. Root-module tests may use dependencies approved for test use, such as `pgregory.net/rapid` (ADR-0222).
 2. Core and std are one module and version together: a std preset can never compile against the wrong core, and the ordering constraints std relies on ship in the same release. After M2 the core API changes only additively.
 3. Adapters are separate modules: bumping, pinning or archiving one never touches core or other adapters. No gohan feature may depend on a capability only one adapter has; S1–S3 must pass on core + std + provider adapters alone.
 4. Directory `core/`, package clause `package gohan`: explicit folder, idiomatic call sites (`gohan.Flow`, `gohan.Build`).

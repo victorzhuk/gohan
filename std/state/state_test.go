@@ -84,6 +84,63 @@ func TestStatePatch(t *testing.T) {
 		}
 	})
 
+	t.Run("object-to-scalar-replaces", func(t *testing.T) {
+		ops, err := Patch(map[string]any{"x": map[string]any{"a": 1}}, map[string]any{"x": "gone"})
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: "gone"}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
+	t.Run("array-to-object-replaces", func(t *testing.T) {
+		ops, err := Patch(map[string]any{"x": []any{1}}, map[string]any{"x": map[string]any{"a": 1}})
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": float64(1)}}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
+	t.Run("scalar-to-object-replaces", func(t *testing.T) {
+		ops, err := Patch(map[string]any{"x": "s"}, map[string]any{"x": map[string]any{"a": 1}})
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": float64(1)}}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
+	t.Run("null-to-object-adds-members", func(t *testing.T) {
+		ops, err := Patch(map[string]any{"x": nil}, map[string]any{"x": map[string]any{"a": 1}})
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "add", Path: "/x/a", Value: float64(1)}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
+	t.Run("null-to-empty-object-replaces", func(t *testing.T) {
+		// No member op can materialise the empty object, so the member
+		// diff cannot stand in for nil and {}.
+		ops, err := Patch(map[string]any{"x": nil}, map[string]any{"x": map[string]any{}})
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{}}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
 	t.Run("nested-and-array-whole", func(t *testing.T) {
 		prev := map[string]any{"tags": []any{"x", "y"}, "meta": map[string]any{"n": 1}}
 		next := map[string]any{"tags": []any{"x", "z"}, "meta": map[string]any{"n": 1}}

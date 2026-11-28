@@ -46,9 +46,10 @@ func diff(path string, a, b any) []types.PatchOp {
 	}
 	am, _ := a.(map[string]any)
 	bm, _ := b.(map[string]any)
-	if am != nil || bm != nil {
-		// A nil previous is the empty object: the first update adds its
-		// members instead of replacing the whole document.
+	if bm != nil && (am != nil || a == nil && len(bm) > 0) {
+		// A nil previous is the empty object: a nonempty target adds its
+		// members instead of replacing the whole value. An empty target
+		// replaces, since no member op can materialise the object.
 		return diffObjects(path, am, bm)
 	}
 	// Mismatched shapes and scalars replace at the path; RFC 6902 allows

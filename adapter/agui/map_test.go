@@ -340,3 +340,30 @@ func TestRunFinishedStopReason(t *testing.T) {
 		}
 	})
 }
+
+func TestMapStateDeltaWire(t *testing.T) {
+	m := NewStreamMapper("t1", "r1", "")
+	got := m.Map(types.StateChanged{
+		Patch: []types.PatchOp{
+			{Op: "replace", Path: "/count"},
+			{Op: "add", Path: "/note"},
+			{Op: "remove", Path: "/gone"},
+			{Op: "replace", Path: "/title", Value: 7},
+		},
+	}, types.EventMeta{})
+	if len(got) != 1 {
+		t.Fatalf("expected one event, got %d", len(got))
+	}
+	delta, ok := got[0].(StateDelta)
+	if !ok {
+		t.Fatalf("expected StateDelta, got %T", got[0])
+	}
+	b, err := Encode(delta)
+	if err != nil {
+		t.Fatalf("Encode(StateDelta): %v", err)
+	}
+	want := `{"type":"STATE_DELTA","delta":[{"op":"replace","path":"/count","value":null},{"op":"add","path":"/note","value":null},{"op":"remove","path":"/gone"},{"op":"replace","path":"/title","value":7}]}`
+	if string(b) != want {
+		t.Fatalf("Encode(StateDelta)\ngot:  %s\nwant: %s", b, want)
+	}
+}

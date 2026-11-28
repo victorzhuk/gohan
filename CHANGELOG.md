@@ -25,6 +25,7 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Added
 
+- Property tests generated with `pgregory.net/rapid` v1.3.0, a test-only dependency of the root module: message block codec round trip, YAML subset parsers, flow definition front-ends, shared-state patches, pinned manifests and the token estimator. `FuzzParse` and `FuzzDecode` in `std/internal/yamlmini` seed the coverage-guided lane.
 - `core/permission.ErrGrantRefused` identifies scoped approvals that produced no grant.
 - `chains.Attempt`, `NewAttempt`, `WithAttempt` and `AttemptFrom` carry the served endpoint and metering state for one model attempt. `chains.UsageCost` exposes the ledger's usage pricing rule.
 - `retry.Eligibility` and `retry.Eligible` share the chain error table across retry, fallback and breaker decisions. `std.WithEndpointChain` binds the fallback step to each endpoint's own pipeline.
@@ -79,6 +80,8 @@ All notable changes to the `github.com/victorzhuk/gohan` root module are documen
 
 ### Fixed
 
+- `std/state.Patch` emits one `replace` when a member changes from an object to a non-object value, from an array or scalar to an object, or from null to an empty object. AG-UI patches include an explicit JSON `null` for `add` and `replace` when the value is null.
+- The YAML flow definition front-end preserves quoted ` #` in sequence mappings and no longer misreads a colon after an escaped quote as a mapping delimiter.
 - Breaker and fallback share one failover classification table in `std/route`; behavior is unchanged — rate-limited, transient and version-drift errors fail over, and every other class surfaces. `ModelError.Retryable` is documented as rate-limited/transient only, distinct from both the failover table and `std/retry`'s same-endpoint policy.
 - Published documentation matches the tree: adapter inventory and root pins, OpenAPI adapter status, the executable quickstart smoke path, the ADR inventory, and the retired local `v1.0.0` changelog draft without a fabricated release link.
 - Governed execution errors report `Failed` consistently in history, journal, event and span.
