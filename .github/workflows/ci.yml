@@ -29,6 +29,13 @@ jobs:
       - name: provision live engines
         timeout-minutes: 8
         run: python3 tools/live_engines.py up --env "$GITHUB_ENV"
+      - name: provision docker fixtures
+        timeout-minutes: 10
+        run: |
+          sh adapter/docker/scripts/fetch-apk-cache.sh
+          docker pull alpine:3.23
+          test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
+          docker image inspect alpine:3.23 > /dev/null
       - run: task spec
       - name: drift check
         run: git diff --exit-code docs/design/types.md
@@ -67,6 +74,13 @@ jobs:
           version: 3.54.0
       - run: task build
         timeout-minutes: 20
+      - name: provision docker fixtures
+        timeout-minutes: 10
+        run: |
+          sh adapter/docker/scripts/fetch-apk-cache.sh
+          docker pull alpine:3.23
+          test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
+          docker image inspect alpine:3.23 > /dev/null
       - run: task test:race
       - run: go -C examples test -timeout 2m -short ./quickstart/ -run TestQuickstartOffline -v
       - run: task examples:run
