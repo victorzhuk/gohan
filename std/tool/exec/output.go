@@ -9,7 +9,7 @@ import (
 	"github.com/victorzhuk/gohan/std/outputs"
 )
 
-// OutputStoredMetric counts stored large outputs (docs/gohan-spec.md:
+// OutputStoredMetric counts stored large outputs (openspec/specs/telemetry/spec.md:
 // `gohan.output.stored` by tool).
 const OutputStoredMetric = "gohan.output.stored"
 
