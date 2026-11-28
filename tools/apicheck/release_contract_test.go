@@ -141,7 +141,7 @@ type fixtureSpec struct {
 }
 
 // writeFixtureModule creates a minimal stdlib-only module. A dirName of
-// docker makes the verifier require TestSandboxConformance; stub tests with
+// jev makes the verifier require TestJevDecider; stub tests with
 // those names provide the synthetic positive control. When a root
 // requirement is present it pre-seeds go.sum through the fixture proxy so
 // the verifier's download cannot be accused of changing manifests.
@@ -276,7 +276,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	}
 
 	// replacement-refused: the replace directive must be refused and named.
-	refused := writeFixtureModule(t, fixtureSpec{dirName: "docker", withReplace: true, rootVersion: "v0.2.0"}, proxy)
+	refused := writeFixtureModule(t, fixtureSpec{dirName: "jev", withReplace: true, rootVersion: "v0.2.0"}, proxy)
 	out, code := runVerifier(t, bin, refused, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a go.mod with a replace directive; exit 0, output:\n%s", out)
@@ -287,7 +287,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 
 	// wrong-root-refused: a root requirement other than v0.2.0 is refused
 	// before any command rewrites or fetches it.
-	wrongRoot := writeFixtureModule(t, fixtureSpec{dirName: "docker", rootVersion: "v0.1.0"}, proxy)
+	wrongRoot := writeFixtureModule(t, fixtureSpec{dirName: "jev", rootVersion: "v0.1.0"}, proxy)
 	out, code = runVerifier(t, bin, wrongRoot, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a go.mod requiring gohan v0.1.0; exit 0, output:\n%s", out)
@@ -309,11 +309,11 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	}
 
 	// clean-module positive control: direct v0.2.0 root requirement and an
-	// observed passing TestSandboxConformance stub are accepted.
+	// observed passing TestJevDecider stub are accepted.
 	clean := writeFixtureModule(t, fixtureSpec{
-		dirName:      "docker",
+		dirName:      "jev",
 		rootVersion:  "v0.2.0",
-		passingTests: []string{"TestSandboxConformance"},
+		passingTests: []string{"TestJevDecider"},
 	}, proxy)
 	out, code = runVerifier(t, bin, clean, proxy)
 	if code != 0 {
@@ -323,28 +323,28 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	// missing-required-conformance-refused: an unrelated passing test
 	// cannot satisfy the required entry point.
 	missing := writeFixtureModule(t, fixtureSpec{
-		dirName:      "docker",
+		dirName:      "jev",
 		rootVersion:  "v0.2.0",
 		passingTests: []string{"TestUnrelatedHappiness"},
 	}, proxy)
 	out, code = runVerifier(t, bin, missing, proxy)
 	if code == 0 {
-		t.Fatalf("verifier accepted a module whose required TestSandboxConformance never ran; exit 0, output:\n%s", out)
+		t.Fatalf("verifier accepted a module whose required TestJevDecider never ran; exit 0, output:\n%s", out)
 	}
-	if !strings.Contains(out, "TestSandboxConformance") {
-		t.Errorf("missing-conformance refusal does not name TestSandboxConformance; output:\n%s", out)
+	if !strings.Contains(out, "TestJevDecider") {
+		t.Errorf("missing-conformance refusal does not name TestJevDecider; output:\n%s", out)
 	}
 
 	// skipped-conformance-refused: a SKIP is not a pass.
 	skipped := writeFixtureModule(t, fixtureSpec{
-		dirName:      "docker",
+		dirName:      "jev",
 		rootVersion:  "v0.2.0",
 		passingTests: []string{"TestOtherHappiness"},
-		skippedTests: []string{"TestSandboxConformance"},
+		skippedTests: []string{"TestJevDecider"},
 	}, proxy)
 	out, code = runVerifier(t, bin, skipped, proxy)
 	if code == 0 {
-		t.Fatalf("verifier accepted a module whose required TestSandboxConformance was skipped; exit 0, output:\n%s", out)
+		t.Fatalf("verifier accepted a module whose required TestJevDecider was skipped; exit 0, output:\n%s", out)
 	}
 	if !strings.Contains(out, "skipped") {
 		t.Errorf("skipped-conformance refusal does not state the skip; output:\n%s", out)
