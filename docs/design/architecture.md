@@ -46,7 +46,32 @@ tools ── are driving adapters: they call use cases / repositories, like HTTP
 
 ### 4.2a Core budget rule (ADR-0098)
 
-`core` (package `gohan`, a tree — ADR-0139) contains ports, types, events, error classes and the driver (`Drive`, chain validation, the permission gate skeleton, stores contracts). Any default, matcher, heuristic, preset or policy value lives in `std`; anything protocol- or vendor-specific lives in `adapter`. A capability spec may name a core hook (e.g. `TaintHook`, `ContextPolicy`) but its implementations are `std`. Consequences applied: `SkillSource` is a `std/skills` interface; `TaintPolicy` defaults and the substring matcher are `std/taint` behind the gate's `TaintHook`; JSON-Patch diffing for `StateChanged` is `std/state`; sandbox effect derivation and secret scanning are `std/sandbox`. One exception is recorded rather than implied: the executable limit **policy** moved out of the floor into `std/limit` (`Limits`, `ToolLimits`, plus the per-endpoint `MaxInFlight` bulkhead), sequenced after per-run accounting (ADR-0148). The concrete **default values** did not move with it: the run-limit presets (`InteractiveLimits`, `AgenticLimits`, `BatchLimits`) and the zero-fill defaults `Build` applies to a preset's zero fields are still declared in the floor package (`core/types`, `core/limits.go`), and `core/chains` keeps the ledger and its counters. New capabilities are frozen until M0 ships; later grill rounds append to `docs/backlog.md`.
+`core` (package `gohan`, a tree — ADR-0139) contains ports, types, events, error classes and the driver (`Drive`, chain validation, the permission gate skeleton, stores contracts). Any default, matcher, heuristic, preset or policy value lives in `std`; anything protocol- or vendor-specific lives in `adapter`. A capability spec may name a core hook (e.g. `TaintHook`, `ContextPolicy`) but its implementations are `std`. Consequences applied: `SkillSource` is a `std/skills` interface; `TaintPolicy` defaults and the substring matcher are `std/taint` behind the gate's `TaintHook`; JSON-Patch diffing for `StateChanged` is `std/state`; sandbox effect derivation and secret scanning are `std/sandbox`. One exception is recorded rather than implied: the executable limit **policy** moved out of the floor into `std/limit` (`Limits`, `ToolLimits`, plus the per-endpoint `MaxInFlight` bulkhead), sequenced after per-run accounting (ADR-0148).
+
+> The concrete **default values** did not move with it; they are the recorded exceptions below (ADR-0220), and `core/chains` keeps the ledger and its counters. Four `Build` seeds mirror a std policy value so an un-optioned `Build` keeps the packaged behaviour; neither side of a mirror may change without the other:
+>
+> | Mirror (`Build` seed) | Value | std twin | Parity guard |
+> |---|---|---|---|
+> | `gohan.DefaultSunsetNoticeWindow` (`core/build_options.go`) | 30 d | `std.SunsetNoticeWindow` | `TestPolicyMirrorsMatchStd` (`core/defaults_parity_test.go`) |
+> | `permission.DefaultControlWait` (`core/permission/gate.go`) | 5 min | `std.ControlWait` | `TestPolicyMirrorsMatchStd` |
+> | `gohan.DefaultStreamBuffer` (`core/stream_buffer.go`) | 64 chunks | `std.StreamBuffer` | `TestPolicyMirrorsMatchStd` |
+> | `defaultTimeouts` (`core/model_stream.go`, unexported) | Interactive 5 s / 10 s / 15 s, Agentic 10 s / 30 s / 60 s, Batch 30 s / 2 min / 5 min | `std.LatencyTimeouts` | `TestDefaultTimeoutsMirror` (`core/defaults_mirror_test.go`) and `TestPolicyMirrorsMatchStd` |
+>
+> `gohan.DefaultSunsetNoticeWindow` and `permission.DefaultControlWait` are exceptions in their own right: no spec prescribes their values. The other defaults `core` declares are each prescribed by a spec or recorded here as an exception:
+>
+> | Default | Where | Value | Witness | Prescription |
+> |---|---|---|---|---|
+> | `defaultMaxTurns`, `defaultMaxToolCalls`, `defaultMaxWallClock`, `defaultSoftRatio`, `defaultMaxBlobBytes` | `core/limits.go` | 20, 50, 10 min, 0.8, 256 MiB | `TestRunLimits` subtests `zero-field-from-preset`, `zero-fields-take-spec-defaults` (`core/limits_test.go`) | `limits` Contract defaults |
+> | `types.InteractiveLimits`, `types.AgenticLimits`, `types.BatchLimits` (composite-literal presets; `std/presets.go` reuses them) | `core/types/limits.go` | the preset tables | `TestRunLimits` subtest `preset-installs-table` | `limits` Contract |
+> | `DefaultEventLogCoalesce` (typed `EventLogCoalesce`) | `core/stream_previews.go` | 200 ms | none | `streams`, *Previews are not inputs* |
+> | `stores.DefaultJournalTTL` | `core/stores/journal.go` | 24 h | none | `stores`, journal retention |
+> | `stores.DefaultMemoryMaxEntries`, `stores.DefaultMemoryTTL` | `core/stores/optional.go` | 64 entries, 90 d | none | `working-state`, memory policy |
+> | `stores.DefaultEventLogCapacity` | `core/stores/events.go` | 1024 events per run | none | exception: a bound of the memory store that no spec prescribes |
+> | `types.DefaultMaxQueueDepth`, `types.DefaultMaxInstruments`, `types.DefaultMaxDimensionValues`, `types.DefaultMaxSeries` | `core/types/telemetry_export.go` | 2048, 256, 1024, 10000 | none | `telemetry` export-limit block |
+>
+> Contract constants a spec prescribes directly (`stores.LeaseTTL`, `HeartbeatEvery`, `ReaperEvery`, `MaxPendingSignals`, `InlineBlobBytes`, the session-index page bounds) belong to their ports and are not policy defaults.
+
+New capabilities are frozen until M0 ships; later grill rounds append to `docs/backlog.md`.
 
 ### 4.2b Governed native construction
 
@@ -226,4 +251,4 @@ Rules:
 5. Services should import adapters only from their infrastructure/wiring packages; the repository does not enforce this guidance. The examples lint leg enforces a narrower boundary: an example imports neither root-module internal packages nor another example's packages. Its own subpackages and `examples/testinfra` remain allowed.
 6. `Explain` is a library call. There is no external CLI: a service exposes it as its own `explain` subcommand and/or mounts `std.ExplainHandler` on a debug port.
 
-Tooling: Go 1.27 (see §6.0), `go.work`, Taskfile, golangci-lint (incl. depguard) and govulncheck via `task security:scan`, which scans every workspace module reported by `go list -m`, testcontainers, `-race` everywhere.
+Tooling: Go 1.27 (see §6.0), `go.work`, Taskfile, golangci-lint and govulncheck via `task security:scan`, which scans every workspace module reported by `go list -m`, testcontainers, `-race` everywhere. Depguard encodes the package boundaries of §4.2a on the root module: `core` imports only the standard library and the `core` and `internal` trees, `std` additionally the `std` tree, `core/types` only the standard library, and the root `internal`, `tools` and `testkit` trees the standard library and the `core`, `std`, `internal` and `testkit` trees; leaf packages never import the driver or `core/runtime`. An entry names one package (`$` suffix) or one package tree (trailing slash), never a string prefix, test files are exempt, and `go run ./tools/lintbudget` in `task lint` proves each rule against allowed, denied and lookalike imports. Existing imports the lists admit: `std` packages import the driver package as well as the floor, `internal` imports only `core/types`, `tools` imports no project package, and `testkit` imports the driver, the floor, `std` and its own `gohantest`.
