@@ -135,3 +135,67 @@ api:check: github.com/victorzhuk/gohan/adapter/postgres: exported API compatible
 ```
 
 Seven `diffing HEAD against <module>/v1.0.0` lines and zero `no tag yet, skipped (no baseline to diff against)` lines (five before the freeze).
+
+## Third wave v0 API inventory (ADR-0220)
+
+Baseline: `a1832a0`, the last pre-wave commit. The comparison covers all 18 release modules in `go.work`, including untagged adapters. It excludes `examples`. No module was created in the wave. Additions count exported Go names, including methods and names in internal packages. They exclude test declarations, comment changes and fields added to existing structs. Removals and incompatible signatures come from `apicheck` against the same commit.
+
+| Module | Added | Removed | Changed signatures |
+|---|---:|---:|---:|
+| Root | 28 | 4 | 1 |
+| `adapter/adkgo` | 1 | 0 | 1 |
+| `adapter/agui` | 0 | 0 | 0 |
+| `adapter/anthropic` | 0 | 0 | 0 |
+| `adapter/cel` | 0 | 0 | 0 |
+| `adapter/docker` | 0 | 0 | 0 |
+| `adapter/e2b` | 0 | 0 | 0 |
+| `adapter/eino` | 1 | 0 | 1 |
+| `adapter/httpapi` | 0 | 0 | 0 |
+| `adapter/jev` | 0 | 0 | 0 |
+| `adapter/langfuse` | 0 | 0 | 0 |
+| `adapter/lispico` | 0 | 0 | 0 |
+| `adapter/mcp` | 0 | 0 | 0 |
+| `adapter/openai` | 0 | 0 | 0 |
+| `adapter/openfeature` | 0 | 0 | 0 |
+| `adapter/otel` | 0 | 0 | 0 |
+| `adapter/postgres` | 2 | 0 | 0 |
+| `adapter/redis` | 0 | 0 | 0 |
+| **Total** | **32** | **4** | **3** |
+
+### Added
+
+Root module, grouped by package:
+
+- `adapter/internal/sse` (new): `ErrFrameTooLarge`, `Frame`, `Frames`, `MaxFrame`.
+- `core/chains`: `Attempt`, `AttemptFrom`, `NewAttempt`, `UsageCost`, `WithAttempt`, `(*Attempt).Meter`, `(*Attempt).Metered`, `(*Attempt).Serve`, `(*Attempt).Served`, `(*LimitsState).SubtreeCost`.
+- `core/permission`: `ErrGrantRefused`.
+- `core/stores`: `ErrCompactionConflict`, `ErrCompactionPayload`, `SessionLeaseProbe`, `(*MemoryRuns).SessionLease`.
+- `core/types`: `ParseRetryAfter`.
+- `internal/attemptkey` (new): `Key`.
+- `std`: `WithEndpointChain`.
+- `std/redact`: `KeySource`, moved from `core/types` with the same method.
+- `std/retry`: `Eligibility`, `Eligible`.
+- `testkit/storetest`: `AuditCompactionRefusals`, `EventCompactionRefusals`, `SessionCompactionRefusals`.
+
+Adapters: `adapter/adkgo` and `adapter/eino` each add `(*Runtime).DecodeBackend`. `adapter/postgres` adds `(*Runs).SessionLease` and `(*SessionLog).Owner`.
+
+### Removed
+
+- `core.ResumePreempted`: call `Conversation.Resume(ctx, token, Continue())`.
+- `gohan.ValidateProviderKeys` (`core`): now unexported. `Build` validates configured platform keys for models that implement the validator.
+- `core/types.KeySource`: use `std/redact.KeySource`.
+- `std/hedge.WithLedger`: hedge usage charges the ledger carried by the call context.
+
+### Changed signatures
+
+| Symbol | Before | After |
+|---|---|---|
+| `std/redact.New` | `func(types.KeySource, ...redact.Option) *redact.Redactor` | `func(redact.KeySource, ...redact.Option) *redact.Redactor` |
+| `einoflow.FromRunnable` | `func[In, Out any](*gohan.Stack, compose.Runnable[In, Out]) gohan.Flow[In, Out]` | `func[In, Out any](compose.Runnable[In, Out]) gohan.Flow[In, Out]` |
+| `adkflow.FromWorkflow` | `func[In, Out any](*gohan.Stack, *workflow.Workflow) gohan.Flow[In, Out]` | `func[In, Out any](*workflow.Workflow) gohan.Flow[In, Out]` |
+
+ADR-0219 removes the stack parameter from both graph constructors. Each removal and signature change has a *Breaking* entry in `CHANGELOG.md`.
+
+### Sentinel identity
+
+`std/permission.ErrGrantRefused` previously held a distinct error value. It now shares the new `core/permission.ErrGrantRefused` sentinel. Both revisions expose it as `error`, so this is an identity change, not a signature change. The changelog records it separately.
