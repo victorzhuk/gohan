@@ -27,8 +27,8 @@
 - [x] 5.1 Run the targeted lanes in the design and preserve the two named existing scenario witnesses.
 - [x] 5.2 Enumerate wave-wide v0 additions, removals and signature changes, including graph constructors and untagged modules. Run `task api:check` separately.
   - Include the new `core/permission.ErrGrantRefused` and the same-signature redefinition of `std/permission.ErrGrantRefused` as the same sentinel. Record the identity change separately from signature changes.
-- [ ] 5.3 Run required gates. Keep this row open until all pass.
+- [x] 5.3 Run required gates. Keep this row open until all pass.
   - `task lint` passed with the installed boundary rules, including the Redis lint invocation and the synthetic control (19 files, 38 imports, zero violations). The lookalike mutation flagged only `corex`.
   - `task spec` passed types, provenance and M4 coverage with the pinned live Kafka, Temporal and Camunda engines. All 939 scenarios were covered, with zero failed legs.
-  - `task test` stopped in the root leg in the isolated checkout. The `std/evals` concurrent budget burst test recorded 60 tokens instead of 90. The failure also reproduces before this change: workers can decide to exit before decrementing their live count, so concurrent admission can enqueue a job that no worker will take. Task 5.3 remains open until the race is fixed and the gate passes.
-  - `task tools:test` passed (97 tests). `task api:check` passed in the isolated checkout without the stale ignored Go file.
+  - `task test` passed across the workspace after the eval worker retirement fix and a serial rerun without overlapping Docker fixtures. The `std/evals` package also passed with `-race`.
+  - `task tools:test` passed (97 tests). `task api:check` passed with advisory pre-v1 breaks. Task 5.2 records the separate inventory for untagged modules.
