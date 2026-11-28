@@ -1,6 +1,6 @@
 module github.com/victorzhuk/gohan/adapter/openfeature
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/open-feature/go-sdk v1.20.0

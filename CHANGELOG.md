@@ -12,7 +12,7 @@ The root `v0.4.0` is a cut target, not yet published. Integration changes below 
 
 #### Changed
 
-- Entry and release documents describe the integrated tree: the architecture links the executable quickstart, states the Go 1.27.1 and standard-library-only baseline, carries the complete package map and separates each adapter's `go.mod` pin, verifier-required root and verifier status; `Taskfile.yml` is the command inventory; `CONTEXT.md` defines single and approved multiple scenario owners; dated publication evidence sits apart from current guidance.
+- Entry and release documents describe the integrated tree: the architecture links the executable quickstart, states the Go 1.27.4 and standard-library-only baseline, carries the complete package map and separates each adapter's `go.mod` pin, verifier-required root and verifier status; `Taskfile.yml` is the command inventory; `CONTEXT.md` defines single and approved multiple scenario owners; dated publication evidence sits apart from current guidance.
 - A `ToolResult` with `Succeeded` and a non-nil `Error` is refused; `Failed` with an error and valid results pass through unchanged.
 - `ActiveRun` trusts `RunForSession` liveness and accepts a local candidate only when its run id matches; stores without the finder keep the `ByID`/`RunActive` fallback.
 - `Cancel`, `TakeOver`, session delete, fork, erasure and the workspace-cleanup claim propagate a failed lease probe instead of treating it as an absent lease. Bool-only stores keep their behavior.

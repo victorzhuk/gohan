@@ -1,6 +1,6 @@
 module github.com/victorzhuk/gohan/examples
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/camunda-community-hub/zeebe-client-go/v8 v8.7.1

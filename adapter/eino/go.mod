@@ -1,6 +1,6 @@
 module github.com/victorzhuk/gohan/adapter/eino
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/cloudwego/eino v0.9.1

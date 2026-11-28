@@ -7,13 +7,13 @@
 <p align="center">
   <a href="https://github.com/victorzhuk/gohan/actions/workflows/ci.yml"><img src="https://github.com/victorzhuk/gohan/actions/workflows/ci.yml/badge.svg" alt="CI: spec, lint, test, security, api-check, bench"></a>
   <a href="https://pkg.go.dev/github.com/victorzhuk/gohan/core"><img src="https://pkg.go.dev/badge/github.com/victorzhuk/gohan/core.svg" alt="Go Reference"></a>
-  <img src="https://img.shields.io/badge/go-1.27.1-00ADD8?logo=go&logoColor=white" alt="Go 1.27.1">
+  <img src="https://img.shields.io/badge/go-1.27.4-00ADD8?logo=go&logoColor=white" alt="Go 1.27.4">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
 <p align="center">Structure and governance for AI features in Go services — boundaries, identity, durability, approvals, telemetry — with loop execution and providers left to adapters.</p>
 
-**Status:** Early development, not production ready. Core contracts, driver components, memory stores, governance building blocks, and offline examples are implemented. The public governed native-agent path (`Build` + `WithNativeAgent` + `NewNativeConversation`), `Stack.Explain`, and its HTTP surface `std.ExplainHandler` are implemented. Integration and compatibility review is open. See the [hardening review and next plan](openspec/changes/archive/2026-10-05-m0-hardening/plan.md). Requires Go 1.27.1.
+**Status:** Early development, not production ready. Core contracts, driver components, memory stores, governance building blocks, and offline examples are implemented. The public governed native-agent path (`Build` + `WithNativeAgent` + `NewNativeConversation`), `Stack.Explain`, and its HTTP surface `std.ExplainHandler` are implemented. Integration and compatibility review is open. See the [hardening review and next plan](openspec/changes/archive/2026-10-05-m0-hardening/plan.md). Requires Go 1.27.4.
 
 ## Install
 

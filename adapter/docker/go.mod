@@ -1,6 +1,6 @@
 module github.com/victorzhuk/gohan/adapter/docker
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/docker/go-connections v0.8.2

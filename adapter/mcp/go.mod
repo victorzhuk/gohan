@@ -1,6 +1,6 @@
 module github.com/victorzhuk/gohan/adapter/mcp
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/google/jsonschema-go v0.4.3
