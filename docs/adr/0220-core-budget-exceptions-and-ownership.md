@@ -1,0 +1,25 @@
+# ADR-0220: Core budget exceptions and package ownership
+
+Date: 2026-11-28
+Status: Accepted (enforce-core-budget)
+
+## Context
+
+Four option comments said core had no default even though `Build` seeded one. Prefix-matching depguard rules accepted lookalike imports, missed the type floor and root support packages, and named two dead directories (`core/suspension` and `core/streams`). The type floor declared `KeySource` for a single std consumer. No caller used the exported `ValidateProviderKeys`; `ResumePreempted` wrapped a single `Conversation.Resume` call.
+
+## Decision
+
+- **Defaults record.** Preserve all values. `DefaultSunsetNoticeWindow`, `permission.DefaultControlWait`, `DefaultStreamBuffer` and `defaultTimeouts` mirror `std.SunsetNoticeWindow`, `std.ControlWait`, `std.StreamBuffer` and `std.LatencyTimeouts`, respectively. `TestPolicyMirrorsMatchStd` checks all four, and `TestDefaultTimeoutsMirror` also checks the timeout table. Architecture §4.2a records those mirrors, the remaining defaults, their prescribing specs or exceptions, and the parity tests.
+- **Boundaries.** Core may import the standard library, core and root internal packages. Std may also import std packages. The type floor permits only the standard library. Root `internal`, `tools` and `testkit` may import the standard library and the core, std, internal and testkit trees. Core leaves may not import the driver or `core/runtime`. Match exact packages with `$` and package trees with a trailing slash. Exempt test files and keep `lint:redis` unchanged. `tools/lintbudget` checks allowed, denied and lookalike imports against the lint configuration.
+- **Redaction key source.** Move the existing interface to `redact.KeySource`, where it is consumed. The redaction spec fixes its import path and signature. `task spec:types` checks both.
+- **Vocabulary.** `types.Block` and `types.Event` form a third interface kind. Callers match on these sealed values rather than implementing them. The types index excludes them from port method sets.
+- **Platform keys.** `Build` validates a platform-key profile with the registered model's `types.ProviderKeyValidator` and the configured credential source. A nil source or a model without the validator does not trigger validation. A missing or invalid key refuses construction and names the profile. The helper is unexported.
+- **Surface.** Remove `ResumePreempted`; use `Conversation.Resume(ctx, token, Continue())`. Keep `types.ClassifyProviderError` through its two-minor v0 deprecation period. Keep `std/keys`, `retry.Exponential`, `retry.RetryAfter`, `std.ModelChain`, `ModelError.Retryable`, `EncodeMessages`, `DecodeMessages`, the adk-go fallback API and `agui.WithFrontendToolOptions`.
+- **Replay.** Keep `DriveResume`'s signature. Callers apply the resume input to the restored state before handing it to the driver.
+- **Wave inventory.** Record the third wave's v0 API changes in `docs/design/compatibility.md` against pre-wave commit `a1832a0`.
+
+## Consequences
+
+The redaction and runtime specs advance without adding capabilities. A validating model can now refuse construction before the first model call. The changelog carries the v0 migration notes.
+
+**Unverified surface candidates.** The Go reference audit found no use outside `core/` for these driver-package names: `ApprovalReceiptKey`, `DefaultSunsetNoticeWindow`, `AuditMemoryConsolidate`, `MetricFeedback`, `DefaultStreamBuffer`, `MetricStreamBufferFull`, `ErrStreamInterrupted`, `DefaultEventLogCoalesce`, `MetricConsumerStalled`, `HarnessToolSource`, `StructuredStrategy`, `StrategyPlan`, `AttemptAdmission`, `AppendFunc`, `TurnShape`, `ShapeFor`, `AppendBeforeBatch`, `AppendStepEnd`, `ModelStream`, `StreamOption`, `NewModelStream`, `PromptRef`, `ResumeStrategy`, `Replay`, `StreamBuffer`, `NewStreamBuffer`, `EventLogCoalesce`, `DeltaCoalescer`, `NewDeltaCoalescer`, `StallAction`, `StallGuard`, `NewStallGuard`, `StreamHeartbeat`, `StartStreamHeartbeat`, `AssertFlags`, `ProviderHistory`, `RequirePrompts`, `ProviderCallBlock`, `ProviderResultBlock`, `ChildRunInfo`, `FlowTool`, `RunMeta`, `RunRow`, `DriveTree`, `WithSessionState`, `Terminal`, `Preflight`, `ValidToolName`, `CheckToolName`, `RecordQuarantined`, `ToolFingerprint`, `WithSchemas`, `WithScriptLang`, `WithConversationToolSpecs`, `OnStall`, `WithShadowMode`, `WithConsolidator`, `WithRunEvaluator`, `WithVerifier`, `WithRedactionPolicy`, `WithParentLimits`, `FidelityDrop`, `ConsolidationWiring`, `CacheWriteFunc`, `HealthProbe`, `Stack.CheckFidelity`, `Stack.Secrets`, `Stack.Limits`, `Stack.Notifier`, `Stack.Tenant`, `Stack.DefinitionVersion`. The following candidates are spec-declared: `IdentityFieldMatcher`, `NewIdentityFieldMatcher`, `HistoryAppender`, `SessionControlWriter`, `ApprovalExpirer`, `ShutdownIncomplete`, `Waker`, `SharedState`, `Collect`, `Last`, `Drain`, `ApproveScope`, `EditArgs`, `WithRedactor`, `MemoryConsolidator`. None of these is removed or unexported by this decision; each needs its own verification before a later change touches it. The leaf packages under `core/` were not searched.
