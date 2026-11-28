@@ -7,6 +7,7 @@ package limit
 import (
 	"context"
 	"iter"
+	"sync/atomic"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -30,10 +31,11 @@ import (
 // usage settles at that endpoint's pricing instead of the configured
 // value.
 func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
+	cfg := &config{limits: l, pricing: p}
 	return func(next types.ModelFunc) types.ModelFunc {
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 			return func(yield func(types.ModelChunk, error) bool) {
-				limits := l
+				limits := cfg.limits
 				if resolved, ok := chains.RunLimitsFrom(ctx); ok {
 					// The run's resolved limits govern; the captured value
 					// only serves standalone use without a run context.
@@ -55,45 +57,53 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				}
 				callCtx, cancel := context.WithTimeout(ctx, remaining)
 				defer cancel()
-				// One allocation carries the call's context, its attempt
-				// record and the usage it consumed, so the step's per-call
-				// cost stays at a single allocation. The state answers the
-				// attempt key through Context.Value, so wrappers above it
-				// keep the record visible; an inherited record delegates.
-				state := &callState{Context: callCtx}
-				attempt, ok := chains.AttemptFrom(ctx)
-				if !ok {
-					attempt = &state.attempt
+				// An inherited record stays the one downstream steps see:
+				// it is already visible through the timeout wrapper and the
+				// call settles under it. Without one, a fresh record is
+				// materialized only when a step below first looks it up, so
+				// a chain that never asks pays nothing for it. The usage
+				// snapshot rides in the state on a fresh call and beside it
+				// on an inherited one.
+				var (
+					state   *callState
+					attempt *chains.Attempt
+					usage   *types.Usage
+				)
+				if inherited, ok := chains.AttemptFrom(ctx); ok {
+					inherited.Meter()
+					attempt = inherited
+					var spent types.Usage
+					usage = &spent
 				} else {
-					state.inherited = true
+					state = &callState{Context: callCtx}
+					usage = &state.usage
+					callCtx = state
 				}
-				callCtx = state
-				attempt.Meter()
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
-						settleUsage(st, ctx, state.usage, req, p, attempt)
+						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
 						yield(chunk, cerr)
 						return
 					}
 					if chunk.Usage != nil {
-						state.usage = *chunk.Usage
+						*usage = *chunk.Usage
 					}
 					if !yield(chunk, nil) {
-						settleUsage(st, ctx, state.usage, req, p, attempt)
+						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
 						return
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
-						settleUsage(st, ctx, state.usage, req, p, attempt)
+						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
-					settleUsage(st, ctx, state.usage, req, p, attempt)
+					settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
-				settleUsage(st, ctx, state.usage, req, p, attempt)
+				settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
 				if err := st.AfterCharge(limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
@@ -102,25 +112,44 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 	}
 }
 
-// callState is one model call's per-call state: the call's context, the
-// attempt record the call settles under, and the usage the call consumed.
-// It is a single allocation, and it answers the attempt lookup, so the
-// limit step costs no separate context value for the record.
-type callState struct {
-	context.Context
-	inherited bool
-	attempt   chains.Attempt
-	usage     types.Usage
+// config holds the constructor's limits and pricing behind one pointer,
+// so closures capture eight bytes instead of copying both values at
+// every level.
+type config struct {
+	limits  types.RunLimits
+	pricing types.Pricing
 }
 
-// Value answers the attempt key with the state's own record; when the
-// caller attached a record of its own, the key delegates, so the inherited
-// record stays the one downstream steps see. Wrappers above the state
-// forward Value here, which keeps the record visible through every
-// wrapper.
+// callState is one model call's fused context: it answers the attempt key
+// through Context.Value, so wrappers above it keep the record visible and
+// the step costs no separate context value for the record. The usage the
+// call consumed rides in the same allocation.
+type callState struct {
+	context.Context
+	usage  types.Usage
+	record atomic.Pointer[chains.Attempt]
+}
+
+// answer returns the call's attempt record, materializing it already
+// metered on the first lookup; later lookups share the same record.
+func (c *callState) answer() *chains.Attempt {
+	a := c.record.Load()
+	if a == nil {
+		a = chains.NewAttempt()
+		a.Meter()
+		if c.record.CompareAndSwap(nil, a) {
+			return a
+		}
+		a = c.record.Load()
+	}
+	return a
+}
+
+// Value answers the attempt key with the call's record; every other key
+// forwards to the wrapped context.
 func (c *callState) Value(key any) any {
-	if _, ok := key.(attemptkey.Key); ok && !c.inherited {
-		return &c.attempt
+	if _, ok := key.(attemptkey.Key); ok {
+		return c.answer()
 	}
 	return c.Context.Value(key)
 }
@@ -129,9 +158,22 @@ func (c *callState) Value(key any) any {
 // the run cost. The cache mark folds in first, so a served prefix prices
 // at the cached rate; RecordCost dedupes, so composing paths can call it
 // again without duplicating the metric.
-func settleUsage(st *chains.LimitsState, ctx context.Context, u types.Usage, req types.ModelRequest, p types.Pricing, a *chains.Attempt) {
-	if prof, ok := a.Served(); ok {
-		p = prof.Pricing
+func settleUsage(
+	st *chains.LimitsState,
+	ctx context.Context,
+	u types.Usage,
+	req types.ModelRequest,
+	p types.Pricing,
+	state *callState,
+	a *chains.Attempt,
+) {
+	if a == nil && state != nil {
+		a = state.record.Load()
+	}
+	if a != nil {
+		if prof, ok := a.Served(); ok {
+			p = prof.Pricing
+		}
 	}
 	st.Charge(chains.ApplyCacheUsage(u, req), p)
 	st.RecordCost(ctx)
@@ -164,12 +206,12 @@ func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 					return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxCost", Value: cost}
 				}
 			}
-			if !st.ConsumeReservation(ctx) {
-				if _, err := st.ChargeToolCall(limits, time.Now()); err != nil {
-					return types.ToolResult{}, err
-				}
+			var remaining time.Duration
+			if st.ConsumeReservation(ctx) {
+				remaining, err = st.WallClockLeft(limits, time.Now())
+			} else {
+				remaining, err = st.ChargeToolCall(limits, time.Now())
 			}
-			remaining, err := st.WallClockLeft(limits, time.Now())
 			if err != nil {
 				return types.ToolResult{}, err
 			}

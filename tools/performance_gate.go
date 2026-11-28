@@ -145,7 +145,7 @@ func run(args []string) error {
 	base := fs.String("base", "", "base commit (required)")
 	head := fs.String("head", "HEAD", "head commit")
 	bench := fs.String("bench", ".", "benchmark name pattern passed to go test")
-	benchtime := fs.String("benchtime", "1000x", "benchtime passed to go test (the gated chain benchmarks carry a MaxToolCalls limit, so a fixed iteration count is required)")
+	benchtime := fs.String("benchtime", "100000x", "benchtime passed to go test (the gated chain benchmarks carry a MaxToolCalls limit, so a fixed iteration count is required)")
 	innerTimeout := fs.String("test-timeout", "10m", "timeout for each inner go test run")
 	tolerance := fs.Float64("tolerance", 5.0, "allowed regression percent")
 	latency := fs.Bool("latency", false, "fail on latency regressions (quiet fixed runner only)")

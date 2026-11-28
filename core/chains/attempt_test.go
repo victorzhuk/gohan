@@ -20,6 +20,16 @@ func TestAttempt(t *testing.T) {
 		}
 	})
 
+	t.Run("serve-overwrites-the-recorded-profile", func(t *testing.T) {
+		a := NewAttempt()
+		a.Serve(types.ModelProfile{Name: "a", Pricing: types.Pricing{Input: 1}})
+		a.Serve(types.ModelProfile{Name: "b", Pricing: types.Pricing{Input: 2}})
+		got, ok := a.Served()
+		if !ok || got.Name != "b" || got.Pricing.Input != 2 {
+			t.Fatalf("served = %v ok = %v, want the last served profile", got, ok)
+		}
+	})
+
 	t.Run("meter-marks-the-record", func(t *testing.T) {
 		a := NewAttempt()
 		if a.Metered() {

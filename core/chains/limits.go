@@ -445,7 +445,9 @@ func (s *LimitsState) AfterCharge(l types.RunLimits) error {
 // ChargeToolCall records one tool call against the tool total and returns
 // the wall clock the call has left. Tool calls are budgeting counters, not
 // refusals: passing MaxToolCalls only records itself, and ending the run on
-// MaxToolCalls belongs to the driver.
+// MaxToolCalls belongs to the driver. A call that arrives past its wall
+// clock is refused with MaxWallClock; past that check, a tree already over
+// its sandbox-seconds budget is refused with MaxSandboxSeconds.
 func (s *LimitsState) ChargeToolCall(l types.RunLimits, now time.Time) (time.Duration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -458,6 +460,9 @@ func (s *LimitsState) ChargeToolCall(l types.RunLimits, now time.Time) (time.Dur
 	remaining := s.wallClockLimit(l) - now.Sub(s.start)
 	if remaining <= 0 {
 		return 0, &types.LimitExceededError{Limit: "MaxWallClock", Value: now.Sub(s.start).Seconds()}
+	}
+	if spend, over := s.sandboxSpend(l); over {
+		return 0, &types.LimitExceededError{Limit: "MaxSandboxSeconds", Value: spend}
 	}
 	return remaining, nil
 }

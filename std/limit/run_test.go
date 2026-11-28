@@ -532,6 +532,36 @@ func TestLimitsServedPricing(t *testing.T) {
 		}
 	})
 
+	t.Run("repeated-lookups-share-one-metered-record", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, types.Pricing{})
+		inner := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				a1, ok := chains.AttemptFrom(ctx)
+				if !ok {
+					t.Error("inner model ran with no attempt record")
+					return
+				}
+				a2, ok := chains.AttemptFrom(ctx)
+				if !ok || a1 != a2 {
+					t.Error("repeated lookup answered a different record")
+				}
+				if !a1.Metered() {
+					t.Error("the materialized record was not metered")
+				}
+				a1.Serve(types.ModelProfile{Pricing: types.Pricing{Input: 3}})
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 1}}, nil)
+			}
+		}
+		if err := collect(mw(inner)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if got := st.Cost(); got != 3 {
+			t.Fatalf("cost = %v, want the materialized record's 3", got)
+		}
+	})
+
 	t.Run("wrapped-context-preserves-the-record", func(t *testing.T) {
 		st := chains.NewLimitsState()
 		served := chains.NewAttempt()
