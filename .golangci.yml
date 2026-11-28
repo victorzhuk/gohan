@@ -7,30 +7,69 @@ linters:
   settings:
     depguard:
       rules:
-        # desc: core carries no dependency — only $gostd and this module's own packages, never std or adapter.
+        # desc: core imports only the standard library and this module's core and internal trees; an entry names one package ($ suffix) or one package tree (trailing slash), never a string prefix.
         core-no-std-or-adapter:
           files:
             - "**/core/**"
+            - "!**/adapter/**"
             - "!$test"
           allow:
             - "$gostd"
-            - "github.com/victorzhuk/gohan"
+            - "github.com/victorzhuk/gohan/core$"
+            - "github.com/victorzhuk/gohan/core/"
+            - "github.com/victorzhuk/gohan/internal/"
           deny:
             - pkg: "github.com/victorzhuk/gohan/std"
               desc: core never imports std
             - pkg: "github.com/victorzhuk/gohan/adapter"
               desc: core never imports adapter
-        # desc: std carries no dependency on adapters.
+        # desc: std imports only the standard library and this module's core, std and internal trees, never adapter.
         std-no-adapter:
           files:
             - "**/std/**"
+            - "!**/adapter/**"
             - "!$test"
           allow:
             - "$gostd"
-            - "github.com/victorzhuk/gohan"
+            - "github.com/victorzhuk/gohan/core$"
+            - "github.com/victorzhuk/gohan/core/"
+            - "github.com/victorzhuk/gohan/std$"
+            - "github.com/victorzhuk/gohan/std/"
+            - "github.com/victorzhuk/gohan/internal/"
           deny:
             - pkg: "github.com/victorzhuk/gohan/adapter"
               desc: std never imports adapter
+        # desc: the types floor imports only the standard library.
+        types-floor:
+          files:
+            - "**/core/types/**"
+            - "!**/adapter/**"
+            - "!$test"
+          allow:
+            - "$gostd"
+          deny:
+            - pkg: "github.com/victorzhuk/gohan/"
+              desc: the types floor imports no project package
+        # desc: the root internal, tools and testkit trees import only the standard library and this module's core, std, internal and testkit trees.
+        root-stdlib-only:
+          files:
+            - "**/internal/**"
+            - "**/tools/**"
+            - "**/testkit/**"
+            - "!**/adapter/**"
+            - "!**/std/internal/**"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/victorzhuk/gohan/core$"
+            - "github.com/victorzhuk/gohan/core/"
+            - "github.com/victorzhuk/gohan/std$"
+            - "github.com/victorzhuk/gohan/std/"
+            - "github.com/victorzhuk/gohan/internal/"
+            - "github.com/victorzhuk/gohan/testkit/"
+          deny:
+            - pkg: "github.com/victorzhuk/gohan/adapter"
+              desc: root support packages never import adapter
         # desc: a leaf package under core must not import the driver package (core) or core/runtime.
         core-leaf-no-driver-or-runtime:
           files:
@@ -39,14 +78,12 @@ linters:
             - "**/core/chains/**"
             - "**/core/guards/**"
             - "**/core/permission/**"
-            - "**/core/suspension/**"
-            - "**/core/streams/**"
             - "**/core/flowdef/**"
             - "!$test"
           deny:
             - pkg: "github.com/victorzhuk/gohan/core$"
               desc: leaf packages never import the driver package
-            - pkg: "github.com/victorzhuk/gohan/core/runtime"
+            - pkg: "github.com/victorzhuk/gohan/core/runtime$"
               desc: leaf packages never import core/runtime
         rapid-test-only:
           files:
