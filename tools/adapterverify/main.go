@@ -90,7 +90,7 @@ var moduleStatuses = map[string]moduleStatus{
 	"openai":      {kind: statusPending, reason: "root v0.2.0 lacks adapter/internal/sse and types.ParseRetryAfter"},
 	"openfeature": {},
 	"otel":        {},
-	"postgres":    {kind: statusPending, reason: "root v0.2.0 lacks stores.ErrCompactionPayload and stores.ErrCompactionConflict"},
+	"postgres":    {},
 	"redis":       {kind: statusPending, reason: "root v0.3.0 lacks stores.ErrCompactionPayload and stores.ErrCompactionConflict"},
 }
 
@@ -164,7 +164,7 @@ var expectedRoots = map[string]string{
 	"openai":      "v0.2.0",
 	"openfeature": "v0.4.1",
 	"otel":        "v0.3.0",
-	"postgres":    "v0.2.0",
+	"postgres":    "v0.4.1",
 	"redis":       "v0.3.0",
 }
 

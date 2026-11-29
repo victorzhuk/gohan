@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0
-	github.com/victorzhuk/gohan v0.2.0
+	github.com/victorzhuk/gohan v0.4.1
 )
 
 require (
