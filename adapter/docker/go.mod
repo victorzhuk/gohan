@@ -6,7 +6,7 @@ require (
 	github.com/docker/go-connections v0.8.2
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
-	github.com/victorzhuk/gohan v0.2.0
+	github.com/victorzhuk/gohan v0.4.1
 )
 
 require (
