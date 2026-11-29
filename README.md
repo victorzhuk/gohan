@@ -17,7 +17,7 @@
 
 ## Install
 
-To install root `v0.4.1` from an existing Go module once the version is available:
+To install the published root `v0.4.1` from an existing Go module:
 
 ```sh
 go get github.com/victorzhuk/gohan/core@v0.4.1
@@ -37,7 +37,7 @@ Before v1, breaking changes are possible. See the [v0.4.1 migration notes](CHANG
 
 ## Quickstart
 
-From a repository checkout, `examples/quickstart` runs offline: no network, no API keys, no provider account. It appends a user message to a memory session log, drives one scripted turn through `gohan.Drive`, streams text deltas and persists the assistant reply. This checkout command is not an installation command.
+Run the quickstart from a repository checkout with Go 1.27.4 or newer. A cold build may need module proxy access to fetch dependencies. Once built, the example needs no network, API key or provider account. It appends a user message to a memory session log, drives one scripted turn through `gohan.Drive`, streams text deltas and persists the assistant reply.
 
 ```
 timeout 2m go -C examples run ./quickstart
@@ -70,7 +70,9 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The latest verified published root is `v0.4.0`. This checkout prepares `v0.4.1`. The `go.mod` pins for `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` are root `v0.3.0`; those for `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` are `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer. The verifier requires root `v0.4.0` for `adapter/httpapi`.
+The current published root is [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1); root [`v0.4.0`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.0) was also published on 2026-11-29. Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
+
+The previously published OpenTelemetry adapter installs with `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.0`. Its `v0.1.1` update and the other 15 qualified adapter releases still require the hosted release checks. `adapter/e2b` is withheld because its conformance needs a live E2B credential and network transport.
 
 ## Task targets
 
@@ -112,9 +114,9 @@ A scenario ID is the exact subtest name that covers it. `task spec:coverage` rep
 
 The v1-candidate declaration is a shape decision, not a passed gate. Read it as pending review in three specific ways.
 
-- **HTTP API release is pending.** `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. The adapter's release awaits root `v0.4.0`; see [architecture](docs/design/architecture.md#5-repository-layout-and-modules) and [compatibility](docs/design/compatibility.md).
+- **HTTP API schema and generated code must agree.** `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. This check does not publish the adapter.
 - **A module with no tag is skipped, not compared.** `api:check` prints that it skipped a module and exits 0. An untagged module therefore reports no incompatibility, which is weaker evidence than a clean diff.
-- **Workspace success is not release verification.** `task adapters:verify` checks the published dependency contract and runs full conformance on isolated adapter copies with `GOWORK=off`. Required conformance entry points must pass; missing prerequisites fail verification. CI's `release-verify` job runs the default sweep, which skips pending and blocked modules; the Docker sandbox and PostgreSQL testcontainer legs run only once those adapters verify against a root that ships their missing surface. The task runs independently of the examples workspace and creates no tag or publication.
+- **Workspace success is not release verification.** `task adapters:verify` checks published dependencies and runs full conformance on isolated adapter copies with `GOWORK=off`. CI's `release-verify` job runs the sweep with Docker fixtures. The task reports pending and blocked modules separately and creates no tag or publication.
 
 ## A note on exactly-once
 

@@ -4,6 +4,16 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+### Integrations (separate modules)
+
+#### Changed
+
+- All 16 eligible adapter modules now require root `v0.4.1`. `adapter/e2b` retains `v0.2.0` and remains blocked on live conformance.
+
+#### Fixed
+
+- Docker conformance finds its Alpine package cache from the adapter package, including when the verifier runs outside the workspace.
+
 ## [0.4.1] - 2026-11-29
 
 ### Root module
@@ -57,19 +67,19 @@ The root `v0.4.0` was published on 2026-11-29. Integration changes below describ
 - `core.NewTool` requires `WithEffect`; omission fails construction with an error naming the tool. Effect-derived risk and an explicit `WithRisk` apply in either option order.
 - Direct `Resume` no longer requires `ResumeReadyLister` on the checkpoints store. It requires `CheckpointResumer` and the runs store's `CheckpointRuns`; recovery still lists ready checkpoints.
 - `Build` rejects a negative `WithStreamBuffer` value. Omitted, zero and positive values are unchanged.
-- `std/hedge.WithLedger` is removed. Hedge loser usage now charges the run ledger from the call context at the served endpoint's price.
-- A scoped resume without a grant store now also matches `ErrGrantRefused`. `std/permission.ErrGrantRefused` is the same value as `core/permission.ErrGrantRefused`.
+- `std/hedge.WithLedger` is removed. Drop it from hedge setup; loser usage charges the run ledger from the call context at the served endpoint's price.
+- Wire a grant store before using scoped approvals. A scoped resume without one fails; check it with `errors.Is(err, permission.ErrGrantRefused)` from either `core/permission` or `std/permission`.
 - `types.KeySource` moves to `std/redact.KeySource` with the same method; `std/redact.New` takes the `redact` type.
 - `core.ResumePreempted` is removed. `Conversation.Resume(ctx, token, Continue())` is the same call.
 - `gohan.ValidateProviderKeys` is unexported. `Build` now validates the platform key of every registered model that implements `types.ProviderKeyValidator` against the `WithProviderKeys` source and fails naming the profile.
 
-- A base flow with a private-read tool and a per-request untrusted exfiltration tool now fails conversation construction with `types.ErrTaintTrifecta` instead of running.
-- `Build` now resolves one effective `RunLimits` for every registered native and foreign flow, including definition-registered flows. A flow with neither a named `WithLimits` entry nor an installed baseline fails `Build` naming the flow; an all-zero named set without a baseline fails before defaults. Zero required fields inherit the baseline, then the documented defaults; zero `MaxCost`, `MaxSandboxSeconds` and `ConsumerStall` stay unbounded. `WithoutLimits()` still omits the preset's limit middleware and limit chain step, and therefore also its baseline, so a limit-less flow built through it is rejected rather than silently unbounded.
+- A base flow with a private-read tool and a per-request untrusted exfiltration tool now fails conversation construction with `types.ErrTaintTrifecta`. Keep private-read work in a separate flow from requests with untrusted exfiltration tools.
+- `Build` now resolves one effective `RunLimits` for every registered native and foreign flow, including definition-registered flows. Supply `WithLimitBaseline` or a valid named `WithLimits` entry for each flow. An all-zero named set without a baseline fails before defaults. Zero required fields inherit the baseline, then the documented defaults; zero `MaxCost`, `MaxSandboxSeconds` and `ConsumerStall` stay unbounded. `WithoutLimits()` omits the preset's limit middleware, limit chain step and baseline. Supply valid named limits for each flow or install an explicit baseline.
 - `core/chains.Limits` and `core/chains.ToolLimits` are removed. The canon is `std/limit.Limits` and `std/limit.ToolLimits`, which presets already emitted; the ledger travels on the context (`chains.WithLimitsState`). The deleted pair refused counters, folded cache usage differently and nil-panicked without a ledger.
 - A bare `gohan.Build` no longer installs automatic session titling, and `Stack.TitleProfile` no longer implies a generator. Compose `std.Defaults()`, a preset, or `WithTitleHook` to keep titles; `WithTitleProfile` still selects a profile. Core keeps the child lifecycle and the title is unchanged for preset-composed stacks.
-- `types.ClassifyProviderError` is deprecated: each adapter owns its wire-code mapping, and no shipped adapter calls the shared helper.
+- `types.ClassifyProviderError` is deprecated. Use the adapter's wire-code error mapping instead.
 - `core.NewRequestHumanTool` is deprecated in favour of `std/flow.NewRequestHumanTool`; the core entry point stays for two v0 minors with identical behaviour.
-- The assembly prefix cache publishes on a clean settle: a host that wires `WithCacheStore` calls `StablePrefix.CommitPrefixCache` when the run settles and `DropPrefixCache` on an uncertain, blocked, refused or truncated finish. `cache.Key` now refuses an absent principal or an empty scoped subject instead of sharing one key.
+- The assembly prefix cache publishes on a clean settle: a host that wires `WithCacheStore` calls `StablePrefix.CommitPrefixCache` when the run settles and `DropPrefixCache` on an uncertain, blocked, refused or truncated finish. `cache.Key` now refuses an absent principal or an empty scoped subject instead of sharing one key. For `ScopeUser`, provide a principal with both tenant and subject.
 
 #### Added
 

@@ -18,7 +18,7 @@
 | Pinned manifest blocks legitimate upstream spec updates | drift is a startup error with the diff in the message; bump the manifest in the same PR as the dependency |
 | `std` presets drift from the spec's canonical order as they are copied and edited | ordering constraints live in core validation, not in `std`; a copied chain in the wrong order fails `Build` |
 | Teams bypass `std` and lose safety they did not know they had | `Explain` lists absent step kinds against the flow's latency class as warnings (e.g. "no Gate step; SideEffect tools will execute unguarded") |
-| Adapter modules lag core releases | additive-only core after M2; conformance suite is the contract; an adapter that fails it is marked unsupported in the README rather than blocking a release |
+| Adapter modules lag core releases | M2 froze the documented port method sets, not every root API or behavior. Verify each adapter's published root pin and conformance independently. If verification fails, record the reason in the README and withhold that adapter's tag. |
 | Audit append on the critical path adds a write per decision | postgres implementation batches within a turn's transaction; memory implementation for dev; append failure is fatal by design because a silent gap is worse than a failed step |
 | Quota pool store (Redis) becomes a single point of failure for all model calls | limiter degrades to local token bucket at a configured fraction of the pool when Redis is unreachable; `gohan.pool.degraded` gauge |
 

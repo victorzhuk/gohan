@@ -8,6 +8,10 @@ The public-proxy-only `v0.4.0` smoke used a fresh module with `GOWORK=off`, Go 1
 
 Run directory: `scratchpad/gohan-v040-consumer.bs6iGj9B/`. Download paths within it: `modcache/cache/download/github.com/victorzhuk/gohan/@v/v0.4.0.info`, `v0.4.0.mod` and `v0.4.0.zip` in that same directory. The extracted module was in `modcache/github.com/victorzhuk/gohan@v0.4.0`.
 
+Root [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1) was published on 2026-11-29 at signed commit `b4306cfdf90830413a5f17edc38ea0f8d7a5aa66`. The public proxy `.info` reported the same origin hash. The fresh public-only build from `scratchpad/gohan-v041-consumer.97T9Tglt/` in the release checkout reported `v0.4.1 <nil>`, built all `core`, `std` and `testkit` packages, and printed `Hello, quickstart!`. Module sum: `h1:YXUF3RAFxEmdutugzFL5g1gxXKMqsZnrghELoUcdsgo=`. Go module file sum: `h1:XMvz6VbTXbIlHOBwdsz2biHzOW5cWCopafw9lOg6hDw=`.
+
+The local M4 gate covered all 939 scenarios. [PR CI](https://github.com/victorzhuk/gohan/actions/runs/46253387336), [PR performance](https://github.com/victorzhuk/gohan/actions/runs/46253387283), [master CI](https://github.com/victorzhuk/gohan/actions/runs/46254183672) and the [release workflow](https://github.com/victorzhuk/gohan/actions/runs/46258236840) passed at that SHA. The master spec job passed on one same-commit retry. Its first attempt reported a root package failure but did not retain the failing test output.
+
 The baseline adapter inventory reported `jev`, `mcp`, `openfeature` and `otel` eligible, 12 pending and `e2b` blocked on live credentials and network transport.
 
 ## ConsumerReadiness
@@ -54,10 +58,10 @@ Totals: 3 fixed, 1 accepted.
 | low | Message generator excludes numbers and control characters (N5) | `message_property_test.go:13-49`; pins confirm `Meta` numbers decode as `float64` and nil `Blocks` decode as a non-nil empty slice | fixed (A task 3.1) |
 | low | Retry loops, unreachable `Fatalf` and inconsistent file name (QR-03 to QR-05) | `std/flowdef/frontend_property_test.go`, `std/internal/yamlmini/yamlmini_property_test.go` | fixed (A tasks 3.3, 3.4) |
 | low | Shared-generator rule conflicts with depguard (QR-06) | `docs/design/testing.md:9`, `.golangci.yml` `rapid-test-only` | fixed (A task 4.3) |
-| low | CI runs 20 draws and no deep sweep (QR-08) | `task test:properties` passed all 16 properties at 1000 draws each; workflow syntax passed `actionlint` | open (A task 4.1 verified; task 4.2 awaits hosted PR evidence) |
+| low | CI runs 20 draws and no deep sweep (QR-08) | `task test:properties` passed all 16 properties at 1000 draws each; the release PR ran the same step successfully | fixed (A tasks 4.1, 4.2) |
 | info | Recursive `any` generators have no hard depth bound (QR-07) | `message_property_test.go:40-49` | accepted (probabilistically bounded, as in `std/state`) |
 
-Totals: 4 fixed, 1 open, 1 accepted.
+Totals: 5 fixed, 1 accepted.
 
 ## CodecGaps
 
@@ -79,7 +83,7 @@ Totals: 5 fixed, 1 open, 1 accepted.
 |---|---|---|---|
 | low | `CanonicalJSONValue` has unbounded decimal expansion | `exact_json.go` `canonicalNumber`, journal, approval and fingerprint callers | fixed (A task 2.1) |
 | low | Tool results with invalid UTF-8 are not validated | Validation is confined to tool arguments | open (needs a tools spec decision) |
-| info | 16 adapters lack independent v0.4.x qualification | `tools/adapterverify/main.go:151-170` | open (change B) |
-| info | Docker fixture assumes a `go.work` ancestor | `adapter/docker/baseimage_test.go:12-37` | open (B task 7.2) |
+| info | 16 adapters lack independent v0.4.x qualification | All 16 isolated `task adapters:verify -- -mod adapter/<name>` trials passed with root `v0.4.1` and no replacement. `e2b` retains `v0.2.0`; its live credential and transport are unavailable. | fixed (B task 6.2) |
+| info | Docker fixture assumes a `go.work` ancestor | `adapter/docker/baseimage_test.go` uses the package-relative cache; `task adapters:verify -- -mod adapter/docker` passed from the isolated copy | fixed (B task 7.2) |
 
-Totals: 1 fixed, 3 open.
+Totals: 3 fixed, 1 open.

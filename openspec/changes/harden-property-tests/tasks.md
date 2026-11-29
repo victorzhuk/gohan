@@ -25,17 +25,17 @@ Run a failing regression before each production fix, then repeat it on the fix. 
 ## 4. CI and release notes
 
 - [x] 4.1 Add `task test:properties` with 1000 default draws, `-count=1`, `-timeout 10m`, `-p 2`, `-parallel 2` and `-run 'Property$'`. Verify the task and a verbose positive control with 16 properties.
-- [ ] 4.2 Run `task test:properties` after `task test:race` in the CI test job with a 15-minute step deadline. Verify the run in the release PR.
+- [x] 4.2 Run `task test:properties` after `task test:race` in the CI test job with a 15-minute step deadline. Verify the run in the release PR.
 - [x] 4.3 Document test-local generators and deep-sweep CI in `docs/design/testing.md`. Verify the convention matches depguard and the CI task.
 - [x] 4.4 Record five fixes, the YAML breaking change and the deep sweep under root `[Unreleased]`. Verify the entries match the shipped behavior.
 
 ## 5. Root v0.4.1
 
-- [ ] 5.1 Prepare the signed release commit. Update README install, migration links and release state. Correct the v0.4.0 publication text and Go floor migration in the changelog. Verify version, date and link consistency.
-- [ ] 5.2 Run the local floor with CPython 3.12, Docker and disposable live engines: `task build`, `lint`, `test`, `test:race`, `test:full`, `security:scan`, `api:check`, `test:properties`, `tools:test`, `adapters:verify` and `spec`. Inspect API diffs, baseline-equivalent adapter skips and the unchanged types index. Stop the live engines.
-- [ ] 5.3 Open the release PR. Verify six required `ci.yml` jobs and PR performance on the exact SHA. Fast-forward master and verify the six master jobs on that SHA.
-- [ ] 5.4 Verify signed clean master and absent local/remote tag and GitHub Release. Push annotated `v0.4.1` once. Verify the peeled origin SHA and successful release `verify` and `publish` jobs.
-- [ ] 5.5 Verify public proxy origin within 30 minutes. In a fresh disposable module with only the public proxy, verify h1 sums, `v0.4.1 <nil>`, all root package builds and `Hello, quickstart!`. Record the evidence before adapter qualification.
+- [x] 5.1 Prepare the signed release commit. Update README install, migration links and release state. Correct the v0.4.0 publication text and Go floor migration in the changelog. Verify version, date and link consistency.
+- [x] 5.2 Run the local floor with CPython 3.12, Docker and disposable live engines: `task build`, `lint`, `test`, `test:race`, `test:full`, `security:scan`, `api:check`, `test:properties`, `tools:test`, `adapters:verify` and `spec`. Inspect API diffs, baseline-equivalent adapter skips and the unchanged types index. Stop the live engines.
+- [x] 5.3 Open the release PR. Verify six required `ci.yml` jobs and PR performance on the exact SHA. Fast-forward master and verify the six master jobs on that SHA.
+- [x] 5.4 Verify signed clean master and absent local/remote tag and GitHub Release. Push annotated `v0.4.1` once. Verify the peeled origin SHA and successful release `verify` and `publish` jobs.
+- [x] 5.5 Verify public proxy origin within 30 minutes. In a fresh disposable module with only the public proxy, verify h1 sums, `v0.4.1 <nil>`, all root package builds and `Hello, quickstart!`. Record the evidence before adapter qualification.
 
 ## Workflow follow-up
 

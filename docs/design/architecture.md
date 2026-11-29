@@ -215,7 +215,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     langfuse/    PromptSource, SkillSource, RecordSink, datasets  ON DISK   OTLP
     openfeature/ Flags                                    ON DISK     openfeature go-sdk  M4 (`m4-openfeature-flags`)
     agui/        AG-UI server transport (SSE, WebSocket)  ON DISK
-    httpapi/     REST + SSE transport generated from api/gohan.yaml  ON DISK  ogen; verifier pending root v0.4.0
+    httpapi/     REST + SSE transport generated from api/gohan.yaml  ON DISK  ogen
       gen/               ogen-generated server contracts
     cel/         ExprLang (default)                       ON DISK     cel-go
     lispico/     definition front-end, restricted ExprLang  ON DISK  go-lispico
@@ -233,29 +233,29 @@ The map selectively lists packages across all nineteen workspace modules. It is 
 
 All listed adapter modules exist on disk. `adapter/e2b` has a blocked live admission pending an E2B credential and network transport. `adapter/jev` has offline fixture coverage; its live transport remains blocked pending official API documentation and an endpoint. The three live-load legs require Kafka, Temporal and Camunda/Zeebe infrastructure. Provider-live example legs also carry blocked admissions pending credentials.
 
-Release readiness is three separate facts per adapter, and none of them implies another: the root version the module's `go.mod` pins, the root version `task adapters:verify` requires (`expectedRoots` in `tools/adapterverify/main.go`), and the verifier's status. `task adapters:verify -- -list` prints the status: `eligible` means the verifier runs the module's full conformance from an isolated copy, `pending` names the root surface the pinned release lacks, and `blocked` names the missing credential or transport. An eligible status is not a passed verification run, and a local tag or a pin is not publication evidence. The root `v0.4.0` is the current cut target, not a downloadable release. Publication evidence is dated in `docs/design/compatibility.md`.
+Release readiness is three separate facts per adapter: its `go.mod` pin, the root version required by `expectedRoots` in `tools/adapterverify/main.go`, and the verifier status. `task adapters:verify -- -list` prints the status. `eligible` means the verifier runs full conformance from an isolated copy, `pending` names the unmet qualification requirement, and `blocked` names the missing credential or transport. Eligibility alone does not prove a passing run or publication. See [compatibility](compatibility.md#versions-and-timeline) for dated release evidence.
 
 | Adapter | `go.mod` pin | Verifier-required root | Verifier status |
 |---|---|---|---|
-| `adapter/adkgo` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `gohan.WithLimitBaseline` and `types.RunInfo.DefinitionVersion` |
-| `adapter/agui` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `types.EventMeta.ChildRunID`, `types.AssistantMessage.MessageID`, `gohan.MetaStream` |
-| `adapter/anthropic` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `adapter/internal/sse` and `types.ParseRetryAfter` |
-| `adapter/cel` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `core/flowdef` |
-| `adapter/docker` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `types.DeniedAddress` |
+| `adapter/adkgo` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/agui` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/anthropic` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/cel` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/docker` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/e2b` | `v0.2.0` | `v0.2.0` | blocked: needs a live E2B cloud credential (`E2B_API_KEY`) and network transport |
-| `adapter/eino` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `gohan.WithLimitBaseline` and the foreign-checkpoint refusal |
-| `adapter/httpapi` | `v0.3.0` | `v0.4.0` | pending: root `v0.4.0` |
-| `adapter/jev` | `v0.2.0` | `v0.2.0` | eligible |
-| `adapter/langfuse` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `std/skills` |
-| `adapter/lispico` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `core/flowdef` |
-| `adapter/mcp` | `v0.3.0` | `v0.3.0` | eligible |
-| `adapter/openai` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `adapter/internal/sse` and `types.ParseRetryAfter` |
-| `adapter/openfeature` | `v0.3.0` | `v0.3.0` | eligible |
-| `adapter/otel` | `v0.3.0` | `v0.3.0` | eligible |
-| `adapter/postgres` | `v0.2.0` | `v0.2.0` | pending: root `v0.2.0` lacks `stores.ErrCompactionPayload` and `stores.ErrCompactionConflict` |
-| `adapter/redis` | `v0.3.0` | `v0.3.0` | pending: root `v0.3.0` lacks `stores.ErrCompactionPayload` and `stores.ErrCompactionConflict` |
+| `adapter/eino` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/httpapi` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/jev` | `v0.4.1` | `v0.4.1` | eligible (offline fixtures) |
+| `adapter/langfuse` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/lispico` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/mcp` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/openai` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/openfeature` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/otel` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/postgres` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/redis` | `v0.4.1` | `v0.4.1` | eligible |
 
-`adapter/httpapi` is the one module whose required root differs from its pin: it stays pending until root `v0.4.0` is published and the module is independently qualified. A root release alone does not change any adapter's pin or verifier status. For a pending module, update its pin and verifier inventory only after the required root surface is published, then verify the module with `GOWORK=off` and no replacement. A default sweep that skips a pending or blocked module reports an incomplete result; an explicit `-mod` request for one exits nonzero.
+A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 
@@ -274,15 +274,15 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The last recorded published root tag is `v0.3.0`; `v0.4.0` is the next cut target, not publication evidence. Adapter tags use the module-directory prefix; `adapter/otel/v0.1.0` is the only recorded published adapter tag. Publication evidence is dated in `docs/design/compatibility.md`.
-- `task adapters:verify` checks isolated copies with `GOWORK=off`, verifies the published dependency contract, builds and runs full conformance with required passing test events. CI's `release-verify` job invokes it; the default sweep skips pending and blocked modules, so the Docker sandbox and PostgreSQL testcontainer legs run only once those adapters verify against a root shipping their missing surface. The task creates no tag or publication; workspace replacements cannot satisfy its verdict.
+- The current published root is `v0.4.1`. A root publication does not publish any adapter. See [compatibility](compatibility.md#versions-and-timeline) for dated publication evidence.
+- `task adapters:verify` checks published dependencies, builds and requires passing conformance events from isolated copies with `GOWORK=off`. CI's `release-verify` job provisions Docker fixtures for the sandbox and store conformance. The task creates no tag or publication. Workspace replacements cannot satisfy it.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.
 
 Rules:
 
 1. An adapter may import third-party dependencies in production. Core and std production code use only the standard library and packages from the root module. Root-module tests may use dependencies approved for test use, such as `pgregory.net/rapid` (ADR-0222).
-2. Core and std are one module and version together: a std preset can never compile against the wrong core, and the ordering constraints std relies on ship in the same release. After M2 the core API changes only additively.
+2. Core and std are one module and version together: a std preset can never compile against the wrong core, and the ordering constraints std relies on ship in the same release. M2 froze the documented port method sets. Root `v0.x` releases still list their other breaking changes under *Breaking*.
 3. Adapters are separate modules: bumping, pinning or archiving one never touches core or other adapters. No gohan feature may depend on a capability only one adapter has; S1–S3 must pass on core + std + provider adapters alone.
 4. Directory `core/`, package clause `package gohan`: explicit folder, idiomatic call sites (`gohan.Flow`, `gohan.Build`).
 5. Services should import adapters only from their infrastructure/wiring packages; the repository does not enforce this guidance. The examples lint leg enforces a narrower boundary: an example imports neither root-module internal packages nor another example's packages. Its own subpackages and `examples/testinfra` remain allowed.
