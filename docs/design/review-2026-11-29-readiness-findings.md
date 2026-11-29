@@ -18,14 +18,14 @@ The baseline adapter inventory reported `jev`, `mcp`, `openfeature` and `otel` e
 
 | Sev | Finding | Evidence | State |
 |---|---|---|---|
-| medium | Install and release docs deny the published root (ADOPT-01 to ADOPT-03) | `README.md:20,73,115`, `CHANGELOG.md:9`, `architecture.md:218,236,247,258,277`, `compatibility.md:13-14` | open (B task 8.1) |
-| medium | Additive-only after M2 contradicts v0.4.0 breaks (ADOPT-04) | `architecture.md:285`, `risks.md:21`, `compatibility.md:7,72` | open (B task 8.1) |
-| medium | Go floor bump and migration entries lack instructions (ADOPT-05, ADOPT-06) | `CHANGELOG.md:15,38-50`, published `v0.3.0.mod` | open (A task 5.1, B task 8.2) |
-| medium | Quickstart offline wording omits build prerequisites (ADOPT-09) | `README.md:40` | open (B task 8.1) |
+| medium | Install and release docs deny the published root (ADOPT-01 to ADOPT-03) | README Install and Modules, architecture §5, and the compatibility publication timeline now state the published root. Adapter publication entries still require tag and proxy evidence. | root wording fixed (B task 8.1) |
+| medium | Additive-only after M2 contradicts v0.4.0 breaks (ADOPT-04) | Architecture §5 and the compatibility policy distinguish the port freeze from other v0.x breaks. | fixed (B task 8.1) |
+| medium | Go floor bump and migration entries lack instructions (ADOPT-05, ADOPT-06) | The v0.4.0 changelog records Go 1.27.4 and the migration steps. | fixed (A task 5.1, B task 8.2) |
+| medium | Quickstart offline wording omits build prerequisites (ADOPT-09) | README Quickstart distinguishes build prerequisites from offline execution. | fixed (B task 8.1) |
 | medium | Exported default tables alias stack cfg (ADOPT-07) | `std/defaults.go:18`, `core/build_options.go:84-86` | accepted (documented data customized before `Build`) |
 | medium | `skills.Wire` and nil options can panic (ADOPT-08) | `std/skills/skills.go:170`, `core/build.go:216`, `core/tool.go:181` | accepted (documented intent and caller error) |
 
-Totals: 4 open, 2 accepted.
+Totals: 4 fixed, 2 accepted. Adapter publication documentation remains open.
 
 ## ConsumerSecurity
 
