@@ -2,4 +2,4 @@ module github.com/victorzhuk/gohan/adapter/openai
 
 go 1.27.4
 
-require github.com/victorzhuk/gohan v0.2.0
+require github.com/victorzhuk/gohan v0.4.1
