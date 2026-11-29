@@ -75,7 +75,7 @@ func (s moduleStatus) String() string {
 // exactly once: a module on disk without an entry here fails the run as
 // unknown, and a release-eligible module without witnesses fails the run.
 var moduleStatuses = map[string]moduleStatus{
-	"adkgo":       {kind: statusPending, reason: "root v0.2.0 lacks gohan.WithLimitBaseline and types.RunInfo.DefinitionVersion"},
+	"adkgo":       {},
 	"agui":        {},
 	"anthropic":   {kind: statusPending, reason: "root v0.2.0 lacks adapter/internal/sse and types.ParseRetryAfter"},
 	"cel":         {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
@@ -149,7 +149,7 @@ var requiredConformance = map[string][]string{
 // go.mod files; a pending module pins the version that will unblock it, so
 // the pin and the go.mod bump move together with the tag.
 var expectedRoots = map[string]string{
-	"adkgo":       "v0.2.0",
+	"adkgo":       "v0.4.1",
 	"agui":        "v0.4.1",
 	"anthropic":   "v0.2.0",
 	"cel":         "v0.2.0",
