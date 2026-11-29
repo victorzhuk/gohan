@@ -162,7 +162,7 @@ var expectedRoots = map[string]string{
 	"lispico":     "v0.2.0",
 	"mcp":         "v0.4.1",
 	"openai":      "v0.2.0",
-	"openfeature": "v0.3.0",
+	"openfeature": "v0.4.1",
 	"otel":        "v0.3.0",
 	"postgres":    "v0.2.0",
 	"redis":       "v0.3.0",
