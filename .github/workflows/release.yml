@@ -59,6 +59,14 @@ jobs:
         run: |
           GOWORK=off go build -p 2 ./...
           task api:check
+      - name: provision docker fixtures
+        if: steps.kind.outputs.kind == 'adapter'
+        timeout-minutes: 10
+        run: |
+          sh adapter/docker/scripts/fetch-apk-cache.sh
+          docker pull alpine:3.23
+          test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
+          docker image inspect alpine:3.23 > /dev/null
       - name: verify the adapter module
         if: steps.kind.outputs.kind == 'adapter'
         timeout-minutes: 25
