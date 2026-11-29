@@ -75,8 +75,7 @@ printf '%s\\n' "go $*" >> "$SPEC_LEGS_ARGV"
 echo $$ > "$SPEC_LEGS_GO_PID"
 grep '^SigBlk:' /proc/self/status >> "$SPEC_LEGS_SIGBLK"
 [ "$1" = "-C" ] && exit 0
-: > "$SPEC_LEGS_READY"
-sh -c 'echo $$ > "$SPEC_LEGS_DESCENDANT"; grep "^SigBlk:" /proc/self/status >> "$SPEC_LEGS_SIGBLK"; sleep 30' &
+sh -c 'echo $$ > "$SPEC_LEGS_DESCENDANT"; grep "^SigBlk:" /proc/self/status >> "$SPEC_LEGS_SIGBLK"; : > "$SPEC_LEGS_READY"; sleep 30' &
 wait
 """
 
