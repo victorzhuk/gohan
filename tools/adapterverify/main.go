@@ -157,7 +157,7 @@ var expectedRoots = map[string]string{
 	"e2b":         "v0.2.0",
 	"eino":        "v0.4.1",
 	"httpapi":     "v0.4.1",
-	"jev":         "v0.2.0",
+	"jev":         "v0.4.1",
 	"langfuse":    "v0.4.1",
 	"lispico":     "v0.2.0",
 	"mcp":         "v0.4.1",
