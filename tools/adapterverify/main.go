@@ -160,7 +160,7 @@ var expectedRoots = map[string]string{
 	"jev":         "v0.2.0",
 	"langfuse":    "v0.4.1",
 	"lispico":     "v0.2.0",
-	"mcp":         "v0.3.0",
+	"mcp":         "v0.4.1",
 	"openai":      "v0.2.0",
 	"openfeature": "v0.3.0",
 	"otel":        "v0.3.0",
