@@ -308,3 +308,19 @@ func TestEmbeddedSecretTaints(t *testing.T) {
 		}
 	})
 }
+
+func TestEvaluateReportSortedByArgument(t *testing.T) {
+	secret := strings.Repeat("sorted-taint-val-", 4)
+	ctx := window(toolResultBlock(types.OriginTool, "leak", "record "+secret))
+	args := `{"c":"` + secret + `","a":"` + secret + `","b":"` + secret + `"}`
+	_, taints, _ := run(t, ctx, Default(), untrustedSpec(), args)
+	if len(taints) != 3 {
+		t.Fatalf("taints = %+v, want one per argument path", taints)
+	}
+	for i, want := range []string{"a", "b", "c"} {
+		if taints[i].Arg != want {
+			t.Fatalf("taints[%d].Arg = %q, want %q (report order: %q, %q, %q)",
+				i, taints[i].Arg, want, taints[0].Arg, taints[1].Arg, taints[2].Arg)
+		}
+	}
+}

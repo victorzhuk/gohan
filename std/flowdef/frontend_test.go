@@ -329,6 +329,74 @@ steps:
 	}
 }
 
+func TestParseYAMLDocNumbersAreJSONNumbers(t *testing.T) {
+	const src = `name: numbers
+steps:
+  - id: call
+    kind: call
+    call:
+      kind: tool
+      name: ledger.charge
+      out:
+        doc:
+          minimum: 0.5
+          maximum: 1e3
+          ratio: 1.0
+          label: "1.5"
+`
+	def, err := New().Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(def.Steps[0].Call.Out.Doc))
+	dec.UseNumber()
+	var got any
+	if err := dec.Decode(&got); err != nil {
+		t.Fatalf("decode doc: %v", err)
+	}
+	want := map[string]any{
+		"maximum": json.Number("1e3"),
+		"minimum": json.Number("0.5"),
+		"ratio":   json.Number("1.0"),
+		"label":   "1.5",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("doc decodes to %+v, want %+v", got, want)
+	}
+}
+
+func TestParseYAMLQuotedHashAndEscapedQuoteInSequence(t *testing.T) {
+	const src = `name: quoted
+steps:
+  - id: call
+    kind: call
+    call:
+      kind: tool
+      name: ledger.charge
+      out:
+        doc:
+          - note: "a # b"
+          - note: "escaped \"quote\": ok"
+`
+	def, err := New().Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(def.Steps[0].Call.Out.Doc))
+	dec.UseNumber()
+	var got any
+	if err := dec.Decode(&got); err != nil {
+		t.Fatalf("decode doc: %v", err)
+	}
+	want := []any{
+		map[string]any{"note": "a # b"},
+		map[string]any{"note": `escaped "quote": ok`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("doc decodes to %#v, want %#v", got, want)
+	}
+}
+
 func TestParseRejects(t *testing.T) {
 	tests := []struct {
 		name    string

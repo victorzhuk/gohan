@@ -110,6 +110,18 @@ func TestHeuristic(t *testing.T) {
 	})
 }
 
+// The comment on textTokens documents the density boundary with these
+// examples: appending ASCII to "αaaa" crosses the quarter non-ASCII
+// threshold, switching the divisor from 2 to 4 and lowering the count.
+func TestTextTokensDocumentedThreshold(t *testing.T) {
+	if got := textTokens("αaaa"); got != 3 {
+		t.Fatalf("textTokens(%q) = %d, want 3", "αaaa", got)
+	}
+	if got := textTokens("αaaaaaa"); got != 2 {
+		t.Fatalf("textTokens(%q) = %d, want 2", "αaaaaaa", got)
+	}
+}
+
 func repeat(s string, n int) string {
 	out := make([]byte, 0, len(s)*n)
 	for range n {

@@ -151,6 +151,8 @@ func rootKind(v any) string {
 		return "a string"
 	case int64:
 		return "an integer"
+	case json.Number:
+		return "a number"
 	case bool:
 		return "a boolean"
 	case nil:

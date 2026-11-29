@@ -1,0 +1,85 @@
+# Readiness review findings, 2026-11-29
+
+Baseline: signed root `88a827cbb6b8692e8ad36dbecb5c5a59a80bc0c9`. `A` refers to `harden-property-tests`. `B` refers to `publish-adapters-for-root-v0-4-1`. An open row names its planned resolution if one exists.
+
+## Consumer proof
+
+The public-proxy-only `v0.4.0` smoke used a fresh module with `GOWORK=off`, Go 1.27.4 and no replacements. `go mod download -json` reported `v0.4.0`, `Sum` `h1:8AKrz8SvUKib/V3mBxa4zIqIb4MIWsA2xU7wRTn5jPc=` and `GoModSum` `h1:XMvz6VbTXbIlHOBwdsz2biHzOW5cWCopafw9lOg6hDw=`. `go list -m` printed `v0.4.0 <nil>`. All `core`, `std` and `testkit` packages built. The quickstart printed `Hello, quickstart!`.
+
+Run directory: `scratchpad/gohan-v040-consumer.bs6iGj9B/`. Download paths within it: `modcache/cache/download/github.com/victorzhuk/gohan/@v/v0.4.0.info`, `v0.4.0.mod` and `v0.4.0.zip` in that same directory. The extracted module was in `modcache/github.com/victorzhuk/gohan@v0.4.0`.
+
+The baseline adapter inventory reported `jev`, `mcp`, `openfeature` and `otel` eligible, 12 pending and `e2b` blocked on live credentials and network transport.
+
+## ConsumerReadiness
+
+| Sev | Finding | Evidence | State |
+|---|---|---|---|
+| medium | Install and release docs deny the published root (ADOPT-01 to ADOPT-03) | `README.md:20,73,115`, `CHANGELOG.md:9`, `architecture.md:218,236,247,258,277`, `compatibility.md:13-14` | open (B task 8.1) |
+| medium | Additive-only after M2 contradicts v0.4.0 breaks (ADOPT-04) | `architecture.md:285`, `risks.md:21`, `compatibility.md:7,72` | open (B task 8.1) |
+| medium | Go floor bump and migration entries lack instructions (ADOPT-05, ADOPT-06) | `CHANGELOG.md:15,38-50`, published `v0.3.0.mod` | open (A task 5.1, B task 8.2) |
+| medium | Quickstart offline wording omits build prerequisites (ADOPT-09) | `README.md:40` | open (B task 8.1) |
+| medium | Exported default tables alias stack cfg (ADOPT-07) | `std/defaults.go:18`, `core/build_options.go:84-86` | accepted (documented data customized before `Build`) |
+| medium | `skills.Wire` and nil options can panic (ADOPT-08) | `std/skills/skills.go:170`, `core/build.go:216`, `core/tool.go:181` | accepted (documented intent and caller error) |
+
+Totals: 4 open, 2 accepted.
+
+## ConsumerSecurity
+
+| Sev | Finding | Evidence | State |
+|---|---|---|---|
+| medium | `DecodeJSON` has no size or step limit (F1) | `core/flowdef/flowdef.go:194` | fixed (A task 2.6, documentation) |
+| medium | Tool arguments have no general byte or depth cap (F2) | `core/types/tool_args.go:27` | open (needs a tools spec decision) |
+| medium | `ExplainHandler` serves prompts without auth (F3) | `std/explain_handler.go:12-37` | fixed (A task 2.6, documentation) |
+| low | Unbounded skill file reads (F4) | `std/skills/fs.go:171,380` | open (operator-deployed tree, cap needs a skills spec decision) |
+| info | Root expression budgets are opt-in (F5) | `std/flow/defcompile.go:212-217` | accepted (adapters enforce their own limits) |
+
+Totals: 2 fixed, 2 open, 1 accepted.
+
+## RapidOracle
+
+| Sev | Finding | Evidence | State |
+|---|---|---|---|
+| medium | The pinned manifest round trip cannot detect semantic drift (QR-02) | `std/manifest.go:45-69` | fixed (A task 3.2) |
+| low | Documented token threshold is unasserted (N4) | `std/tokens/heuristic.go:22-27` | fixed (A task 3.7) |
+| low | Frontend lacks a regression for both quoted sequence counterexamples (N6) | `std/flowdef/frontend_test.go` | fixed (A task 3.8) |
+| info | `DecodeJSON` success path has no property (QR-09) | `decode_property_test.go` | accepted (stdlib decoding and unknown-field refusal, covered by A task 3.3) |
+
+Totals: 3 fixed, 1 accepted.
+
+## RapidGenerator
+
+| Sev | Finding | Evidence | State |
+|---|---|---|---|
+| medium | Three enum generators draw undefined values (QR-01) | `message_property_test.go:63`, `manifest_property_test.go:65,67` | fixed (A tasks 3.1, 3.2) |
+| low | Message generator excludes numbers and control characters (N5) | `message_property_test.go:13-49`; pins confirm `Meta` numbers decode as `float64` and nil `Blocks` decode as a non-nil empty slice | fixed (A task 3.1) |
+| low | Retry loops, unreachable `Fatalf` and inconsistent file name (QR-03 to QR-05) | `std/flowdef/frontend_property_test.go`, `std/internal/yamlmini/yamlmini_property_test.go` | fixed (A tasks 3.3, 3.4) |
+| low | Shared-generator rule conflicts with depguard (QR-06) | `docs/design/testing.md:9`, `.golangci.yml` `rapid-test-only` | fixed (A task 4.3) |
+| low | CI runs 20 draws and no deep sweep (QR-08) | `task test:properties` passed all 16 properties at 1000 draws each; workflow syntax passed `actionlint` | open (A task 4.1 verified; task 4.2 awaits hosted PR evidence) |
+| info | Recursive `any` generators have no hard depth bound (QR-07) | `message_property_test.go:40-49` | accepted (probabilistically bounded, as in `std/state`) |
+
+Totals: 4 fixed, 1 open, 1 accepted.
+
+## CodecGaps
+
+| Sev | Finding | Evidence | State |
+|---|---|---|---|
+| medium | YAML and JSON disagree on fractional numbers (N1) | `parseScalar` and `TestFrontendJSONAndYAMLAgreeProperty` with generated floats | fixed (A tasks 2.4, 3.3) |
+| medium | `canonicalSchema` rounds doc numbers through `float64` (N2) | `core/flowdef/flowdef.go` `canonicalSchema` | fixed (A task 2.5) |
+| low | Canonical flow JSON changed nil switch cases to an empty array | `TestFrontendCanonicalStableProperty`, seed `442202318932073749`; `TestCanonicalJSONPreservesNilSwitchCases` pins both forms | fixed (A task 3.3) |
+| medium | `Parse` and `Decode` key grammars differ (N3) | `yamlmini.go:113`, `decode.go:53` | accepted (restricted front matter has its own contract, both fail fast) |
+| low | Uncanonicalizable arguments share a fingerprint (gap-2) | `core/tool_fingerprint.go:27` | fixed (A task 2.2) |
+| low | Taint report order depends on map iteration (gap-7) | `std/taint/taint.go:72`, `native_conversation.go:229` | fixed (A task 2.3) |
+| info | Candidate properties: redact round trip, cache key framing, checkpoint envelope, notice codecs (gap-3, gap-4, gap-5, gap-8) | `std/redact`, `std/cache`, `core/checkpoint_envelope.go`, `core/types/event.go` | open (not needed for this release) |
+
+Totals: 5 fixed, 1 open, 1 accepted.
+
+## Driver
+
+| Sev | Finding | Evidence | State |
+|---|---|---|---|
+| low | `CanonicalJSONValue` has unbounded decimal expansion | `exact_json.go` `canonicalNumber`, journal, approval and fingerprint callers | fixed (A task 2.1) |
+| low | Tool results with invalid UTF-8 are not validated | Validation is confined to tool arguments | open (needs a tools spec decision) |
+| info | 16 adapters lack independent v0.4.x qualification | `tools/adapterverify/main.go:151-170` | open (change B) |
+| info | Docker fixture assumes a `go.work` ancestor | `adapter/docker/baseimage_test.go:12-37` | open (B task 7.2) |
+
+Totals: 1 fixed, 3 open.

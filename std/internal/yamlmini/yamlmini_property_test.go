@@ -1,6 +1,7 @@
 package yamlmini
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -66,6 +67,10 @@ func checkValue(tb fataler, v any, depth int) {
 	}
 	switch t := v.(type) {
 	case nil, string, int64, bool:
+	case json.Number:
+		if text := string(t); !jsonNumberRe.MatchString(text) || plainIntRe.MatchString(text) {
+			tb.Fatalf("decoded json.Number %q is not a non-integer JSON number", text)
+		}
 	case []any:
 		for _, item := range t {
 			checkValue(tb, item, depth+1)
@@ -102,8 +107,8 @@ type entrySpec struct {
 }
 
 func plainRunes() []rune {
-	runes := make([]rune, 0, 0x7E-0x21+1+6)
-	for r := rune(0x21); r <= 0x7E; r++ {
+	runes := make([]rune, 0, 0x7E-0x20+1+6)
+	for r := rune(0x20); r <= 0x7E; r++ {
 		runes = append(runes, r)
 	}
 	return append(runes, []rune("éü日本語🙂")...)
@@ -121,35 +126,47 @@ func keyGen() *rapid.Generator[string] {
 	})
 }
 
-func plainTextGen() *rapid.Generator[string] {
-	elem := rapid.RuneFrom(plainRunes())
+// wordGen draws one plain word: a head rune outside the parser marker set,
+// then 1 to 24 body runes. Trailing spaces are trimmed because Parse trims
+// value and item boundaries, so a word carries interior spaces only.
+func wordGen(head, body []rune, label string) *rapid.Generator[string] {
+	h := rapid.RuneFrom(head)
+	b := rapid.RuneFrom(body)
 	return rapid.Custom(func(t *rapid.T) string {
-		for {
-			s := rapid.StringOfN(elem, 1, 24, 64).Draw(t, "text")
-			if !strings.ContainsRune("&*|>[", rune(s[0])) {
-				return s
-			}
+		w := string(h.Draw(t, label+" head"))
+		for i, n := 0, rapid.IntRange(1, 24).Draw(t, label+" n"); i < n; i++ {
+			w += string(b.Draw(t, label+" rune"))
 		}
+		return strings.TrimRight(w, " ")
+	})
+}
+
+func plainTextGen() *rapid.Generator[string] {
+	runes := plainRunes()
+	head := runesExcept(runes, "&*|>[ ")
+	return rapid.Custom(func(t *rapid.T) string {
+		words := rapid.SliceOfN(wordGen(head, runes, "plain"), 1, 4).Draw(t, "words")
+		return strings.Join(words, " ")
 	})
 }
 
 func inlineItemGen() *rapid.Generator[string] {
-	var runes []rune
-	for _, r := range plainRunes() {
-		if r == ',' || r == '[' || r == ']' {
-			continue
-		}
-		runes = append(runes, r)
-	}
-	elem := rapid.RuneFrom(runes)
+	runes := runesExcept(plainRunes(), ",[]")
+	head := runesExcept(runes, "&*|>[ ")
 	return rapid.Custom(func(t *rapid.T) string {
-		for {
-			s := rapid.StringOfN(elem, 1, 24, 64).Draw(t, "item")
-			if !strings.ContainsRune("&*|>[", rune(s[0])) {
-				return s
-			}
-		}
+		words := rapid.SliceOfN(wordGen(head, runes, "inline"), 1, 4).Draw(t, "words")
+		return strings.Join(words, " ")
 	})
+}
+
+func runesExcept(runes []rune, except string) []rune {
+	out := make([]rune, 0, len(runes))
+	for _, r := range runes {
+		if !strings.ContainsRune(except, r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func entrySpecGen() *rapid.Generator[entrySpec] {

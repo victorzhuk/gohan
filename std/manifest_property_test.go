@@ -3,6 +3,7 @@ package std_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -62,9 +63,9 @@ func toolSpecGen() *rapid.Generator[types.ToolSpec] {
 			Name:           identifierGen().Draw(t, "name"),
 			Description:    descriptionGen().Draw(t, "description"),
 			Schema:         schemaGen().Draw(t, "schema"),
-			Effect:         types.Effect(rapid.IntRange(0, 3).Draw(t, "effect")),
+			Effect:         types.Effect(rapid.IntRange(0, 2).Draw(t, "effect")),
 			RequiredScopes: scopesGen().Draw(t, "scopes"),
-			Trust:          types.Trust(rapid.IntRange(0, 2).Draw(t, "trust")),
+			Trust:          types.Trust(rapid.IntRange(0, 1).Draw(t, "trust")),
 		}
 	})
 }
@@ -117,6 +118,55 @@ func TestManifestOrderIndependentProperty(t *testing.T) {
 		}
 		if !bytes.Equal(forward, backward) || !bytes.Equal(forward, byName) {
 			t.Fatalf("marshal depends on input order:\n%s\n%s\n%s", forward, backward, byName)
+		}
+	})
+}
+
+func TestManifestDriftProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		specs := toolSpecsGen(1, 12).Draw(t, "specs")
+		data, err := std.MarshalManifest(specs)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		pinned, err := std.ParseManifest(data)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if err := std.CheckPinnedManifest(pinned, std.ManifestOf(specs)); err != nil {
+			t.Fatalf("unchanged set must pass: %v", err)
+		}
+
+		mutated := slices.Clone(specs)
+		idx := rapid.IntRange(0, len(mutated)-1).Draw(t, "spec")
+		spec := mutated[idx]
+		switch rapid.IntRange(0, 3).Draw(t, "mutation") {
+		case 0:
+			spec.Description += "x"
+		case 1:
+			spec.Effect = (spec.Effect + 1) % 3
+		case 2:
+			scopes := slices.Clone(spec.RequiredScopes)
+			if len(scopes) == 0 {
+				scopes = []string{"scope:drift"}
+			} else {
+				scopes[0] += "_x"
+			}
+			spec.RequiredScopes = scopes
+		case 3:
+			spec.Trust = (spec.Trust + 1) % 2
+		}
+		mutated[idx] = spec
+
+		var drift types.ErrManifestDrift
+		if err := std.CheckPinnedManifest(pinned, std.ManifestOf(mutated)); !errors.As(err, &drift) {
+			t.Fatalf("error = %v, want ErrManifestDrift for %q", err, spec.Name)
+		}
+		if drift.Tool != spec.Name {
+			t.Fatalf("Tool = %q, want %q", drift.Tool, spec.Name)
+		}
+		if err := std.CheckPinnedManifest(pinned, std.ManifestOf(specs)); err != nil {
+			t.Fatalf("mutation touched the drawn specs: %v", err)
 		}
 	})
 }

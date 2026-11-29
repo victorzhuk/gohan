@@ -1,6 +1,7 @@
 package yamlmini
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -9,7 +10,8 @@ import (
 )
 
 // Decode parses one restricted YAML document. Mappings decode to
-// map[string]any, sequences to []any, scalars to string, int64, bool or nil.
+// map[string]any, sequences to []any, scalars to string, int64, json.Number
+// (a non-integer JSON number, kept verbatim), bool or nil.
 func Decode(src []byte) (any, error) {
 	lines, err := splitLines(src)
 	if err != nil {
@@ -50,8 +52,10 @@ const maxDepth = 64
 var ErrDepthExceeded = errors.New("nesting depth exceeds 64")
 
 var (
-	mapKeyRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	plainIntRe = regexp.MustCompile(`^-?[0-9]+$`)
+	mapKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	// JSON integral spelling; leading-zero forms fall through to strings.
+	plainIntRe   = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+	jsonNumberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 )
 
 func splitLines(src []byte) ([]line, error) {
@@ -303,6 +307,9 @@ func parseScalar(s string, no int) (any, error) {
 			return nil, errAt(no, "invalid integer")
 		}
 		return v, nil
+	}
+	if jsonNumberRe.MatchString(s) {
+		return json.Number(s), nil
 	}
 	return s, nil
 }

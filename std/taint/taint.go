@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -77,6 +78,8 @@ func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Teleme
 			taints = append(taints, types.ArgTaint{Arg: path, Origins: []types.Origin{s.origin}, Match: value})
 		}
 	}
+	// Sort the report by argument path: consumers surface taints[0] as the deny reason, which must not follow map iteration order.
+	slices.SortStableFunc(taints, func(a, b types.ArgTaint) int { return strings.Compare(a.Arg, b.Arg) })
 	if len(taints) == 0 {
 		return types.TaintAllow, nil
 	}

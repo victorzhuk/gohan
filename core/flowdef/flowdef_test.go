@@ -207,6 +207,77 @@ func TestCanonicalJSONRejectsInvalidDoc(t *testing.T) {
 	}
 }
 
+func TestCanonicalJSONKeepsDocNumbersVerbatim(t *testing.T) {
+	def := validDef()
+	def.Steps[1].Call.Out.Doc = json.RawMessage(
+		`{"n":12345678901234567890,"e":1e400,"small":0.5,"sorted":1,"a":2}`,
+	)
+	got, err := CanonicalJSON(def)
+	if err != nil {
+		t.Fatalf("CanonicalJSON() error = %v", err)
+	}
+	const wantDoc = `"out":{"doc":{"a":2,"e":1e400,"n":12345678901234567890,"small":0.5,"sorted":1}}`
+	if !strings.Contains(string(got), wantDoc) {
+		t.Fatalf("doc numbers changed in canonical bytes:\ngot:  %s\nwant: %s", got, wantDoc)
+	}
+
+	for _, doc := range []string{
+		`{}{}`,
+		`{"type":"object"}}`,
+		`{"type":"object"}]`,
+	} {
+		trailing := validDef()
+		trailing.Steps[1].Call.In.Doc = json.RawMessage(doc)
+		if _, err := CanonicalJSON(trailing); err == nil {
+			t.Fatalf("want trailing data refused: %s", doc)
+		}
+	}
+}
+
+func TestCanonicalJSONPreservesNilSwitchCases(t *testing.T) {
+	build := func(cases []Case) Definition {
+		return Definition{
+			Name: "route",
+			Steps: []Step{
+				{ID: "route", Kind: StepSwitch, Switch: &SwitchStep{Expr: "kind", Cases: cases}},
+			},
+		}
+	}
+	if err := Validate(build(nil)); err == nil {
+		t.Fatal("want Validate to refuse a caseless switch")
+	}
+	nilCases, err := CanonicalJSON(build(nil))
+	if err != nil {
+		t.Fatalf("canonical: %v", err)
+	}
+	const nilWant = `{"name":"route","steps":[{"id":"route","kind":"switch","switch":{"expr":"kind","cases":null}}]}`
+	if string(nilCases) != nilWant {
+		t.Fatalf("canonical bytes dropped nil cases:\n got %s\nwant %s", nilCases, nilWant)
+	}
+	back, err := DecodeJSON(nilCases)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !reflect.DeepEqual(back, build(nil)) {
+		t.Fatalf("round trip lost nil cases:\n got %#v\nwant %#v", back, build(nil))
+	}
+	emptyCases, err := CanonicalJSON(build([]Case{}))
+	if err != nil {
+		t.Fatalf("canonical: %v", err)
+	}
+	const emptyWant = `{"name":"route","steps":[{"id":"route","kind":"switch","switch":{"expr":"kind","cases":[]}}]}`
+	if string(emptyCases) != emptyWant {
+		t.Fatalf("canonical bytes changed non-nil empty cases:\n got %s\nwant %s", emptyCases, emptyWant)
+	}
+	back, err = DecodeJSON(emptyCases)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if back.Steps[0].Switch.Cases == nil || len(back.Steps[0].Switch.Cases) != 0 {
+		t.Fatalf("round trip lost non-nil empty cases: %#v", back.Steps[0].Switch.Cases)
+	}
+}
+
 func TestDecodeJSONRefusesUnknownKeys(t *testing.T) {
 	top := `{"name":"demo","steps":[],"surprise":1}`
 	if _, err := DecodeJSON([]byte(top)); err == nil {

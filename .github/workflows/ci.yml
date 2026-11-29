@@ -82,6 +82,8 @@ jobs:
           test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
           docker image inspect alpine:3.23 > /dev/null
       - run: task test:race
+      - run: task test:properties
+        timeout-minutes: 15
       - run: go -C examples test -timeout 2m -short ./quickstart/ -run TestQuickstartOffline -v
       - run: task examples:run
 

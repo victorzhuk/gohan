@@ -18,7 +18,7 @@ import (
 	"pgregory.net/rapid"
 )
 
-var plainIntRe = regexp.MustCompile(`^-?[0-9]+$`)
+var jsonNumberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 
 var flowRunes = flowAlphabet()
 
@@ -34,14 +34,8 @@ func flowStringGen() *rapid.Generator[string] {
 	return rapid.StringOfN(rapid.RuneFrom(flowRunes), 0, 16, 64)
 }
 
-func required(g *rapid.Generator[string]) *rapid.Generator[string] {
-	return rapid.Custom(func(t *rapid.T) string {
-		for {
-			if s := g.Draw(t, "s"); s != "" {
-				return s
-			}
-		}
-	})
+func nonEmptyStringGen() *rapid.Generator[string] {
+	return rapid.StringOfN(rapid.RuneFrom(flowRunes), 1, 16, 64)
 }
 
 // docKeyGen stays inside the YAML mapping grammar: keys render unquoted and
@@ -58,9 +52,20 @@ func docKeyGen() *rapid.Generator[string] {
 	})
 }
 
+// docFloatGen replaces a drawn negative zero with zero: -0 would decode as
+// an integer on the YAML path and as json.Number on the JSON path.
+var docFloatGen = rapid.Custom(func(t *rapid.T) float64 {
+	f := rapid.Float64Range(-1e6, 1e6).Draw(t, "float")
+	if f == 0 {
+		return 0
+	}
+	return f
+}).AsAny()
+
 var docScalarGen = rapid.OneOf(
 	flowStringGen().AsAny(),
 	rapid.Int64Range(-1<<40, 1<<40).AsAny(),
+	docFloatGen,
 	rapid.Bool().AsAny(),
 )
 
@@ -78,7 +83,7 @@ func docRawGen() *rapid.Generator[json.RawMessage] {
 		).Draw(t, "doc")
 		data, err := json.Marshal(v)
 		if err != nil {
-			t.Fatalf("marshal schema doc: %v", err)
+			panic("docRawGen: " + err.Error())
 		}
 		return data
 	})
@@ -131,10 +136,10 @@ func switchGen(depth int) *rapid.Generator[*model.SwitchStep] {
 	return rapid.Custom(func(t *rapid.T) *model.SwitchStep {
 		sw := &model.SwitchStep{}
 		if rapid.Bool().Draw(t, "byExpr") {
-			sw.Expr = required(flowStringGen()).Draw(t, "expr")
+			sw.Expr = nonEmptyStringGen().Draw(t, "expr")
 		} else {
 			sw.Classify = &model.ClassifyStep{
-				Profile: required(flowStringGen()).Draw(t, "profile"),
+				Profile: nonEmptyStringGen().Draw(t, "profile"),
 				Labels:  rapid.SliceOfN(flowStringGen(), 1, 3).Draw(t, "labels"),
 			}
 		}
@@ -148,7 +153,7 @@ func switchGen(depth int) *rapid.Generator[*model.SwitchStep] {
 func stepGen(depth int) *rapid.Generator[model.Step] {
 	return rapid.Custom(func(t *rapid.T) model.Step {
 		s := model.Step{
-			ID:     required(flowStringGen()).Draw(t, "id"),
+			ID:     nonEmptyStringGen().Draw(t, "id"),
 			Kind:   rapid.SampledFrom(stepKinds).Draw(t, "kind"),
 			Input:  flowStringGen().Draw(t, "input"),
 			Output: flowStringGen().Draw(t, "output"),
@@ -157,7 +162,7 @@ func stepGen(depth int) *rapid.Generator[model.Step] {
 		case model.StepCall:
 			s.Call = &model.CallStep{
 				Kind:     rapid.SampledFrom([]model.CallKind{model.CallFlow, model.CallTool, model.CallModel}).Draw(t, "callKind"),
-				Name:     required(flowStringGen()).Draw(t, "callName"),
+				Name:     nonEmptyStringGen().Draw(t, "callName"),
 				In:       schemaGen().Draw(t, "in"),
 				Out:      schemaGen().Draw(t, "out"),
 				Approval: rapid.Bool().Draw(t, "approval"),
@@ -306,8 +311,8 @@ func renderScalar(v any) (text string, isNil bool, err error) {
 	case bool:
 		return strconv.FormatBool(t), false, nil
 	case json.Number:
-		if !plainIntRe.MatchString(string(t)) {
-			return "", false, errors.New("non-integer number")
+		if !jsonNumberRe.MatchString(string(t)) {
+			panic("renderScalar: " + string(t) + " is not a JSON number")
 		}
 		return string(t), false, nil
 	default:
@@ -378,6 +383,32 @@ func TestFrontendLayoutInvariantProperty(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, def) {
 			t.Fatalf("layout invariant mismatch:\n got %#v\nwant %#v", got, def)
+		}
+	})
+}
+
+func TestFrontendCanonicalStableProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		def := definitionGen().Draw(t, "def")
+		canon, err := model.CanonicalJSON(def)
+		if err != nil {
+			t.Fatalf("CanonicalJSON() error = %v", err)
+		}
+		again, err := New().Parse(canon)
+		if err != nil {
+			t.Fatalf("Parse(canonical) error = %v", err)
+		}
+		if !reflect.DeepEqual(again, def) {
+			got, _ := json.Marshal(again)
+			want, _ := json.Marshal(def)
+			t.Fatalf("canonical parse mismatch:\n got %s\nwant %s", got, want)
+		}
+		second, err := model.CanonicalJSON(again)
+		if err != nil {
+			t.Fatalf("CanonicalJSON(again) error = %v", err)
+		}
+		if !bytes.Equal(second, canon) {
+			t.Fatalf("canonical form is not a fixed point:\n%s\n%s", canon, second)
 		}
 	})
 }

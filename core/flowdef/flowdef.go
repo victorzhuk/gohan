@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -191,6 +192,8 @@ func CanonicalJSON(def Definition) ([]byte, error) {
 }
 
 // DecodeJSON parses canonical JSON and refuses unknown keys.
+// DecodeJSON applies no size or step limit. Parse untrusted sources through
+// `std/flowdef.Frontend`, which enforces both.
 func DecodeJSON(src []byte) (Definition, error) {
 	var def Definition
 	dec := json.NewDecoder(bytes.NewReader(src))
@@ -262,14 +265,17 @@ func canonicalStep(s Step) (Step, error) {
 	}
 	if s.Switch != nil {
 		sw := *s.Switch
-		cases := make([]Case, len(sw.Cases))
-		for i := range sw.Cases {
-			cases[i] = sw.Cases[i]
-			if cases[i].Body, err = canonicalBody(cases[i].Body); err != nil {
-				return Step{}, err
+		// nil Cases stay nil: canonicalization encodes, it does not validate.
+		if sw.Cases != nil {
+			cases := make([]Case, len(sw.Cases))
+			for i := range sw.Cases {
+				cases[i] = sw.Cases[i]
+				if cases[i].Body, err = canonicalBody(cases[i].Body); err != nil {
+					return Step{}, err
+				}
 			}
+			sw.Cases = cases
 		}
-		sw.Cases = cases
 		s.Switch = &sw
 	}
 	if s.Try != nil {
@@ -289,9 +295,14 @@ func canonicalSchema(id, field string, sc Schema) (Schema, error) {
 	if len(sc.Doc) == 0 {
 		return sc, nil
 	}
+	dec := json.NewDecoder(bytes.NewReader(sc.Doc))
+	dec.UseNumber()
 	var body any
-	if err := json.Unmarshal(sc.Doc, &body); err != nil {
+	if err := dec.Decode(&body); err != nil {
 		return Schema{}, fmt.Errorf("flowdef: step %q: call %s doc: %w", id, field, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Schema{}, fmt.Errorf("flowdef: step %q: call %s doc: trailing data after the document", id, field)
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

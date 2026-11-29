@@ -4,9 +4,30 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-29
+
+### Root module
+
+#### Fixed
+
+- The YAML front end decodes unquoted fractional and exponent numbers as JSON numbers, so `minimum: 0.5` in a schema doc no longer becomes the string `"0.5"`.
+- `CanonicalJSON` keeps every number in a call schema doc verbatim instead of rounding it through `float64`.
+- `CanonicalJSON` keeps nil switch cases distinct from an empty case list. Validation still rejects switches with no cases.
+- The taint report is ordered by argument path, so the deny reason and audit record no longer depend on map iteration order.
+- `ToolFingerprint` gives arguments it cannot canonicalize a distinct identity per raw argument set instead of one shared identity.
+- `CanonicalJSONValue` refuses numbers whose literal digit count plus absolute exponent exceeds 4096 before big-integer arithmetic. This closes a CPU and memory exhaustion path through model-emitted tool arguments.
+
+#### Breaking
+
+- An unquoted fractional or exponent number in a YAML flow definition now decodes as a number everywhere. Quote the scalar (`"1.5"`) where a string field must keep it.
+
+#### Added
+
+- `task test:properties` runs every root module property with 1000 draws by default. CI runs it on every push and pull request.
+
 ## [0.4.0] - 2026-11-28
 
-The root `v0.4.0` is a cut target, not yet published. Integration changes below describe the checkout, not an integration release. Integrations have independent versions and require separate verification and publication.
+The root `v0.4.0` was published on 2026-11-29. Integration changes below describe the checkout, not an integration release. Integrations have independent versions and require separate verification and publication.
 
 ### Root module
 
@@ -32,6 +53,7 @@ The root `v0.4.0` is a cut target, not yet published. Integration changes below 
 
 #### Breaking
 
+- The minimum Go version rises from `1.27.1` to `1.27.4`. Upgrade the toolchain and CI image before upgrading gohan, or allow Go toolchain selection.
 - `core.NewTool` requires `WithEffect`; omission fails construction with an error naming the tool. Effect-derived risk and an explicit `WithRisk` apply in either option order.
 - Direct `Resume` no longer requires `ResumeReadyLister` on the checkpoints store. It requires `CheckpointResumer` and the runs store's `CheckpointRuns`; recovery still lists ready checkpoints.
 - `Build` rejects a negative `WithStreamBuffer` value. Omitted, zero and positive values are unchanged.
@@ -329,7 +351,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.0...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/victorzhuk/gohan/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/victorzhuk/gohan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/victorzhuk/gohan/releases/tag/v0.3.0
 [0.2.0]: https://github.com/victorzhuk/gohan/releases/tag/v0.2.0

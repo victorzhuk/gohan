@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -88,6 +90,9 @@ func exactNumbers(v any) (any, error) {
 		}
 		return out, nil
 	case json.Number:
+		if err := boundExactNumber(t); err != nil {
+			return nil, err
+		}
 		digits, err := canonicalNumber(t)
 		if err != nil {
 			return nil, err
@@ -124,4 +129,42 @@ func canonicalNumber(n json.Number) (string, error) {
 		return "-" + digits, nil
 	}
 	return digits, nil
+}
+
+// canonicalNumber feeds math/big.Rat, so a literal such as 1e999999999
+// allocates gigabytes before any result exists.
+const maxExactNumberDigits = 4096
+
+// boundExactNumber refuses a number whose exact decimal expansion would
+// exceed maxExactNumberDigits digits, before canonicalNumber allocates for it.
+func boundExactNumber(n json.Number) error {
+	lit := n.String()
+	mantissa := lit
+	exp := 0
+	if i := strings.IndexAny(lit, "eE"); i >= 0 {
+		mantissa = lit[:i]
+		parsed, err := strconv.Atoi(lit[i+1:])
+		if err != nil {
+			return numberRangeError()
+		}
+		exp = parsed
+	}
+	digits := 0
+	for i := range len(mantissa) {
+		if mantissa[i] >= '0' && mantissa[i] <= '9' {
+			digits++
+		}
+	}
+	// Compare signed bounds directly; negating math.MinInt would overflow.
+	if exp > maxExactNumberDigits-digits || exp < digits-maxExactNumberDigits {
+		return numberRangeError()
+	}
+	return nil
+}
+
+func numberRangeError() error {
+	return &ToolArgsError{
+		Reason:  "number_range",
+		Message: "tool arguments carry a number longer than 4096 decimal digits",
+	}
 }

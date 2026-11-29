@@ -31,6 +31,20 @@ func TestToolFingerprintCanonicalizesAllArguments(t *testing.T) {
 	}
 }
 
+func TestToolFingerprintUncanonicalizableArgsStayDistinct(t *testing.T) {
+	spec := types.ToolSpec{Name: "book"}
+	pin := ToolFingerprint(spec, json.RawMessage(`{"a":1e5000}`))
+	pinLarger := ToolFingerprint(spec, json.RawMessage(`{"a":1e6000}`))
+	empty := ToolFingerprint(spec, json.RawMessage(`{}`))
+
+	if pin == pinLarger {
+		t.Fatalf("refused numbers 1e5000 and 1e6000 share fingerprint %q", pin)
+	}
+	if pin == empty || pinLarger == empty {
+		t.Fatalf("refused arguments collapse into the empty-object identity %q", empty)
+	}
+}
+
 func TestToolFingerprintCanonicalizesSelectedArguments(t *testing.T) {
 	spec := types.ToolSpec{Name: "book", FingerprintFields: []string{"date"}}
 	first := json.RawMessage(`{"date":{"month":7,"day":2},"note":"one"}`)

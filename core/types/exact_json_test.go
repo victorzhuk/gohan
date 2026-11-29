@@ -128,3 +128,66 @@ func TestCanonicalJSONExactValues(t *testing.T) {
 		}
 	})
 }
+
+func TestCanonicalJSONRefusesLongNumbers(t *testing.T) {
+	t.Run("exponent past the bound refuses", func(t *testing.T) {
+		_, err := CanonicalJSONValue(json.RawMessage(`{"a":1e4096}`))
+		assertNumberRangeRefused(t, err)
+	})
+
+	t.Run("negative exponent past the bound refuses", func(t *testing.T) {
+		_, err := CanonicalJSONValue(json.RawMessage(`{"a":1e-4096}`))
+		assertNumberRangeRefused(t, err)
+	})
+
+	t.Run("4097 digit integer refuses", func(t *testing.T) {
+		in := `{"a":` + strings.Repeat("5", 4097) + `}`
+		_, err := CanonicalJSONValue(json.RawMessage(in))
+		assertNumberRangeRefused(t, err)
+	})
+
+	t.Run("exponent at the bound expands", func(t *testing.T) {
+		got, err := CanonicalJSONValue(json.RawMessage(`{"a":1e4095}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digits := strings.TrimSuffix(string(got), "}")
+		digits = strings.TrimPrefix(digits, `{"a":`)
+		if want := "1" + strings.Repeat("0", 4095); digits != want {
+			t.Fatalf("canonical number length = %d, want the %d digit expansion", len(digits), len(want))
+		}
+	})
+
+	t.Run("extreme exponent", func(t *testing.T) {
+		_, err := CanonicalJSONValue(json.RawMessage(`{"a":[1e999999999]}`))
+		assertNumberRangeRefused(t, err)
+	})
+
+	t.Run("fractional number stays verbatim", func(t *testing.T) {
+		got, err := CanonicalJSONValue(json.RawMessage(`{"a":1.5}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != `{"a":1.5}` {
+			t.Fatalf("canonical form = %s, want the verbatim number", got)
+		}
+	})
+
+	t.Run("large integer stays verbatim", func(t *testing.T) {
+		got, err := CanonicalJSONValue(json.RawMessage(`{"a":12345678901234567890}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != `{"a":12345678901234567890}` {
+			t.Fatalf("canonical form = %s, want the verbatim number", got)
+		}
+	})
+}
+
+func assertNumberRangeRefused(t *testing.T, err error) {
+	t.Helper()
+	var argsErr *ToolArgsError
+	if err == nil || !errors.As(err, &argsErr) || argsErr.Reason != "number_range" {
+		t.Fatalf("err = %v, want a ToolArgsError with reason number_range", err)
+	}
+}

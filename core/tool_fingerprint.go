@@ -2,6 +2,8 @@ package gohan
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/victorzhuk/gohan/core/stores"
@@ -21,16 +23,23 @@ func WithFingerprintFields(fields ...string) ToolOption {
 // canonical JSON of the arguments the spec's FingerprintFields select.
 // Canonical form sorts object keys and renders every number by its exact
 // value, so equal arguments in any order or spelling share a fingerprint
-// and unequal numbers never collapse into one identity.
+// and unequal numbers never collapse into one identity. Arguments
+// CanonicalJSONValue refuses carry no canonical form; their fingerprint is
+// the version prefix, the tool name, the marker ":unparsed:" and the SHA-256
+// of the raw arguments, so distinct raw argument sets never share an
+// approval identity. FingerprintFields does not narrow that identity.
 func ToolFingerprint(spec types.ToolSpec, args json.RawMessage) stores.Fingerprint {
+	canonical, err := types.CanonicalJSONValue(args)
+	if err != nil {
+		sum := sha256.Sum256(args)
+		return stores.Fingerprint(types.ExactFingerprintVersion + spec.Name + ":unparsed:" + hex.EncodeToString(sum[:]))
+	}
 	obj := map[string]any{}
-	if canonical, err := types.CanonicalJSONValue(args); err == nil {
-		dec := json.NewDecoder(bytes.NewReader(canonical))
-		dec.UseNumber()
-		var full map[string]any
-		if err := dec.Decode(&full); err == nil && full != nil {
-			obj = full
-		}
+	dec := json.NewDecoder(bytes.NewReader(canonical))
+	dec.UseNumber()
+	var full map[string]any
+	if err := dec.Decode(&full); err == nil && full != nil {
+		obj = full
 	}
 	selected := any(obj)
 	if len(spec.FingerprintFields) > 0 {
@@ -42,7 +51,7 @@ func ToolFingerprint(spec types.ToolSpec, args json.RawMessage) stores.Fingerpri
 		}
 		selected = picked
 	}
-	canonical, err := json.Marshal(selected)
+	canonical, err = json.Marshal(selected)
 	if err != nil {
 		canonical = []byte{}
 	}

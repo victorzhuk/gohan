@@ -127,6 +127,13 @@ tasks:
       - go -C adapter/redis test -timeout 30m -tags full ./...
       - go test -timeout 10m -tags full ./...
 
+  # test:properties runs every rapid property with a deep draw count.
+  # -run selects the properties across ./...; packages without one only compile.
+  test:properties:
+    desc: Deep property sweep (RAPID_CHECKS=1000 by default) across the root module
+    cmds:
+      - RAPID_CHECKS={{.RAPID_CHECKS | default 1000}} go test -count=1 -timeout 10m -p 2 -parallel 2 -run 'Property$' ./...
+
   live:engines:
     desc: Start disposable pinned Kafka, Temporal and Zeebe engines on loopback (LIVE_* env on stdout)
     cmds:

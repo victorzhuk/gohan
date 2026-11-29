@@ -1,6 +1,7 @@
 package yamlmini
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -94,6 +95,34 @@ e:
 				"n": nil,
 				"w": nil,
 				"e": nil,
+			},
+		},
+		{
+			name: "json numbers and numeric-looking strings",
+			src: `ratio: 0.5
+big: 1e3
+precise: 1.0
+tiny: 1E-2
+plus: +1.5
+dot: .5
+grouped: 1_000
+negzero: -0
+lead: 01
+neglead: -01
+dotinf: .inf
+`,
+			want: map[string]any{
+				"ratio":   json.Number("0.5"),
+				"big":     json.Number("1e3"),
+				"precise": json.Number("1.0"),
+				"tiny":    json.Number("1E-2"),
+				"plus":    "+1.5",
+				"dot":     ".5",
+				"grouped": "1_000",
+				"negzero": int64(0),
+				"lead":    "01",
+				"neglead": "-01",
+				"dotinf":  ".inf",
 			},
 		},
 		{

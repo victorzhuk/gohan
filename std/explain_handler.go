@@ -12,7 +12,10 @@ import (
 
 // ExplainHandler serves the resolved configuration of one native flow as
 // JSON. It answers from Stack.Explain alone: no provider call runs and no
-// run budget is spent.
+// run budget is spent. The response carries the assembled sample request,
+// including the system instruction and the prompt set. The handler performs
+// no authentication or authorization: mount it behind the service's own
+// access control.
 func ExplainHandler(stack *gohan.Stack) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

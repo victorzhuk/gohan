@@ -17,15 +17,15 @@
 
 ## Install
 
-The next root release is `v0.4.0`. It is a cut target, not yet downloadable. Once published, add it from an existing Go module:
+To install root `v0.4.1` from an existing Go module once the version is available:
 
 ```sh
-go get github.com/victorzhuk/gohan/core@v0.4.0
+go get github.com/victorzhuk/gohan/core@v0.4.1
 ```
 
 Import `github.com/victorzhuk/gohan/core` for the framework and `github.com/victorzhuk/gohan/std` for defaults. Optional integrations are separate modules with independent versions. The root release does not publish them.
 
-Before v1, breaking changes are possible. See the [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28) and [compatibility policy](docs/design/compatibility.md).
+Before v1, breaking changes are possible. See the [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
 
 - [Quickstart](#quickstart)
 - [What is implemented](#what-is-implemented)
@@ -70,7 +70,7 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The last recorded published root is `v0.3.0`; `v0.4.0` is the next cut target, not a published dependency. The `go.mod` pins for `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` are root `v0.3.0`; those for `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` are `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the already-published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer. The verifier requires root `v0.4.0` for `adapter/httpapi`.
+The latest verified published root is `v0.4.0`. This checkout prepares `v0.4.1`. The `go.mod` pins for `agui`, `httpapi`, `langfuse`, `mcp`, `openfeature`, `otel` and `redis` are root `v0.3.0`; those for `adkgo`, `anthropic`, `cel`, `docker`, `e2b`, `eino`, `jev`, `lispico`, `openai` and `postgres` are `v0.2.0`. Adapter first-publication identity is `v0.1.0`; the published `adapter/otel/v0.1.0` is followed by `v0.1.1`. ADR-0173 records the retired local `v1.0.0` drafts. Examples remain a development workspace consumer. The verifier requires root `v0.4.0` for `adapter/httpapi`.
 
 ## Task targets
 

@@ -141,3 +141,40 @@ func TestBlobProviderFields(t *testing.T) {
 		t.Errorf("decoded blob = %#v", got)
 	}
 }
+
+func TestMessageMetaNumbersDecodeAsFloat64(t *testing.T) {
+	orig := Message{Meta: map[string]any{"n": 3}}
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got Message
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	n, ok := got.Meta["n"].(float64)
+	if !ok {
+		t.Fatalf("decoded meta[n] is %T (%#v), want float64", got.Meta["n"], got.Meta["n"])
+	}
+	if n != 3 {
+		t.Errorf("decoded meta[n] = %v, want 3", n)
+	}
+}
+
+func TestMessageNilBlocksRoundTripAsEmpty(t *testing.T) {
+	orig := Message{}
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got Message
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	if got.Blocks == nil {
+		t.Fatalf("nil blocks round tripped as nil, want an empty non-nil slice")
+	}
+	if len(got.Blocks) != 0 {
+		t.Fatalf("nil blocks round tripped as %d blocks, want none", len(got.Blocks))
+	}
+}

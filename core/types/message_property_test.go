@@ -11,18 +11,21 @@ import (
 )
 
 // The wire form is the persisted shape, so the generators never produce
-// request-only Blob provider fields, empty non-nil byte or block slices,
-// non-JSON any values or numbers in any positions: none of them survive a
-// round trip by contract. Block slices, byte slices and Meta maps are never
-// nil either: the codec normalizes nil to empty in both directions.
+// request-only Blob provider fields, empty non-nil byte or block slices or
+// non-JSON any values: none of them survive a round trip by contract.
+// Numbers survive as float64, and Go integer types are not drawn because
+// the wire decodes every number as float64. Block slices, byte slices and
+// Meta maps are never nil either: the codec normalizes nil to empty in
+// both directions.
 
 var safeRunes = safeRuneSet()
 
 func safeRuneSet() []rune {
-	runes := make([]rune, 0, 105)
+	runes := make([]rune, 0, 107)
 	for c := rune(0x20); c <= 0x7E; c++ {
 		runes = append(runes, c)
 	}
+	runes = append(runes, '\n', '\t', '\r')
 	return append(runes, []rune("éüñ日本語🙂Ωж")...)
 }
 
@@ -34,6 +37,18 @@ func bytesGen() *rapid.Generator[[]byte] {
 	return rapid.SliceOfN(rapid.Uint8(), 1, 24)
 }
 
+// numberGen draws finite doubles the wire keeps as float64; a drawn -0
+// collapses to +0 so zero has one identity across a round trip.
+func numberGen() *rapid.Generator[float64] {
+	return rapid.Custom(func(t *rapid.T) float64 {
+		f := rapid.Float64Range(-1e15, 1e15).Draw(t, "number")
+		if f == 0 {
+			return 0
+		}
+		return f
+	})
+}
+
 var anyJSONGen *rapid.Generator[any]
 
 func init() {
@@ -41,6 +56,7 @@ func init() {
 		return rapid.OneOf(
 			rapid.Just[any](nil),
 			rapid.Bool().AsAny(),
+			numberGen().AsAny(),
 			safeStringGen().AsAny(),
 			rapid.SliceOfN(anyJSONGen, 1, 3).AsAny(),
 			rapid.MapOfN(safeStringGen(), anyJSONGen, 1, 4).AsAny(),
@@ -60,7 +76,8 @@ func blockBaseGen() *rapid.Generator[BlockBase] {
 	return rapid.Custom(func(t *rapid.T) BlockBase {
 		return BlockBase{
 			Origin: Origin{
-				Kind: OriginKind(rapid.IntRange(0, 6).Draw(t, "origin kind")),
+				// OriginOperator is the last declared kind.
+				Kind: OriginKind(rapid.IntRange(0, 5).Draw(t, "origin kind")),
 				Name: safeStringGen().Draw(t, "origin name"),
 			},
 			Seq: rapid.Int64Range(0, 1<<40).Draw(t, "seq"),
