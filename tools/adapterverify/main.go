@@ -77,7 +77,7 @@ func (s moduleStatus) String() string {
 var moduleStatuses = map[string]moduleStatus{
 	"adkgo":       {},
 	"agui":        {},
-	"anthropic":   {kind: statusPending, reason: "root v0.2.0 lacks adapter/internal/sse and types.ParseRetryAfter"},
+	"anthropic":   {},
 	"cel":         {kind: statusPending, reason: "root v0.2.0 lacks core/flowdef"},
 	"docker":      {kind: statusPending, reason: "root v0.2.0 lacks types.DeniedAddress"},
 	"e2b":         {kind: statusBlocked, reason: "needs a live E2B cloud credential (E2B_API_KEY) and network transport"},
@@ -151,7 +151,7 @@ var requiredConformance = map[string][]string{
 var expectedRoots = map[string]string{
 	"adkgo":       "v0.4.1",
 	"agui":        "v0.4.1",
-	"anthropic":   "v0.2.0",
+	"anthropic":   "v0.4.1",
 	"cel":         "v0.2.0",
 	"docker":      "v0.2.0",
 	"e2b":         "v0.2.0",
