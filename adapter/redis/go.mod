@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/testcontainers/testcontainers-go/modules/redis v0.44.0
-	github.com/victorzhuk/gohan v0.3.0
+	github.com/victorzhuk/gohan v0.4.1
 )
 
 require (

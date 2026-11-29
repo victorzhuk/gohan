@@ -91,7 +91,7 @@ var moduleStatuses = map[string]moduleStatus{
 	"openfeature": {},
 	"otel":        {},
 	"postgres":    {},
-	"redis":       {kind: statusPending, reason: "root v0.3.0 lacks stores.ErrCompactionPayload and stores.ErrCompactionConflict"},
+	"redis":       {},
 }
 
 // requiredConformance maps a module directory base name to the conformance
@@ -165,7 +165,7 @@ var expectedRoots = map[string]string{
 	"openfeature": "v0.4.1",
 	"otel":        "v0.4.1",
 	"postgres":    "v0.4.1",
-	"redis":       "v0.3.0",
+	"redis":       "v0.4.1",
 }
 
 // expectedRoot returns the published root version the adapter in dir must
