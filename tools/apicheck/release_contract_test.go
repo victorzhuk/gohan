@@ -85,7 +85,8 @@ const fixtureModulePath = "fixture.example/verify"
 // gohanProxyFile writes a file:// GOPROXY root serving synthetic
 // github.com/victorzhuk/gohan modules for the given versions. The stub
 // artifact is a serveable stdlib-only package; it proves runner behavior,
-// not real adapter conformance.
+// not real adapter conformance. Retired pins stay served on purpose: the
+// refusal fixtures require them as deliberately wrong versions.
 func gohanProxyFile(t *testing.T, versions ...string) string {
 	t.Helper()
 	proxy := t.TempDir()
@@ -265,7 +266,9 @@ func TestReleaseVerificationCLI(t *testing.T) {
 		t.Skip("runs go and git subprocesses")
 	}
 
-	proxy := gohanProxyFile(t, "v0.1.0", "v0.2.0")
+	// v0.4.1 is the only release-eligible root pin. The retired v0.2.0
+	// (jev) and v0.3.0 (otel) pins stay served as deliberately wrong pins.
+	proxy := gohanProxyFile(t, "v0.2.0", "v0.3.0", "v0.4.1")
 	before := gitTags(t)
 
 	bin := filepath.Join(t.TempDir(), "adapterverify")
@@ -275,8 +278,9 @@ func TestReleaseVerificationCLI(t *testing.T) {
 		t.Fatalf("build adapterverify: %v\n%s", err, out)
 	}
 
-	// replacement-refused: the replace directive must be refused and named.
-	refused := writeFixtureModule(t, fixtureSpec{dirName: "jev", withReplace: true, rootVersion: "v0.2.0"}, proxy)
+	// replacement-refused: a valid v0.4.1 pin plus a replace directive, so
+	// the replace directive alone is refused and named.
+	refused := writeFixtureModule(t, fixtureSpec{dirName: "jev", withReplace: true, rootVersion: "v0.4.1"}, proxy)
 	out, code := runVerifier(t, bin, refused, proxy)
 	if code == 0 {
 		t.Fatalf("verifier accepted a go.mod with a replace directive; exit 0, output:\n%s", out)
@@ -284,47 +288,61 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	if !strings.Contains(out, fixtureModulePath) {
 		t.Errorf("refusal output does not name the module %s; output:\n%s", fixtureModulePath, out)
 	}
+	if !strings.Contains(out, "replace directive") {
+		t.Errorf("refusal output does not name the replace directive; output:\n%s", out)
+	}
 
-	// wrong-root-refused: a root requirement other than v0.2.0 is refused
-	// before any command rewrites or fetches it.
-	wrongRoot := writeFixtureModule(t, fixtureSpec{dirName: "jev", rootVersion: "v0.1.0"}, proxy)
+	// wrong-root-refused: jev's retired v0.2.0 pin is now a deliberately
+	// wrong pin; a root requirement other than v0.4.1 is refused before any
+	// command rewrites or fetches it.
+	wrongRoot := writeFixtureModule(t, fixtureSpec{dirName: "jev", rootVersion: "v0.2.0"}, proxy)
 	out, code = runVerifier(t, bin, wrongRoot, proxy)
 	if code == 0 {
-		t.Fatalf("verifier accepted a go.mod requiring gohan v0.1.0; exit 0, output:\n%s", out)
+		t.Fatalf("verifier accepted a go.mod requiring gohan v0.2.0; exit 0, output:\n%s", out)
+	}
+	if !strings.Contains(out, "v0.4.1") {
+		t.Errorf("wrong-root refusal does not name the required version v0.4.1; output:\n%s", out)
 	}
 	if !strings.Contains(out, "v0.2.0") {
-		t.Errorf("wrong-root refusal does not name the required version v0.2.0; output:\n%s", out)
+		t.Errorf("wrong-root refusal does not name the refused pin v0.2.0; output:\n%s", out)
 	}
 
-	// otel-expected-root-refused: adapter/otel must pin the published root
-	// carrying its telemetry export contracts, and the refusal names it
-	// before any command rewrites or fetches the manifest.
-	otelWrong := writeFixtureModule(t, fixtureSpec{dirName: "otel", rootVersion: "v0.2.0"}, proxy)
+	// otel-expected-root-refused: adapter/otel must pin the v0.4.1 root
+	// carrying its telemetry export contracts. Its retired v0.3.0 pin stays
+	// served as a deliberately wrong pin, and the refusal names the required
+	// version before any command rewrites or fetches the manifest.
+	otelWrong := writeFixtureModule(t, fixtureSpec{dirName: "otel", rootVersion: "v0.3.0"}, proxy)
 	out, code = runVerifier(t, bin, otelWrong, proxy)
 	if code == 0 {
-		t.Fatalf("verifier accepted adapter/otel pinning root v0.2.0; exit 0, output:\n%s", out)
+		t.Fatalf("verifier accepted adapter/otel pinning root v0.3.0; exit 0, output:\n%s", out)
+	}
+	if !strings.Contains(out, "v0.4.1") {
+		t.Errorf("otel expected-root refusal does not name the required version v0.4.1; output:\n%s", out)
 	}
 	if !strings.Contains(out, "v0.3.0") {
-		t.Errorf("otel expected-root refusal does not name the required version v0.3.0; output:\n%s", out)
+		t.Errorf("otel expected-root refusal does not name the refused pin v0.3.0; output:\n%s", out)
 	}
 
-	// clean-module positive control: direct v0.2.0 root requirement and an
+	// clean-module positive control: direct v0.4.1 root requirement and an
 	// observed passing TestJevDecider stub are accepted.
 	clean := writeFixtureModule(t, fixtureSpec{
 		dirName:      "jev",
-		rootVersion:  "v0.2.0",
+		rootVersion:  "v0.4.1",
 		passingTests: []string{"TestJevDecider"},
 	}, proxy)
 	out, code = runVerifier(t, bin, clean, proxy)
 	if code != 0 {
 		t.Fatalf("verifier refused a clean module copy (positive control failed); exit %d, output:\n%s", code, out)
 	}
+	if !strings.Contains(out, "PASS") {
+		t.Errorf("clean-module run does not report PASS; output:\n%s", out)
+	}
 
 	// missing-required-conformance-refused: an unrelated passing test
 	// cannot satisfy the required entry point.
 	missing := writeFixtureModule(t, fixtureSpec{
 		dirName:      "jev",
-		rootVersion:  "v0.2.0",
+		rootVersion:  "v0.4.1",
 		passingTests: []string{"TestUnrelatedHappiness"},
 	}, proxy)
 	out, code = runVerifier(t, bin, missing, proxy)
@@ -338,7 +356,7 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	// skipped-conformance-refused: a SKIP is not a pass.
 	skipped := writeFixtureModule(t, fixtureSpec{
 		dirName:      "jev",
-		rootVersion:  "v0.2.0",
+		rootVersion:  "v0.4.1",
 		passingTests: []string{"TestOtherHappiness"},
 		skippedTests: []string{"TestJevDecider"},
 	}, proxy)
@@ -348,6 +366,9 @@ func TestReleaseVerificationCLI(t *testing.T) {
 	}
 	if !strings.Contains(out, "skipped") {
 		t.Errorf("skipped-conformance refusal does not state the skip; output:\n%s", out)
+	}
+	if !strings.Contains(out, "TestJevDecider") {
+		t.Errorf("skipped-conformance refusal does not name TestJevDecider; output:\n%s", out)
 	}
 
 	if after := gitTags(t); after != before {
