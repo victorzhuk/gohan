@@ -72,7 +72,7 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 The current published root is [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1); root [`v0.4.0`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.0) was also published on 2026-11-29. Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
-The previously published OpenTelemetry adapter installs with `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.0`. Its `v0.1.1` update and the other 15 qualified adapter releases still require the hosted release checks. `adapter/e2b` is withheld because its conformance needs a live E2B credential and network transport.
+The previously published OpenTelemetry adapter installs with `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.0`. Its `v0.1.1` update and 14 other adapter releases still require hosted checks. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
 
 ## Task targets
 

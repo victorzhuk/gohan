@@ -84,7 +84,7 @@ var moduleStatuses = map[string]moduleStatus{
 	"openai":      {},
 	"openfeature": {},
 	"otel":        {},
-	"postgres":    {},
+	"postgres":    {kind: statusPending, reason: "root v0.4.1 hosted TestMigrations timed out after 10m"},
 	"redis":       {},
 }
 

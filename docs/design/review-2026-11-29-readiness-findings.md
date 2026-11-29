@@ -85,5 +85,6 @@ Totals: 5 fixed, 1 open, 1 accepted.
 | low | Tool results with invalid UTF-8 are not validated | Validation is confined to tool arguments | open (needs a tools spec decision) |
 | info | 16 adapters lack independent v0.4.x qualification | All 16 isolated `task adapters:verify -- -mod adapter/<name>` trials passed with root `v0.4.1` and no replacement. `e2b` retains `v0.2.0`; its live credential and transport are unavailable. | fixed (B task 6.2) |
 | info | Docker fixture assumes a `go.work` ancestor | `adapter/docker/baseimage_test.go` uses the package-relative cache; `task adapters:verify -- -mod adapter/docker` passed from the isolated copy | fixed (B task 7.2) |
+| info | PostgreSQL failed hosted release verification | [PR release verification](https://github.com/victorzhuk/gohan/actions/runs/46264818160/job/141352329072) hit the 10-minute Go test deadline in isolated `TestMigrations`; 15 adapters passed and E2B was skipped. Local isolated PostgreSQL verification passed. | withheld (B task 9.1); checkout retains root `v0.4.1`, no tag |
 
-Totals: 3 fixed, 1 open.
+Totals: 3 fixed, 1 open, 1 withheld.
