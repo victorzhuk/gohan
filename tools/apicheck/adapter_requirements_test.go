@@ -19,15 +19,9 @@ var (
 	replaceRe     = regexp.MustCompile(`^\s*replace\s`)
 )
 
-// expectedRootVersion returns the published root version the adapter named
-// mod must pin. adapter/otel consumes the telemetry export contracts first
-// published in root v0.3.0; every other adapter pins v0.2.0.
-func expectedRootVersion(mod string) string {
-	if mod == "otel" {
-		return "v0.3.0"
-	}
-	return "v0.2.0"
-}
+// expectedRootVersion is the published root version every listed adapter
+// module must pin.
+const expectedRootVersion = "v0.4.1"
 
 func TestAdapterPublishedRequirements(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
@@ -63,7 +57,7 @@ func TestAdapterPublishedRequirements(t *testing.T) {
 				t.Errorf("close go.mod: %v", err)
 			}
 
-			want := expectedRootVersion(mod)
+			want := expectedRootVersion
 			if required != want {
 				t.Errorf("go.mod requires github.com/victorzhuk/gohan %s, want %s", required, want)
 			}
