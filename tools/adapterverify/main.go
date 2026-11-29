@@ -38,12 +38,6 @@ import (
 
 const rootModulePath = "github.com/victorzhuk/gohan"
 
-// httpapiPendingTag is the root release expected to ship httpapi's
-// generated server contracts. The module stays pending until a separately
-// verified published root at that version exists; the pin and the pending
-// status move together.
-const httpapiPendingTag = "v0.4.0"
-
 // moduleStatus records where an adapter module stands on the release path;
 // the zero value is release-eligible, meaning the module is verified in full
 // and any failure fails the run.
@@ -191,7 +185,7 @@ func (m *moduleList) Set(v string) error {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
-	return runIn(".", args, stdout, stderr)
+	return runIn(".", args, moduleStatuses, stdout, stderr)
 }
 
 // runIn verifies the release inventory rooted at root. The default subject
@@ -199,7 +193,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 // directory agree on; -mod narrows it. The default sweep lists pending and
 // blocked modules as SKIP and reports the result incomplete without
 // failing; an explicit -mod request for one reports UNVERIFIED and fails.
-func runIn(root string, args []string, stdout, stderr io.Writer) error {
+func runIn(root string, args []string, statuses map[string]moduleStatus, stdout, stderr io.Writer) error {
 	var mods moduleList
 	set := flag.NewFlagSet("adapterverify", flag.ContinueOnError)
 	set.Var(&mods, "mod", "adapter module directory to verify (repeatable; defaults to all adapter modules)")
@@ -209,7 +203,6 @@ func runIn(root string, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	statuses := moduleStatuses
 	subjects, err := resolveSubjects(root, statuses)
 	if err != nil {
 		return err
