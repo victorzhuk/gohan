@@ -14,6 +14,32 @@ The local M4 gate covered all 939 scenarios. [PR CI](https://github.com/victorzh
 
 The baseline adapter inventory reported `jev`, `mcp`, `openfeature` and `otel` eligible, 12 pending and `e2b` blocked on live credentials and network transport.
 
+### Adapter publication
+
+All 15 tags peel to signed master commit `d10d9244b1ebee401e15931c172257f44dcd432a`. [PR CI](https://github.com/victorzhuk/gohan/actions/runs/46266722177), [performance](https://github.com/victorzhuk/gohan/actions/runs/46266722145), and [master CI](https://github.com/victorzhuk/gohan/actions/runs/46267771529) passed at that commit. The hosted sweep passed 15 and skipped PostgreSQL and E2B. The local M4 gate covered 939/939 scenarios.
+
+Each GitHub release is neither a draft nor a prerelease. The latest release remains root `v0.4.1`. A consumer pass means the public proxy listed the exact tag version, `.info` matched the tagged commit, and a fresh module tidied and built every adapter package with root `v0.4.1` and the listed adapter version. `go list -m` reported `<nil>` replacements for both modules.
+
+| GitHub release | Published (UTC, 2026-11-29) | Verify and publish | Public consumer |
+|---|---|---|---|
+| [adkgo v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/adkgo/v0.1.0) | 13:41:53 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268681891) | pass |
+| [agui v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/agui/v0.1.0) | 13:41:44 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268692941) | pass |
+| [anthropic v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/anthropic/v0.1.0) | 13:41:37 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268706470) | proxy `.info` returns 404 |
+| [cel v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/cel/v0.1.0) | 13:41:49 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268717381) | pass |
+| [docker v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/docker/v0.1.0) | 13:45:31 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268729570) | pass |
+| [eino v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/eino/v0.1.0) | 13:43:01 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268741738) | pass |
+| [httpapi v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/httpapi/v0.1.0) | 13:42:37 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268753032) | pass |
+| [jev v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/jev/v0.1.0) | 13:43:01 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268763675) | pass |
+| [langfuse v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/langfuse/v0.1.0) | 13:43:05 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268797198) | proxy `.info` returns 404 |
+| [lispico v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/lispico/v0.1.0) | 13:43:42 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268835497) | proxy `.info` returns 404 |
+| [mcp v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/mcp/v0.1.0) | 13:44:14 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268846422) | pass |
+| [openai v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/openai/v0.1.0) | 13:43:58 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268857309) | pass |
+| [openfeature v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/openfeature/v0.1.0) | 13:44:27 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268870080) | proxy list and `.info` return 404 |
+| [otel v0.1.1](https://github.com/victorzhuk/gohan/releases/tag/adapter/otel/v0.1.1) | 13:44:25 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268925825) | pass |
+| [redis v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/redis/v0.1.0) | 13:45:10 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268944107) | pass |
+
+The four 404 responses reported that the proxy could not reach GitHub. No direct-origin fallback was used. The proxy and consumer gates for these releases remain open.
+
 ## ConsumerReadiness
 
 | Sev | Finding | Evidence | State |

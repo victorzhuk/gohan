@@ -72,7 +72,23 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 The current published root is [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1); root [`v0.4.0`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.0) was also published on 2026-11-29. Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
-The previously published OpenTelemetry adapter installs with `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.0`. Its `v0.1.1` update and 14 other adapter releases still require hosted checks. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
+These adapter versions built in fresh modules using the public Go proxy and root `v0.4.1`:
+
+| Adapter | Install |
+|---|---|
+| ADK Go | `go get github.com/victorzhuk/gohan/adapter/adkgo@v0.1.0` |
+| AG-UI | `go get github.com/victorzhuk/gohan/adapter/agui@v0.1.0` |
+| CEL | `go get github.com/victorzhuk/gohan/adapter/cel@v0.1.0` |
+| Docker | `go get github.com/victorzhuk/gohan/adapter/docker@v0.1.0` |
+| Eino | `go get github.com/victorzhuk/gohan/adapter/eino@v0.1.0` |
+| HTTP API | `go get github.com/victorzhuk/gohan/adapter/httpapi@v0.1.0` |
+| Jev | `go get github.com/victorzhuk/gohan/adapter/jev@v0.1.0` |
+| MCP | `go get github.com/victorzhuk/gohan/adapter/mcp@v0.1.0` |
+| OpenAI | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.0` |
+| OpenTelemetry | `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.1` |
+| Redis | `go get github.com/victorzhuk/gohan/adapter/redis@v0.1.0` |
+
+Anthropic, Langfuse, Lispico, and OpenFeature `v0.1.0` are published on GitHub, but public Go proxy checks returned 404, so their install commands are not yet verified. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
 
 ## Task targets
 

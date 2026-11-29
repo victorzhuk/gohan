@@ -8,7 +8,20 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 #### Changed
 
-- All 16 eligible adapter modules now require root `v0.4.1`. `adapter/e2b` retains `v0.2.0` and remains blocked on live conformance.
+- `adapter/adkgo/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/agui/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/cel/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/docker/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/eino/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/httpapi/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/jev/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/mcp/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/openai/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/openfeature/v0.1.0` published on GitHub; requires root `v0.4.1`. Public Go proxy verification is pending.
+- `adapter/otel/v0.1.1` published; requires root `v0.4.1`.
+- `adapter/redis/v0.1.0` published; requires root `v0.4.1`.
+- `adapter/anthropic/v0.1.0`, `adapter/langfuse/v0.1.0`, and `adapter/lispico/v0.1.0` published on GitHub; require root `v0.4.1`. Public Go proxy verification is pending.
+- PostgreSQL pins root `v0.4.1` but has no release in this wave. E2B retains `v0.2.0` and remains blocked on live conformance.
 
 #### Fixed
 

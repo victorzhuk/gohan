@@ -12,6 +12,7 @@ Normative process for `github.com/victorzhuk/gohan` and the `adapter/*` modules 
 - Publication evidence, dated 2026-11-10 (ADR-0173): root `v0.2.0` published. `adapter/otel/v0.1.0` was the only published adapter tag at that point. The seven never-pushed local `v1.0.0` draft tags are retired. First adapter releases use `v0.1.0`; `adapter/otel` next publishes `v0.1.1`.
 - Publication evidence, dated 2026-11-15: root `v0.3.0` published (`CHANGELOG.md` `[0.3.0]`, tag `v0.3.0` on origin, module-proxy entry).
 - Publication evidence, dated 2026-11-29: root [`v0.4.0`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.0) and [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1) published. Both versions build in a fresh module via the public Go proxy.
+- Publication evidence, dated 2026-11-29: 15 adapter releases published on GitHub at `d10d9244b1ebee401e15931c172257f44dcd432a`. The [per-tag evidence](review-2026-11-29-readiness-findings.md#adapter-publication) separates the 11 fresh public consumer passes from four proxy failures. PostgreSQL and E2B received no tag.
 
 Per-adapter pins, verifier-required roots and statuses are recorded in [architecture §5](architecture.md#5-repository-layout-and-modules). Run `task adapters:verify -- -list` to inspect the current verifier inventory.
 

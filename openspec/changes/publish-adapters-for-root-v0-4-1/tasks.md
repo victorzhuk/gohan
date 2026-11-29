@@ -11,8 +11,8 @@
 
 - [x] 7.1 Remove `httpapiPendingTag` and give `runIn` an explicit status inventory. Keep fixtures independent of production maps. Verify default skips, explicit pending refusal, mixed outcomes, local-tag immunity, missing witnesses, wrong pins, blocked status and pin/reason maps with `go test -count=1 -timeout 2m -p 2 -parallel 2 ./tools/adapterverify`.
 - [x] 7.2 Resolve `.apk-cache` relative to the Docker package and preserve the missing-index remediation hint. Verify the witness from the verifier's isolated module copy.
-- [ ] 7.3 Provision `APKINDEX.tar.gz` and `alpine:3.23` in CI `release-verify`. Set a 45-minute verifier deadline, 50-minute step timeout and 60-minute job timeout. Verify hosted adapter conformance.
-- [ ] 7.4 Provision the same fixture in release `verify` only for adapter tags. Verify adapter release logs show the fixture checks before the adapter witness.
+- [x] 7.3 Provision `APKINDEX.tar.gz` and `alpine:3.23` in CI `release-verify`. Set a 45-minute verifier deadline, 50-minute step timeout and 60-minute job timeout. Verify hosted adapter conformance.
+- [x] 7.4 Provision the same fixture in release `verify` only for adapter tags. Verify adapter release logs show the fixture checks before the adapter witness.
 
 ## 8. Release and migration docs
 
@@ -22,8 +22,8 @@
 
 ## 9. Release gates and public consumer proof
 
-- [ ] 9.1 Repeat the root local release floor and adapter sweep. Require 16 passes and only the `e2b` skip unless a named contingency applies. Verify the PR and master CI on the exact final SHA. Restore failed hosted candidates to pending and repeat affected gates.
-- [ ] 9.2 Verify each tag and release is absent before tagging. Tag approved adapters at the verified master SHA as `adapter/<name>/v0.1.0`, except `otel` at `v0.1.1`. Push one ref per release run. Verify every peeled SHA. Do not tag examples.
+- [x] 9.1 Repeat the root local release floor and adapter sweep. Require 16 passes and only the `e2b` skip unless a named contingency applies. Verify the PR and master CI on the exact final SHA. Restore failed hosted candidates to pending and repeat affected gates. The final sweep passed 15 adapters and skipped only PostgreSQL (hosted migration test timeout) and E2B (live access).
+- [x] 9.2 Verify each tag and release is absent before tagging. Tag approved adapters at the verified master SHA as `adapter/<name>/v0.1.0`, except `otel` at `v0.1.1`. Push one ref per release run. Verify every peeled SHA. Do not tag examples.
 - [ ] 9.3 Verify each release's `verify` and `publish` jobs, published non-latest GitHub Release, and public proxy version list and origin hash.
 - [ ] 9.4 In a fresh module per published adapter, add a source file importing the adapter and a root package. Fetch its tag and root `v0.4.1` via the public proxy, tidy and build all adapter packages. Verify both versions and no replacement in `go list -m`.
 
