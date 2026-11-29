@@ -78,17 +78,21 @@ These adapter versions built in fresh modules using the public Go proxy and root
 |---|---|
 | ADK Go | `go get github.com/victorzhuk/gohan/adapter/adkgo@v0.1.0` |
 | AG-UI | `go get github.com/victorzhuk/gohan/adapter/agui@v0.1.0` |
+| Anthropic | `go get github.com/victorzhuk/gohan/adapter/anthropic@v0.1.0` |
 | CEL | `go get github.com/victorzhuk/gohan/adapter/cel@v0.1.0` |
 | Docker | `go get github.com/victorzhuk/gohan/adapter/docker@v0.1.0` |
 | Eino | `go get github.com/victorzhuk/gohan/adapter/eino@v0.1.0` |
 | HTTP API | `go get github.com/victorzhuk/gohan/adapter/httpapi@v0.1.0` |
 | Jev | `go get github.com/victorzhuk/gohan/adapter/jev@v0.1.0` |
+| Langfuse | `go get github.com/victorzhuk/gohan/adapter/langfuse@v0.1.0` |
+| Lispico | `go get github.com/victorzhuk/gohan/adapter/lispico@v0.1.0` |
 | MCP | `go get github.com/victorzhuk/gohan/adapter/mcp@v0.1.0` |
 | OpenAI | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.0` |
+| OpenFeature | `go get github.com/victorzhuk/gohan/adapter/openfeature@v0.1.0` |
 | OpenTelemetry | `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.1` |
 | Redis | `go get github.com/victorzhuk/gohan/adapter/redis@v0.1.0` |
 
-Anthropic, Langfuse, Lispico, and OpenFeature `v0.1.0` are published on GitHub, but public Go proxy checks returned 404, so their install commands are not yet verified. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
+All 15 adapter versions from this release wave passed the public Go proxy consumer build and appear above. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
 
 ## Task targets
 

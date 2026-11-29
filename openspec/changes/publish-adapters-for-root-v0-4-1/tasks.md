@@ -16,16 +16,16 @@
 
 ## 8. Release and migration docs
 
-- [ ] 8.1 Reconcile README, architecture, compatibility, risks and testing docs with verified root versions and each adapter's pin, required root, status and published tag or hold reason. Correct the M2 port freeze and quickstart prerequisites. Verify the stale release wording search is clean except changelog history older than v0.4.0.
-- [ ] 8.2 Record adapter publication, behavior changes and the Docker fixture fix under `[Unreleased]`. Complete root v0.4.0 migrations for ledger, grants, private-read isolation, limits, provider errors and `ScopeUser`. Verify each published tag against release and proxy evidence before claiming publication.
+- [x] 8.1 Reconcile README, architecture, compatibility, risks and testing docs with verified root versions and each adapter's pin, required root, status and published tag or hold reason. Correct the M2 port freeze and quickstart prerequisites. Verify the stale release wording search is clean except changelog history older than v0.4.0.
+- [x] 8.2 Record adapter publication, behavior changes and the Docker fixture fix under `[Unreleased]`. Complete root v0.4.0 migrations for ledger, grants, private-read isolation, limits, provider errors and `ScopeUser`. Verify each published tag against release and proxy evidence before claiming publication.
 - [x] 8.3 Verify the README early-development notice is unchanged.
 
 ## 9. Release gates and public consumer proof
 
 - [x] 9.1 Repeat the root local release floor and adapter sweep. Require 16 passes and only the `e2b` skip unless a named contingency applies. Verify the PR and master CI on the exact final SHA. Restore failed hosted candidates to pending and repeat affected gates. The final sweep passed 15 adapters and skipped only PostgreSQL (hosted migration test timeout) and E2B (live access).
 - [x] 9.2 Verify each tag and release is absent before tagging. Tag approved adapters at the verified master SHA as `adapter/<name>/v0.1.0`, except `otel` at `v0.1.1`. Push one ref per release run. Verify every peeled SHA. Do not tag examples.
-- [ ] 9.3 Verify each release's `verify` and `publish` jobs, published non-latest GitHub Release, and public proxy version list and origin hash.
-- [ ] 9.4 In a fresh module per published adapter, add a source file importing the adapter and a root package. Fetch its tag and root `v0.4.1` via the public proxy, tidy and build all adapter packages. Verify both versions and no replacement in `go list -m`.
+- [x] 9.3 Verify each release's `verify` and `publish` jobs, published non-latest GitHub Release, and public proxy version list and origin hash.
+- [x] 9.4 In a fresh module per published adapter, add a source file importing the adapter and a root package. Fetch its tag and root `v0.4.1` via the public proxy, tidy and build all adapter packages. Verify both versions and no replacement in `go list -m`.
 
 ## Workflow follow-up
 

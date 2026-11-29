@@ -24,34 +24,34 @@ Each GitHub release is neither a draft nor a prerelease. The latest release rema
 |---|---|---|---|
 | [adkgo v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/adkgo/v0.1.0) | 13:41:53 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268681891) | pass |
 | [agui v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/agui/v0.1.0) | 13:41:44 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268692941) | pass |
-| [anthropic v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/anthropic/v0.1.0) | 13:41:37 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268706470) | proxy `.info` returns 404 |
+| [anthropic v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/anthropic/v0.1.0) | 13:41:37 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268706470) | pass |
 | [cel v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/cel/v0.1.0) | 13:41:49 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268717381) | pass |
 | [docker v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/docker/v0.1.0) | 13:45:31 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268729570) | pass |
 | [eino v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/eino/v0.1.0) | 13:43:01 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268741738) | pass |
 | [httpapi v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/httpapi/v0.1.0) | 13:42:37 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268753032) | pass |
 | [jev v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/jev/v0.1.0) | 13:43:01 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268763675) | pass |
-| [langfuse v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/langfuse/v0.1.0) | 13:43:05 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268797198) | proxy `.info` returns 404 |
-| [lispico v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/lispico/v0.1.0) | 13:43:42 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268835497) | proxy `.info` returns 404 |
+| [langfuse v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/langfuse/v0.1.0) | 13:43:05 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268797198) | pass |
+| [lispico v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/lispico/v0.1.0) | 13:43:42 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268835497) | pass |
 | [mcp v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/mcp/v0.1.0) | 13:44:14 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268846422) | pass |
 | [openai v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/openai/v0.1.0) | 13:43:58 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268857309) | pass |
-| [openfeature v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/openfeature/v0.1.0) | 13:44:27 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268870080) | proxy list and `.info` return 404 |
+| [openfeature v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/openfeature/v0.1.0) | 13:44:27 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268870080) | pass |
 | [otel v0.1.1](https://github.com/victorzhuk/gohan/releases/tag/adapter/otel/v0.1.1) | 13:44:25 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268925825) | pass |
 | [redis v0.1.0](https://github.com/victorzhuk/gohan/releases/tag/adapter/redis/v0.1.0) | 13:45:10 | [pass](https://github.com/victorzhuk/gohan/actions/runs/46268944107) | pass |
 
-The four 404 responses reported that the proxy could not reach GitHub. No direct-origin fallback was used. The proxy and consumer gates for these releases remain open.
+The four remaining consumer gates closed on 2026-11-29: Anthropic, Langfuse, Lispico, and OpenFeature. All 15 published adapters now pass. No direct-origin fallback was used.
 
 ## ConsumerReadiness
 
 | Sev | Finding | Evidence | State |
 |---|---|---|---|
-| medium | Install and release docs deny the published root (ADOPT-01 to ADOPT-03) | README Install and Modules, architecture §5, and the compatibility publication timeline now state the published root. Adapter publication entries still require tag and proxy evidence. | root wording fixed (B task 8.1) |
+| medium | Install and release docs deny the published root (ADOPT-01 to ADOPT-03) | README Install and Modules, architecture §5, and the compatibility publication timeline now state the published root. The per-tag table above records release and public consumer evidence for all 15 published adapters. | fixed (B task 8.1) |
 | medium | Additive-only after M2 contradicts v0.4.0 breaks (ADOPT-04) | Architecture §5 and the compatibility policy distinguish the port freeze from other v0.x breaks. | fixed (B task 8.1) |
 | medium | Go floor bump and migration entries lack instructions (ADOPT-05, ADOPT-06) | The v0.4.0 changelog records Go 1.27.4 and the migration steps. | fixed (A task 5.1, B task 8.2) |
 | medium | Quickstart offline wording omits build prerequisites (ADOPT-09) | README Quickstart distinguishes build prerequisites from offline execution. | fixed (B task 8.1) |
 | medium | Exported default tables alias stack cfg (ADOPT-07) | `std/defaults.go:18`, `core/build_options.go:84-86` | accepted (documented data customized before `Build`) |
 | medium | `skills.Wire` and nil options can panic (ADOPT-08) | `std/skills/skills.go:170`, `core/build.go:216`, `core/tool.go:181` | accepted (documented intent and caller error) |
 
-Totals: 4 fixed, 2 accepted. Adapter publication documentation remains open.
+Totals: 4 fixed, 2 accepted.
 
 ## ConsumerSecurity
 
