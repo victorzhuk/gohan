@@ -163,7 +163,7 @@ var expectedRoots = map[string]string{
 	"mcp":         "v0.4.1",
 	"openai":      "v0.4.1",
 	"openfeature": "v0.4.1",
-	"otel":        "v0.3.0",
+	"otel":        "v0.4.1",
 	"postgres":    "v0.4.1",
 	"redis":       "v0.3.0",
 }
