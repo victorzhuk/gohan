@@ -62,6 +62,21 @@ func (s *MemoryGrantStore) Find(ctx context.Context, sessionID, tool string, fp 
 	return permission.Grant{}, false, nil
 }
 
+// EraseSessions deletes every grant held for the given session ids and
+// returns the removed count; unknown ids remove nothing.
+func (s *MemoryGrantStore) EraseSessions(_ context.Context, sessionIDs []string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, id := range sessionIDs {
+		n += len(s.grants[id])
+		delete(s.grants, id)
+	}
+	return n, nil
+}
+
+var _ permission.GrantEraser = (*MemoryGrantStore)(nil)
+
 // GrantAudit is the audit record a stored grant produces.
 type GrantAudit struct {
 	Event     string

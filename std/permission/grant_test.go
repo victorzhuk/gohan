@@ -115,3 +115,37 @@ func TestSessionGrant(t *testing.T) {
 		}
 	})
 }
+
+func TestMemoryGrantStoreEraseSessions(t *testing.T) {
+	ctx := context.Background()
+	now := func() time.Time { return time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC) }
+	store := NewMemoryGrantStore(now)
+	grant := func(tool string) corepermission.Grant {
+		return corepermission.Grant{Tool: tool, Subject: "op", ExpiresAt: now().Add(time.Hour)}
+	}
+	for _, tool := range []string{"deploy_prod", "create_booking"} {
+		if err := store.Put(ctx, "s1", grant(tool)); err != nil {
+			t.Fatalf("put %s grant in s1: %v", tool, err)
+		}
+	}
+	if err := store.Put(ctx, "s2", grant("deploy_prod")); err != nil {
+		t.Fatalf("put grant in s2: %v", err)
+	}
+
+	n, err := store.EraseSessions(ctx, []string{"s1"})
+	if err != nil {
+		t.Fatalf("erase s1: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("erased %d grants, want 2", n)
+	}
+	if _, ok, _ := store.Find(ctx, "s1", "deploy_prod", "", "op"); ok {
+		t.Fatal("s1 grant survived erasure")
+	}
+	if _, ok, _ := store.Find(ctx, "s2", "deploy_prod", "", "op"); !ok {
+		t.Fatal("s2 grant lost by s1 erasure")
+	}
+	if n, err := store.EraseSessions(ctx, []string{"unknown"}); err != nil || n != 0 {
+		t.Fatalf("erase unknown session: n=%d err=%v, want 0, nil", n, err)
+	}
+}

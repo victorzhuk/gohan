@@ -81,6 +81,14 @@ type GrantStore interface {
 	Find(ctx context.Context, sessionID, tool string, fp stores.Fingerprint, subject string) (Grant, bool, error)
 }
 
+// GrantEraser is the optional erasure surface a GrantStore may implement:
+// EraseSessions deletes every grant held for the given session ids and
+// returns how many grants it removed, so a subject erasure can reach
+// stores that keep grants after their sessions are gone.
+type GrantEraser interface {
+	EraseSessions(ctx context.Context, sessionIDs []string) (int, error)
+}
+
 // ErrGrantRefused reports a scoped approval that produced no grant. The
 // sentinel's home is this package; std/permission.ErrGrantRefused is the
 // same value, so errors.Is matches whichever package the caller names.

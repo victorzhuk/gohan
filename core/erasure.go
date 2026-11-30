@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -90,6 +91,11 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 			return report, fmt.Errorf("erase memory: %w", err)
 		}
 		report.Memory = ids
+	}
+	if ge, ok := s.approvalGrants.(permission.GrantEraser); ok {
+		if _, err := ge.EraseSessions(ctx, erased.Deleted); err != nil {
+			return report, fmt.Errorf("erase grants: %w", err)
+		}
 	}
 	if me, ok := s.stores.RedactionMaps.(stores.RedactionMapEraser); ok {
 		for _, sessionID := range erased.Deleted {

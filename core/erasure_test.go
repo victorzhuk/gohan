@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	corepermission "github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/permission"
 )
 
 func erasePrincipal(ctx context.Context) (types.Principal, bool) {
@@ -117,6 +119,23 @@ func TestEraseSubject(t *testing.T) {
 		f.seedMap(t, ctx, "s1")
 		f.seedMap(t, ctx, "s2")
 
+		grants := permission.NewMemoryGrantStore(time.Now)
+		f.stack.approvalGrants = grants
+		putGrant := func(pctx context.Context, session string) {
+			t.Helper()
+			if err := grants.Put(pctx, session, corepermission.Grant{
+				Tool:      "deploy_prod",
+				Subject:   "op",
+				ExpiresAt: time.Now().Add(time.Hour),
+			}); err != nil {
+				t.Fatalf("seed grant %s: %v", session, err)
+			}
+		}
+		putGrant(ctx, "s1")
+		putGrant(ctx, "s2")
+		f.seedSession(t, eraseCtx("t1", "u2"), "s3", types.Message{Role: types.RoleUser})
+		putGrant(eraseCtx("t1", "u2"), "s3")
+
 		report, err := f.stack.EraseSubject(ctx, "t1", "u1")
 		if err != nil {
 			t.Fatalf("erase: %v", err)
@@ -155,6 +174,15 @@ func TestEraseSubject(t *testing.T) {
 		}
 		if !slices.Contains(kinds, stores.AuditErasure) {
 			t.Fatalf("audit kinds = %v, want erasure record", kinds)
+		}
+		if _, ok, _ := grants.Find(context.Background(), "s1", "deploy_prod", "", "op"); ok {
+			t.Fatal("grant for erased s1 survived")
+		}
+		if _, ok, _ := grants.Find(context.Background(), "s2", "deploy_prod", "", "op"); ok {
+			t.Fatal("grant for erased s2 survived")
+		}
+		if _, ok, _ := grants.Find(context.Background(), "s3", "deploy_prod", "", "op"); !ok {
+			t.Fatal("another subject's grant in s3 lost")
 		}
 	})
 
