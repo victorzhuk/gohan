@@ -275,7 +275,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The current published root is `v0.4.1`. A root publication does not publish any adapter. See [compatibility](compatibility.md#versions-and-timeline) for dated publication evidence.
+- The last recorded published root is `v0.4.1`. `v0.4.2` is the cut target, not publication evidence. A root publication does not publish any adapter. See [compatibility](compatibility.md#versions-and-timeline) for dated publication evidence.
 - `task adapters:verify` checks published dependencies, builds and requires passing conformance events from isolated copies with `GOWORK=off`. CI's `release-verify` job provisions Docker fixtures for the sandbox and store conformance. The task creates no tag or publication. Workspace replacements cannot satisfy it.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.

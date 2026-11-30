@@ -4,6 +4,33 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-30
+
+### Root module
+
+#### Fixed
+
+- `TakeOver` checks the session log's control interfaces before cancelling the run or expiring its token.
+- `Stack.EraseSubject` removes grants for deleted sessions when the grant store supports erasure.
+- Direct resume uses the same lease TTL as the runs store.
+- `task api:check` selects the latest stable baseline. Tagged release checks exclude the tag being verified.
+- Remote tag lookup resolves both annotated and lightweight tags.
+- New pushes no longer cancel running master CI jobs. Pull requests still cancel superseded runs.
+- `task test:race` caps package and test parallelism at two and sets `GOMAXPROCS=2`.
+- The overview lists deferred scenarios and checks them for drift. `subflows.child-events` is no longer deferred. `tools.activation-persists-across-resume` remains deferred until a test exercises resume.
+
+#### Breaking
+
+- Tool arguments larger than 1 MiB fail with `ToolArgsError{Reason: "too_large"}` before tool execution. Keep arguments within the byte limit.
+- The filesystem skill source rejects a `SKILL.md` larger than 1 MiB or a resource larger than 64 MiB with `skills.ErrFileTooLarge`. Reduce oversized files before loading the skill.
+- `TakeOver` on a session log without both control interfaces fails without side effects. For operator takeover, implement `SessionControlReader` and `SessionControlWriter` or use a store that supplies both.
+
+#### Added
+
+- `types.MaxToolArgsBytes` and `skills.ErrFileTooLarge`.
+- Optional `permission.GrantEraser`, implemented by `std/permission.MemoryGrantStore`.
+- Coverage for `tools.args-size-limit` and `skills.source-refuses-oversized-files`.
+
 ### Integrations (separate modules)
 
 #### Changed
@@ -385,7 +412,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.1...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/victorzhuk/gohan/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/victorzhuk/gohan/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/victorzhuk/gohan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/victorzhuk/gohan/releases/tag/v0.3.0
