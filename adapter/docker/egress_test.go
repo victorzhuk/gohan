@@ -384,6 +384,27 @@ func TestPermittedAllowIPs(t *testing.T) {
 	}
 }
 
+// TestParseResolvers pins the resolver derivation the chain applies to
+// the workload's resolv.conf: unique IPv4 nameservers are kept and a
+// duplicate is dropped; a multicast resolver is dropped under
+// DenyPrivate while unicast stays, so the private Podman gateway keeps
+// answering.
+func TestParseResolvers(t *testing.T) {
+	const resolvConf = "# generated\nnameserver 192.168.65.7\nnameserver 224.0.0.251\nnameserver 192.168.65.7\n"
+	t.Run("deny-private-drops-multicast", func(t *testing.T) {
+		got := parseResolvers(strings.NewReader(resolvConf), types.DenyPrivate)
+		if want := []string{"192.168.65.7"}; !slices.Equal(got, want) {
+			t.Fatalf("resolvers = %v, want %v", got, want)
+		}
+	})
+	t.Run("allow-private-keeps-unicast-and-multicast", func(t *testing.T) {
+		got := parseResolvers(strings.NewReader(resolvConf), types.AllowPrivate)
+		if want := []string{"192.168.65.7", "224.0.0.251"}; !slices.Equal(got, want) {
+			t.Fatalf("resolvers = %v, want %v", got, want)
+		}
+	})
+}
+
 // TestEgressRulesPermitListedIPs checks the rule builder cuts ACCEPT
 // rules only from the permitted address list and keeps the counted deny
 // as the fallthrough.

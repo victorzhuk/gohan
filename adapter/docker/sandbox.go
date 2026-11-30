@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -97,6 +98,14 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 			return nil, fmt.Errorf("docker: snapshot %q not found: %w", ref, err)
 		}
 	}
+	res, err := resources(p)
+	if err != nil {
+		return nil, err
+	}
+	sto, err := storageOpt(p)
+	if err != nil {
+		return nil, err
+	}
 	w := &workspace{
 		api:       s.c.api,
 		policy:    p,
@@ -108,7 +117,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 	if len(p.Egress.Allow) == 0 {
 		// Deny-all needs no firewall: NetworkMode none with no anchor,
 		// no capabilities and no inherited startup surface.
-		if err := w.createWorkload(ctx, image, p, "none", ""); err != nil {
+		if err := w.createWorkload(ctx, image, res, sto, "none", ""); err != nil {
 			return nil, fmt.Errorf("docker: create workload: %w", err)
 		}
 		if _, err := s.c.api.ContainerStart(ctx, w.containerID, client.ContainerStartOptions{}); err != nil {
@@ -117,7 +126,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 		}
 		return w, nil
 	}
-	if err := s.openEgressGroup(ctx, w, image, p); err != nil {
+	if err := s.openEgressGroup(ctx, w, image, res, sto); err != nil {
 		return nil, err
 	}
 	return w, nil
@@ -131,7 +140,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 // anchor only, and the workload starts only after the chain is ready.
 // Any failure unwinds every created resource with fresh bounded contexts
 // and surfaces both the setup and the cleanup errors.
-func (s *Sandbox) openEgressGroup(ctx context.Context, w *workspace, image string, p types.SandboxPolicy) error {
+func (s *Sandbox) openEgressGroup(ctx context.Context, w *workspace, image string, res container.Resources, sto map[string]string) error {
 	netName, netID, err := s.setupEgress(ctx, w.ownerName)
 	if err != nil {
 		return err
@@ -140,12 +149,12 @@ func (s *Sandbox) openEgressGroup(ctx context.Context, w *workspace, image strin
 	unwind := func(setupErr error) error {
 		return errors.Join(setupErr, w.unwindGroup())
 	}
-	anchor, err := s.createAnchor(ctx, w, netName, netID, p)
+	anchor, err := s.createAnchor(ctx, w, netName, netID, res, sto)
 	if err != nil {
 		return unwind(fmt.Errorf("docker: create anchor: %w", err))
 	}
 	w.anchorID = anchor.ID
-	if err := w.createWorkload(ctx, image, p, container.NetworkMode("container:"+anchor.ID), netID); err != nil {
+	if err := w.createWorkload(ctx, image, res, sto, container.NetworkMode("container:"+anchor.ID), netID); err != nil {
 		return unwind(fmt.Errorf("docker: create workload from %s: %w", image, err))
 	}
 	if _, err := s.c.api.ContainerStart(ctx, anchor.ID, client.ContainerStartOptions{}); err != nil {
@@ -165,7 +174,7 @@ func (s *Sandbox) openEgressGroup(ctx context.Context, w *workspace, image strin
 // the configured base image (never from a restored snapshot or the
 // workload image) carrying NET_ADMIN, attached to the private network
 // and any fixture networks.
-func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID string, p types.SandboxPolicy) (client.ContainerCreateResult, error) {
+func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID string, res container.Resources, sto map[string]string) (client.ContainerCreateResult, error) {
 	cfg := &container.Config{
 		Image:       s.c.BaseImage(),
 		Entrypoint:  []string{"sleep", "infinity"},
@@ -179,8 +188,8 @@ func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID
 		},
 	}
 	host := &container.HostConfig{
-		Resources:  resources(p),
-		StorageOpt: storageOpt(p),
+		Resources:  res,
+		StorageOpt: sto,
 		CapDrop:    []string{"ALL"},
 		CapAdd:     []string{capNetAdmin},
 	}
@@ -201,33 +210,53 @@ func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID
 // and a fork bomb stays contained instead of exhausting the daemon.
 const defaultPidsLimit = 512
 
+// errUnparsableLimit reports a non-empty policy limit the daemon cannot
+// honour as written; running anyway would widen the policy silently.
+var errUnparsableLimit = errors.New("docker: unparsable policy limit")
+
 // resources maps the policy's CPU and Memory strings onto HostConfig
-// limits; unset or unparsable values leave the limit off. PidsLimit is
-// always set to the constant cap because the policy cannot express one.
-func resources(p types.SandboxPolicy) container.Resources {
+// limits; only the empty string leaves the limit off, and any other
+// value, whitespace included, that cannot yield a positive representable
+// daemon limit is an error so a workload never runs without the bound
+// its policy asked for.
+// PidsLimit is always set to the constant cap because the policy cannot
+// express one.
+func resources(p types.SandboxPolicy) (container.Resources, error) {
 	var r container.Resources
-	if cpu, ok := parseCPU(p.CPU); ok {
+	if p.CPU != "" {
+		cpu, ok := parseCPU(p.CPU)
+		if !ok {
+			return container.Resources{}, fmt.Errorf("%w: cpu %q", errUnparsableLimit, p.CPU)
+		}
 		r.NanoCPUs = cpu
 	}
-	if mem, ok := parseBytes(p.Memory); ok {
+	if p.Memory != "" {
+		mem, ok := parseBytes(p.Memory)
+		if !ok {
+			return container.Resources{}, fmt.Errorf("%w: memory %q", errUnparsableLimit, p.Memory)
+		}
 		r.Memory = mem
 	}
 	pids := int64(defaultPidsLimit)
 	r.PidsLimit = &pids
-	return r
+	return r, nil
 }
 
 // storageOpt maps the policy's Disk string onto the daemon's
-// per-container storage option, sharing parseBytes and the
-// unparsable-means-off rule with resources. A daemon or storage driver
-// that cannot honour the option fails the container create and so fails
-// Open; there is no silent unbounded fallback.
-func storageOpt(p types.SandboxPolicy) map[string]string {
+// per-container storage option through parseBytes; only the empty string
+// leaves the limit off and any other value, whitespace included, without
+// a positive representable daemon limit is an error. A daemon or storage
+// driver that cannot honour the option fails the container create and so
+// fails Open; there is no silent unbounded fallback.
+func storageOpt(p types.SandboxPolicy) (map[string]string, error) {
+	if p.Disk == "" {
+		return nil, nil
+	}
 	size, ok := parseBytes(p.Disk)
 	if !ok {
-		return nil
+		return nil, fmt.Errorf("%w: disk %q", errUnparsableLimit, p.Disk)
 	}
-	return map[string]string{"size": strconv.FormatInt(size, 10)}
+	return map[string]string{"size": strconv.FormatInt(size, 10)}, nil
 }
 
 func parseCPU(s string) (int64, bool) {
@@ -240,10 +269,16 @@ func parseCPU(s string) (int64, bool) {
 		mult, s = 0.001, strings.TrimSuffix(s, "m")
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || f <= 0 {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 		return 0, false
 	}
-	return int64(f * mult * 1e9), true
+	nano := f * mult * 1e9
+	if nano < 1 || nano >= float64(math.MaxInt64) {
+		// Below one nanocore truncates to zero and at or past MaxInt64
+		// does not convert; both would silently drop the limit.
+		return 0, false
+	}
+	return int64(nano), true
 }
 
 func parseBytes(s string) (int64, bool) {
@@ -260,6 +295,9 @@ func parseBytes(s string) (int64, bool) {
 	}
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || n <= 0 {
+		return 0, false
+	}
+	if n > math.MaxInt64/mult {
 		return 0, false
 	}
 	return n * mult, true

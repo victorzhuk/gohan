@@ -79,7 +79,7 @@ func (w *workspace) chainReadyIs() bool {
 // capabilities, no-new-privileges, an explicit idle entrypoint and a
 // disabled inherited healthcheck. mode is "none" for deny-all policies
 // or "container:<anchor-id>" for the shared trusted namespace.
-func (w *workspace) createWorkload(ctx context.Context, image string, p types.SandboxPolicy, mode container.NetworkMode, netID string) error {
+func (w *workspace) createWorkload(ctx context.Context, image string, res container.Resources, sto map[string]string, mode container.NetworkMode, netID string) error {
 	labels := map[string]string{
 		LabelSandbox: "true",
 		labelRole:    roleWorkload,
@@ -96,8 +96,8 @@ func (w *workspace) createWorkload(ctx context.Context, image string, p types.Sa
 		Labels:      labels,
 	}
 	host := &container.HostConfig{
-		Resources:   resources(p),
-		StorageOpt:  storageOpt(p),
+		Resources:   res,
+		StorageOpt:  sto,
 		NetworkMode: mode,
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges"},

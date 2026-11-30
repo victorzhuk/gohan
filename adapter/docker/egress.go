@@ -213,9 +213,18 @@ func (w *workspace) workloadResolvers(ctx context.Context) []string {
 	if _, err := tr.Next(); err != nil {
 		return nil
 	}
+	return parseResolvers(tr, w.policy.Egress.PrivateRanges)
+}
+
+// parseResolvers extracts the unique IPv4 nameserver addresses from a
+// resolv.conf stream. A multicast resolver earns no ACCEPT rule under
+// DenyPrivate, matching the policy layer's refusal; unicast resolvers
+// stay in both modes because the Podman gateway is a private address
+// that must keep answering under DenyPrivate.
+func parseResolvers(r io.Reader, ranges types.PrivateRanges) []string {
 	seen := map[string]bool{}
 	var resolvers []string
-	sc := bufio.NewScanner(tr)
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) != 2 || fields[0] != "nameserver" {
@@ -223,6 +232,9 @@ func (w *workspace) workloadResolvers(ctx context.Context) []string {
 		}
 		ip := net.ParseIP(fields[1])
 		if ip == nil || ip.To4() == nil || seen[fields[1]] {
+			continue
+		}
+		if ip.IsMulticast() && ranges == types.DenyPrivate {
 			continue
 		}
 		seen[fields[1]] = true
