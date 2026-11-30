@@ -45,7 +45,7 @@ A roadmap stage in `docs/overview.md` §12. M0 is `core` + `std` + `testkit` on 
 _Avoid_: phase, release, version
 
 **Acceptance process**:
-One of the four production shapes the core API must survive before it freezes — Kafka refunds, Temporal travel, Camunda invoice, catalog enrichment (ADR-0083). Their offline paths run against memory stores and gate M0.5; their live engine runs gate M3.
+One of the three production shapes the core API must survive before it freezes: Kafka refunds, Temporal travel, and Camunda invoice (ADR-0083). Their offline paths run against memory stores and gate M0.5. Their live engine runs gate M3.
 _Avoid_: integration test, example (each is also shipped as an `examples/` service)
 
 ## Relationships

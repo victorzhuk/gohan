@@ -102,7 +102,7 @@ The native driver persists the cumulative admitted tool-call total in its contin
 
 Two properties a conversation handle owes its caller: how a run leaves, and how a client finds the run that is still going.
 
-**Handoff is one transition, performed once.** A model-requested human handoff (`request_human`) performs a single control transition — there are no competing handoff branches that each close the run. With a session index and a control writer present, the transition persists the `HandoffContext`, sets `Control` to `ControlHandoffRequested` and audits `handoff_requested` — once. An optional store being absent skips only its own step and never the close: the run still ends with `Done{Reason: StopHandedOff}`, and the optional handoff callback fires exactly once. The persisted `HandoffContext` and the state the run returns both match the error's `HandoffContext`, so a reattached client reads the same handover it was given. Terminal reasons are preserved on the way out: a run that ends on a limit, a cancel or a handoff reports that reason in its final `Done` and in the durable run record (`FinishReasonRecorder`) instead of substituting `StopCompleted` (`flow` handoff terminal transition, `runtime` terminal stop reason preservation). `TakeOver` requires both `SessionControlWriter` and `SessionControlReader` on the session log and fails with `errControlWriterMissing` or `errControlReaderMissing` before it signals, expires or writes.
+**Handoff is one transition, performed once.** A model-requested human handoff (`request_human`) performs a single control transition — there are no competing handoff branches that each close the run. With a session index and a control writer present, the transition persists the `HandoffContext`, sets `Control` to `ControlHandoffRequested` and audits `handoff_requested` — once. An optional store being absent skips only its own step and never the close: the run still ends with `Done{Reason: StopHandedOff}`, and the optional handoff callback fires exactly once. The persisted `HandoffContext` and the state the run returns both match the error's `HandoffContext`, so a reattached client reads the same handover it was given. Terminal reasons are preserved on the way out: a run that ends on a limit, a cancel or a handoff reports that reason in its final `Done` and in the durable run record (`FinishReasonRecorder`) instead of substituting `StopCompleted` (`flow` handoff terminal transition, `runtime` terminal stop reason preservation). `TakeOver` requires both `SessionControlWriter` and `SessionControlReader` on the session log and fails with `errControlWriterMissing` or `errControlReaderMissing` before it signals, expires or writes. PostgreSQL `SessionLog` implements both.
 
 **ActiveRun is owner-authorized discovery.** A client calls `ActiveRun` before `Cancel` to get the id of the session's active run. Discovery is authorized like `Cancel`: a principal of another tenant or one without session write authority receives `ErrSessionForbidden` and no run id. `ActiveRun` trusts the optional `SessionRunFinder` on `Runs`, including for runs started on another pod. The finder returns only `Running` or `Resuming` runs with a live lease, using its own clock. Without the finder, the handle checks a local run id with `ByID` when available. An inactive session returns `types.ErrRunNotActive` and no id. `ActiveRun` changes no `Send` semantics and requires no idempotency key. A detached run stays discoverable while it is `Running` or `Resuming` with a live lease.
 
@@ -206,7 +206,7 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     postgres/    Stores + CompleteTx                                          ON DISK  pgx, embedded SQL migrations
       cmd/gohan-postgres/   migrate and maintain commands
       internal/             history, migrate and maintain verbs, pgx transaction lint, container tests
-    adkgo/       runtime, workflow flows, Model/Tool bridges      ON DISK     google.golang.org/adk
+    adkgo/       runtime, workflow flows, Model/Tool bridges      ON DISK     google.golang.org/adk/v2
       adkflow/       public graph helpers: adk-go v2 workflow graphs as governed flows
                      (FromWorkflow, ModelNode, ToolsNode, Check)
     mcp/         client + server (2026-07-28)                    ON DISK     official go-sdk
@@ -221,8 +221,8 @@ github.com/victorzhuk/gohan                 ← module A: core + std + testkit
     cel/         ExprLang (default)                       ON DISK     cel-go
     lispico/     definition front-end, restricted ExprLang  ON DISK  go-lispico
     e2b/         Sandbox                                  ON DISK  live verification blocked
-  examples/                                   ONE module depending on all adapters; each example is a runnable
-                                              service with fixtures, cassettes and acceptance tests
+  examples/                                   ONE module consuming the adapters its examples use. Its go.mod
+                                              directly requires adapter/postgres. The root resolves through go.work.
     quickstart/  excursions/  kafka-refunds/  temporal-travel/  camunda-invoice/
     data-analyst/  research-report/  support-triage/  invoice-extraction/  ops-agent/
     pr-review/  catalog-enrichment/

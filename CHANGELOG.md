@@ -28,6 +28,15 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 #### Fixed
 
 - Docker conformance finds its Alpine package cache from the adapter package, including when the verifier runs outside the workspace.
+- `adapter/adkgo`: graph flows skip identity-only tool-call previews and non-text deltas. The `adkflow.Check` probe gives routed nodes a five-second deadline and reports probe errors. Nodes must honor cancellation for the deadline to stop them.
+- `adapter/eino`: a history message with several tool results produces one tool message per result, in order, without dropping the original text.
+- `adapter/openai`: a caller-supplied `*http.Client` without a redirect policy no longer follows redirects. The adapter leaves the original client and any explicit policy unchanged.
+- `adapter/agui`: each WebSocket frame write has a 30-second deadline. A failed write closes the connection so a stalled client cannot hold the run open.
+- `adapter/docker`: an unparsable CPU, memory or disk limit makes `Open` fail. Multicast resolvers no longer get an exception under `DenyPrivate`.
+- `adapter/mcp`: integer literals that fit in a 64-bit integer retain their precision during input, `const`, and `enum` validation. Trailing JSON is rejected.
+- `adapter/cel`: an expired caller deadline returns the context error, not an evaluation budget error.
+- `adapter/e2b`: link-local entries are removed under either egress mode, and multicast entries under `DenyPrivate`. If filtering removes every allow entry, the adapter disables internet access.
+- `adapter/postgres`: `SessionLog` implements `SessionControlReader` and `SessionControlWriter`, so takeover and handoff persist their control state.
 
 ## [0.4.1] - 2026-11-29
 
