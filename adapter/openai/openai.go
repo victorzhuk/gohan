@@ -71,6 +71,13 @@ func New(cfg Config) (*Provider, error) {
 	if transport == nil {
 		transport = roundTripperTransport{rt: http.DefaultTransport}
 	}
+	if client, ok := transport.(*http.Client); ok && client.CheckRedirect == nil {
+		// The caller's client is copied, never mutated: a redirect would
+		// replay the bearer key to a target the configuration never chose.
+		c := *client
+		c.CheckRedirect = noRedirects
+		transport = &c
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -100,6 +107,11 @@ type roundTripperTransport struct{ rt http.RoundTripper }
 func (t roundTripperTransport) Do(r *http.Request) (*http.Response, error) {
 	return t.rt.RoundTrip(r)
 }
+
+// noRedirects keeps the first response as the verdict: the credential
+// travels in the request header and following a redirect would replay it to
+// a target the configuration never chose.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Generate streams one model call. Every per-call decision — governed Extra
 // keys, schema support, the credential — resolves before the transport runs.
