@@ -20,10 +20,6 @@ import (
 // without a checkpoints store: a suspended run has no state to replay.
 var errResumeCheckpointsRequired = errors.New("gohan: conversation needs a checkpoints store to resume")
 
-// resumeLeaseTTL is the fresh lease a resumed run holds until its first
-// heartbeat refresh.
-const resumeLeaseTTL = 30 * time.Second
-
 // flowKindReporter, backendVersionReporter and backendDecoder are optional
 // runtime interfaces, not port members: a foreign runtime declares the
 // flow kind its checkpoints resume as, the backend version it writes and
@@ -475,7 +471,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		// newer suspension refuses here instead of being replaced. The
 		// consumption above stays recorded, and a later recovery pass
 		// completes the decision exactly once.
-		lease, err := fenced.ResumingCheckpoint(credCtx, consumed.RunID, t, resumeLeaseTTL)
+		lease, err := fenced.ResumingCheckpoint(credCtx, consumed.RunID, t, stores.LeaseTTL)
 		if err != nil {
 			c.dropRun(cp.RunID)
 			yield(nil, err)

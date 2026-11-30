@@ -97,6 +97,26 @@ func (e *takeoverExpirer) expired() []types.ResumeToken {
 	return append([]types.ResumeToken(nil), e.tokens...)
 }
 
+// controlReaderOnlyLog hides the control write of the wrapped log, so a
+// SessionControlWriter assertion on it fails.
+type controlReaderOnlyLog struct {
+	stores.SessionLog
+}
+
+func (l controlReaderOnlyLog) Control(context.Context, string) (stores.SessionControl, error) {
+	return stores.ControlAgent, nil
+}
+
+// controlWriterOnlyLog hides the control read of the wrapped log, so a
+// SessionControlReader assertion on it fails.
+type controlWriterOnlyLog struct {
+	stores.SessionLog
+}
+
+func (l controlWriterOnlyLog) SetControl(context.Context, string, stores.SessionControl) error {
+	return nil
+}
+
 type takeoverFixture struct {
 	conv    *conversation
 	rt      *takeoverRT
@@ -328,6 +348,73 @@ func TestSessionTakeover(t *testing.T) {
 			t.Fatalf("model calls = %d, want 0", n)
 		}
 	})
+}
+
+// seamExpirer is a tiny stateful expirer: the seeded token counts as
+// pending until Expire removes it, so a refused takeover can assert the
+// token stayed pending.
+type seamExpirer struct {
+	pending map[string]bool
+	expired []types.ResumeToken
+}
+
+func (e *seamExpirer) Expire(t types.ResumeToken) bool {
+	delete(e.pending, string(t))
+	e.expired = append(e.expired, t)
+	return true
+}
+
+// TestTakeOverWithoutControlSeam pins the takeover precondition: a log
+// missing either control port refuses TakeOver before any effect — the
+// pending token stays pending, with no expiry, cancel signal or control
+// write behind it.
+func TestTakeOverWithoutControlSeam(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(*takeoverLog) stores.SessionLog
+		want error
+	}{
+		{"writer-absent", func(l *takeoverLog) stores.SessionLog { return controlReaderOnlyLog{SessionLog: l} }, errControlWriterMissing},
+		{"reader-absent", func(l *takeoverLog) stores.SessionLog { return controlWriterOnlyLog{SessionLog: l} }, errControlReaderMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sid := "sess-t"
+				rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+				probe := newCancelProbe()
+				f := takeoverSetupWithRuns(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}, probe)
+				f.conv.log = tc.wrap(f.log)
+				seedSession(t, f, sid)
+				exp := &seamExpirer{pending: map[string]bool{"tok-1": true}}
+				ctx := WithApprovalExpiry(principalCtx(context.Background()), exp)
+
+				streamDone := make(chan streamResult, 1)
+				go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+				<-rt.entered
+
+				if err := f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator); !errors.Is(err, tc.want) {
+					t.Fatalf("TakeOver = %v, want %v", err, tc.want)
+				}
+				if !exp.pending["tok-1"] {
+					t.Fatal("token tok-1 no longer pending after the refused takeover")
+				}
+				if n := len(exp.expired); n != 0 {
+					t.Fatalf("expiry calls = %d, want none", n)
+				}
+				if n := len(probe.cancelSignals()); n != 0 {
+					t.Fatalf("cancel signals = %d, want none", n)
+				}
+				if got := f.log.controlSets(); len(got) != 0 {
+					t.Fatalf("control writes = %v, want none", got)
+				}
+
+				close(rt.gate)
+				if res := <-streamDone; res.err != nil {
+					t.Fatalf("send: %v", res.err)
+				}
+			})
+		})
+	}
 }
 
 // TestTakeOverLeaseInspection pins the takeover wait's contract

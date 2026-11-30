@@ -54,6 +54,7 @@ func AuditLogFrom(ctx context.Context) (stores.AuditLog, bool) {
 
 var (
 	errControlWriterMissing = errors.New("gohan: session log does not support control writes")
+	errControlReaderMissing = errors.New("gohan: session log does not support control reads")
 	errApprovalExpiryNeeded = errors.New("gohan: takeover of a pending approval needs an expiry binding")
 )
 
@@ -71,6 +72,19 @@ const (
 	decisionControlHandoffRequested = "control_handoff_requested"
 )
 
+// requireControlSeam refuses takeover before any effect: setControl would
+// otherwise fail after the signal, expiry and token effects already
+// landed, leaving the run cancelled under ControlAgent.
+func (c *conversation) requireControlSeam() error {
+	if _, ok := c.log.(SessionControlWriter); !ok {
+		return errControlWriterMissing
+	}
+	if _, ok := c.log.(SessionControlReader); !ok {
+		return errControlReaderMissing
+	}
+	return nil
+}
+
 // TakeOver pauses the agent: the live run is cancelled at its next safe
 // point, a pending human-approval token is expired with the handoff
 // verdict, control moves to the operator and the transition lands in the
@@ -82,6 +96,9 @@ func (c *conversation) TakeOver(ctx context.Context, sessionID string, token typ
 		return types.ErrNoPrincipal
 	}
 	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
+		return err
+	}
+	if err := c.requireControlSeam(); err != nil {
 		return err
 	}
 	run, live := c.find(ctx, sessionID)
