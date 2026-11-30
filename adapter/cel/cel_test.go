@@ -1,6 +1,7 @@
 package cel_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -118,6 +119,23 @@ func TestRuntimeDurationBudget(t *testing.T) {
 	_, err = prog.Eval(t.Context(), flowdef.Data{}, flowdef.ExprBudget{Duration: time.Nanosecond})
 	if !errors.Is(err, cel.ErrBudgetExceeded) {
 		t.Fatalf("Eval() err = %v, want ErrBudgetExceeded", err)
+	}
+}
+
+func TestCallerDeadlineNotBudget(t *testing.T) {
+	prog, err := cel.New().Compile(literalList(400)+".map(i, i + 1)", flowdef.ExprEnv{})
+	if err != nil {
+		t.Fatalf("Compile() err = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
+	defer cancel()
+	time.Sleep(time.Millisecond)
+	_, err = prog.Eval(ctx, flowdef.Data{}, flowdef.ExprBudget{Duration: time.Second})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Eval() err = %v, want context.DeadlineExceeded", err)
+	}
+	if errors.Is(err, cel.ErrBudgetExceeded) {
+		t.Fatalf("Eval() err = %v, want no ErrBudgetExceeded", err)
 	}
 }
 

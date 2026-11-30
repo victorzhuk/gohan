@@ -165,6 +165,7 @@ func (p *compiledProgram) Eval(ctx context.Context, data flowdef.Data, budget fl
 	if err != nil {
 		return nil, err
 	}
+	parent := ctx
 	if budget.Duration > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget.Duration)
@@ -172,7 +173,7 @@ func (p *compiledProgram) Eval(ctx context.Context, data flowdef.Data, budget fl
 	}
 	out, _, err := prg.ContextEval(ctx, map[string]any(data))
 	if err != nil {
-		return nil, evalError(ctx, budget, err)
+		return nil, evalError(parent, budget, err)
 	}
 	return native(out)
 }
@@ -201,17 +202,18 @@ func (p *compiledProgram) plan(budget flowdef.ExprBudget) (celgo.Program, error)
 
 // evalError maps an evaluation failure onto the budget error when the
 // budget caused it, keeps caller cancellation as the context error and
-// wraps everything else.
-func evalError(ctx context.Context, budget flowdef.ExprBudget, err error) error {
+// wraps everything else. parent is the caller's context: only it tells a
+// budget deadline from a deadline the caller brought.
+func evalError(parent context.Context, budget flowdef.ExprBudget, err error) error {
 	var cancelled interpreter.EvalCancelledError
 	if errors.As(err, &cancelled) && cancelled.Cause == interpreter.CostLimitExceeded {
 		return fmt.Errorf("%w: steps %d", ErrBudgetExceeded, budget.Steps)
 	}
-	if budget.Duration > 0 && errors.Is(err, context.DeadlineExceeded) {
+	if budget.Duration > 0 && parent.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: duration %s", ErrBudgetExceeded, budget.Duration)
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
+	if cerr := parent.Err(); cerr != nil {
+		return cerr
 	}
 	return fmt.Errorf("cel: eval: %w", err)
 }
