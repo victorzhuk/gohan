@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	gohan "github.com/victorzhuk/gohan/core"
@@ -171,6 +172,10 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// wsWriteTimeout bounds each frame write so a client that stops reading
+// cannot pin a pump longer than one frame.
+const wsWriteTimeout = 30 * time.Second
+
 // wsWrite encodes one batch of wire events and sends each as a text frame.
 func wsWrite(c *websocket.Conn, ctx context.Context, evs ...any) error {
 	for _, ev := range evs {
@@ -178,7 +183,13 @@ func wsWrite(c *websocket.Conn, ctx context.Context, evs ...any) error {
 		if err != nil {
 			return fmt.Errorf("agui: encode event: %w", err)
 		}
-		if err := c.Write(ctx, websocket.MessageText, payload); err != nil {
+		wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
+		err = c.Write(wctx, websocket.MessageText, payload)
+		cancel()
+		if err != nil {
+			// A dead write means a dead connection: close so the
+			// handler's read loop ends and the pumps join.
+			_ = c.CloseNow()
 			return err
 		}
 	}

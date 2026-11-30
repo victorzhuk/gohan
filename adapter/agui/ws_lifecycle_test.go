@@ -3,6 +3,7 @@ package agui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -478,6 +479,30 @@ func TestWebSocketCloseJoinsSpawn(t *testing.T) {
 	case <-observe:
 	default:
 		t.Fatal("spawned run did not observe cancellation before close")
+	}
+}
+
+// TestWebSocketWriteBounds proves a write against a cancelled context
+// fails with the context error and closes the connection, so the peer's
+// read loop ends instead of waiting on a dead writer.
+func TestWebSocketWriteBounds(t *testing.T) {
+	t.Parallel()
+	h := newWSHarness(t)
+	w := dialWS(t, h.http.URL)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := wsWrite(w.c, ctx, RunStarted{Type: TypeRunStarted, ThreadID: "t1", RunID: "r1"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("wsWrite on a cancelled context: err = %v, want context.Canceled", err)
+	}
+
+	// handlerDone reports the peer handler's return; its read loop ends
+	// only when the connection the writer closed also kills its Read.
+	select {
+	case <-h.handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer read did not fail after the failed write")
 	}
 }
 
