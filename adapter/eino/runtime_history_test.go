@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/schema"
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -172,5 +173,83 @@ func TestRuntimeHistoryFidelity(t *testing.T) {
 			},
 		}}}
 		runHistoryLegs(t, stored, input, slices.Concat(stored, input))
+	})
+}
+
+func TestToSchemaMessages(t *testing.T) {
+	t.Run("multiToolResults", func(t *testing.T) {
+		in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
+			types.ToolResult{ID: "call-1", Content: []types.Block{types.Text{Text: "one"}}},
+			types.ToolResult{ID: "call-2", Content: []types.Block{types.Text{Text: "two"}}},
+		}}}
+		got := toSchemaMessages(in)
+		want := []*schema.Message{
+			{Role: schema.Tool, Content: "one", ToolCallID: "call-1"},
+			{Role: schema.Tool, Content: "two", ToolCallID: "call-2"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("messages = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("textThenToolResult", func(t *testing.T) {
+		in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
+			types.Text{Text: "looking"},
+			types.ToolResult{ID: "call-1", Content: []types.Block{types.Text{Text: "res"}}},
+		}}}
+		got := toSchemaMessages(in)
+		want := []*schema.Message{
+			{Role: schema.Assistant, Content: "looking"},
+			{Role: schema.Tool, Content: "res", ToolCallID: "call-1"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("messages = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("emptyTextSkipsRoleMessage", func(t *testing.T) {
+		in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
+			types.Text{Text: ""},
+		}}}
+		got := toSchemaMessages(in)
+		if len(got) != 0 {
+			t.Fatalf("messages = %+v, want no schema messages for empty text", got)
+		}
+	})
+
+	t.Run("textAfterResultPrecedesResults", func(t *testing.T) {
+		in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
+			types.ToolResult{ID: "call-1", Content: []types.Block{types.Text{Text: "one"}}},
+			types.Text{Text: "after"},
+			types.ToolResult{ID: "call-2", Content: []types.Block{types.Text{Text: "two"}}},
+		}}}
+		got := toSchemaMessages(in)
+		want := []*schema.Message{
+			{Role: schema.Assistant, Content: "after"},
+			{Role: schema.Tool, Content: "one", ToolCallID: "call-1"},
+			{Role: schema.Tool, Content: "two", ToolCallID: "call-2"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("messages = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("toolUseKeepsRoleMessage", func(t *testing.T) {
+		in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
+			types.Text{Text: "calling"},
+			types.ToolUse{ID: "call-1", Name: "lookup", Args: []byte(`{"q":"go"}`)},
+		}}}
+		got := toSchemaMessages(in)
+		want := []*schema.Message{{
+			Role:    schema.Assistant,
+			Content: "calling",
+			ToolCalls: []schema.ToolCall{{
+				ID:       "call-1",
+				Function: schema.FunctionCall{Name: "lookup", Arguments: `{"q":"go"}`},
+			}},
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("messages = %+v, want %+v", got, want)
+		}
 	})
 }

@@ -521,12 +521,22 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 		} else {
 			role = schema.Assistant
 		}
-		sm := &schema.Message{Role: role}
+		var sm *schema.Message
+		var hasResult bool
 		for _, b := range m.Blocks {
 			switch v := b.(type) {
 			case types.Text:
+				if v.Text == "" {
+					continue
+				}
+				if sm == nil {
+					sm = &schema.Message{Role: role}
+				}
 				sm.Content += v.Text
 			case types.ToolUse:
+				if sm == nil {
+					sm = &schema.Message{Role: role}
+				}
 				sm.ToolCalls = append(sm.ToolCalls, schema.ToolCall{
 					ID: v.ID,
 					Function: schema.FunctionCall{
@@ -535,14 +545,27 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 					},
 				})
 			case types.ToolResult:
-				sm = &schema.Message{
-					Role:       schema.Tool,
-					Content:    textOf(v.Content),
-					ToolCallID: v.ID,
-				}
+				hasResult = true
 			}
 		}
-		out = append(out, sm)
+		if sm != nil {
+			out = append(out, sm)
+		}
+		// results follow the role message even when blocks interleave.
+		if !hasResult {
+			continue
+		}
+		for _, b := range m.Blocks {
+			v, ok := b.(types.ToolResult)
+			if !ok {
+				continue
+			}
+			out = append(out, &schema.Message{
+				Role:       schema.Tool,
+				Content:    textOf(v.Content),
+				ToolCallID: v.ID,
+			})
+		}
 	}
 	return out
 }
