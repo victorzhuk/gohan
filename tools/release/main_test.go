@@ -599,6 +599,23 @@ func TestGitHelpers(t *testing.T) {
 		}
 	})
 
+	t.Run("remote sha prefers the peeled row of an annotated tag", func(t *testing.T) {
+		const peeled = "9c1f0d7a2b3e4f5a6b7c8d9e0f1a2b3c4d5e6f70"
+		stubRunners(t, okRunner(shaFlagTest+"\trefs/tags/v0.4.0\n"+peeled+"\trefs/tags/v0.4.0^{}\n"), nil, nil, nil)
+		sha, err := remoteTagSHA("v0.4.0")
+		if err != nil || sha != peeled {
+			t.Fatalf("remoteTagSHA = %q, %v", sha, err)
+		}
+	})
+
+	t.Run("remote sha accepts a lightweight tag", func(t *testing.T) {
+		stubRunners(t, okRunner(shaFlagTest+"\trefs/tags/v0.4.0\n"), nil, nil, nil)
+		sha, err := remoteTagSHA("v0.4.0")
+		if err != nil || sha != shaFlagTest {
+			t.Fatalf("remoteTagSHA = %q, %v", sha, err)
+		}
+	})
+
 	t.Run("on-master requires the commit on origin master", func(t *testing.T) {
 		var calls []string
 		git := func(argv []string) (string, string, error) {

@@ -17,3 +17,7 @@ __pycache__/
 
 # rapid writes minimized failing cases here; they stay local until fixed
 **/testdata/rapid/
+
+# Local verification scratch and release-notes output
+/scratchpad/
+/notes.txt

@@ -58,7 +58,7 @@ jobs:
         timeout-minutes: 15
         run: |
           GOWORK=off go build -p 2 ./...
-          task api:check
+          RELEASE_TAG="$TAG" task api:check
       - name: provision docker fixtures
         if: steps.kind.outputs.kind == 'adapter'
         timeout-minutes: 10
@@ -72,7 +72,7 @@ jobs:
         timeout-minutes: 25
         run: |
           go run ./tools/release witness --tag "$TAG"
-          task api:check
+          RELEASE_TAG="$TAG" task api:check
       # The gate reads the recorded Actions attempt evidence at decision
       # time. A re-run of the ci run replaces the run conclusion and the
       # attempt job list: a re-run that turns a required job red fails the

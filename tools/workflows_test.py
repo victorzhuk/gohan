@@ -262,6 +262,42 @@ class WorkflowsTest(unittest.TestCase):
         self.assertTrue(race_legs)
         self.assertIn("adapter/redis", race_legs)
         self.assertEqual(test_legs, race_legs)
+        race_lines = [c for c in tasks["test:race"] if re.search(r"\bgo(?: -C \S+)? test\b", c)]
+        self.assertEqual(len(race_lines), len(race_legs), tasks["test:race"])
+        for line in race_lines:
+            self.assertIn("-p 2 -parallel 2", line)
+        self.assertIn("GOMAXPROCS: '2'", raw_block(self.taskfile, "test:race"))
+
+    def test_api_check_selects_previous_stable_tag(self):
+        block = raw_block(self.taskfile, "api:check")
+        self.assertIn(
+            'tag=$(go run -p 2 ./tools/apicheck -latest-tag -dir "$dir" -exclude "${RELEASE_TAG:-}")',
+            block,
+        )
+        self.assertNotIn("git tag --list", block)
+        self.assertIn('-tag "$tag"', block)
+        release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        self.assertEqual(release.count('RELEASE_TAG="$TAG" task api:check'), 2, release)
+        self.assertEqual(release.count("task api:check"), 2, release)
+
+    def test_ci_cancels_only_pull_requests(self):
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", self.ci)
+
+    def test_ci_jobs_have_deadlines(self):
+        jobs = workflow_jobs(self.ci)
+        for job in ("spec", "lint", "test", "security", "api-check", "release-verify", "bench"):
+            self.assertIn(job, jobs, self.ci)
+            self.assertRegex(
+                raw_block(self.ci, job),
+                r"(?m)^    timeout-minutes: \d+$",
+                f"ci.yml job {job} lacks a job deadline",
+            )
+
+    def test_performance_is_read_only_and_bounded(self):
+        head = self.perf.split("jobs:", 1)[0]
+        self.assertIn("permissions:", head)
+        self.assertIn("contents: read", head)
+        self.assertRegex(raw_block(self.perf, "gate"), r"(?m)^    timeout-minutes: 35$")
 
     def test_spec_task_orders_types_ledger_gate(self):
         refs = [c.split("task: ", 1)[1] for c in taskfile_tasks(self.taskfile)["spec"] if c.startswith("- task:")]

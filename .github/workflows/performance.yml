@@ -3,9 +3,13 @@ name: performance
 on:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7.0.1
         with:

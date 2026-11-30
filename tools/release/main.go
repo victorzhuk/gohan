@@ -183,22 +183,38 @@ func peelTag(tag string) (string, error) {
 }
 
 // remoteTagSHA peels the tag as it exists on origin; an absent tag fails
-// closed instead of relying on --verify-tag alone.
+// closed instead of relying on --verify-tag alone. A lightweight tag has no
+// peeled row, so the direct row is accepted too.
 func remoteTagSHA(tag string) (string, error) {
 	if _, err := parseTag(tag); err != nil {
 		return "", err
 	}
-	stdout, stderr, err := runGit([]string{"ls-remote", "origin", "refs/tags/" + tag + "^{}"})
+	stdout, stderr, err := runGit([]string{"ls-remote", "origin", "refs/tags/" + tag, "refs/tags/" + tag + "^{}"})
 	if err != nil {
 		return "", fmt.Errorf("remote tag lookup for %s failed closed: %w: %s", tag, err, strings.TrimSpace(stderr))
 	}
-	line := strings.TrimSpace(stdout)
-	if line == "" {
+	var direct, peeled string
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		switch fields[1] {
+		case "refs/tags/" + tag:
+			direct = fields[0]
+		case "refs/tags/" + tag + "^{}":
+			peeled = fields[0]
+		}
+	}
+	sha := peeled
+	if sha == "" {
+		sha = direct
+	}
+	if sha == "" {
 		return "", fmt.Errorf("origin has no tag %s; refusing to publish", tag)
 	}
-	sha := strings.Fields(line)[0]
 	if !shaRe.MatchString(sha) {
-		return "", fmt.Errorf("git ls-remote for %s returned %q", tag, line)
+		return "", fmt.Errorf("git ls-remote for %s returned %q", tag, sha)
 	}
 	return sha, nil
 }

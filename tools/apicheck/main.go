@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,11 +40,16 @@ func run(args []string) error {
 	dir := fs.String("dir", ".", "module directory inside the repository")
 	tag := fs.String("tag", "", "baseline tag to diff against (required)")
 	dumpPorts := fs.Bool("dump-ports", false, "print one line per exported interface type instead of diffing a tag")
+	latestTag := fs.Bool("latest-tag", false, "print the newest stable release tag of the module in -dir")
+	exclude := fs.String("exclude", "", "tag omitted from the -latest-tag selection")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *dumpPorts {
 		return dumpPortSets(*dir)
+	}
+	if *latestTag {
+		return printLatestTag(*dir, *exclude, os.Stdout)
 	}
 	if *tag == "" {
 		fs.Usage()
@@ -179,6 +185,54 @@ func relToRoot(root, dir string) (string, error) {
 		return "", fmt.Errorf("%s is outside the repository", dir)
 	}
 	return rel, nil
+}
+
+// printLatestTag prints the newest stable release tag of the module in dir,
+// or nothing when the module has none yet; exclude drops the tag a release
+// is verifying so the tree is never compared with itself.
+func printLatestTag(dir, exclude string, stdout io.Writer) error {
+	root, err := gitOut(".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	rel, err := relToRoot(root, dir)
+	if err != nil {
+		return err
+	}
+	prefix := "v"
+	if rel != "." {
+		prefix = filepath.ToSlash(rel) + "/v"
+	}
+	out, err := gitOut(root, "tag", "--list", "--sort=-v:refname", prefix+"*")
+	if err != nil {
+		return err
+	}
+	var tags []string
+	if out != "" {
+		tags = strings.Split(out, "\n")
+	}
+	tag := selectBaselineTag(tags, prefix, exclude)
+	if tag == "" {
+		return nil
+	}
+	_, err = fmt.Fprintln(stdout, tag)
+	return err
+}
+
+// selectBaselineTag returns the first stable vX.Y.Z tag in the given
+// version-descending order, skipping exclude; prerelease and suffixed tags
+// are not release baselines.
+func selectBaselineTag(tags []string, prefix, exclude string) string {
+	pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	for _, tag := range tags {
+		if tag == exclude {
+			continue
+		}
+		if pattern.MatchString(tag) {
+			return tag
+		}
+	}
+	return ""
 }
 
 func modulePath(dir string) (string, error) {
