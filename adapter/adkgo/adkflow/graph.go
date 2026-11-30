@@ -9,6 +9,7 @@ import (
 	"iter"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
@@ -102,11 +103,14 @@ func (n *modelNode) Run(ctx agent.Context, input any) iter.Seq2[*session.Event, 
 // construction. Identity-only streaming previews carry no executable args;
 // the complete call arrives later with its args.
 func foldChunk(msg *types.Message, chunk types.ModelChunk) {
+	if chunk.Kind == types.DeltaToolArgs && chunk.ToolUse != nil && len(chunk.ToolUse.Args) == 0 {
+		return
+	}
 	if chunk.ToolUse != nil {
 		msg.Blocks = append(msg.Blocks, *chunk.ToolUse)
 		return
 	}
-	if chunk.Delta != "" {
+	if chunk.Kind == types.DeltaText && chunk.Delta != "" {
 		msg.Blocks = append(msg.Blocks, types.Text{Text: chunk.Delta})
 	}
 }
@@ -336,13 +340,19 @@ func (f *workflowFlow[In, Out]) run(ctx context.Context, in any) (any, error) {
 	return last, nil
 }
 
+// checkProbeTimeout bounds the audit probe. Routed nodes receive the
+// cancelled probe context and can stop; a node that ignores cancellation
+// still holds the probe past the deadline.
+const checkProbeTimeout = 5 * time.Second
+
 // Check reports the nodes a workflow runs outside the builders, one message
 // per node. The adk workflow engine exposes no introspection over a
 // constructed *workflow.Workflow, so the audit runs the graph once through
-// a real adk runner and reads the node path every event carries. A node the
-// package did not build is reported by name; the probe observes only nodes
-// that actually run, so a routed branch the probe does not take stays
-// unreported.
+// a real adk runner and reads the node path every event carries: the probe
+// executes the routed nodes with their side effects. A node the package did
+// not build is reported by name; the probe observes only nodes that actually
+// run, so a routed branch the probe does not take stays unreported. The
+// probe runs under a five-second deadline and reports why it stopped.
 func Check(wf *workflow.Workflow) []string {
 	if wf == nil {
 		return []string{"adkflow: workflow is nil"}
@@ -350,7 +360,10 @@ func Check(wf *workflow.Workflow) []string {
 	ag, err := agent.New(agent.Config{
 		Name: "adkflow",
 		Run: func(ic agent.InvocationContext) iter.Seq2[*session.Event, error] {
-			return wf.RunNode(agent.Promote(ic), nil)
+			// The governed entry node is a model node; a zero request is
+			// the seed it accepts, so governed graphs audit past the first
+			// node instead of dying on the seed.
+			return wf.RunNode(agent.Promote(ic), types.ModelRequest{})
 		},
 	})
 	if err != nil {
@@ -360,10 +373,14 @@ func Check(wf *workflow.Workflow) []string {
 	if err != nil {
 		return []string{fmt.Sprintf("adkflow: graph runner: %v", err)}
 	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), checkProbeTimeout)
+	defer cancel()
 	observed := map[string]bool{}
 	var order []string
-	for ev, err := range rn.Run(context.Background(), "adkflow", "check", probeMessage, agent.RunConfig{}) {
+	var msgs []string
+	for ev, err := range rn.Run(probeCtx, "adkflow", "check", probeMessage, agent.RunConfig{}) {
 		if err != nil {
+			msgs = append(msgs, fmt.Sprintf("adkflow: check probe stopped: %v", err))
 			break
 		}
 		if ev == nil || ev.NodeInfo == nil || ev.NodeInfo.Path == "" {
@@ -376,7 +393,6 @@ func Check(wf *workflow.Workflow) []string {
 		observed[name] = true
 		order = append(order, name)
 	}
-	var msgs []string
 	for _, name := range order {
 		if !isGoverned(name) {
 			msgs = append(msgs, fmt.Sprintf("adkflow: node %q is not built by adkflow.ModelNode or adkflow.ToolsNode", name))

@@ -3,6 +3,7 @@ package adkflow
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"iter"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/session"
 	workflow "google.golang.org/adk/v2/workflow"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -153,8 +155,8 @@ func TestGraphFlow(t *testing.T) {
 	})
 
 	t.Run("ungoverned_component_reported", func(t *testing.T) {
-		raw := workflow.NewFunctionNode("raw", func(_ agent.Context, in string) (string, error) {
-			return in, nil
+		raw := workflow.NewFunctionNode("raw", func(_ agent.Context, _ any) (string, error) {
+			return "", nil
 		}, workflow.NodeConfig{})
 		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: raw}})
 		if err != nil {
@@ -193,6 +195,84 @@ func TestGraphFlow(t *testing.T) {
 		}
 		if _, err := ToolsNode(types.ToolSpec{Name: "ping"}, nil); err == nil {
 			t.Error("ToolsNode with a nil tool: no refusal")
+		}
+	})
+}
+
+// hangingNode stalls its Run on a channel receive until the probe context
+// cancels or the test releases it, so no goroutine outlives the test.
+type hangingNode struct {
+	workflow.BaseNode
+	release chan struct{}
+}
+
+func (n *hangingNode) Run(ctx agent.Context, _ any) iter.Seq2[*session.Event, error] {
+	return func(yield func(*session.Event, error) bool) {
+		select {
+		case <-ctx.Done():
+			yield(nil, ctx.Err())
+		case <-n.release:
+			yield(nil, errors.New("adkflow: hanging node released"))
+		}
+	}
+}
+
+func TestFoldChunk(t *testing.T) {
+	t.Run("preview_and_reasoning_folds_one_complete_tool_use", func(t *testing.T) {
+		var msg types.Message
+		foldChunk(&msg, types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "swap"}})
+		foldChunk(&msg, types.ModelChunk{Kind: types.DeltaReasoning, Delta: "thinking"})
+		foldChunk(&msg, types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "swap", Args: jsontext.Value(`{"a":1}`)}})
+		if len(msg.Blocks) != 1 {
+			t.Fatalf("Blocks = %d, want one tool use", len(msg.Blocks))
+		}
+		use, ok := msg.Blocks[0].(types.ToolUse)
+		if !ok {
+			t.Fatalf("Blocks[0] = %T, want types.ToolUse", msg.Blocks[0])
+		}
+		if use.ID != "c1" || string(use.Args) != `{"a":1}` {
+			t.Errorf("tool use = %s(%s), want the complete call", use.ID, use.Args)
+		}
+	})
+
+	t.Run("text_delta_folds_one_text_block", func(t *testing.T) {
+		var msg types.Message
+		foldChunk(&msg, types.ModelChunk{Kind: types.DeltaText, Delta: "hi"})
+		if len(msg.Blocks) != 1 {
+			t.Fatalf("Blocks = %d, want one text block", len(msg.Blocks))
+		}
+		text, ok := msg.Blocks[0].(types.Text)
+		if !ok || text.Text != "hi" {
+			t.Errorf("Blocks[0] = %#v, want Text{hi}", msg.Blocks[0])
+		}
+	})
+}
+
+func TestCheckProbeDeadline(t *testing.T) {
+	t.Run("stalled_probe_reports_why_it_stopped", func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		hang := &hangingNode{
+			BaseNode: workflow.NewBaseNode("raw-hang", "stalls on a channel receive", workflow.NodeConfig{}),
+			release:  release,
+		}
+		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: hang}})
+		if err != nil {
+			t.Fatalf("workflow.New: %v", err)
+		}
+		start := time.Now()
+		msgs := Check(wf)
+		if elapsed := time.Since(start); elapsed > 2*checkProbeTimeout {
+			t.Fatalf("Check returned after %s, past the probe deadline", elapsed)
+		}
+		stopped := false
+		for _, m := range msgs {
+			if strings.Contains(m, "check probe stopped") {
+				stopped = true
+			}
+		}
+		if !stopped {
+			t.Errorf("Check = %+v, want a probe-stopped message", msgs)
 		}
 	})
 }
