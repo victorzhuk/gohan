@@ -46,6 +46,9 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 		AllowInternetAccess: network.AllowInternetAccess,
 	}
 	if len(network.AllowOut) > 0 || len(network.DenyOut) > 0 {
+		// The create-time network schema has no allow_internet_access field;
+		// the flag belongs on the request itself.
+		network.AllowInternetAccess = nil
 		req.Network = &network
 	}
 	info, err := s.c.create(ctx, req)

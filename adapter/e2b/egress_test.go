@@ -26,7 +26,7 @@ func TestEgressDenialObserved(t *testing.T) {
 		t.Fatalf("Denied after reset %d", got)
 	}
 	if got := r.Kinds(); len(got) != 0 {
-		t.Fatalf("Kinds after reset %v", got)
+		t.Fatalf("Kinds after reset %d", len(got))
 	}
 }
 
@@ -41,7 +41,7 @@ func TestEgressAllowlist(t *testing.T) {
 		if !reflect.DeepEqual(got.AllowOut, stripped) {
 			t.Fatalf("AllowOut %v", got.AllowOut)
 		}
-		if !reflect.DeepEqual(got.DenyOut, denyPrivateCIDRs) {
+		if !reflect.DeepEqual(got.DenyOut, denyPrivateAndMulticastCIDRs) {
 			t.Fatalf("DenyOut %v", got.DenyOut)
 		}
 		if got.AllowInternetAccess != nil {
@@ -54,11 +54,74 @@ func TestEgressAllowlist(t *testing.T) {
 		if !reflect.DeepEqual(got.AllowOut, full) {
 			t.Fatalf("AllowOut %v", got.AllowOut)
 		}
-		if len(got.DenyOut) != 0 {
+		if !reflect.DeepEqual(got.DenyOut, linkLocalCIDRs) {
 			t.Fatalf("DenyOut %v", got.DenyOut)
 		}
 		if got.AllowInternetAccess != nil {
 			t.Fatalf("AllowInternetAccess %+v", got.AllowInternetAccess)
+		}
+	})
+
+	t.Run("allow private strips link-local to an empty allowlist", func(t *testing.T) {
+		got := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"169.254.169.254/32"},
+			PrivateRanges: types.AllowPrivate,
+		}})
+		if len(got.AllowOut) != 0 {
+			t.Fatalf("AllowOut %v", got.AllowOut)
+		}
+		if !reflect.DeepEqual(got.DenyOut, linkLocalCIDRs) {
+			t.Fatalf("DenyOut %v", got.DenyOut)
+		}
+		if got.AllowInternetAccess == nil || *got.AllowInternetAccess {
+			t.Fatalf("AllowInternetAccess %+v", got.AllowInternetAccess)
+		}
+	})
+
+	t.Run("deny private fully refused allowlist denies internet", func(t *testing.T) {
+		got := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"224.0.0.1"},
+			PrivateRanges: types.DenyPrivate,
+		}})
+		if len(got.AllowOut) != 0 {
+			t.Fatalf("AllowOut %v", got.AllowOut)
+		}
+		if !reflect.DeepEqual(got.DenyOut, denyPrivateAndMulticastCIDRs) {
+			t.Fatalf("DenyOut %v", got.DenyOut)
+		}
+		if got.AllowInternetAccess == nil || *got.AllowInternetAccess {
+			t.Fatalf("AllowInternetAccess %+v", got.AllowInternetAccess)
+		}
+	})
+
+	t.Run("deny private refuses multicast entries", func(t *testing.T) {
+		got := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"224.0.0.1", "10.0.0.1", "8.8.8.8"},
+			PrivateRanges: types.DenyPrivate,
+		}})
+		want := []string{"8.8.8.8"}
+		if !reflect.DeepEqual(got.AllowOut, want) {
+			t.Fatalf("AllowOut %v", got.AllowOut)
+		}
+		if !reflect.DeepEqual(got.DenyOut, denyPrivateAndMulticastCIDRs) {
+			t.Fatalf("DenyOut %v", got.DenyOut)
+		}
+	})
+
+	t.Run("ipv4-mapped entries compare unmapped", func(t *testing.T) {
+		deny := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"::ffff:224.0.0.1", "::ffff:10.0.0.0/104", "::ffff:8.8.8.8"},
+			PrivateRanges: types.DenyPrivate,
+		}})
+		if !reflect.DeepEqual(deny.AllowOut, []string{"::ffff:8.8.8.8"}) {
+			t.Fatalf("DenyPrivate AllowOut %v", deny.AllowOut)
+		}
+		allow := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"::ffff:169.254.169.254/128", "::ffff:8.8.8.8"},
+			PrivateRanges: types.AllowPrivate,
+		}})
+		if !reflect.DeepEqual(allow.AllowOut, []string{"::ffff:8.8.8.8"}) {
+			t.Fatalf("AllowPrivate AllowOut %v", allow.AllowOut)
 		}
 	})
 
@@ -117,6 +180,19 @@ func TestEgressPrivateRanges(t *testing.T) {
 		}
 		if !reflect.DeepEqual(denyPrivateCIDRs, want) {
 			t.Fatalf("denyPrivateCIDRs %v", denyPrivateCIDRs)
+		}
+	})
+
+	t.Run("link-local and multicast sets match core refusals", func(t *testing.T) {
+		if !reflect.DeepEqual(linkLocalCIDRs, []string{"169.254.0.0/16", "fe80::/10"}) {
+			t.Fatalf("linkLocalCIDRs %v", linkLocalCIDRs)
+		}
+		if !reflect.DeepEqual(multicastCIDRs, []string{"224.0.0.0/4", "ff00::/8"}) {
+			t.Fatalf("multicastCIDRs %v", multicastCIDRs)
+		}
+		want := append(append([]string(nil), denyPrivateCIDRs...), "224.0.0.0/4", "ff00::/8")
+		if !reflect.DeepEqual(denyPrivateAndMulticastCIDRs, want) {
+			t.Fatalf("denyPrivateAndMulticastCIDRs %v", denyPrivateAndMulticastCIDRs)
 		}
 	})
 }

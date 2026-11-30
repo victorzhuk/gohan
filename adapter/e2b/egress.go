@@ -18,20 +18,36 @@ var denyPrivateCIDRs = []string{
 	"::1/128",
 }
 
-var privatePrefixSet = func() []netip.Prefix {
-	out := make([]netip.Prefix, len(denyPrivateCIDRs))
-	for i, s := range denyPrivateCIDRs {
+var linkLocalCIDRs = []string{"169.254.0.0/16", "fe80::/10"}
+
+var multicastCIDRs = []string{"224.0.0.0/4", "ff00::/8"}
+
+// DenyPrivate appends the multicast ranges because allow rules beat deny
+// rules on the provider side and types.DeniedAddress refuses multicast there.
+var denyPrivateAndMulticastCIDRs = append(append([]string(nil), denyPrivateCIDRs...), multicastCIDRs...)
+
+func mustPrefixes(cidrs []string) []netip.Prefix {
+	out := make([]netip.Prefix, len(cidrs))
+	for i, s := range cidrs {
 		out[i] = netip.MustParsePrefix(s)
 	}
 	return out
-}()
+}
+
+var (
+	linkLocalPrefixSet   = mustPrefixes(linkLocalCIDRs)
+	denyPrivatePrefixSet = mustPrefixes(denyPrivateAndMulticastCIDRs)
+)
 
 // networkForPolicy maps a sandbox policy onto the control-plane network
 // fields. The zero policy is the documented deny-all. Allowed entries take
-// precedence over denied ones on the provider side, so under DenyPrivate a
-// literal private entry in the allowlist would re-open a destination the
-// policy must deny; such entries are stripped and the private CIDR set is
-// sent as denyOut.
+// precedence over denied ones on the provider side, so an entry inside the
+// ranges the policy layer refuses is stripped and those ranges travel as
+// denyOut: link-local under AllowPrivate, private plus multicast under
+// DenyPrivate. The provider omits an empty allowOut on the wire and then
+// leaves egress open, so a stripped-to-empty allowlist sets
+// allow_internet_access false while still sending denyOut; only the
+// zero-allow path sends no network block.
 func networkForPolicy(p types.SandboxPolicy) networkConfig {
 	if len(p.Egress.Allow) == 0 {
 		if p.Egress.PrivateRanges == types.DenyPrivate {
@@ -40,23 +56,39 @@ func networkForPolicy(p types.SandboxPolicy) networkConfig {
 		return networkConfig{}
 	}
 	n := networkConfig{AllowOut: append([]string(nil), p.Egress.Allow...)}
-	if p.Egress.PrivateRanges != types.DenyPrivate {
-		return n
+	if p.Egress.PrivateRanges == types.DenyPrivate {
+		n.DenyOut = denyPrivateAndMulticastCIDRs
+		n.AllowOut = filterAllowed(n.AllowOut, denyPrivatePrefixSet)
+	} else {
+		n.DenyOut = linkLocalCIDRs
+		n.AllowOut = filterAllowed(n.AllowOut, linkLocalPrefixSet)
 	}
-	n.DenyOut = append([]string(nil), denyPrivateCIDRs...)
-	kept := n.AllowOut[:0]
-	for _, entry := range n.AllowOut {
-		if !privateEntry(entry) {
-			kept = append(kept, entry)
-		}
+	if len(n.AllowOut) == 0 {
+		n.AllowInternetAccess = new(false)
 	}
-	n.AllowOut = kept
 	return n
 }
 
-func privateEntry(entry string) bool {
+func filterAllowed(entries []string, deny []netip.Prefix) []string {
+	kept := entries[:0]
+	for _, entry := range entries {
+		if !overlaps(entry, deny) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+// overlaps reports whether entry parses into the deny set. netip keeps
+// ::ffff:a.b.c.d/N prefixes in the IPv6 family, so mapped prefixes are
+// compared through their unmapped IPv4 range; a non-IP entry is a hostname
+// and never overlaps.
+func overlaps(entry string, set []netip.Prefix) bool {
 	if prefix, err := netip.ParsePrefix(entry); err == nil {
-		for _, pp := range privatePrefixSet {
+		if a := prefix.Addr(); a.Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(a.Unmap(), prefix.Bits()-96)
+		}
+		for _, pp := range set {
 			if prefix.Overlaps(pp) {
 				return true
 			}
@@ -68,7 +100,7 @@ func privateEntry(entry string) bool {
 		return false
 	}
 	addr = addr.Unmap()
-	for _, pp := range privatePrefixSet {
+	for _, pp := range set {
 		if pp.Contains(addr) {
 			return true
 		}
