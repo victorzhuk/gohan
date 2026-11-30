@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -370,7 +371,65 @@ func (s *SessionLog) Owner(ctx context.Context, sessionID string) (types.Session
 	return types.SessionOwner{}, fmt.Errorf("session %s: %w", sessionID, types.ErrSessionForbidden)
 }
 
-var _ stores.SessionMetaReader = (*SessionLog)(nil)
+var (
+	_ stores.SessionMetaReader   = (*SessionLog)(nil)
+	_ gohan.SessionControlReader = (*SessionLog)(nil)
+	_ gohan.SessionControlWriter = (*SessionLog)(nil)
+)
+
+// Control reports the stored control state. A session that has no first
+// append yet runs under agent control, so an absent row is not an error.
+func (s *SessionLog) Control(ctx context.Context, sessionID string) (stores.SessionControl, error) {
+	r, _, _, err := s.getSessionMeta(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead)
+	if errors.Is(err, stores.ErrSessionNotFound) {
+		return stores.ControlAgent, nil
+	}
+	if err != nil {
+		return stores.ControlAgent, err
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return stores.ControlAgent, err
+	}
+	return meta.Control, nil
+}
+
+// SetControl moves the session between agent and human control under the
+// locked row, so a concurrent append cannot drop the write.
+func (s *SessionLog) SetControl(ctx context.Context, sessionID string, control stores.SessionControl) error {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	defer tx.Rollback(ctx)
+
+	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, types.ScopeSessionControl)
+	if err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	meta.Control = control
+	payload, err := encodeRecord("SessionMeta", meta)
+	if err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	updatedAt, err := s.db.now(ctx, txConn{tx})
+	if err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE session_record SET payload = $1, updated_at = $2 WHERE session_id = $3`,
+		payload, updatedAt, sessionID); err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	return nil
+}
 
 // Append assigns message ids, wraps every message in a record envelope and
 // advances the version only when the caller held the expected one.
