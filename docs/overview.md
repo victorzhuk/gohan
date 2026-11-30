@@ -118,6 +118,14 @@ Total: 941 scenarios in `openspec/scenarios.json`.
 - `stores.run-for-session-expired`: added by a later change without a spec edit
 <!-- scenario-exceptions:end -->
 
+<!-- scenario-deferred:begin -->
+- `performance.live-camunda-invoice-under-load` deferred to `M3`
+- `performance.live-kafka-refunds-under-load` deferred to `M3`
+- `performance.live-temporal-travel-under-load` deferred to `M3`
+- `tools.activation-persists-across-resume` deferred to `post-v1`
+- `tools.governed-while-deferred` deferred to `post-v1`
+<!-- scenario-deferred:end -->
+
 Every ID is the name of the subtest covering it; `task spec:coverage` reports scenarios without tests and tests without scenarios. A row leaves the exception list when its block lands.
 
 Each scenario also carries an `origin` label: a requirement heading of the archived v0.13 monolith (`R1`–`R14`, `R5a`–`R5y` — the archive is the only place those are written down), the ADR that added the scenario (`ADR-NNNN`), or the slug of the change that added it. Labels from later review rounds (`R35`–`R60`, `R52`, `RPERF`) name no written requirement list and are provenance only. A slug without a live change directory remains historic provenance. Acceptance is `deferred_to` plus `task spec:coverage`; never the label (ADR-0189).

@@ -43,6 +43,9 @@ OVERVIEW = """# overview
 <!-- scenario-exceptions:begin -->
 <!-- scenario-exceptions:end -->
 
+<!-- scenario-deferred:begin -->
+<!-- scenario-deferred:end -->
+
 ## More
 
 Body text.
@@ -458,6 +461,7 @@ ID: `flow.plain-invoke`
         text = ov.read_text()
         self.assertIn("| `flow` | Flow and Conversation | 3 |", text)
         self.assertIn("- `flow.extra`: deferred requirement not specified yet", text)
+        self.assertIn("- `flow.backend-swap` deferred to `M1`\n- `flow.extra` deferred to `M2`", text)
         out = run_script(self.registry, ["--check-overview"] + args)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertNotIn("overview_drift", out.stdout)
@@ -474,6 +478,10 @@ ID: `flow.plain-invoke`
         out = run_script(self.registry, ["--check-overview"] + args)
         self.assertEqual(out.returncode, 1)
         self.assertIn("overview_drift scenario-exceptions", out.stdout)
+        ov.write_text(text.replace("- `flow.backend-swap` deferred to `M1`", "- `flow.backend-swap` deferred to `M4`"))
+        out = run_script(self.registry, ["--check-overview"] + args)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("overview_drift scenario-deferred", out.stdout)
 
     def test_overview_table_covers_registry_only_capability_and_sums(self):
         reg = dict(REGISTRY)

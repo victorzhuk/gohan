@@ -301,6 +301,14 @@ def render_exceptions_block(registry, exceptions_display, exceptions):
     return "\n".join(lines)
 
 
+def render_deferred_block(registry):
+    return "\n".join(
+        f"- `{sid}` deferred to `{registry[sid]['deferred_to']}`"
+        for sid in sorted(registry)
+        if "deferred_to" in registry[sid]
+    )
+
+
 def marker_bounds(text, name):
     begin = f"<!-- {name}:begin -->"
     end = f"<!-- {name}:end -->"
@@ -429,14 +437,17 @@ def run(argv):
             raise UsageError(f"cannot read overview {args.overview}: {e}")
         counts_block = render_counts_block(registry, Path(args.specs))
         exceptions_block = render_exceptions_block(registry, display_path(args.exceptions), exceptions)
+        deferred_block = render_deferred_block(registry)
         if args.write_overview:
             text = replace_marker_block(text, "scenario-counts", counts_block)
             text = replace_marker_block(text, "scenario-exceptions", exceptions_block)
+            text = replace_marker_block(text, "scenario-deferred", deferred_block)
             overview_path.write_text(text, encoding="utf-8")
         else:
             for name, content in (
                 ("scenario-counts", counts_block),
                 ("scenario-exceptions", exceptions_block),
+                ("scenario-deferred", deferred_block),
             ):
                 begin, b, e = marker_bounds(text, name)
                 if text[b + len(begin) : e].strip("\n") != content.strip("\n"):
