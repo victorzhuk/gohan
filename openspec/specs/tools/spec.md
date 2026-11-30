@@ -318,7 +318,7 @@ ID: `tools.tool-value-shared-and-concurrent`
 
 ### Requirement: Tool contract
 
-`Tool` MUST expose `Spec` and `Call`. Error handling MUST follow the Error mapping in Contract, including control-error and cancellation pass-through and `SideEffect` deadline `Outcome: Unknown`. `MaxOutput` MUST cap inline content and the output store holds the rest.
+`Tool` MUST expose `Spec` and `Call`. Error handling MUST follow the Error mapping in Contract, including control-error and cancellation pass-through and `SideEffect` deadline `Outcome: Unknown`. `MaxOutput` MUST cap inline content and the output store holds the rest. Tool arguments MUST NOT exceed `types.MaxToolArgsBytes` (1 MiB); a larger value fails validation with `ToolArgsError{Reason: "too_large"}` and the tool never runs.
 
 #### Scenario: unknown tool
 ID: `tools.unknown-tool`
@@ -334,6 +334,11 @@ ID: `tools.args-validated-at-completion`
 ID: `tools.invalid-args-on-raw-tool`
 - WHEN a hand-written `Tool` receives args violating its `Schema`
 - THEN the chain rejects them before `Call` and the model receives a `Failed(Permanent)` result with the validation error
+
+#### Scenario: arguments above the byte cap are refused
+ID: `tools.args-size-limit`
+- WHEN a hand-written `Tool` receives arguments larger than `types.MaxToolArgsBytes`
+- THEN the chain rejects them before `Call` with reason `too_large` and the tool never runs
 
 #### Scenario: classified error
 ID: `tools.classified-error`

@@ -85,7 +85,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `routing` | routing | 5 |
 | `runtime` | Runtimes and stepper | 67 |
 | `sandbox` | Sandboxed execution | 60 |
-| `skills` | Skills | 16 |
+| `skills` | Skills | 17 |
 | `smoke` | No spec dir: send through each constructor | 1 |
 | `stores` | Store ports | 122 |
 | `streams` | Events, cancellation and streams | 30 |
@@ -94,7 +94,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `suspension` | Suspension and resume | 9 |
 | `taint` | Information-flow control (taint) | 21 |
 | `telemetry` | Telemetry and prompt sources | 22 |
-| `tools` | Tools | 64 |
+| `tools` | Tools | 65 |
 | `working-state` | Durable working state | 15 |
 <!-- scenario-counts:end -->
 
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 939 scenarios in `openspec/scenarios.json`.
+Total: 941 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

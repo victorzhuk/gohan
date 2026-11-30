@@ -881,6 +881,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `Flags` | `-` | - | `Bool`, `Int`, `String` | not declared |
 | `FlowAsTool` | `-` | - | `Invoke` | not declared |
 | `GaugeTelemetry` | `telemetry` | `Gauge` | `Gauge` | match |
+| `GrantEraser` | `-` | - | `EraseSessions` | not declared |
 | `GrantStore` | `-` | - | `Find`, `Put` | not declared |
 | `Harness` | `-` | - | `Observed`, `Run` | not declared |
 | `HistoryAppender` | `-` | - | `Append` | not declared |

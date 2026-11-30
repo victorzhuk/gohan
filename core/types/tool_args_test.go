@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"testing"
 
 	"encoding/json/jsontext"
@@ -92,6 +93,24 @@ func TestToolArgs(t *testing.T) {
 			if res.Error == nil || res.Error.Kind != Permanent {
 				t.Fatalf("Error.Kind = %v, want %v", res.Error, Permanent)
 			}
+		}
+	})
+
+	t.Run("arguments cap", func(t *testing.T) {
+		prefix := `{"a":"`
+		suffix := "\"}"
+		exact := prefix + strings.Repeat("a", MaxToolArgsBytes-len(prefix)-len(suffix)) + suffix
+		if err := ValidateToolArgs(jsontext.Value(exact)); err != nil {
+			t.Fatalf("ValidateToolArgs(%d bytes) = %v, want nil", len(exact), err)
+		}
+		over := prefix + strings.Repeat("a", MaxToolArgsBytes-len(prefix)-len(suffix)+1) + suffix
+		err := ValidateToolArgs(jsontext.Value(over))
+		var argsErr *ToolArgsError
+		if err == nil || !asToolArgsError(err, &argsErr) {
+			t.Fatalf("ValidateToolArgs(%d bytes) = %v, want *ToolArgsError", len(over), err)
+		}
+		if argsErr.Reason != "too_large" {
+			t.Fatalf("Reason = %q, want %q", argsErr.Reason, "too_large")
 		}
 	})
 }

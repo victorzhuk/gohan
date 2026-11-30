@@ -47,6 +47,29 @@ var errFrontmatterDelimiter = errors.New("missing frontmatter delimiter")
 // source directory; no caller reaches files that way.
 var errSkillDirOutside = errors.New("skill directory is outside the source dir")
 
+const (
+	// maxManifestBytes caps one SKILL.md read; maxResourceBytes caps one
+	// hashed resource read, so no operator-deployed file can force an
+	// unbounded read into the catalog or the hash.
+	maxManifestBytes = 1 << 20
+	maxResourceBytes = 64 << 20
+)
+
+// ErrFileTooLarge reports a skill file above its read cap.
+var ErrFileTooLarge = errors.New("gohan: skill file exceeds the size limit")
+
+// readBounded reads at most max bytes and refuses a larger file.
+func readBounded(r io.Reader, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, ErrFileTooLarge
+	}
+	return data, nil
+}
+
 // skillFile is one parsed SKILL.md: catalog meta, body and resources.
 type skillFile struct {
 	meta      SkillMeta
@@ -168,10 +191,10 @@ func (f *fsSource) read(name string) (skillFile, error) {
 	if err != nil {
 		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
 	}
-	data, err := io.ReadAll(manifest)
+	data, err := readBounded(manifest, maxManifestBytes)
 	cerr := manifest.Close()
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+		return skillFile{}, fmt.Errorf("skill %q: SKILL.md: %w", name, err)
 	}
 	if cerr != nil {
 		return skillFile{}, fmt.Errorf("skill %q: %w", name, cerr)
@@ -377,10 +400,10 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash) erro
 		if err != nil {
 			return err
 		}
-		data, rerr := io.ReadAll(file)
+		data, rerr := readBounded(file, maxResourceBytes)
 		cerr := file.Close()
 		if rerr != nil {
-			return rerr
+			return fmt.Errorf("%s: %w", filepath.ToSlash(child), rerr)
 		}
 		if cerr != nil {
 			return cerr

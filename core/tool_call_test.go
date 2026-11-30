@@ -59,6 +59,30 @@ func TestToolCallContract(t *testing.T) {
 		}
 	})
 
+	t.Run("tools.args-size-limit", func(t *testing.T) {
+		called := false
+		tool := stubTool{
+			name: "raw_notes",
+			spec: types.ToolSpec{Name: "raw_notes", Schema: jsontext.Value(`{"type":"object"}`)},
+			call: func() { called = true },
+		}
+		set := ToolSetFunc(func(string) (types.Tool, bool) { return tool, true })
+		args := jsontext.Value(`{"a":"` + strings.Repeat("a", types.MaxToolArgsBytes) + `"}`)
+		res, err := CallTool(context.Background(), set, "raw_notes", args)
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if res.Outcome != types.Failed || res.Error == nil || res.Error.Kind != types.Permanent {
+			t.Fatalf("result = %+v, want Failed(Permanent)", res)
+		}
+		if !strings.Contains(res.Error.Message, "too_large") {
+			t.Fatalf("Message = %q, want it to carry reason too_large", res.Error.Message)
+		}
+		if called {
+			t.Fatal("tool ran despite oversized arguments")
+		}
+	})
+
 	t.Run("tools.classified-error", func(t *testing.T) {
 		tool := stubTool{
 			name: "search",

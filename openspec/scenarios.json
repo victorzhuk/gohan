@@ -254,6 +254,11 @@
     "origin": "R5d",
     "title": "invalid args on raw Tool"
   },
+  "tools.args-size-limit": {
+    "capability": "tools",
+    "origin": "ADR-0226",
+    "title": "arguments above the byte cap are refused"
+  },
   "tools.classified-error": {
     "capability": "tools",
     "origin": "R5d",
@@ -1314,8 +1319,7 @@
   "subflows.child-events": {
     "capability": "subflows",
     "origin": "ADR-0091",
-    "title": "child events in parent stream",
-    "deferred_to": "M3"
+    "title": "child events in parent stream"
   },
   "subflows.suspension-depth-two-chain": {
     "capability": "subflows",
@@ -1566,6 +1570,11 @@
     "capability": "skills",
     "origin": "ADR-0094",
     "title": "body guarded"
+  },
+  "skills.source-refuses-oversized-files": {
+    "capability": "skills",
+    "origin": "ADR-0227",
+    "title": "source refuses oversized files"
   },
   "skills.required-tool-missing": {
     "capability": "skills",

@@ -104,7 +104,7 @@ func TestDeferredTools(t *testing.T) {
 		}
 	})
 
-	t.Run("tools.activation-persists-across-resume", func(t *testing.T) {
+	t.Run("activation-save-load-roundtrip", func(t *testing.T) {
 		catalog := deferredCatalog()
 		active := toolsearch.Activate(nil, "render_voucher")
 

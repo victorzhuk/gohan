@@ -76,7 +76,7 @@ ID: `skills.resource-to-store`
 
 ### Requirement: Trust and containment
 
-Untrusted skills MUST be instructions-only with no script execution, and skill scripts MUST run only through the sandbox tool set.
+Untrusted skills MUST be instructions-only with no script execution, and skill scripts MUST run only through the sandbox tool set. The filesystem source MUST refuse a `SKILL.md` larger than 1 MiB and any resource larger than 64 MiB with `ErrFileTooLarge`.
 
 #### Scenario: untrusted is instructions-only
 ID: `skills.untrusted-no-scripts`
@@ -97,6 +97,11 @@ ID: `skills.description-guarded`
 ID: `skills.body-guarded`
 - WHEN a loaded body contains content the `StageToolResult` guard rejects
 - THEN the model receives a guard block, not the body
+
+#### Scenario: source refuses oversized files
+ID: `skills.source-refuses-oversized-files`
+- WHEN the filesystem source reads a `SKILL.md` above 1 MiB or a resource above 64 MiB
+- THEN the read fails with `ErrFileTooLarge` naming the skill, and the skill never enters the catalog or the hash
 
 ### Requirement: Required tools and manifest
 

@@ -1,6 +1,8 @@
 package skills
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -276,6 +278,62 @@ func TestFilesystemSource(t *testing.T) {
 			t.Error("List with a delimiter-less skill succeeded, want error")
 		} else if !strings.Contains(err.Error(), "rawskill") {
 			t.Errorf("List error %q does not name skill rawskill", err)
+		}
+	})
+
+	t.Run("skills.source-refuses-oversized-files", func(t *testing.T) {
+		ctx := t.Context()
+
+		fm := "name: big\ndescription: Oversized manifest skill"
+		prefix := "---\n" + fm + "\n---\n"
+		dir := t.TempDir()
+		writeSkill(t, dir, "big", fm, strings.Repeat("a", maxManifestBytes+1-len(prefix)), nil)
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+		if _, err = src.Load(ctx, "big"); !errors.Is(err, ErrFileTooLarge) {
+			t.Fatalf("Load of a %d-byte SKILL.md = %v, want ErrFileTooLarge", maxManifestBytes+1, err)
+		}
+		if !strings.Contains(err.Error(), "SKILL.md") {
+			t.Errorf("oversized-manifest error %q does not name SKILL.md", err)
+		}
+		if _, err = src.List(ctx); !errors.Is(err, ErrFileTooLarge) {
+			t.Fatalf("List with a %d-byte SKILL.md = %v, want ErrFileTooLarge", maxManifestBytes+1, err)
+		}
+
+		rdir := t.TempDir()
+		writeSkill(t, rdir, "heavy", "name: heavy\ndescription: Oversized resource skill", "Body.\n", nil)
+		bulk := filepath.Join(rdir, "heavy", "references")
+		if err := os.MkdirAll(bulk, 0o755); err != nil {
+			t.Fatalf("mkdir references: %v", err)
+		}
+		bulkFile, err := os.Create(filepath.Join(bulk, "bulk.bin"))
+		if err != nil {
+			t.Fatalf("create oversized resource: %v", err)
+		}
+		const bulkTotal = maxResourceBytes + 1
+		chunk := bytes.Repeat([]byte{'a'}, 1<<20)
+		for written := 0; written < bulkTotal; {
+			n := min(len(chunk), bulkTotal-written)
+			if _, werr := bulkFile.Write(chunk[:n]); werr != nil {
+				_ = bulkFile.Close()
+				t.Fatalf("write oversized resource: %v", werr)
+			}
+			written += n
+		}
+		if err := bulkFile.Close(); err != nil {
+			t.Fatalf("close oversized resource: %v", err)
+		}
+		rsrc, err := NewFS(rdir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+		if _, err = rsrc.Load(ctx, "heavy"); !errors.Is(err, ErrFileTooLarge) {
+			t.Fatalf("Load with a %d-byte resource = %v, want ErrFileTooLarge", maxResourceBytes+1, err)
+		}
+		if !strings.Contains(err.Error(), "references/bulk.bin") {
+			t.Errorf("oversized-resource error %q does not name references/bulk.bin", err)
 		}
 	})
 }
