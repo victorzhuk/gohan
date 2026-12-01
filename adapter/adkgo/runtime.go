@@ -464,6 +464,19 @@ func (r *Runtime) takeSuspend() *types.SuspendError {
 	return se
 }
 
+// foldCall keeps one accumulated call per call id: a later complete chunk
+// for a folded id replaces the entry in place, so repeated fragments cannot
+// duplicate a call.
+func foldCall(calls []types.ToolUse, call types.ToolUse) []types.ToolUse {
+	for i := range calls {
+		if calls[i].ID != "" && calls[i].ID == call.ID {
+			calls[i] = call
+			return calls
+		}
+	}
+	return append(calls, call)
+}
+
 // turn performs one governed model call and, when the response carries
 // calls, the tool batch in call order. ctx is the promoted agent.Context
 // the turn body derived from the runner-supplied invocation context, so
@@ -483,13 +496,13 @@ func (r *Runtime) turn(ctx agent.Context) (turnResult, error) {
 			return res, err
 		}
 		// Identity-only streaming previews carry no executable args; the
-		// complete call arrives later with its args.
+		// complete call arrives later and replaces the folded entry.
 		if chunk.Kind == types.DeltaToolArgs && chunk.ToolUse != nil && len(chunk.ToolUse.Args) == 0 {
 			continue
 		}
 		switch {
 		case chunk.ToolUse != nil:
-			res.calls = append(res.calls, *chunk.ToolUse)
+			res.calls = foldCall(res.calls, *chunk.ToolUse)
 		case chunk.Kind == types.DeltaText:
 			res.text += chunk.Delta
 		}

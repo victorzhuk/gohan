@@ -1,11 +1,14 @@
 package agui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -482,19 +485,19 @@ func TestWebSocketCloseJoinsSpawn(t *testing.T) {
 	}
 }
 
-// TestWebSocketWriteBounds proves a write against a cancelled context
-// fails with the context error and closes the connection, so the peer's
-// read loop ends instead of waiting on a dead writer.
+// TestWebSocketWriteBounds proves a write against a cancelled connection
+// context fails with the context error and closes the connection, so the
+// peer's read loop ends instead of waiting on a dead writer.
 func TestWebSocketWriteBounds(t *testing.T) {
 	t.Parallel()
 	h := newWSHarness(t)
 	w := dialWS(t, h.http.URL)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	err := wsWrite(w.c, ctx, RunStarted{Type: TypeRunStarted, ThreadID: "t1", RunID: "r1"})
+	tr := newRunTracker(t.Context())
+	tr.cancel()
+	err := tr.write(w.c, RunStarted{Type: TypeRunStarted, ThreadID: "t1", RunID: "r1"})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("wsWrite on a cancelled context: err = %v, want context.Canceled", err)
+		t.Fatalf("write on a cancelled context: err = %v, want context.Canceled", err)
 	}
 
 	// handlerDone reports the peer handler's return; its read loop ends
@@ -504,6 +507,106 @@ func TestWebSocketWriteBounds(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("peer read did not fail after the failed write")
 	}
+}
+
+// pipeListener hands the fixed pipe conn to one accept and refuses the
+// rest, so a local http server serves the server end of net.Pipe without
+// binding a port.
+type pipeListener struct {
+	conn net.Conn
+	once sync.Once
+	done chan struct{}
+}
+
+func newPipeListener(c net.Conn) *pipeListener {
+	return &pipeListener{conn: c, done: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case <-l.done:
+		return nil, net.ErrClosed
+	default:
+	}
+	c := l.conn
+	l.conn = nil
+	if c == nil {
+		<-l.done
+		return nil, net.ErrClosed
+	}
+	return c, nil
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+// TestWebSocketStalledReader proves the delivery budget cuts a connection
+// whose client stops reading: the bounded write fails, the server closes
+// the pipe, and the client's read returns EOF.
+func TestWebSocketStalledReader(t *testing.T) {
+	t.Run("agui.websocket-delivery-bounded", func(t *testing.T) {
+		client, server := net.Pipe()
+		errCh := make(chan error, 1)
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.CloseNow() }()
+			tr := newRunTracker(r.Context())
+			tr.mu.Lock()
+			tr.deliveryLeft = 200 * time.Millisecond
+			tr.mu.Unlock()
+			errCh <- tr.write(c, RunStarted{Type: TypeRunStarted, ThreadID: "t1", RunID: "r1"})
+		}))
+		srv.Listener = newPipeListener(server)
+		srv.Start()
+		t.Cleanup(srv.Close)
+		t.Cleanup(func() { _ = client.Close() })
+
+		// The client completes the upgrade, reads the response head, and
+		// then never reads a frame.
+		if _, err := client.Write([]byte("GET /run HTTP/1.1\r\nHost: gohan\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")); err != nil {
+			t.Fatalf("write upgrade request: %v", err)
+		}
+		head := make([]byte, 0, 256)
+		buf := make([]byte, 1)
+		for !bytes.HasSuffix(head, []byte("\r\n\r\n")) {
+			n, err := client.Read(buf)
+			if err != nil {
+				t.Fatalf("read upgrade response: %v", err)
+			}
+			head = append(head, buf[:n]...)
+			if len(head) > 4096 {
+				t.Fatal("no upgrade response head")
+			}
+		}
+
+		start := time.Now()
+		select {
+		case err := <-errCh:
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("bounded write returned after %s", elapsed)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("write against a stalled reader: err = %v, want context.DeadlineExceeded", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("write against a stalled reader did not fail within 2s")
+		}
+		if _, err := client.Read(make([]byte, 16)); !errors.Is(err, io.EOF) {
+			t.Fatalf("client read after close = %v, want io.EOF", err)
+		}
+	})
 }
 
 // TestRunTracker covers the tracker contract directly: one spawned run at

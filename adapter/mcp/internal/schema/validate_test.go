@@ -34,6 +34,38 @@ func TestValidateInvalidSchema(t *testing.T) {
 	}
 }
 
+func TestValidateNumericRepresentations(t *testing.T) {
+	cases := []struct {
+		name    string
+		schema  string
+		data    string
+		wantErr bool
+	}{
+		{"const float spelling", `{"const": 1.0}`, `1`, false},
+		{"const same spelling", `{"const": 1.0}`, `1.0`, false},
+		{"const exponent spelling", `{"const": 1.0}`, `1e0`, false},
+		{"const different value", `{"const": 1.0}`, `1.5`, true},
+		{"const integer spelling", `{"const": 1}`, `1.0`, false},
+		{"const exponent value", `{"const": 1e2}`, `100`, false},
+		{"enum across spellings", `{"enum": [1, 2.5]}`, `1.0`, false},
+		{"enum trailing zero", `{"enum": [1, 2.5]}`, `2.50`, false},
+		{"enum missing value", `{"enum": [1, 2.5]}`, `3`, true},
+		{"array items across spellings", `{"type": "array", "items": {"const": 1.0}}`, `[1, 1.0]`, false},
+		{"uint64 boundary", `{"const": 18446744073709551615}`, `18446744073709551616`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Validate(json.RawMessage(tc.schema), json.RawMessage(tc.data))
+			if tc.wantErr && !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Validate(%s) err = %v, want ErrInvalid", tc.data, err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate(%s) err = %v, want nil", tc.data, err)
+			}
+		})
+	}
+}
+
 func TestValidateDecode(t *testing.T) {
 	cases := []struct {
 		name    string

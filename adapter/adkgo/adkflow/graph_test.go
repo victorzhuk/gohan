@@ -217,6 +217,21 @@ func (n *hangingNode) Run(ctx agent.Context, _ any) iter.Seq2[*session.Event, er
 	}
 }
 
+// ignoringNode stalls its Run on a channel receive without watching the
+// probe context, so cancellation cannot end its run and Check abandons the
+// probe goroutine at the deadline.
+type ignoringNode struct {
+	workflow.BaseNode
+	release chan struct{}
+}
+
+func (n *ignoringNode) Run(_ agent.Context, _ any) iter.Seq2[*session.Event, error] {
+	return func(yield func(*session.Event, error) bool) {
+		<-n.release
+		yield(nil, errors.New("adkflow: ignoring node released"))
+	}
+}
+
 func TestFoldChunk(t *testing.T) {
 	t.Run("preview_and_reasoning_folds_one_complete_tool_use", func(t *testing.T) {
 		var msg types.Message
@@ -232,6 +247,24 @@ func TestFoldChunk(t *testing.T) {
 		}
 		if use.ID != "c1" || string(use.Args) != `{"a":1}` {
 			t.Errorf("tool use = %s(%s), want the complete call", use.ID, use.Args)
+		}
+	})
+
+	t.Run("runtime.adkflow-tool-use-block-identity", func(t *testing.T) {
+		var msg types.Message
+		foldChunk(&msg, types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "swap", Args: jsontext.Value(`{"a":`)}})
+		foldChunk(&msg, types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "swap", Args: jsontext.Value(`{"a":1}`)}})
+		foldChunk(&msg, types.ModelChunk{ToolUse: &types.ToolUse{ID: "c2", Name: "swap"}})
+		if len(msg.Blocks) != 2 {
+			t.Fatalf("Blocks = %d, want one block per call id", len(msg.Blocks))
+		}
+		first, ok := msg.Blocks[0].(types.ToolUse)
+		if !ok || first.ID != "c1" || string(first.Args) != `{"a":1}` {
+			t.Errorf("Blocks[0] = %#v, want the complete c1 call", msg.Blocks[0])
+		}
+		second, ok := msg.Blocks[1].(types.ToolUse)
+		if !ok || second.ID != "c2" {
+			t.Errorf("Blocks[1] = %#v, want the c2 call", msg.Blocks[1])
 		}
 	})
 
@@ -273,6 +306,77 @@ func TestCheckProbeDeadline(t *testing.T) {
 		}
 		if !stopped {
 			t.Errorf("Check = %+v, want a probe-stopped message", msgs)
+		}
+	})
+
+	t.Run("runtime.adkflow-check-probe-deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: &ignoringNode{
+			BaseNode: workflow.NewBaseNode("raw-ignorer", "ignores cancellation", workflow.NodeConfig{}),
+			release:  release,
+		}}})
+		if err != nil {
+			t.Fatalf("workflow.New: %v", err)
+		}
+		orig := checkProbeTimeout
+		checkProbeTimeout = 50 * time.Millisecond
+		defer func() { checkProbeTimeout = orig }()
+		type probeResult struct {
+			msgs    []string
+			elapsed time.Duration
+		}
+		start := time.Now()
+		returned := make(chan probeResult, 1)
+		go func() {
+			msgs := Check(wf)
+			returned <- probeResult{msgs, time.Since(start)}
+		}()
+		select {
+		case r := <-returned:
+			if r.elapsed > 2*time.Second {
+				t.Fatalf("Check returned after %s, past the deadline", r.elapsed)
+			}
+			timedOut := false
+			for _, m := range r.msgs {
+				if strings.Contains(m, "deadline exceeded") {
+					timedOut = true
+				}
+			}
+			if !timedOut {
+				t.Fatalf("Check = %+v, want a deadline-exceeded message", r.msgs)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Check did not return within 2s of the probe deadline")
+		}
+	})
+}
+
+// TestCheckEntryInput proves the probe entry consumes the caller's input: a
+// tool-use seed runs the tools node clean, and the zero seed stops the probe.
+func TestCheckEntryInput(t *testing.T) {
+	t.Run("runtime.adkflow-check-entry-input", func(t *testing.T) {
+		tool := gohantest.NewFakeTool("ping")
+		tn, err := ToolsNode(tool.Spec(), tool)
+		if err != nil {
+			t.Fatalf("ToolsNode: %v", err)
+		}
+		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: tn}})
+		if err != nil {
+			t.Fatalf("workflow.New: %v", err)
+		}
+		if msgs := Check(wf, types.ToolUse{ID: "t1", Name: "ping", Args: jsontext.Value(`{}`)}); len(msgs) != 0 {
+			t.Fatalf("Check with a tool-use seed = %+v, want no messages", msgs)
+		}
+		msgs := Check(wf)
+		stopped := false
+		for _, m := range msgs {
+			if strings.Contains(m, "check probe stopped") {
+				stopped = true
+			}
+		}
+		if !stopped {
+			t.Fatalf("Check with the zero seed = %+v, want a probe-stopped message", msgs)
 		}
 	})
 }

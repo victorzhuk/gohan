@@ -136,6 +136,24 @@ func compileGraph(t *testing.T, ctx context.Context, m types.Model, tools ...typ
 	return r
 }
 
+func TestTurnOutputFold(t *testing.T) {
+	t.Run("tool-use-block-identity", func(t *testing.T) {
+		o := &turnOutput{}
+		o.fold(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "swap", Args: []byte(`{"a":`)}})
+		o.fold(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{ID: "c1", Name: "swap", Args: []byte(`{"a":1}`)}})
+		o.fold(types.ModelChunk{ToolUse: &types.ToolUse{ID: "c2", Name: "swap"}})
+		if len(o.calls) != 2 {
+			t.Fatalf("calls = %d, want one entry per call id", len(o.calls))
+		}
+		if o.calls[0].ID != "c1" || string(o.calls[0].Args) != `{"a":1}` {
+			t.Errorf("calls[0] = %s(%s), want the complete c1 call", o.calls[0].ID, o.calls[0].Args)
+		}
+		if o.calls[1].ID != "c2" {
+			t.Errorf("calls[1] = %s, want c2", o.calls[1].ID)
+		}
+	})
+}
+
 func toolUseChunk() types.ModelChunk {
 	return types.ModelChunk{ToolUse: &types.ToolUse{ID: "call_1", Name: "ping"}}
 }

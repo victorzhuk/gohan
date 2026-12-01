@@ -429,13 +429,13 @@ func (t turnModel) call(ctx context.Context, in []*schema.Message) (turnResult, 
 			return res, cerr
 		}
 		// Identity-only streaming previews carry no executable args; the
-		// complete call arrives later with its args.
+		// complete call arrives later and replaces the folded entry.
 		if chunk.Kind == types.DeltaToolArgs && chunk.ToolUse != nil && len(chunk.ToolUse.Args) == 0 {
 			continue
 		}
 		switch {
 		case chunk.ToolUse != nil:
-			res.calls = append(res.calls, *chunk.ToolUse)
+			res.calls = foldCall(res.calls, *chunk.ToolUse)
 		case chunk.Kind == types.DeltaText:
 			res.text += chunk.Delta
 		}
@@ -449,6 +449,19 @@ func (t turnModel) assemble(ctx context.Context) (types.ModelRequest, error) {
 		return types.ModelRequest{Messages: t.rt.msgs}, nil
 	}
 	return t.rt.run.Assemble(ctx, types.AssembleInput{History: t.rt.msgs})
+}
+
+// foldCall keeps one accumulated call per call id: a later complete chunk
+// for a folded id replaces the entry in place, so repeated fragments cannot
+// duplicate a call.
+func foldCall(calls []types.ToolUse, call types.ToolUse) []types.ToolUse {
+	for i := range calls {
+		if calls[i].ID != "" && calls[i].ID == call.ID {
+			calls[i] = call
+			return calls
+		}
+	}
+	return append(calls, call)
 }
 
 // turnTool bridges one governed gohan tool into the eino tool port. The
@@ -521,22 +534,15 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 		} else {
 			role = schema.Assistant
 		}
-		var sm *schema.Message
+		// One role message per source message keeps empty and
+		// attachment-only turns alive; tool results follow it.
+		sm := &schema.Message{Role: role}
 		var hasResult bool
 		for _, b := range m.Blocks {
 			switch v := b.(type) {
 			case types.Text:
-				if v.Text == "" {
-					continue
-				}
-				if sm == nil {
-					sm = &schema.Message{Role: role}
-				}
 				sm.Content += v.Text
 			case types.ToolUse:
-				if sm == nil {
-					sm = &schema.Message{Role: role}
-				}
 				sm.ToolCalls = append(sm.ToolCalls, schema.ToolCall{
 					ID: v.ID,
 					Function: schema.FunctionCall{
@@ -548,9 +554,7 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 				hasResult = true
 			}
 		}
-		if sm != nil {
-			out = append(out, sm)
-		}
+		out = append(out, sm)
 		// results follow the role message even when blocks interleave.
 		if !hasResult {
 			continue

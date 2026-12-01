@@ -25,6 +25,10 @@ import (
 // duration bound of its expression budget.
 var ErrBudgetExceeded = errors.New("cel: expression budget exceeded")
 
+// ErrInvalidBudget reports a negative expression budget: no field can run
+// under a negative bound.
+var ErrInvalidBudget = errors.New("cel: expression budget must not be negative")
+
 // programCacheCap bounds the per-program plan cache; beyond it, plans are
 // built transiently per evaluation.
 const programCacheCap = 8
@@ -161,6 +165,9 @@ func (p *compiledProgram) Cost() flowdef.CostEstimate { return p.cost }
 // Eval evaluates the expression over data under the budget. A zero field
 // means no bound for that field.
 func (p *compiledProgram) Eval(ctx context.Context, data flowdef.Data, budget flowdef.ExprBudget) (flowdef.Value, error) {
+	if budget.Steps < 0 || budget.Bytes < 0 || budget.Duration < 0 {
+		return nil, fmt.Errorf("%w: steps %d, bytes %d, duration %s", ErrInvalidBudget, budget.Steps, budget.Bytes, budget.Duration)
+	}
 	prg, err := p.plan(budget)
 	if err != nil {
 		return nil, err
@@ -200,6 +207,13 @@ func (p *compiledProgram) plan(budget flowdef.ExprBudget) (celgo.Program, error)
 	return prg, nil
 }
 
+// expired reports whether ctx carries a deadline that has already passed,
+// so a caller deadline is not mistaken for a budget deadline.
+func expired(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && !deadline.After(time.Now())
+}
+
 // evalError maps an evaluation failure onto the budget error when the
 // budget caused it, keeps caller cancellation as the context error and
 // wraps everything else. parent is the caller's context: only it tells a
@@ -209,7 +223,10 @@ func evalError(parent context.Context, budget flowdef.ExprBudget, err error) err
 	if errors.As(err, &cancelled) && cancelled.Cause == interpreter.CostLimitExceeded {
 		return fmt.Errorf("%w: steps %d", ErrBudgetExceeded, budget.Steps)
 	}
-	if budget.Duration > 0 && parent.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+	// A budget deadline reports as a budget overrun even when the caller
+	// cancels in the same instant; only a caller deadline that has passed
+	// reports cancellation.
+	if errors.Is(err, context.DeadlineExceeded) && budget.Duration > 0 && !expired(parent) {
 		return fmt.Errorf("%w: duration %s", ErrBudgetExceeded, budget.Duration)
 	}
 	if cerr := parent.Err(); cerr != nil {

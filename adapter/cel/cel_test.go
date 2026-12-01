@@ -171,6 +171,54 @@ func TestConcurrentEval(t *testing.T) {
 	}
 }
 
+func TestNegativeBudgetRefused(t *testing.T) {
+	t.Run("languages.negative-budget-refused", func(t *testing.T) {
+		prog, err := cel.New().Compile("1 + 2", flowdef.ExprEnv{})
+		if err != nil {
+			t.Fatalf("Compile() err = %v", err)
+		}
+		for _, tt := range []struct {
+			name   string
+			budget flowdef.ExprBudget
+		}{
+			{"steps", flowdef.ExprBudget{Steps: -1}},
+			{"bytes", flowdef.ExprBudget{Bytes: -1}},
+			{"duration", flowdef.ExprBudget{Duration: -1}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := prog.Eval(t.Context(), flowdef.Data{}, tt.budget)
+				if !errors.Is(err, cel.ErrInvalidBudget) {
+					t.Fatalf("Eval(%+v) err = %v, want ErrInvalidBudget", tt.budget, err)
+				}
+			})
+		}
+	})
+}
+
+// cancelledContext reports a cancellation the caller provoked without
+// carrying a deadline, so only the eval error tells the cause apart.
+type cancelledContext struct{ context.Context }
+
+func (cancelledContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (cancelledContext) Err() error { return context.Canceled }
+
+func TestBudgetOverrunClassification(t *testing.T) {
+	t.Run("languages.budget-overrun-classified", func(t *testing.T) {
+		prog, err := cel.New().Compile(literalList(400)+".map(i, i + 1)", flowdef.ExprEnv{})
+		if err != nil {
+			t.Fatalf("Compile() err = %v", err)
+		}
+		_, err = prog.Eval(cancelledContext{context.Background()}, flowdef.Data{}, flowdef.ExprBudget{Duration: time.Nanosecond})
+		if !errors.Is(err, cel.ErrBudgetExceeded) {
+			t.Fatalf("Eval() err = %v, want ErrBudgetExceeded", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("Eval() err = %v, want no context.Canceled", err)
+		}
+	})
+}
+
 // literalList renders n comma-separated integer literals inside one list
 // literal, so a comprehension over it pays real evaluation cost.
 func literalList(n int) string {

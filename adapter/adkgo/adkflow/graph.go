@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -101,18 +102,26 @@ func (n *modelNode) Run(ctx agent.Context, input any) iter.Seq2[*session.Event, 
 
 // foldChunk folds one governed model chunk into the message under
 // construction. Identity-only streaming previews carry no executable args;
-// the complete call arrives later with its args.
+// the complete call arrives later and replaces the block it previews, so a
+// stream folds at most one block per call id.
 func foldChunk(msg *types.Message, chunk types.ModelChunk) {
-	if chunk.Kind == types.DeltaToolArgs && chunk.ToolUse != nil && len(chunk.ToolUse.Args) == 0 {
+	if chunk.ToolUse == nil {
+		if chunk.Kind == types.DeltaText && chunk.Delta != "" {
+			msg.Blocks = append(msg.Blocks, types.Text{Text: chunk.Delta})
+		}
 		return
 	}
-	if chunk.ToolUse != nil {
-		msg.Blocks = append(msg.Blocks, *chunk.ToolUse)
+	if chunk.Kind == types.DeltaToolArgs && len(chunk.ToolUse.Args) == 0 {
 		return
 	}
-	if chunk.Kind == types.DeltaText && chunk.Delta != "" {
-		msg.Blocks = append(msg.Blocks, types.Text{Text: chunk.Delta})
+	for i := range msg.Blocks {
+		use, ok := msg.Blocks[i].(types.ToolUse)
+		if ok && use.ID != "" && use.ID == chunk.ToolUse.ID {
+			msg.Blocks[i] = *chunk.ToolUse
+			return
+		}
 	}
+	msg.Blocks = append(msg.Blocks, *chunk.ToolUse)
 }
 
 // ToolsNode builds a workflow node that runs the named governed tool.
@@ -342,8 +351,10 @@ func (f *workflowFlow[In, Out]) run(ctx context.Context, in any) (any, error) {
 
 // checkProbeTimeout bounds the audit probe. Routed nodes receive the
 // cancelled probe context and can stop; a node that ignores cancellation
-// still holds the probe past the deadline.
-const checkProbeTimeout = 5 * time.Second
+// still holds the probe past the deadline, so Check abandons the probe
+// goroutine and returns at the deadline. It is a variable so tests can
+// shorten the wait.
+var checkProbeTimeout = 5 * time.Second
 
 // Check reports the nodes a workflow runs outside the builders, one message
 // per node. The adk workflow engine exposes no introspection over a
@@ -352,18 +363,29 @@ const checkProbeTimeout = 5 * time.Second
 // executes the routed nodes with their side effects. A node the package did
 // not build is reported by name; the probe observes only nodes that actually
 // run, so a routed branch the probe does not take stays unreported. The
-// probe runs under a five-second deadline and reports why it stopped.
-func Check(wf *workflow.Workflow) []string {
+// entry consumes in[0] when one is given, else the zero types.ModelRequest;
+// more than one input is refused with one message. The probe runs under a
+// five-second deadline and reports why it stopped even when a node ignores
+// cancellation: Check abandons the probe goroutine and the node keeps
+// running.
+func Check(wf *workflow.Workflow, in ...any) []string {
 	if wf == nil {
 		return []string{"adkflow: workflow is nil"}
+	}
+	if len(in) > 1 {
+		return []string{fmt.Sprintf("adkflow: check takes at most one entry input, got %d", len(in))}
+	}
+	var seed any = types.ModelRequest{}
+	if len(in) == 1 {
+		seed = in[0]
 	}
 	ag, err := agent.New(agent.Config{
 		Name: "adkflow",
 		Run: func(ic agent.InvocationContext) iter.Seq2[*session.Event, error] {
-			// The governed entry node is a model node; a zero request is
-			// the seed it accepts, so governed graphs audit past the first
-			// node instead of dying on the seed.
-			return wf.RunNode(agent.Promote(ic), types.ModelRequest{})
+			// The governed entry node consumes the caller's seed, so
+			// governed graphs audit past the first node instead of dying
+			// on the seed.
+			return wf.RunNode(agent.Promote(ic), seed)
 		},
 	})
 	if err != nil {
@@ -376,29 +398,56 @@ func Check(wf *workflow.Workflow) []string {
 	probeCtx, cancel := context.WithTimeout(context.Background(), checkProbeTimeout)
 	defer cancel()
 	observed := map[string]bool{}
+	var (
+		mu   sync.Mutex
+		msgs []string
+		done = make(chan struct{})
+	)
+	// The probe loop runs in a goroutine so a node that ignores
+	// cancellation cannot hold Check past the deadline; Check abandons the
+	// goroutine with the node still running.
 	var order []string
-	var msgs []string
-	for ev, err := range rn.Run(probeCtx, "adkflow", "check", probeMessage, agent.RunConfig{}) {
-		if err != nil {
-			msgs = append(msgs, fmt.Sprintf("adkflow: check probe stopped: %v", err))
-			break
+	go func() {
+		defer close(done)
+		for ev, err := range rn.Run(probeCtx, "adkflow", "check", probeMessage, agent.RunConfig{}) {
+			if err != nil {
+				mu.Lock()
+				msgs = append(msgs, fmt.Sprintf("adkflow: check probe stopped: %v", err))
+				mu.Unlock()
+				return
+			}
+			if ev == nil || ev.NodeInfo == nil || ev.NodeInfo.Path == "" {
+				continue
+			}
+			name := nodeName(ev.NodeInfo.Path)
+			if name == "" || name == "START" || observed[name] {
+				continue
+			}
+			observed[name] = true
+			mu.Lock()
+			order = append(order, name)
+			mu.Unlock()
 		}
-		if ev == nil || ev.NodeInfo == nil || ev.NodeInfo.Path == "" {
-			continue
-		}
-		name := nodeName(ev.NodeInfo.Path)
-		if name == "" || name == "START" || observed[name] {
-			continue
-		}
-		observed[name] = true
-		order = append(order, name)
+	}()
+	select {
+	case <-done:
+	case <-probeCtx.Done():
+		mu.Lock()
+		msgs = append(msgs, fmt.Sprintf("adkflow: check probe stopped: %s deadline exceeded before the probe returned", checkProbeTimeout))
+		mu.Unlock()
 	}
-	for _, name := range order {
+	// The abandoned probe goroutine may still append, so snapshot under
+	// the lock before reporting.
+	mu.Lock()
+	ran := slices.Clone(order)
+	probeMsgs := msgs
+	mu.Unlock()
+	for _, name := range ran {
 		if !isGoverned(name) {
-			msgs = append(msgs, fmt.Sprintf("adkflow: node %q is not built by adkflow.ModelNode or adkflow.ToolsNode", name))
+			probeMsgs = append(probeMsgs, fmt.Sprintf("adkflow: node %q is not built by adkflow.ModelNode or adkflow.ToolsNode", name))
 		}
 	}
-	return msgs
+	return probeMsgs
 }
 
 // nodeName reduces one scheduler node path to the node name: the path is

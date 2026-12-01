@@ -35,16 +35,17 @@
 //
 // Check reports the nodes a workflow runs outside the builders:
 //
-//	func Check(wf *workflow.Workflow) []string
+//	func Check(wf *workflow.Workflow, in ...any) []string
 //
 // The adk workflow engine exposes no introspection over a constructed
 // *workflow.Workflow, so Check audits by execution through a real adk
 // invocation: it runs the graph once and reads the node path every event
-// carries. Check audits executed nodes only. A node the package did not
-// build is reported by name; the probe observes only nodes that actually
-// run, so a routed branch the probe does not take stays unreported. The
-// probe invokes governed components with empty requests, so point it at
-// graphs whose components tolerate a probe run. Nothing is refused
-// silently, and the builders remain the only way to place governed
-// components.
+// carries. The entry consumes in[0] when one is given, else the zero
+// types.ModelRequest; more than one input is refused with one message.
+// Check audits executed nodes only. A node the package did not build is
+// reported by name; the probe observes only nodes that actually run, so a
+// routed branch the probe does not take stays unreported. The probe seeds
+// governed components with that input, so point it at graphs whose
+// components tolerate it. Nothing is refused silently, and the builders
+// remain the only way to place governed components.
 package adkflow

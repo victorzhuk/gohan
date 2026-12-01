@@ -129,16 +129,29 @@ type turnOutput struct {
 
 func (o *turnOutput) fold(chunk types.ModelChunk) {
 	// Identity-only streaming previews carry no executable args; the
-	// complete call arrives later with its args.
+	// complete call arrives later and replaces the folded entry.
 	if chunk.Kind == types.DeltaToolArgs && chunk.ToolUse != nil && len(chunk.ToolUse.Args) == 0 {
 		return
 	}
 	switch {
 	case chunk.ToolUse != nil:
-		o.calls = append(o.calls, *chunk.ToolUse)
+		o.calls = foldCall(o.calls, *chunk.ToolUse)
 	case chunk.Kind == types.DeltaText:
 		o.text += chunk.Delta
 	}
+}
+
+// foldCall keeps one accumulated call per call id: a later complete chunk
+// for a folded id replaces the entry in place, so repeated fragments cannot
+// duplicate a call.
+func foldCall(calls []types.ToolUse, call types.ToolUse) []types.ToolUse {
+	for i := range calls {
+		if calls[i].ID != "" && calls[i].ID == call.ID {
+			calls[i] = call
+			return calls
+		}
+	}
+	return append(calls, call)
 }
 
 func (o *turnOutput) asMessage() *schema.Message {

@@ -184,6 +184,7 @@ func TestToSchemaMessages(t *testing.T) {
 		}}}
 		got := toSchemaMessages(in)
 		want := []*schema.Message{
+			{Role: schema.Assistant},
 			{Role: schema.Tool, Content: "one", ToolCallID: "call-1"},
 			{Role: schema.Tool, Content: "two", ToolCallID: "call-2"},
 		}
@@ -207,14 +208,28 @@ func TestToSchemaMessages(t *testing.T) {
 		}
 	})
 
-	t.Run("emptyTextSkipsRoleMessage", func(t *testing.T) {
-		in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
-			types.Text{Text: ""},
-		}}}
-		got := toSchemaMessages(in)
-		if len(got) != 0 {
-			t.Fatalf("messages = %+v, want no schema messages for empty text", got)
-		}
+	t.Run("runtime.eino-seed-keeps-empty-turn", func(t *testing.T) {
+		t.Run("emptyTextKeepsRoleMessage", func(t *testing.T) {
+			in := []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{
+				types.Text{Text: ""},
+			}}}
+			got := toSchemaMessages(in)
+			want := []*schema.Message{{Role: schema.Assistant}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("messages = %+v, want the role message for an empty turn", got)
+			}
+		})
+
+		t.Run("attachmentOnlyKeepsRoleMessage", func(t *testing.T) {
+			in := []types.Message{{Role: types.RoleUser, Blocks: []types.Block{
+				types.Image{MIME: "image/png", Data: []byte{1}},
+			}}}
+			got := toSchemaMessages(in)
+			want := []*schema.Message{{Role: schema.User}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("messages = %+v, want the role message for an attachment-only turn", got)
+			}
+		})
 	})
 
 	t.Run("textAfterResultPrecedesResults", func(t *testing.T) {
@@ -250,6 +265,24 @@ func TestToSchemaMessages(t *testing.T) {
 		}}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("messages = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestFoldCall(t *testing.T) {
+	t.Run("tool-use-block-identity", func(t *testing.T) {
+		var calls []types.ToolUse
+		calls = foldCall(calls, types.ToolUse{ID: "c1", Name: "swap", Args: []byte(`{"a":`)})
+		calls = foldCall(calls, types.ToolUse{ID: "c1", Name: "swap", Args: []byte(`{"a":1}`)})
+		calls = foldCall(calls, types.ToolUse{ID: "c2", Name: "swap"})
+		if len(calls) != 2 {
+			t.Fatalf("calls = %d, want one entry per call id", len(calls))
+		}
+		if calls[0].ID != "c1" || string(calls[0].Args) != `{"a":1}` {
+			t.Errorf("calls[0] = %s(%s), want the complete c1 call", calls[0].ID, calls[0].Args)
+		}
+		if calls[1].ID != "c2" {
+			t.Errorf("calls[1] = %s, want c2", calls[1].ID)
 		}
 	})
 }

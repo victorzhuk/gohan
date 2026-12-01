@@ -3,6 +3,7 @@ package adkgo
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"reflect"
 	"testing"
@@ -42,6 +43,24 @@ func TestStartRefusesNilModel(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start without a model error = nil, want an error")
 	}
+}
+
+func TestFoldCall(t *testing.T) {
+	t.Run("tool-use-block-identity", func(t *testing.T) {
+		var calls []types.ToolUse
+		calls = foldCall(calls, types.ToolUse{ID: "c1", Name: "swap", Args: jsontext.Value(`{"a":`)})
+		calls = foldCall(calls, types.ToolUse{ID: "c1", Name: "swap", Args: jsontext.Value(`{"a":1}`)})
+		calls = foldCall(calls, types.ToolUse{ID: "c2", Name: "swap"})
+		if len(calls) != 2 {
+			t.Fatalf("calls = %d, want one entry per call id", len(calls))
+		}
+		if calls[0].ID != "c1" || string(calls[0].Args) != `{"a":1}` {
+			t.Errorf("calls[0] = %s(%s), want the complete c1 call", calls[0].ID, calls[0].Args)
+		}
+		if calls[1].ID != "c2" {
+			t.Errorf("calls[1] = %s, want c2", calls[1].ID)
+		}
+	})
 }
 
 func TestDeclaredFallbacks(t *testing.T) {

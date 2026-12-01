@@ -56,7 +56,7 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 	send := func(evs ...any) error {
 		sendMu.Lock()
 		defer sendMu.Unlock()
-		return wsWrite(c, runs.ctx, evs...)
+		return runs.write(c, evs...)
 	}
 	runs.render = func(err error) { _ = send(runErrorFrom(err)) }
 	// pump maps one event through the stream's mapper, stamps fork
@@ -70,7 +70,7 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 			case RunFinished, RunError:
 				terminal = true
 			}
-			if err := wsWrite(c, runs.ctx, s.withThreadMeta(ev, st, inputThreadID)); err != nil {
+			if err := runs.write(c, s.withThreadMeta(ev, st, inputThreadID)); err != nil {
 				return false, err
 			}
 		}
@@ -176,16 +176,44 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 // cannot pin a pump longer than one frame.
 const wsWriteTimeout = 30 * time.Second
 
-// wsWrite encodes one batch of wire events and sends each as a text frame.
-func wsWrite(c *websocket.Conn, ctx context.Context, evs ...any) error {
+// wsDeliveryBudget bounds the cumulative time one connection spends inside
+// frame writes: a client that trickles reads is cut after a few stalls
+// while healthy clients accumulate microseconds.
+const wsDeliveryBudget = 2 * time.Minute
+
+// write encodes one batch of wire events and sends each as a text frame.
+// Every frame write is bounded by the per-frame timeout and by what is left
+// of the connection's delivery budget; crossing either bound fails the
+// write and closes the connection, so the handler's read loop ends and the
+// pumps join.
+func (t *runTracker) write(c *websocket.Conn, evs ...any) error {
 	for _, ev := range evs {
 		payload, err := Encode(ev)
 		if err != nil {
 			return fmt.Errorf("agui: encode event: %w", err)
 		}
-		wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
+		t.mu.Lock()
+		limit := min(wsWriteTimeout, t.deliveryLeft)
+		t.mu.Unlock()
+		// The library's frame lock selects among ready cases, so an
+		// already-expired write context can lose to a free lock and still
+		// write a frame. A cut connection must stay cut: check the bounds
+		// here and close before entering that select.
+		if limit <= 0 {
+			_ = c.CloseNow()
+			return fmt.Errorf("agui: delivery budget spent: %w", context.DeadlineExceeded)
+		}
+		if err := t.ctx.Err(); err != nil {
+			_ = c.CloseNow()
+			return err
+		}
+		start := time.Now()
+		wctx, cancel := context.WithTimeout(t.ctx, limit)
 		err = c.Write(wctx, websocket.MessageText, payload)
 		cancel()
+		t.mu.Lock()
+		t.deliveryLeft -= time.Since(start)
+		t.mu.Unlock()
 		if err != nil {
 			// A dead write means a dead connection: close so the
 			// handler's read loop ends and the pumps join.
@@ -201,6 +229,8 @@ func wsWrite(c *websocket.Conn, ctx context.Context, evs ...any) error {
 // before the handler returns, and a pump panic is rendered as a RUN_ERROR
 // event instead of crashing the process. At most one spawned run is live:
 // spawn reports false while one runs, and the caller renders errRunBusy.
+// The tracker also owns the connection's delivery budget, the cumulative
+// time left for frame writes before the connection is cut.
 type runTracker struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -208,13 +238,14 @@ type runTracker struct {
 
 	render func(error)
 
-	mu   sync.Mutex
-	busy bool
+	mu           sync.Mutex
+	busy         bool
+	deliveryLeft time.Duration
 }
 
 func newRunTracker(ctx context.Context) *runTracker {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	return &runTracker{ctx: runCtx, cancel: cancel}
+	return &runTracker{ctx: runCtx, cancel: cancel, deliveryLeft: wsDeliveryBudget}
 }
 
 // pump drives one run delivery on the connection context. A panic in the
