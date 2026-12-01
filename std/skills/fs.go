@@ -49,8 +49,8 @@ var errSkillDirOutside = errors.New("skill directory is outside the source dir")
 
 const (
 	// maxManifestBytes caps one SKILL.md read; maxResourceBytes caps one
-	// hashed resource read, so no operator-deployed file can force an
-	// unbounded read into the catalog or the hash.
+	// hashed or served resource read, so no operator-deployed file can
+	// force an unbounded read into the catalog, the hash or the served set.
 	maxManifestBytes = 1 << 20
 	maxResourceBytes = 64 << 20
 )
@@ -58,7 +58,8 @@ const (
 // ErrFileTooLarge reports a skill file above its read cap.
 var ErrFileTooLarge = errors.New("gohan: skill file exceeds the size limit")
 
-// readBounded reads at most max bytes and refuses a larger file.
+// readBounded reads one byte past max so a file of exactly max bytes is
+// told apart from a larger one, and refuses the larger one.
 func readBounded(r io.Reader, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
@@ -68,6 +69,20 @@ func readBounded(r io.Reader, max int64) ([]byte, error) {
 		return nil, ErrFileTooLarge
 	}
 	return data, nil
+}
+
+// hashBounded digests r under max bytes without buffering it: one buffer
+// serves the whole walk, and a file above max fails like readBounded.
+func hashBounded(r io.Reader, max int64, buf []byte) ([]byte, error) {
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, io.LimitReader(r, max+1), buf)
+	if err != nil {
+		return nil, err
+	}
+	if n > max {
+		return nil, ErrFileTooLarge
+	}
+	return h.Sum(nil), nil
 }
 
 // skillFile is one parsed SKILL.md: catalog meta, body and resources.
@@ -120,7 +135,8 @@ func (f *fsSource) Load(_ context.Context, name string) (Skill, error) {
 // references/ or assets/ tree. The whole skill tree is reached through an
 // os.Root on the source dir, so no path component may resolve outside it,
 // and the O_NOFOLLOW open refuses a symlinked final component outright: a
-// link is refused, never read.
+// link is refused, never read. Serving is capped like hashing, per the
+// skills spec.
 func (f *fsSource) Resource(_ context.Context, name, path string) (io.ReadCloser, error) {
 	if resourceEscapes(path) || !underResourceRoot(path) {
 		return nil, fmt.Errorf("skill resource path %q escapes the skill directory", path)
@@ -133,7 +149,7 @@ func (f *fsSource) Resource(_ context.Context, name, path string) (io.ReadCloser
 		return nil, fmt.Errorf("skills: source dir %q: %w", f.dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	file, err := openRegular(root, filepath.Join(name, filepath.FromSlash(path)))
+	file, err := openCapped(root, filepath.Join(name, filepath.FromSlash(path)), maxResourceBytes)
 	if err != nil {
 		return nil, fmt.Errorf("skill %q: %w", name, err)
 	}
@@ -172,6 +188,79 @@ func openRegular(root *os.Root, rel string) (*os.File, error) {
 		return nil, fmt.Errorf("%q is not a regular file", rel)
 	}
 	return file, nil
+}
+
+// openCapped opens one regular file for serving and refuses it at once
+// when its size already exceeds max, so an oversized file costs a stat,
+// never a read.
+func openCapped(root *os.Root, rel string, max int64) (*cappedFile, error) {
+	file, err := openRegular(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if info.Size() > max {
+		_ = file.Close()
+		return nil, ErrFileTooLarge
+	}
+	return &cappedFile{file: file, max: max}, nil
+}
+
+// cappedFile serves an opened file under max bytes. It reads one byte
+// past the cap only to prove the file grew after open: the probe lands
+// in a private buffer, so no byte beyond the cap ever reaches the
+// caller's slice, and the refusal is sticky.
+type cappedFile struct {
+	file     *os.File
+	max      int64
+	consumed int64
+	probe    [1]byte
+}
+
+// Read refuses once the file crosses max, so the caller never receives
+// more than max bytes of a file that grew after open; the read stays
+// refused afterwards.
+func (c *cappedFile) Read(p []byte) (int, error) {
+	if c.consumed > c.max {
+		return 0, ErrFileTooLarge
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	room := c.max - c.consumed
+	if int64(len(p)) > room {
+		p = p[:room]
+	}
+	n, err := c.file.Read(p)
+	c.consumed += int64(n)
+	if err != nil || int64(n) < room {
+		return n, err
+	}
+	// The permitted bytes are served exactly. One private byte decides
+	// between growth and EOF: a byte refuses the read and stays refused;
+	// an EOF reports now only when this read had no permitted byte, else
+	// it rides the caller's next read.
+	m, perr := c.file.Read(c.probe[:])
+	c.consumed += int64(m)
+	if m > 0 {
+		return n, ErrFileTooLarge
+	}
+	if errors.Is(perr, io.EOF) {
+		if n == 0 {
+			return 0, io.EOF
+		}
+		return n, nil
+	}
+	return n, perr
+}
+
+// Close releases the capped file's handle.
+func (c *cappedFile) Close() error {
+	return c.file.Close()
 }
 
 // read parses <dir>/<name>/SKILL.md into meta, body and resources. The
@@ -349,8 +438,9 @@ func looksTypedScalar(s string) bool {
 // dir.
 func scanResources(root *os.Root, name string) ([]string, []string, error) {
 	var found []resourceHash
+	buf := make([]byte, 32<<10)
 	for _, sub := range []string{"scripts", "references", "assets"} {
-		err := collectResources(root, name, sub, &found)
+		err := collectResources(root, name, sub, &found, buf)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -375,7 +465,7 @@ type resourceHash struct {
 
 // collectResources walks one resource root depth-first, keeping plain
 // files only so links never enter the hash or the served set.
-func collectResources(root *os.Root, name, rel string, out *[]resourceHash) error {
+func collectResources(root *os.Root, name, rel string, out *[]resourceHash, buf []byte) error {
 	dir, err := root.Open(filepath.Join(name, rel))
 	if err != nil {
 		return err
@@ -388,7 +478,7 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash) erro
 	for _, e := range entries {
 		child := filepath.Join(rel, e.Name())
 		if e.IsDir() {
-			if err := collectResources(root, name, child, out); err != nil {
+			if err := collectResources(root, name, child, out, buf); err != nil {
 				return err
 			}
 			continue
@@ -400,7 +490,7 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash) erro
 		if err != nil {
 			return err
 		}
-		data, rerr := readBounded(file, maxResourceBytes)
+		sum, rerr := hashBounded(file, maxResourceBytes, buf)
 		cerr := file.Close()
 		if rerr != nil {
 			return fmt.Errorf("%s: %w", filepath.ToSlash(child), rerr)
@@ -408,8 +498,7 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash) erro
 		if cerr != nil {
 			return cerr
 		}
-		sum := sha256.Sum256(data)
-		*out = append(*out, resourceHash{rel: filepath.ToSlash(child), sum: hex.EncodeToString(sum[:])})
+		*out = append(*out, resourceHash{rel: filepath.ToSlash(child), sum: hex.EncodeToString(sum)})
 	}
 	return nil
 }

@@ -3,6 +3,8 @@ package skills
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -261,6 +263,57 @@ func TestSkillsToolsManifest(t *testing.T) {
 		ex := stack.Explain("chat")
 		if !reflect.DeepEqual(ex.Skills, expected) {
 			t.Fatalf("Explain skills = %v, want %v", ex.Skills, expected)
+		}
+	})
+
+	t.Run("skills.body-pinned-at-load", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSkill(t, dir, "refund",
+			"name: refund\ndescription: refunds",
+			"Body of refund.\n",
+			map[string]string{"references/policy.txt": "refund rules"})
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+		metas, err := src.List(context.Background())
+		if err != nil {
+			t.Fatalf("reference List: %v", err)
+		}
+		if len(metas) != 1 {
+			t.Fatalf("reference List returned %d skills, want 1", len(metas))
+		}
+		prov, reg := New(src, WithPinnedHashes(map[string]string{"refund": metas[0].Hash}))
+		if _, err := prov.Provide(userCtx(nil), types.RunInfo{}); err != nil {
+			t.Fatalf("Provide: %v", err)
+		}
+
+		// Tamper without a refresh: the catalog still trusts its stale
+		// hash, so only the Load-time pin check stands between the
+		// drifted body and the model.
+		policy := filepath.Join(dir, "refund", "references", "policy.txt")
+		if err := os.WriteFile(policy, []byte("tampered rules"), 0o644); err != nil {
+			t.Fatalf("tamper policy.txt: %v", err)
+		}
+
+		res, err := reg.(*set).loadSkill(userCtx(nil), loadSkillArgs{Name: "refund"})
+		if err != nil {
+			t.Fatalf("load_skill: %v", err)
+		}
+		if res.Outcome != types.Failed {
+			t.Errorf("outcome = %v, want Failed", res.Outcome)
+		}
+		if res.Error == nil {
+			t.Fatalf("load_skill served a drifted pinned body: %+v", res)
+		}
+		if res.Error.Kind != types.Permanent {
+			t.Errorf("error kind = %v, want Permanent", res.Error.Kind)
+		}
+		if res.Error.Message != `skill "refund" drifted from its pinned hash` {
+			t.Errorf("error message = %q, want %q", res.Error.Message, `skill "refund" drifted from its pinned hash`)
+		}
+		if len(res.Content) != 0 {
+			t.Errorf("drifted body reached the result: %+v", res.Content)
 		}
 	})
 }

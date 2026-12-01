@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -335,5 +336,223 @@ func TestFilesystemSource(t *testing.T) {
 		if !strings.Contains(err.Error(), "references/bulk.bin") {
 			t.Errorf("oversized-resource error %q does not name references/bulk.bin", err)
 		}
+		rc, rerr := rsrc.Resource(ctx, "heavy", "references/bulk.bin")
+		if rc != nil {
+			t.Error("Resource of an oversized file returned a reader, want nil")
+		}
+		if !errors.Is(rerr, ErrFileTooLarge) {
+			t.Errorf("Resource of a %d-byte resource = %v, want ErrFileTooLarge", maxResourceBytes+1, rerr)
+		} else if !strings.Contains(rerr.Error(), "heavy") {
+			t.Errorf("oversized-resource open error %q does not name skill heavy", rerr)
+		}
 	})
+
+	t.Run("resource-reader-crosses-cap", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		writeSkill(t, dir, "big", "name: big\ndescription: Growing resource skill", "Body.\n", nil)
+		large := filepath.Join(dir, "big", "references", "large.bin")
+		if err := os.MkdirAll(filepath.Dir(large), 0o755); err != nil {
+			t.Fatalf("mkdir references: %v", err)
+		}
+		f, err := os.Create(large)
+		if err != nil {
+			t.Fatalf("create large.bin: %v", err)
+		}
+		if err := f.Truncate(maxResourceBytes); err != nil {
+			_ = f.Close()
+			t.Fatalf("truncate large.bin: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close large.bin: %v", err)
+		}
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+
+		// Control: a file at the cap serves whole, with no error.
+		ctrl, err := src.Resource(ctx, "big", "references/large.bin")
+		if err != nil {
+			t.Fatalf("Resource at the cap: %v", err)
+		}
+		data, readErr := io.ReadAll(ctrl)
+		closeErr := ctrl.Close()
+		if readErr != nil {
+			t.Errorf("read at the cap: %v", readErr)
+		}
+		if closeErr != nil {
+			t.Errorf("close at the cap: %v", closeErr)
+		}
+		if int64(len(data)) != maxResourceBytes {
+			t.Errorf("read at the cap returned %d bytes, want %d", len(data), maxResourceBytes)
+		}
+
+		// Both readers open before the growth so the cap is decided by
+		// the read, not by the open-time stat.
+		rc, err := src.Resource(ctx, "big", "references/large.bin")
+		if err != nil {
+			t.Fatalf("Resource before growth: %v", err)
+		}
+		defer func() { _ = rc.Close() }()
+		copier, err := src.Resource(ctx, "big", "references/large.bin")
+		if err != nil {
+			t.Fatalf("second Resource before growth: %v", err)
+		}
+		defer func() { _ = copier.Close() }()
+		growth, err := os.OpenFile(large, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatalf("open large.bin for append: %v", err)
+		}
+		if _, err := growth.WriteString("x"); err != nil {
+			_ = growth.Close()
+			t.Fatalf("append to large.bin: %v", err)
+		}
+		if err := growth.Close(); err != nil {
+			t.Fatalf("close large.bin after append: %v", err)
+		}
+
+		chunk := make([]byte, 64<<10)
+		var delivered int64
+		var lastErr error
+		for {
+			n, err := rc.Read(chunk)
+			delivered += int64(n)
+			if err != nil {
+				lastErr = err
+				break
+			}
+		}
+		if !errors.Is(lastErr, ErrFileTooLarge) {
+			t.Errorf("direct reads of the grown file ended with %v, want ErrFileTooLarge", lastErr)
+		}
+		if delivered != maxResourceBytes {
+			t.Errorf("direct reads delivered %d bytes, want %d: the byte past the cap must not be served", delivered, maxResourceBytes)
+		}
+		if n, err := rc.Read(chunk); n != 0 || !errors.Is(err, ErrFileTooLarge) {
+			t.Errorf("read after the failed copy = (%d, %v), want (0, ErrFileTooLarge)", n, err)
+		}
+
+		written, copyErr := io.Copy(io.Discard, copier)
+		if !errors.Is(copyErr, ErrFileTooLarge) {
+			t.Errorf("io.Copy of the grown file = %v, want ErrFileTooLarge", copyErr)
+		}
+		if written != maxResourceBytes {
+			t.Errorf("io.Copy wrote %d bytes, want %d", written, maxResourceBytes)
+		}
+	})
+
+	t.Run("hash-streams-resource", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		writeSkill(t, dir, "sparse", "name: sparse\ndescription: Sparse resource skill", "Body.\n", nil)
+		big := filepath.Join(dir, "sparse", "references", "big.bin")
+		if err := os.MkdirAll(filepath.Dir(big), 0o755); err != nil {
+			t.Fatalf("mkdir references: %v", err)
+		}
+		f, err := os.Create(big)
+		if err != nil {
+			t.Fatalf("create big.bin: %v", err)
+		}
+		if err := f.Truncate(48 << 20); err != nil {
+			_ = f.Close()
+			t.Fatalf("truncate big.bin: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close big.bin: %v", err)
+		}
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+
+		var before runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		first, err := src.List(ctx)
+		if err != nil {
+			t.Fatalf("first List: %v", err)
+		}
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		if grown := after.TotalAlloc - before.TotalAlloc; grown >= 4<<20 {
+			t.Fatalf("one List allocated %d bytes around a 48 MiB resource, want the streamed walk below 4 MiB", grown)
+		}
+		second, err := src.List(ctx)
+		if err != nil {
+			t.Fatalf("second List: %v", err)
+		}
+		if len(first) != 1 || len(second) != 1 {
+			t.Fatalf("List returned %d and %d skills, want 1 each", len(first), len(second))
+		}
+		if first[0].Hash != second[0].Hash {
+			t.Fatalf("hash changed between identical listings: %s vs %s", first[0].Hash, second[0].Hash)
+		}
+	})
+}
+
+func TestCappedFile(t *testing.T) {
+	open := func(t *testing.T, content string) *cappedFile {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "body.bin")
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write body.bin: %v", err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("open body.bin: %v", err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return &cappedFile{file: f, max: 3}
+	}
+	tests := []struct {
+		name    string
+		content string
+		bufSize int
+		want    []string
+		wantErr []error
+	}{
+		{
+			name:    "at-cap-reads-clean",
+			content: "abc",
+			bufSize: 8,
+			want:    []string{"abc", ""},
+			wantErr: []error{nil, io.EOF},
+		},
+		{
+			name:    "one-past-cap-fails-without-the-growth-byte",
+			content: "abcd",
+			bufSize: 8,
+			want:    []string{"abc", ""},
+			wantErr: []error{ErrFileTooLarge, ErrFileTooLarge},
+		},
+		{
+			name:    "small-buffer-withholds-the-growth-byte",
+			content: "abcx",
+			bufSize: 2,
+			want:    []string{"ab", "c", ""},
+			wantErr: []error{nil, ErrFileTooLarge, ErrFileTooLarge},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rc := open(t, tt.content)
+			buf := make([]byte, tt.bufSize)
+			for i, want := range tt.want {
+				clear(buf)
+				n, err := rc.Read(buf)
+				if got := string(buf[:n]); got != want {
+					t.Fatalf("read %d = %q, %v; want %q", i, got, err, want)
+				}
+				if !errors.Is(err, tt.wantErr[i]) {
+					t.Fatalf("read %d err = %v, want %v", i, err, tt.wantErr[i])
+				}
+				for j, b := range buf[n:] {
+					if b != 0 {
+						t.Fatalf("read %d leaked byte %q past n=%d at buf[%d]", i, b, n, n+j)
+					}
+				}
+			}
+		})
+	}
 }

@@ -219,6 +219,11 @@ func (s *set) loadSkill(ctx context.Context, a loadSkillArgs) (types.ToolResult,
 	if err != nil {
 		return types.ToolResult{}, fmt.Errorf("load skill %q: %w", a.Name, err)
 	}
+	// Load already hashed the tree: a body is served only while that hash
+	// is the pin, so an edit between refresh and load never reaches the model.
+	if pin, ok := s.cfg.pinned[a.Name]; ok && skill.Hash != pin {
+		return types.ToolResult{Outcome: types.Failed, Error: &types.ToolError{Kind: types.Permanent, Message: fmt.Sprintf("skill %q drifted from its pinned hash", a.Name)}}, nil
+	}
 	origin := types.Origin{Kind: types.OriginTool, Name: "skill/" + a.Name}
 	body := types.Text{BlockBase: types.BlockBase{Origin: origin}, Text: skill.Body}
 	d, err := gohan.ConsultGuard(ctx, newInjectionGuard, guards.GuardInput{
