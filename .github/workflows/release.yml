@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 45
+    timeout-minutes: 120
     outputs:
       kind: ${{ steps.kind.outputs.kind }}
       sha: ${{ steps.identity.outputs.sha }}
@@ -55,10 +55,8 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: verify the root module
         if: steps.kind.outputs.kind == 'root'
-        timeout-minutes: 15
-        run: |
-          GOWORK=off go build -p 2 ./...
-          RELEASE_TAG="$TAG" task api:check
+        timeout-minutes: 10
+        run: GOWORK=off go build -p 2 ./...
       - name: provision docker fixtures
         if: steps.kind.outputs.kind == 'adapter'
         timeout-minutes: 10
@@ -70,14 +68,13 @@ jobs:
       - name: verify the adapter module
         if: steps.kind.outputs.kind == 'adapter'
         timeout-minutes: 25
-        run: |
-          go run ./tools/release witness --tag "$TAG"
-          RELEASE_TAG="$TAG" task api:check
+        run: go run ./tools/release witness --tag "$TAG"
+      - name: check the released API
+        timeout-minutes: 70
+        run: RELEASE_TAG="$TAG" task api:check
       # The gate reads the recorded Actions attempt evidence at decision
-      # time. A re-run of the ci run replaces the run conclusion and the
-      # attempt job list: a re-run that turns a required job red fails the
-      # next release check, and only a re-run with every required job green
-      # passes.
+      # time and re-reads the run afterwards: a re-run that starts in
+      # between, or that turns a required job red, fails this check.
       - name: require ci for the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}

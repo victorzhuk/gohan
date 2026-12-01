@@ -55,22 +55,22 @@ tasks:
 
 
   api:check:
-    desc: apidiff of every module against its last tag
+    desc: compare every module with the stable tag before HEAD
     cmds:
       - timeout 300s go run -p 2 ./tools/apigencheck
       - |
         set -euo pipefail
+        compared=0
         for dir in . adapter/*; do
           [ -f "$dir/go.mod" ] || continue
           mod=$(sed -n 's/^module //p' "$dir/go.mod")
-          tag=$(go run -p 2 ./tools/apicheck -latest-tag -dir "$dir" -exclude "${RELEASE_TAG:-}") || exit $?
-          if [ -z "$tag" ]; then
-            echo "api:check: $mod: no tag yet, skipped (no baseline to diff against)"
-            continue
-          fi
+          tag=$(timeout 30s go run -p 2 ./tools/release api-baseline --dir "$dir" --tag "${RELEASE_TAG:-}") || exit $?
+          if [ -z "$tag" ]; then continue; fi
           echo "api:check: $mod: diffing HEAD against $tag"
           timeout 180s go run -p 2 ./tools/apicheck -dir "$dir" -tag "$tag"
+          compared=$((compared+1))
         done
+        [ "$compared" -gt 0 ] || { echo "api:check: no module was compared against a baseline" >&2; exit 1; }
 
   # adapters:verify checks isolated copies of every release-eligible adapter
   # module, including full conformance tests, and creates no git tag and no

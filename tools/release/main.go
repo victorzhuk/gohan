@@ -75,6 +75,106 @@ func parseTag(tag string) (releaseTag, error) {
 	return releaseTag{}, fmt.Errorf("tag %q is not a stable numeric vMAJOR.MINOR.PATCH version", tag)
 }
 
+// taggedCommit is one stable tag and the commit it peels to.
+type taggedCommit struct {
+	tag    string
+	commit string
+}
+
+// pickBaseline returns the first candidate whose commit is reachable from
+// HEAD and is not HEAD itself. Candidates arrive in version-descending
+// order, so the first match is the newest usable baseline.
+func pickBaseline(candidates []taggedCommit, head string, ancestors map[string]bool) (taggedCommit, bool) {
+	for _, c := range candidates {
+		if c.commit != head && ancestors[c.commit] {
+			return c, true
+		}
+	}
+	return taggedCommit{}, false
+}
+
+// apiBaseline prints the module's newest stable tag that is reachable from
+// HEAD and does not point at HEAD, so a release never compares a commit with
+// itself and a tag on a later commit is never a baseline. It prints nothing
+// and notes on stderr when no baseline exists. A release run refuses when its
+// own module has tags but none qualifies, and notes a first release.
+func apiBaseline(dir, release string, stdout, stderr io.Writer) error {
+	dir = filepath.ToSlash(filepath.Clean(dir))
+	base := strings.TrimPrefix(dir, "adapter/")
+	if dir != "." && (base == dir || base == "" || strings.Contains(base, "/")) {
+		return fmt.Errorf("--dir %q must be . or adapter/<name>", dir)
+	}
+	mod := rootModulePath
+	if dir != "." {
+		mod = rootModulePath + "/" + dir
+	}
+	headOut, headErrOut, err := runGit([]string{"rev-parse", "--verify", "HEAD"})
+	if err != nil {
+		return fmt.Errorf("git rev-parse for HEAD: %w: %s", err, strings.TrimSpace(headErrOut))
+	}
+	head := strings.TrimSpace(headOut)
+	if head == "" {
+		return fmt.Errorf("git rev-parse for HEAD returned %q", headOut)
+	}
+	history, historyErr, err := runGit([]string{"rev-list", "HEAD"})
+	if err != nil {
+		return fmt.Errorf("read history of HEAD: %w: %s", err, strings.TrimSpace(historyErr))
+	}
+	ancestors := make(map[string]bool)
+	for _, line := range strings.Split(history, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			ancestors[line] = true
+		}
+	}
+	tagsOut, tagsErr, err := runGit([]string{"tag", "--list", "--sort=-v:refname"})
+	if err != nil {
+		return fmt.Errorf("list tags: %w: %s", err, strings.TrimSpace(tagsErr))
+	}
+	var candidates []taggedCommit
+	var moduleTags []string
+	for _, tag := range strings.Split(tagsOut, "\n") {
+		t, err := parseTag(tag)
+		if err != nil || !tagInModule(t, dir, base) {
+			continue
+		}
+		moduleTags = append(moduleTags, tag)
+		peeled, peelErrOut, err := runGit([]string{"rev-parse", "--verify", tag + "^{commit}"})
+		if err != nil {
+			return fmt.Errorf("peel tag %s: %w: %s", tag, err, strings.TrimSpace(peelErrOut))
+		}
+		commit := strings.TrimSpace(peeled)
+		if commit == "" {
+			return fmt.Errorf("git rev-parse for %s returned %q", tag, peeled)
+		}
+		candidates = append(candidates, taggedCommit{tag: tag, commit: commit})
+	}
+	if baseline, ok := pickBaseline(candidates, head, ancestors); ok {
+		_, err := fmt.Fprintln(stdout, baseline.tag)
+		return err
+	}
+	releasing := false
+	if t, err := parseTag(release); err == nil && tagInModule(t, dir, base) {
+		releasing = true
+	}
+	if !releasing {
+		_, err := fmt.Fprintf(stderr, "%s: no stable tag precedes HEAD, skipped (no baseline to diff against)\n", mod)
+		return err
+	}
+	if len(moduleTags) == 1 && moduleTags[0] == release {
+		_, err := fmt.Fprintf(stderr, "%s: first release %s, no earlier stable tag\n", mod, release)
+		return err
+	}
+	return fmt.Errorf("%s: no stable tag precedes HEAD; releasing %s without a baseline is refused", mod, release)
+}
+
+// tagInModule reports whether the tag names the module in dir.
+func tagInModule(t releaseTag, dir, base string) bool {
+	if dir == "." {
+		return t.kind == "root"
+	}
+	return t.kind == "adapter" && t.base == base
+}
+
 type runner func(argv []string) (stdout string, stderr string, err error)
 
 var (
@@ -425,11 +525,10 @@ func resolveRepo(repo string) (string, error) {
 
 // ciGate requires a completed, successful push run of ci.yml for the exact
 // commit on master and checks that run's recorded Actions attempt job list,
-// so a run without the required jobs never passes. Rerun behavior: a re-run
-// replaces the run conclusion and the attempt evidence, and the gate reads
-// that evidence at decision time. A re-run that turns a required job red
-// fails the next release check, and a re-run with every required job green
-// passes it.
+// so a run without the required jobs never passes. The gate reads the run
+// evidence at decision time and re-reads the run after its jobs: a re-run
+// that starts in between, or that turns a required job red, fails the next
+// release check.
 func ciGate(repo, sha string) error {
 	repo, err := resolveRepo(repo)
 	if err != nil {
@@ -474,9 +573,25 @@ func ciGate(repo, sha string) error {
 	return nil
 }
 
+// readRun re-reads one run, so a re-run that started while its jobs were
+// read is refused instead of trusted.
+func readRun(repo string, id int64) (ghRun, error) {
+	stdout, stderr, err := runGh([]string{"api", fmt.Sprintf("repos/%s/actions/runs/%d", repo, id)})
+	if err != nil {
+		return ghRun{}, fmt.Errorf("run %d lookup failed closed: %w: %s", id, err, strings.TrimSpace(stderr))
+	}
+	var r ghRun
+	if err := json.Unmarshal([]byte(stdout), &r); err != nil {
+		return ghRun{}, fmt.Errorf("decode run %d: %w", id, err)
+	}
+	return r, nil
+}
+
 // requireRunJobs checks the run's recorded attempt through the
 // attempt-scoped jobs endpoint: every job must belong to the exact commit
-// and branch, and every required job must be a completed success.
+// and branch, and every required job must be a completed success. It
+// re-reads the run afterwards and refuses a changed attempt, status or
+// conclusion.
 func requireRunJobs(repo string, r ghRun, sha string) error {
 	if r.RunAttempt < 1 {
 		return fmt.Errorf("run %d reports no Actions attempt number; refusing to treat the job list as attempt evidence", r.ID)
@@ -496,6 +611,13 @@ func requireRunJobs(repo string, r ghRun, sha string) error {
 		if len(resp.Jobs) < 100 {
 			break
 		}
+	}
+	after, err := readRun(repo, r.ID)
+	if err != nil {
+		return err
+	}
+	if after.RunAttempt != r.RunAttempt || after.Status != "completed" || after.Conclusion == nil || *after.Conclusion != "success" {
+		return fmt.Errorf("run %d changed from attempt %d to attempt %d (%s/%s) while its jobs were read; refusing to release", r.ID, r.RunAttempt, after.RunAttempt, after.Status, deref(after.Conclusion))
 	}
 	byName := make(map[string]ghJob, len(jobs))
 	for _, j := range jobs {
@@ -660,10 +782,11 @@ func writeNotes(tagFlag, outFlag string, stdout io.Writer) error {
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: release <validate|peel|remote-sha|on-master|witness|notes|ci-gate|accept> [flags]")
+		return fmt.Errorf("usage: release <validate|peel|remote-sha|on-master|witness|notes|ci-gate|accept|api-baseline> [flags]")
 	}
 	cmd, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("release "+cmd, flag.ContinueOnError)
+	dirFlag := fs.String("dir", ".", "module directory inside the repository (api-baseline)")
 	tagFlag := fs.String("tag", "", "release tag to operate on")
 	shaFlag := fs.String("sha", "", "tagged commit sha")
 	repoFlag := fs.String("repo", "", "owner/name repository (default GITHUB_REPOSITORY)")
@@ -712,6 +835,8 @@ func run(args []string, stdout io.Writer) error {
 		return writeNotes(*tagFlag, *outFlag, stdout)
 	case "ci-gate":
 		return ciGate(*repoFlag, *shaFlag)
+	case "api-baseline":
+		return apiBaseline(*dirFlag, *tagFlag, stdout, os.Stderr)
 	case "accept":
 		action, err := decideRelease(*repoFlag, *tagFlag, *shaFlag, *notesFlag)
 		if err != nil {

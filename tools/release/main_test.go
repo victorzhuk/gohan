@@ -325,6 +325,10 @@ func TestCIGate(t *testing.T) {
 		return ghRun{ID: id, Event: event, Status: status, Conclusion: &c, HeadBranch: branch, HeadSHA: sha, Path: ".github/workflows/ci.yml", HTMLURL: "https://example.test/run", RunAttempt: 1}
 	}
 	inventory := runOK(42, ciBranch, shaFlagTest, "push", "completed", "success")
+	marshalRun := func(r ghRun) string {
+		data, _ := json.Marshal(r)
+		return string(data)
+	}
 
 	t.Run("accepts the matching push run with all required jobs", func(t *testing.T) {
 		var calls []string
@@ -333,6 +337,9 @@ func TestCIGate(t *testing.T) {
 			if strings.Contains(argv[1], "/jobs?") {
 				return string(runJobsFor(t, nil)), "", nil
 			}
+			if strings.Contains(argv[1], "actions/runs/42") {
+				return marshalRun(inventory), "", nil
+			}
 			data, _ := json.Marshal(runsResponse{TotalCount: 1, WorkflowRuns: []ghRun{inventory}})
 			return string(data), "", nil
 		}
@@ -340,14 +347,57 @@ func TestCIGate(t *testing.T) {
 		if err := ciGate("owner/repo", shaFlagTest); err != nil {
 			t.Fatalf("ciGate: %v", err)
 		}
-		if len(calls) != 2 {
-			t.Fatalf("expected one runs call and one jobs call, got %v", calls)
+		if len(calls) != 3 {
+			t.Fatalf("expected one runs call, one jobs call and one re-read, got %v", calls)
 		}
 		if !strings.Contains(calls[0], "actions/workflows/ci.yml/runs?head_sha="+shaFlagTest+"&event=push") {
 			t.Fatalf("runs query wrong: %q", calls[0])
 		}
 		if !strings.Contains(calls[1], "actions/runs/42/attempts/1/jobs") {
 			t.Fatalf("jobs query wrong: %q", calls[1])
+		}
+		if !strings.Contains(calls[2], "actions/runs/42") {
+			t.Fatalf("re-read query wrong: %q", calls[2])
+		}
+	})
+
+	t.Run("rejects a run whose attempt moved while its jobs were read", func(t *testing.T) {
+		moved := inventory
+		moved.RunAttempt = 2
+		moved.Status = "in_progress"
+		moved.Conclusion = nil
+		gh := func(argv []string) (string, string, error) {
+			if strings.Contains(argv[1], "/jobs?") {
+				return string(runJobsFor(t, nil)), "", nil
+			}
+			if strings.Contains(argv[1], "actions/runs/42") {
+				return marshalRun(moved), "", nil
+			}
+			data, _ := json.Marshal(runsResponse{TotalCount: 1, WorkflowRuns: []ghRun{inventory}})
+			return string(data), "", nil
+		}
+		stubRunners(t, nil, gh, nil, nil)
+		err := ciGate("owner/repo", shaFlagTest)
+		if err == nil || !strings.Contains(err.Error(), "changed from attempt 1 to attempt 2") {
+			t.Fatalf("attempt change accepted: %v", err)
+		}
+	})
+
+	t.Run("fails closed when the re-read fails", func(t *testing.T) {
+		gh := func(argv []string) (string, string, error) {
+			if strings.Contains(argv[1], "/jobs?") {
+				return string(runJobsFor(t, nil)), "", nil
+			}
+			if strings.Contains(argv[1], "actions/runs/42") {
+				return "", "HTTP 502", errors.New("exit status 1")
+			}
+			data, _ := json.Marshal(runsResponse{TotalCount: 1, WorkflowRuns: []ghRun{inventory}})
+			return string(data), "", nil
+		}
+		stubRunners(t, nil, gh, nil, nil)
+		err := ciGate("owner/repo", shaFlagTest)
+		if err == nil || !strings.Contains(err.Error(), "failed closed") {
+			t.Fatalf("re-read failure not surfaced: %v", err)
 		}
 	})
 
@@ -433,6 +483,9 @@ func TestCIGate(t *testing.T) {
 					if strings.Contains(argv[1], "/jobs?") {
 						return string(runJobsFor(t, tc.mutate)), "", nil
 					}
+					if strings.Contains(argv[1], "actions/runs/42") {
+						return marshalRun(inventory), "", nil
+					}
 					return string(data), "", nil
 				}
 				stubRunners(t, nil, gh, nil, nil)
@@ -449,6 +502,9 @@ func TestCIGate(t *testing.T) {
 		gh := func(argv []string) (string, string, error) {
 			if strings.Contains(argv[1], "/jobs?") {
 				return string(runJobsFor(t, nil)), "", nil
+			}
+			if strings.Contains(argv[1], "actions/runs/42") {
+				return marshalRun(inventory), "", nil
 			}
 			page++
 			if page == 1 {
@@ -476,6 +532,151 @@ func TestCIGate(t *testing.T) {
 		err := ciGate("owner/repo", shaFlagTest)
 		if err == nil || !strings.Contains(err.Error(), "failed closed") {
 			t.Fatalf("lookup error not surfaced: %v", err)
+		}
+	})
+}
+
+func TestPickBaseline(t *testing.T) {
+	head := shaFlagTest
+	prev := "d71af2bb5308fc227503cb152efd3a246324107e"
+	later := "e81af2bb5308fc227503cb152efd3a246324107e"
+	cases := []struct {
+		name       string
+		candidates []taggedCommit
+		ancestors  map[string]bool
+		want       taggedCommit
+		ok         bool
+	}{
+		{
+			name:       "a tag on HEAD is skipped for the reachable tag before it",
+			candidates: []taggedCommit{{tag: "v0.4.2", commit: head}, {tag: "v0.4.1", commit: prev}},
+			ancestors:  map[string]bool{head: true, prev: true},
+			want:       taggedCommit{tag: "v0.4.1", commit: prev},
+			ok:         true,
+		},
+		{
+			name:       "a tag on a later commit is skipped",
+			candidates: []taggedCommit{{tag: "v0.4.3", commit: later}},
+			ancestors:  map[string]bool{head: true},
+			ok:         false,
+		},
+		{
+			name:      "no candidate yields false",
+			ancestors: map[string]bool{head: true},
+			ok:        false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := pickBaseline(tc.candidates, head, tc.ancestors)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("pickBaseline = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestAPIBaseline(t *testing.T) {
+	const prev = "d71af2bb5308fc227503cb152efd3a246324107e"
+	gitStub := func(tags string, peels map[string]string, failVerdict func([]string) bool) runner {
+		return func(argv []string) (string, string, error) {
+			if failVerdict != nil && failVerdict(argv) {
+				return "", "boom", errors.New("exit status 1")
+			}
+			switch argv[0] {
+			case "rev-parse":
+				if argv[2] == "HEAD" {
+					return shaFlagTest + "\n", "", nil
+				}
+				return peels[strings.TrimSuffix(argv[2], "^{commit}")] + "\n", "", nil
+			case "rev-list":
+				return prev + "\n" + shaFlagTest + "\n", "", nil
+			case "tag":
+				return tags, "", nil
+			}
+			return "", "", nil
+		}
+	}
+
+	t.Run("prints the newest reachable tag that is not HEAD", func(t *testing.T) {
+		stubRunners(t, gitStub("v0.4.2\nv0.4.1\n", map[string]string{"v0.4.2": shaFlagTest, "v0.4.1": prev}, nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline(".", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "v0.4.1\n" || stderr.String() != "" {
+			t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("all tags on HEAD print nothing and note the skip", func(t *testing.T) {
+		stubRunners(t, gitStub("v0.4.1\n", map[string]string{"v0.4.1": shaFlagTest}, nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline(".", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "" || !strings.Contains(stderr.String(), "skipped (no baseline to diff against)") {
+			t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("a first release is noted without a baseline", func(t *testing.T) {
+		stubRunners(t, gitStub("v0.4.3\n", map[string]string{"v0.4.3": shaFlagTest}, nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline(".", "v0.4.3", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "" || !strings.Contains(stderr.String(), "first release v0.4.3") {
+			t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("a released module with an earlier tag on HEAD is refused", func(t *testing.T) {
+		stubRunners(t, gitStub("v0.4.3\nv0.4.2\n", map[string]string{"v0.4.3": shaFlagTest, "v0.4.2": shaFlagTest}, nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		err := apiBaseline(".", "v0.4.3", &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "without a baseline is refused") {
+			t.Fatalf("released module without a baseline accepted: %v", err)
+		}
+	})
+
+	t.Run("a release of another module is skipped", func(t *testing.T) {
+		stubRunners(t, gitStub("", nil, nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline(".", "adapter/x/v0.1.0", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "" || !strings.Contains(stderr.String(), "skipped (no baseline to diff against)") {
+			t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("an adapter dir selects only its own tags", func(t *testing.T) {
+		peels := map[string]string{"v0.4.2": shaFlagTest, "adapter/x/v0.1.1": prev}
+		stubRunners(t, gitStub("v0.4.2\nadapter/x/v0.1.1\n", peels, nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "adapter/x/v0.1.1\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("a git failure is surfaced", func(t *testing.T) {
+		fail := func(argv []string) bool { return argv[0] == "rev-list" }
+		stubRunners(t, gitStub("", nil, fail), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		err := apiBaseline(".", "", &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "read history of HEAD") {
+			t.Fatalf("git failure not surfaced: %v", err)
+		}
+	})
+
+	t.Run("a nested adapter dir is refused", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline("adapter/x/y", "", &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "must be . or adapter/<name>") {
+			t.Fatalf("nested dir accepted: %v", err)
 		}
 	})
 }

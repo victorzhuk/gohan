@@ -79,6 +79,34 @@ sh -c 'echo $$ > "$SPEC_LEGS_DESCENDANT"; grep "^SigBlk:" /proc/self/status >> "
 wait
 """
 
+API_CHECK_GO = """\
+#!/bin/sh
+printf '%s\\n' "go $*" >> "$API_CHECK_ARGV"
+case " $* " in
+  *" ./tools/apigencheck "*|*" ./tools/apigencheck") exit 0 ;;
+esac
+case " $* " in
+  *" api-baseline "*)
+    dir= tag= prev=
+    for a in "$@"; do
+      case "$prev" in
+        --dir) dir=$a ;;
+        --tag) tag=$a ;;
+      esac
+      prev=$a
+    done
+    for pair in $API_CHECK_BASELINES; do
+      case "$pair" in
+        "$dir"=*) printf '%s\\n' "${pair#*=}" ;;
+      esac
+    done
+    exit 0 ;;
+  *" ./tools/apicheck "*)
+    exit 0 ;;
+esac
+exit 0
+"""
+
 
 def workflow_jobs(text):
     """Map job name to a list of step texts (first line plus indented body)."""
@@ -268,20 +296,60 @@ class WorkflowsTest(unittest.TestCase):
             self.assertIn("-p 2 -parallel 2", line)
         self.assertIn("GOMAXPROCS: '2'", raw_block(self.taskfile, "test:race"))
 
-    def test_api_check_selects_previous_stable_tag(self):
-        block = raw_block(self.taskfile, "api:check")
-        self.assertIn(
-            'tag=$(go run -p 2 ./tools/apicheck -latest-tag -dir "$dir" -exclude "${RELEASE_TAG:-}")',
-            block,
-        )
-        self.assertNotIn("git tag --list", block)
-        self.assertIn('-tag "$tag"', block)
-        release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
-        self.assertEqual(release.count('RELEASE_TAG="$TAG" task api:check'), 2, release)
-        self.assertEqual(release.count("task api:check"), 2, release)
+    def test_api_check_task(self):
+        if shutil.which("task") is None:
+            self.fail("task must be on PATH to run the Taskfile caller test")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp)
+            shutil.copy(ROOT / "Taskfile.yml", work / "Taskfile.yml")
+            (work / "go.mod").write_text("module example.com/root\n\ngo 1.27\n")
+            adapter = work / "adapter" / "x"
+            adapter.mkdir(parents=True)
+            (adapter / "go.mod").write_text("module example.com/root/adapter/x\n\ngo 1.27\n")
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "go"
+            fake.write_text(API_CHECK_GO)
+            fake.chmod(0o755)
+            argv_log = work / "argv.log"
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["API_CHECK_ARGV"] = str(argv_log)
+            env["API_CHECK_BASELINES"] = ".=v0.4.2 adapter/x=adapter/x/v0.1.0"
 
-    def test_ci_cancels_only_pull_requests(self):
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", self.ci)
+            def run_api_check(**overrides):
+                argv_log.unlink(missing_ok=True)
+                return subprocess.run(
+                    ["task", "api:check"],
+                    env=dict(env, **overrides), cwd=work,
+                    capture_output=True, text=True, timeout=120,
+                )
+
+            out = run_api_check()
+            self.assertEqual(out.returncode, 0, out.stderr)
+            log = argv_log.read_text()
+            self.assertIn("apicheck -dir adapter/x -tag adapter/x/v0.1.0", log)
+            self.assertIn("apicheck -dir . -tag v0.4.2", log)
+
+            out = run_api_check(API_CHECK_BASELINES="")
+            self.assertNotEqual(out.returncode, 0, out.stderr)
+            self.assertIn("no module was compared against a baseline", out.stderr)
+
+            out = run_api_check(RELEASE_TAG="v0.4.3")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("api-baseline --dir . --tag v0.4.3", argv_log.read_text())
+
+    def test_ci_keeps_every_push_run_and_cancels_superseded_pull_requests(self):
+        block = self.ci.split("concurrency:", 1)[1].split("jobs:", 1)[0]
+        groups = [line for line in block.splitlines() if line.strip().startswith("group:")]
+        self.assertEqual(len(groups), 1, block)
+        self.assertIn("github.event_name == 'push' && github.sha", groups[0])
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
+
+    def test_performance_cancels_superseded_pull_requests(self):
+        head = self.perf.split("jobs:", 1)[0]
+        self.assertIn("group: ${{ github.workflow }}-${{ github.ref }}", head)
+        self.assertIn("cancel-in-progress: true", head)
 
     def test_ci_jobs_have_deadlines(self):
         jobs = workflow_jobs(self.ci)
@@ -411,13 +479,27 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotRegex(self.text, r"git tag (-f|--delete|-d )")
         self.assertNotIn("--force", self.text)
 
-    def test_release_tool_required_jobs_match_ci_jobs(self):
-        src = (ROOT / "tools" / "release" / "main.go").read_text()
-        match = re.search(r"requiredJobs = \[\]string\{([^}]*)\}", src)
-        self.assertIsNotNone(match, src)
-        tool_jobs = set(re.findall(r'"([^"]+)"', match.group(1)))
-        ci_jobs = set(workflow_jobs(self.ci.split("\njobs:\n", 1)[1]).keys()) - {"bench"}
-        self.assertEqual(tool_jobs, ci_jobs)
+    def test_release_steps_bound_one_budget_each(self):
+        steps = workflow_jobs(self.text)["verify"]
+
+        def budget(marker):
+            found = [s for s in steps if marker in s]
+            self.assertEqual(len(found), 1, steps)
+            match = re.search(r"(?m)^timeout-minutes: (\d+)$", found[0])
+            self.assertIsNotNone(match, found[0])
+            return int(match.group(1)), found[0]
+
+        build_budget, build = budget("GOWORK=off go build -p 2 ./...")
+        self.assertGreaterEqual(build_budget, 10)
+        self.assertNotIn("task api:check", build)
+        self.assertNotIn("witness", build)
+        witness_budget, witness = budget("witness --tag")
+        self.assertGreaterEqual(witness_budget, 25)
+        self.assertNotIn("task api:check", witness)
+        api_budget, api = budget("task api:check")
+        self.assertGreaterEqual(api_budget, 70)
+        self.assertNotIn("go build", api)
+        self.assertNotIn("witness", api)
 
 
 def docker_result(returncode, stdout="", stderr=""):

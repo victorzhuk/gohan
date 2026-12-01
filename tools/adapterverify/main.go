@@ -145,7 +145,7 @@ var requiredConformance = map[string][]string{
 var expectedRoots = map[string]string{
 	"adkgo":       "v0.4.1",
 	"agui":        "v0.4.1",
-	"anthropic":   "v0.4.1",
+	"anthropic":   "v0.4.2",
 	"cel":         "v0.4.1",
 	"docker":      "v0.4.1",
 	"e2b":         "v0.2.0",
@@ -155,7 +155,7 @@ var expectedRoots = map[string]string{
 	"langfuse":    "v0.4.1",
 	"lispico":     "v0.4.1",
 	"mcp":         "v0.4.1",
-	"openai":      "v0.4.1",
+	"openai":      "v0.4.2",
 	"openfeature": "v0.4.1",
 	"otel":        "v0.4.1",
 	"postgres":    "v0.4.1",

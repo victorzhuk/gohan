@@ -19,9 +19,18 @@ var (
 	replaceRe     = regexp.MustCompile(`^\s*replace\s`)
 )
 
-// expectedRootVersion is the published root version every listed adapter
-// module must pin.
-const expectedRootVersion = "v0.4.1"
+// expectedRootVersions is the published root version each adapter module
+// must pin. openai and anthropic reference contract constants introduced
+// after v0.4.1, so they pin v0.4.2; the rest keep v0.4.1.
+var expectedRootVersions = map[string]string{
+	"adkgo":     "v0.4.1",
+	"anthropic": "v0.4.2",
+	"docker":    "v0.4.1",
+	"eino":      "v0.4.1",
+	"openai":    "v0.4.2",
+	"otel":      "v0.4.1",
+	"postgres":  "v0.4.1",
+}
 
 func TestAdapterPublishedRequirements(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
@@ -57,7 +66,10 @@ func TestAdapterPublishedRequirements(t *testing.T) {
 				t.Errorf("close go.mod: %v", err)
 			}
 
-			want := expectedRootVersion
+			want, ok := expectedRootVersions[mod]
+			if !ok {
+				t.Fatalf("no expected root version for %s", mod)
+			}
 			if required != want {
 				t.Errorf("go.mod requires github.com/victorzhuk/gohan %s, want %s", required, want)
 			}

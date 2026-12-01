@@ -242,20 +242,36 @@ func TestGoWorkAdapterUsesParsesUseBlock(t *testing.T) {
 }
 
 // TestExpectedRootsMirrorGoModPins keeps the production pin table honest:
-// every adapter must pin exactly the published root the release inventory
-// requires, and e2b keeps its historical pin while it stays blocked.
+// every adapter go.mod must pin exactly the root expectedRoots declares.
 func TestExpectedRootsMirrorGoModPins(t *testing.T) {
-	cases := map[string]string{
-		"adkgo": "v0.4.1", "agui": "v0.4.1", "anthropic": "v0.4.1",
-		"cel": "v0.4.1", "docker": "v0.4.1", "e2b": "v0.2.0", "eino": "v0.4.1",
-		"httpapi": "v0.4.1", "jev": "v0.4.1", "langfuse": "v0.4.1",
-		"lispico": "v0.4.1", "mcp": "v0.4.1", "openai": "v0.4.1",
-		"openfeature": "v0.4.1", "otel": "v0.4.1", "postgres": "v0.4.1",
-		"redis": "v0.4.1",
+	dirs, err := filepath.Glob(filepath.Join("..", "..", "adapter", "*"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for base, want := range cases {
-		if got := expectedRoot("adapter/" + base); got != want {
-			t.Errorf("expectedRoot(adapter/%s) = %s, want %s", base, got, want)
+	seen := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		base := filepath.Base(dir)
+		path := filepath.Join(dir, "go.mod")
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		want, ok := expectedRoots[base]
+		if !ok {
+			t.Errorf("adapter/%s has a go.mod but no expectedRoots pin", base)
+			continue
+		}
+		seen[base] = true
+		if err := requireRoot(path, "adapter/"+base, rootRequire+"/"+base, want); err != nil {
+			t.Error(err)
+		}
+	}
+	for base := range expectedRoots {
+		if !seen[base] {
+			t.Errorf("expectedRoots names adapter/%s, which has no go.mod", base)
 		}
 	}
 }
