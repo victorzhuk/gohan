@@ -48,6 +48,16 @@ type SessionDependent interface {
 	CopySessionDependents(ctx context.Context, from, to string) error
 }
 
+// SessionErasureDependent is the cascade entry a subject erasure uses for
+// a dependent that keeps records keyed below the session: the dependent
+// removes them and records, with the removal, every key an id-keyed store
+// still owes a retry. Consumer-owned. A session log runs it only for the
+// sessions the erasure names; a dependent without it follows the ordinary
+// cascade during an erasure.
+type SessionErasureDependent interface {
+	EraseSessionDependents(ctx context.Context, sessionID string) error
+}
+
 // SessionLeaseHolder answers whether a session currently holds a live run
 // lease. Consumer-owned: the runs store adapter satisfies it.
 type SessionLeaseHolder interface {

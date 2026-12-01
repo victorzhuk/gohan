@@ -99,6 +99,36 @@ func (s *MemoryRedactionMaps) Get(ctx context.Context, tenant, session string) (
 	return m, nil
 }
 
+// EraseSessions implements RedactionMapBatchEraser: one lock drops the
+// named sessions' maps and counts the entries of the maps that still
+// decode. A map that no longer decodes is still removed — erasure must
+// converge — but cannot be counted, so it is dropped and the batch goes on.
+func (s *MemoryRedactionMaps) EraseSessions(ctx context.Context, tenant string, sessions []string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, session := range sessions {
+		key := redactionMapKey{tenant: tenant, session: session}
+		raw, ok := s.maps[key]
+		if !ok {
+			continue
+		}
+		delete(s.maps, key)
+		var env RecordEnvelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+		m, err := DecodeRecord[types.RedactionMap](ctx, s.schemas, env)
+		if err != nil {
+			continue
+		}
+		n += len(m.Entries)
+	}
+	return n, nil
+}
+
+var _ RedactionMapBatchEraser = (*MemoryRedactionMaps)(nil)
+
 // SeedRecord installs envelope as the stored bytes of the tenant's map for
 // the session, so the next public read consumes them as persisted bytes.
 // Seeding bypasses identity checks: fixtures replay historical bytes, not

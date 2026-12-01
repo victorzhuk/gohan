@@ -30,6 +30,35 @@ func (t *memoryTelemetry) StartSpan(ctx context.Context, _ string, _ ...types.At
 
 const memoryShape = `{"type":"object","additionalProperties":false,"required":["sku"],"properties":{"sku":{"type":"string","enum":["A","B"]},"n":{"type":"integer","min":1,"max":9}}}`
 
+func TestMemorySessionLogSetControlScope(t *testing.T) {
+	ctx := context.Background()
+	owner := types.Principal{Tenant: "t-a", Subject: "u1"}
+	s := NewMemorySessionLog(WithSessionPrincipals(func(ctx context.Context) (types.Principal, bool) {
+		return types.PrincipalFrom(ctx)
+	}))
+	if _, err := s.Append(types.WithPrincipal(ctx, owner), "s1", 0, types.Message{Role: types.RoleUser}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	writer := types.Principal{Tenant: "t-a", Subject: "u2",
+		Scopes: []string{types.ScopeSessionRead, types.ScopeSessionWrite}}
+	wctx := types.WithPrincipal(ctx, writer)
+	if err := s.SetControl(wctx, "s1", ControlHandoffRequested); err != nil {
+		t.Fatalf("writer sets handoff request: %v", err)
+	}
+	got, err := s.Control(wctx, "s1")
+	if err != nil || got != ControlHandoffRequested {
+		t.Fatalf("control = %v err = %v, want ControlHandoffRequested", got, err)
+	}
+	for _, control := range []SessionControl{ControlHuman, ControlAgent} {
+		if err := s.SetControl(wctx, "s1", control); !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("writer sets %v: err = %v, want ErrSessionForbidden", control, err)
+		}
+	}
+	if err := s.SetControl(types.WithPrincipal(ctx, owner), "s1", ControlHuman); err != nil {
+		t.Fatalf("owner sets control: %v", err)
+	}
+}
+
 func memoryKey() NotesKey {
 	return NotesKey{Scope: ScopeSubject, Tenant: "t1", Subject: "u1"}
 }

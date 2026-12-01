@@ -130,13 +130,13 @@ func TestMigrationMarker(t *testing.T) {
 			schema := fmt.Sprintf("marker_future_%d", time.Now().UnixNano())
 			pool := poolFor(t, schema)
 			files := realFS(t)
-			files["migrations/00011_unmarked_probe.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE marker_probe (id int PRIMARY KEY);")}
+			files["migrations/00012_unmarked_probe.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE marker_probe (id int PRIMARY KEY);")}
 			_, err := migrateFS(ctx, pool, files, MigrateOptions{Schema: schema})
 			if !errors.Is(err, errMissingUpMarker) {
-				t.Fatalf("migrateFS with unmarked 00011 = %v, want errMissingUpMarker", err)
+				t.Fatalf("migrateFS with unmarked 00012 = %v, want errMissingUpMarker", err)
 			}
-			if !strings.Contains(err.Error(), "missing goose Up marker") || !strings.Contains(err.Error(), "version 11") {
-				t.Fatalf("error %q, want missing goose Up marker naming version 11", err)
+			if !strings.Contains(err.Error(), "missing goose Up marker") || !strings.Contains(err.Error(), "version 12") {
+				t.Fatalf("error %q, want missing goose Up marker naming version 12", err)
 			}
 			var tables int
 			if qerr := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'marker_probe'`, schema).Scan(&tables); qerr != nil {

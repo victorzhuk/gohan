@@ -159,6 +159,8 @@ type MemoryRuns struct {
 	runs       map[string]*runRecord
 	byOp       map[string]string
 	onSess     map[string]string
+	bySess     map[string]map[string]struct{}
+	erasedRuns map[string]string
 	now        func() time.Time
 	info       RunInfoSource
 	generation uint64
@@ -197,11 +199,13 @@ func (s *MemoryRuns) Region() string { return s.region }
 
 func NewMemoryRuns(opts ...MemoryRunOption) *MemoryRuns {
 	s := &MemoryRuns{
-		runs:    map[string]*runRecord{},
-		byOp:    map[string]string{},
-		onSess:  map[string]string{},
-		now:     time.Now,
-		schemas: NewSchemaRegistry(),
+		runs:       map[string]*runRecord{},
+		byOp:       map[string]string{},
+		onSess:     map[string]string{},
+		bySess:     map[string]map[string]struct{}{},
+		erasedRuns: map[string]string{},
+		now:        time.Now,
+		schemas:    NewSchemaRegistry(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -345,6 +349,10 @@ func (s *MemoryRuns) Start(ctx context.Context, r Run, ttl time.Duration) (Lease
 
 	s.runs[r.RunID] = rec
 	s.onSess[r.SessionID] = r.RunID
+	if s.bySess[r.SessionID] == nil {
+		s.bySess[r.SessionID] = map[string]struct{}{}
+	}
+	s.bySess[r.SessionID][r.RunID] = struct{}{}
 	if r.OperationID != "" {
 		s.byOp[opKey] = r.RunID
 	}

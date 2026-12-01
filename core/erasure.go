@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/stores"
@@ -16,11 +15,13 @@ import (
 // EraseReport names what a subject erasure removed and what it held back.
 // BlobRefs lists the blob refs carried by the erased sessions' history and
 // checkpoints, so a later blob erasure finds them without scanning run
-// state; Memory lists the erased subject-memory entry ids.
+// state; Memory lists the erased subject-memory entry ids; Grants counts
+// the stored approval grants removed.
 type EraseReport struct {
 	Sessions int
 	Entries  int
 	Outputs  int
+	Grants   int
 	Held     []string
 	BlobRefs []string
 	Memory   []string
@@ -46,9 +47,15 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 	if !ok {
 		return report, errors.New("erase subject: session log does not support erasure")
 	}
-	blobRefs, err := s.collectBlobRefs(ctx, tenant, subject)
-	if err != nil {
-		return report, err
+	// The grant check refuses before any removal: a live grant is a
+	// standing permission, so an erasure that cannot lift it must not
+	// start deleting the sessions it scopes.
+	var ge permission.GrantEraser
+	if s.approvalGrants != nil {
+		ge, ok = s.approvalGrants.(permission.GrantEraser)
+		if !ok {
+			return report, errors.New("erase subject: grant store does not support erasure")
+		}
 	}
 	erased, err := er.EraseSessions(ctx, tenant, subject)
 	if err != nil {
@@ -56,7 +63,7 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 	}
 	report.Sessions = len(erased.Deleted)
 	report.Held = erased.Held
-	report.BlobRefs = blobRefs
+	report.BlobRefs = erased.BlobRefs
 
 	var runIDs []string
 	if re, ok := s.stores.Runs.(stores.RunEraser); ok {
@@ -71,12 +78,21 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 			return report, fmt.Errorf("erase events: %w", err)
 		}
 	}
+	// The run record clears as soon as the event log released the ids,
+	// before every later id-keyed store; the session record clears last.
+	if rc, ok := s.stores.Runs.(stores.RunErasureCompleter); ok {
+		if err := rc.CompleteRunErasure(ctx, runIDs); err != nil {
+			return report, fmt.Errorf("complete run erasure: %w", err)
+		}
+	}
 	if ce, ok := s.stores.Checkpoints.(stores.CheckpointEraser); ok {
 		cps, err := ce.EraseSessions(ctx, erased.Deleted)
 		if err != nil {
 			return report, fmt.Errorf("erase checkpoints: %w", err)
 		}
-		report.BlobRefs = appendUnique(report.BlobRefs, checkpointBlobRefs(cps)...)
+		report.BlobRefs = append(report.BlobRefs, checkpointBlobRefs(cps)...)
+		slices.Sort(report.BlobRefs)
+		report.BlobRefs = slices.Compact(report.BlobRefs)
 	}
 	if oe, ok := s.stores.OutputStore.(stores.OutputEraser); ok {
 		n, err := oe.EraseSubject(ctx, tenant, subject)
@@ -92,12 +108,20 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 		}
 		report.Memory = ids
 	}
-	if ge, ok := s.approvalGrants.(permission.GrantEraser); ok {
-		if _, err := ge.EraseSessions(ctx, erased.Deleted); err != nil {
+	if ge != nil {
+		n, err := ge.EraseSessions(ctx, erased.Deleted)
+		if err != nil {
 			return report, fmt.Errorf("erase grants: %w", err)
 		}
+		report.Grants = n
 	}
-	if me, ok := s.stores.RedactionMaps.(stores.RedactionMapEraser); ok {
+	if be, ok := s.stores.RedactionMaps.(stores.RedactionMapBatchEraser); ok {
+		n, err := be.EraseSessions(ctx, tenant, erased.Deleted)
+		if err != nil {
+			return report, fmt.Errorf("erase redaction maps: %w", err)
+		}
+		report.Entries += n
+	} else if me, ok := s.stores.RedactionMaps.(stores.RedactionMapEraser); ok {
 		for _, sessionID := range erased.Deleted {
 			m, err := s.stores.RedactionMaps.Get(ctx, tenant, sessionID)
 			if err == nil {
@@ -108,68 +132,25 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 			}
 		}
 	}
+	// The record clears only here: every id-keyed store above released the
+	// erased sessions, so the next call has nothing left to resume. Only
+	// the ids this call handled are cleared, leaving an overlapping
+	// batch's unfinished record in place.
+	if c, ok := s.stores.SessionLog.(stores.ErasureCompleter); ok {
+		if err := c.CompleteErasure(ctx, tenant, subject, erased.Deleted); err != nil {
+			return report, fmt.Errorf("complete erasure: %w", err)
+		}
+	}
 	return report, nil
-}
-
-func (s *Stack) collectBlobRefs(ctx context.Context, tenant, subject string) ([]string, error) {
-	idx, ok := s.stores.SessionLog.(stores.SessionIndex)
-	if !ok {
-		return nil, nil
-	}
-	var refs []string
-	owner := types.SessionOwner{Tenant: tenant, Subject: subject}
-	after := ""
-	for {
-		metas, cursor, err := idx.Sessions(ctx, owner, stores.SessionQuery{After: after})
-		if err != nil {
-			return nil, fmt.Errorf("list sessions for erasure: %w", err)
-		}
-		for _, meta := range metas {
-			h, err := s.stores.SessionLog.Load(ctx, meta.ID)
-			if err != nil {
-				return nil, fmt.Errorf("load session %s for erasure: %w", meta.ID, err)
-			}
-			refs = appendUnique(refs, historyBlobRefs(h.Messages)...)
-		}
-		if cursor == "" || len(metas) == 0 {
-			return refs, nil
-		}
-		after = cursor
-	}
-}
-
-func historyBlobRefs(msgs []types.Message) []string {
-	var refs []string
-	var walkBlocks func(blocks []types.Block)
-	walkBlocks = func(blocks []types.Block) {
-		for _, b := range blocks {
-			switch v := b.(type) {
-			case types.Image:
-				refs = append(refs, v.Blob.Ref)
-			case types.Audio:
-				refs = append(refs, v.Blob.Ref)
-			case types.File:
-				refs = append(refs, v.Blob.Ref)
-			case types.ToolResult:
-				refs = append(refs, v.Ref)
-				walkBlocks(v.Content)
-			case types.Document:
-				walkBlocks(v.Content)
-			}
-		}
-	}
-	for _, m := range msgs {
-		walkBlocks(m.Blocks)
-	}
-	return refs
 }
 
 func checkpointBlobRefs(cps []stores.Checkpoint) []string {
 	var refs []string
 	for _, cp := range cps {
-		refs = appendUnique(refs, jsonBlobRefs(cp.Data)...)
+		refs = append(refs, jsonBlobRefs(cp.Data)...)
 	}
-	return refs
+	slices.Sort(refs)
+	return slices.Compact(refs)
 }
 
 func jsonBlobRefs(data []byte) []string {
@@ -199,19 +180,4 @@ func jsonBlobRefs(data []byte) []string {
 	}
 	walk(v)
 	return refs
-}
-
-func appendUnique(dst []string, add ...string) []string {
-	seen := make(map[string]bool, len(dst))
-	for _, r := range dst {
-		seen[r] = true
-	}
-	for _, r := range add {
-		if !seen[r] {
-			seen[r] = true
-			dst = append(dst, r)
-		}
-	}
-	sort.Strings(dst)
-	return dst
 }

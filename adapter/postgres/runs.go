@@ -796,14 +796,30 @@ func (s *Runs) RunForSession(ctx context.Context, sessionID string) (stores.Run,
 
 // deleteRunDependents removes the runs, signals and notices of one session
 // through q. The pool and transaction entries share it, so both paths run
-// the same statements in the same order.
-func deleteRunDependents(ctx context.Context, q executor, sessionID string) error {
+// the same statements in the same order. With erasing, the removal also
+// records every removed run id in run_erased, so a subject erasure replays
+// the ids until the event log released them; an ordinary delete or purge
+// records nothing.
+func deleteRunDependents(ctx context.Context, q executor, sessionID string, erasing bool) error {
 	if _, err := q.Exec(ctx,
 		`DELETE FROM run_signal WHERE run_id IN (SELECT run_id FROM run_record WHERE session_id = $1)`, sessionID); err != nil {
 		return fmt.Errorf("delete signals of session %s: %w", sessionID, err)
 	}
 	if _, err := q.Exec(ctx, `DELETE FROM run_notice WHERE session_id = $1`, sessionID); err != nil {
 		return fmt.Errorf("delete notices of session %s: %w", sessionID, err)
+	}
+	if erasing {
+		if _, err := q.Exec(ctx,
+			`WITH removed AS (
+				DELETE FROM run_record WHERE session_id = $1
+				RETURNING run_id, session_id, tenant
+			)
+			INSERT INTO run_erased (run_id, session_id, tenant)
+			SELECT run_id, session_id, tenant FROM removed
+			ON CONFLICT (run_id) DO NOTHING`, sessionID); err != nil {
+			return fmt.Errorf("erase runs of session %s: %w", sessionID, err)
+		}
+		return nil
 	}
 	if _, err := q.Exec(ctx, `DELETE FROM run_record WHERE session_id = $1`, sessionID); err != nil {
 		return fmt.Errorf("delete runs of session %s: %w", sessionID, err)
@@ -812,17 +828,67 @@ func deleteRunDependents(ctx context.Context, q executor, sessionID string) erro
 }
 
 // DeleteSessionDependents removes the runs, signals and notices of one
-// session on the pool.
+// session on the pool. The ordinary cascade records nothing.
 func (s *Runs) DeleteSessionDependents(ctx context.Context, sessionID string) error {
-	return deleteRunDependents(ctx, poolConn{s.db.pool}, sessionID)
+	return deleteRunDependents(ctx, poolConn{s.db.pool}, sessionID, false)
 }
 
 // deleteSessionDependentsTx removes the runs, signals and notices of one
 // session inside the caller's transaction, so the session delete commits
 // or rolls back with them.
 func (s *Runs) deleteSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error {
-	return deleteRunDependents(ctx, txConn{tx}, sessionID)
+	return deleteRunDependents(ctx, txConn{tx}, sessionID, false)
 }
+
+// EraseSessionDependents removes the session's runs, signals and notices in
+// one pool transaction and records every removed run id, so the erasure
+// entry a session log runs for a subject erasure replays the ids until
+// CompleteRunErasure clears the ones the event log released.
+func (s *Runs) EraseSessionDependents(ctx context.Context, sessionID string) error {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("erase runs of session %s: %w", sessionID, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := s.eraseSessionDependentsTx(ctx, tx, sessionID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("erase runs of session %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// eraseSessionDependentsTx runs the recording cascade inside the session
+// erasure's own transaction.
+func (s *Runs) eraseSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error {
+	return deleteRunDependents(ctx, txConn{tx}, sessionID, true)
+}
+
+// CompleteRunErasure clears the run-erasure record rows of the run ids one
+// driver call released to the event log. Ids left out keep their row, so
+// one batch finishing its own ids cannot clear the record another batch
+// still owes.
+func (s *Runs) CompleteRunErasure(ctx context.Context, runIDs []string) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	if _, err := s.db.pool.Exec(ctx, `DELETE FROM run_erased WHERE run_id = ANY($1)`, runIDs); err != nil {
+		return fmt.Errorf("complete run erasure: %w", err)
+	}
+	return nil
+}
+
+// sessionErasureDependentTx is the package-local erasure entry a concrete
+// dependent supplies: a subject erasure runs it inside the session
+// erasure's own transaction, with the removal recorded.
+type sessionErasureDependentTx interface {
+	eraseSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error
+}
+
+var _ stores.SessionErasureDependent = (*Runs)(nil)
+
+var _ stores.RunErasureCompleter = (*Runs)(nil)
 
 // CopySessionDependents has no runs to move: a fork copies history, not
 // executions.

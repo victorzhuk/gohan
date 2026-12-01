@@ -114,6 +114,39 @@ func TestSessionGrant(t *testing.T) {
 			t.Fatalf("stored expiry = %v, want the %v cap", g.ExpiresAt, want)
 		}
 	})
+
+	t.Run("permission.expired-grants-pruned", func(t *testing.T) {
+		t0 := now()
+		clock := t0
+		store := NewMemoryGrantStore(func() time.Time { return clock })
+		g1 := corepermission.Grant{Tool: "deploy_prod", Subject: "op", ExpiresAt: t0.Add(time.Hour)}
+		if err := store.Put(ctx, "s1", g1); err != nil {
+			t.Fatalf("put g1: %v", err)
+		}
+		clock = t0.Add(2 * time.Hour)
+		g2 := corepermission.Grant{Tool: "deploy_prod", Subject: "op", ExpiresAt: t0.Add(3 * time.Hour)}
+		if err := store.Put(ctx, "s1", g2); err != nil {
+			t.Fatalf("put g2: %v", err)
+		}
+		got, ok, err := store.Find(ctx, "s1", "deploy_prod", "", "op")
+		if err != nil || !ok || got.ExpiresAt.Equal(g1.ExpiresAt) {
+			t.Fatalf("Find = (%v, %v, %v), want the live g2 with the expired g1 pruned", got, ok, err)
+		}
+		if n, err := store.EraseSessions(ctx, []string{"s1"}); err != nil || n != 1 {
+			t.Fatalf("erase after prune: n=%d err=%v, want 1", n, err)
+		}
+
+		if err := store.Put(ctx, "s2", g1); err != nil {
+			t.Fatalf("put s2 grant: %v", err)
+		}
+		clock = t0.Add(2 * time.Hour)
+		if _, ok, _ := store.Find(ctx, "s2", "deploy_prod", "", "op"); ok {
+			t.Fatal("expired grant still matches")
+		}
+		if n, err := store.EraseSessions(ctx, []string{"s2"}); err != nil || n != 0 {
+			t.Fatalf("erase pruned session: n=%d err=%v, want 0", n, err)
+		}
+	})
 }
 
 func TestMemoryGrantStoreEraseSessions(t *testing.T) {

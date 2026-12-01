@@ -83,6 +83,7 @@ type MemorySessionLog struct {
 	cleanupLocks map[string]map[cleanupKey]bool
 	blobIDs      map[string]map[string]blobIDRow
 	publications map[string]map[string]compactionPublicationRow
+	erased       map[types.SessionOwner]map[string][]string
 	msgSeq       int64
 	idSeq        int64
 	schemas      *SchemaRegistry
@@ -296,6 +297,7 @@ func NewMemorySessionLog(opts ...MemorySessionOption) *MemorySessionLog {
 		cleanupLocks: make(map[string]map[cleanupKey]bool),
 		blobIDs:      make(map[string]map[string]blobIDRow),
 		publications: make(map[string]map[string]compactionPublicationRow),
+		erased:       make(map[types.SessionOwner]map[string][]string),
 		schemas:      NewSchemaRegistry(),
 		raw:          NewMemoryRawRecords(),
 	}
@@ -627,20 +629,35 @@ func (s *MemorySessionLog) leaseHeld(ctx context.Context, sessionID string) (boo
 	return s.leases.SessionLeaseActive(ctx, sessionID), nil
 }
 
-func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string) {
+// removeLocked takes sessionID and every linked child with it. erasing
+// names the sessions a subject erasure removes itself: they get the
+// erasure cascade entry, the cascaded children the ordinary delete entry.
+// A non-nil record hook fires for each session exactly when it leaves the
+// store, so an erasure can write its durable record no later than the
+// removal it describes; Delete and Purge pass nil.
+func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, erasing map[string]bool, record func(string)) {
 	rec, ok := s.sessions[sessionID]
 	if !ok {
 		return
+	}
+	if record != nil {
+		record(sessionID)
 	}
 	delete(s.sessions, sessionID)
 	delete(s.blobIDs, sessionID)
 	delete(s.publications, sessionID)
 	for _, kind := range []SessionKind{SessionChild, SessionShadow} {
 		for _, kid := range rec.kidsOf[kind] {
-			s.removeLocked(ctx, kid)
+			s.removeLocked(ctx, kid, erasing, record)
 		}
 	}
 	for _, d := range s.dependents {
+		if erasing[sessionID] {
+			if e, ok := d.(SessionErasureDependent); ok {
+				_ = e.EraseSessionDependents(ctx, sessionID)
+				continue
+			}
+		}
 		_ = d.DeleteSessionDependents(ctx, sessionID)
 	}
 }
@@ -662,7 +679,7 @@ func (s *MemorySessionLog) Delete(ctx context.Context, sessionID string) error {
 	if held {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrRunActive)
 	}
-	s.removeLocked(ctx, sessionID)
+	s.removeLocked(ctx, sessionID, nil, nil)
 	return nil
 }
 
@@ -691,7 +708,7 @@ func (s *MemorySessionLog) Purge(ctx context.Context, olderThan time.Time) (int,
 		}
 	}
 	for _, id := range purged {
-		s.removeLocked(ctx, id)
+		s.removeLocked(ctx, id, nil, nil)
 	}
 	return len(purged), nil
 }
@@ -896,12 +913,18 @@ func (s *MemorySessionLog) Control(ctx context.Context, sessionID string) (Sessi
 }
 
 // SetControl moves the session between agent and human control. The
-// takeover and hand-back transitions are the only writers; the caller must
-// hold the session's control scope.
+// admitted scope follows the target value: ControlHandoffRequested is the
+// outcome of a run the principal was already admitted to, so it admits the
+// owner or session:write; every other value admits only the owner or
+// session:control.
 func (s *MemorySessionLog) SetControl(ctx context.Context, sessionID string, control SessionControl) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, err := s.get(ctx, sessionID, scopeSessionControl)
+	scope := scopeSessionControl
+	if control == ControlHandoffRequested {
+		scope = scopeSessionWrite
+	}
+	rec, err := s.get(ctx, sessionID, scope)
 	if err != nil {
 		return err
 	}
