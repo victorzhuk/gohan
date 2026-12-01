@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -367,7 +368,8 @@ func TestPermittedAllowIPs(t *testing.T) {
 		{"cgnat-dropped", []string{"203.0.113.9", "100.64.0.1"}, types.DenyPrivate, []string{"203.0.113.9"}},
 		{"cgnat-boundaries", []string{"100.63.255.255", "100.64.0.0", "100.127.255.255", "100.128.0.0"}, types.DenyPrivate, []string{"100.63.255.255", "100.128.0.0"}},
 		{"link-local-dropped-under-allow-private", []string{"169.254.1.1", "203.0.113.9"}, types.AllowPrivate, []string{"203.0.113.9"}},
-		{"ipv6-falls-to-deny", []string{"fd00::1", "203.0.113.9"}, types.DenyPrivate, []string{"203.0.113.9"}},
+		{"ipv6-public-kept", []string{"2001:db8::1"}, types.DenyPrivate, []string{"2001:db8::1"}},
+		{"ipv6-ula-dropped-under-deny-private", []string{"fd00::1"}, types.DenyPrivate, nil},
 		{"allow-private-keeps-cgnat", []string{"100.64.0.1"}, types.AllowPrivate, []string{"100.64.0.1"}},
 	}
 	for _, c := range cases {
@@ -384,13 +386,10 @@ func TestPermittedAllowIPs(t *testing.T) {
 	}
 }
 
-// TestParseResolvers pins the resolver derivation the chain applies to
-// the workload's resolv.conf: unique IPv4 nameservers are kept and a
-// duplicate is dropped; a multicast resolver is dropped under
-// DenyPrivate while unicast stays, so the private Podman gateway keeps
-// answering.
+// Unicast resolvers stay under DenyPrivate so the private Podman
+// gateway keeps answering.
 func TestParseResolvers(t *testing.T) {
-	const resolvConf = "# generated\nnameserver 192.168.65.7\nnameserver 224.0.0.251\nnameserver 192.168.65.7\n"
+	const resolvConf = "# generated\nnameserver 192.168.65.7\nnameserver 239.255.255.250\nnameserver 192.168.65.7\n"
 	t.Run("deny-private-drops-multicast", func(t *testing.T) {
 		got := parseResolvers(strings.NewReader(resolvConf), types.DenyPrivate)
 		if want := []string{"192.168.65.7"}; !slices.Equal(got, want) {
@@ -399,8 +398,17 @@ func TestParseResolvers(t *testing.T) {
 	})
 	t.Run("allow-private-keeps-unicast-and-multicast", func(t *testing.T) {
 		got := parseResolvers(strings.NewReader(resolvConf), types.AllowPrivate)
-		if want := []string{"192.168.65.7", "224.0.0.251"}; !slices.Equal(got, want) {
+		if want := []string{"192.168.65.7", "239.255.255.250"}; !slices.Equal(got, want) {
 			t.Fatalf("resolvers = %v, want %v", got, want)
+		}
+	})
+	t.Run("sandbox.docker-resolver-link-local-refused", func(t *testing.T) {
+		const conf = "nameserver 169.254.169.254\nnameserver fe80::1\nnameserver 224.0.0.251\nnameserver fd00::1\n"
+		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
+			got := parseResolvers(strings.NewReader(conf), pr)
+			if want := []string{"fd00::1"}; !slices.Equal(got, want) {
+				t.Fatalf("resolvers under %d = %v, want %v", pr, got, want)
+			}
 		}
 	})
 }
@@ -440,7 +448,7 @@ func TestEgressRulesRanges(t *testing.T) {
 	t.Run("sandbox.docker-cgnat-private-range", func(t *testing.T) {
 		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
 			w := &workspace{
-				policy:         types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
+				policy:         types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}, PrivateRanges: pr}},
 				egressAllowIPs: []string{"203.0.113.9"},
 			}
 			rules := w.egressRules()
@@ -497,4 +505,111 @@ func TestEgressRulesRanges(t *testing.T) {
 			}
 		}
 	})
+	t.Run("sandbox.docker-ipv6-default-deny", func(t *testing.T) {
+		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
+			w := &workspace{
+				policy: types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}, PrivateRanges: pr}},
+				egressAllowIPs: permittedAllowIPs([]net.IP{
+					mustIP(t, "203.0.113.9"), mustIP(t, "2001:db8::1"),
+				}, pr),
+				egressResolvers: parseResolvers(strings.NewReader(
+					"nameserver 192.168.65.7\nnameserver fd00::1\n"), pr),
+			}
+			rules := w.egressRules6()
+			lo := ruleIndex(rules, "-o lo -j ACCEPT")
+			if lo < 0 {
+				t.Fatal("loopback ACCEPT missing")
+			}
+			ndp := ruleIndex(rules, "--icmpv6-type")
+			if ndp < 0 {
+				t.Fatal("neighbor discovery ACCEPT missing")
+			}
+			linkLocal := ruleIndex(rules, "-d "+linkLocalCIDR6+" -j "+egressDenyChain)
+			if linkLocal < 0 {
+				t.Fatal("IPv6 link-local deny rule missing")
+			}
+			if ndp > linkLocal {
+				t.Fatalf("neighbor discovery ACCEPT at %d follows the link-local deny at %d; discovery must pass under the default deny", ndp, linkLocal)
+			}
+			if last := rules[len(rules)-1]; last != "ip6tables -A "+egressChain+" -j "+egressDenyChain {
+				t.Fatalf("last rule = %q, want the counted deny jump", last)
+			}
+			ula := ruleIndex(rules, "-d "+privateCIDRs6[0]+" -j ACCEPT")
+			if pr == types.DenyPrivate {
+				if ula >= 0 {
+					t.Fatal("DenyPrivate chain admits fc00::/7")
+				}
+			} else if ula < 0 {
+				t.Fatal("AllowPrivate chain has no fc00::/7 ACCEPT rule")
+			}
+			if allow6 := ruleIndex(rules, "-d 2001:db8::1 -j ACCEPT"); allow6 < 0 {
+				t.Fatal("permitted IPv6 allowlist address has no ACCEPT rule")
+			}
+			if resolver6 := ruleIndex(rules, "-d fd00::1 -p udp --dport 53 -j ACCEPT"); resolver6 < 0 {
+				t.Fatal("admitted IPv6 resolver has no ACCEPT rule")
+			}
+			if v4 := ruleIndex(rules, "203.0.113.9"); v4 >= 0 {
+				t.Fatal("IPv6 builder cut an IPv4-family rule")
+			}
+			for _, r := range rules {
+				if !strings.HasPrefix(r, "ip6tables ") {
+					t.Fatalf("IPv6 builder emitted %q outside ip6tables", r)
+				}
+				if strings.Contains(r, linkLocalCIDR) {
+					t.Fatalf("IPv6 builder emitted the IPv4 link-local literal in %q", r)
+				}
+			}
+			v4rules := w.egressRules()
+			for _, r := range v4rules {
+				if strings.HasPrefix(r, "ip6tables") {
+					t.Fatalf("IPv4 builder emitted %q through ip6tables", r)
+				}
+				if strings.Contains(r, linkLocalCIDR6) || strings.Contains(r, "2001:db8::1") || strings.Contains(r, "fd00::1") {
+					t.Fatalf("IPv4 builder emitted an IPv6 literal in %q", r)
+				}
+			}
+			if v4allow := ruleIndex(v4rules, "-d 203.0.113.9 -j ACCEPT"); v4allow < 0 {
+				t.Fatal("permitted IPv4 allowlist address lost its ACCEPT rule")
+			}
+		}
+	})
+	t.Run("empty-allow-omits-private-and-resolver-accepts", func(t *testing.T) {
+		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
+			w := &workspace{
+				policy:          types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
+				egressAllowIPs:  []string{"203.0.113.9", "2001:db8::1"},
+				egressResolvers: []string{"192.168.65.7", "fd00::1"},
+			}
+			for _, rules := range [][]string{w.egressRules(), w.egressRules6()} {
+				accepts := 0
+				for _, r := range rules {
+					if strings.Contains(r, "-j ACCEPT") && !strings.Contains(r, "-o lo") && !strings.Contains(r, "--icmpv6-type") {
+						accepts++
+					}
+				}
+				if accepts != 0 {
+					t.Fatalf("empty allow under %d left %d private or resolver ACCEPT rules", pr, accepts)
+				}
+				if last := rules[len(rules)-1]; !strings.Contains(last, "-j "+egressDenyChain) {
+					t.Fatalf("last rule = %q, want the counted deny jump", last)
+				}
+			}
+		}
+	})
+}
+
+// TestResolveAllowInsideRefusesOversizedList pins the literal-host cap:
+// the count precedes the first lookup, so an oversized list is refused
+// without a resolver round-trip.
+func TestResolveAllowInsideRefusesOversizedList(t *testing.T) {
+	allow := make([]string, 0, maxAllowHosts+1)
+	for i := range maxAllowHosts + 1 {
+		allow = append(allow, fmt.Sprintf("host%d.example.test", i))
+	}
+	w := &workspace{policy: types.SandboxPolicy{Egress: types.EgressPolicy{Allow: allow}}}
+	if _, err := w.resolveAllowInside(context.Background()); err == nil {
+		t.Fatal("oversized literal allow list resolved without refusal")
+	} else if want := fmt.Sprintf("docker: egress allow list has %d literal hosts, more than the %d this adapter resolves", maxAllowHosts+1, maxAllowHosts); err.Error() != want {
+		t.Fatalf("err = %q, want %q", err.Error(), want)
+	}
 }

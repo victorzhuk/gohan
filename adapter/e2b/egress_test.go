@@ -136,6 +136,23 @@ func TestEgressAllowlist(t *testing.T) {
 		}
 	})
 
+	t.Run("sandbox.mapped-range-entry-stripped", func(t *testing.T) {
+		deny := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"::ffff:0:0/80", "::ffff:10.0.0.0/80", "8.8.8.8"},
+			PrivateRanges: types.DenyPrivate,
+		}})
+		if !reflect.DeepEqual(deny.AllowOut, []string{"8.8.8.8"}) {
+			t.Fatalf("DenyPrivate AllowOut %v", deny.AllowOut)
+		}
+		allow := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
+			Allow:         []string{"::/16", "2001:db8::/32"},
+			PrivateRanges: types.AllowPrivate,
+		}})
+		if !reflect.DeepEqual(allow.AllowOut, []string{"2001:db8::/32"}) {
+			t.Fatalf("AllowPrivate AllowOut %v", allow.AllowOut)
+		}
+	})
+
 	t.Run("unparseable domain kept", func(t *testing.T) {
 		got := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{
 			Allow:         []string{"api.example.internal:443"},
@@ -159,9 +176,12 @@ func TestEgressPrivateRanges(t *testing.T) {
 		}
 	})
 
-	t.Run("empty allow with allow private sends nothing", func(t *testing.T) {
+	t.Run("sandbox.empty-allow-denies-under-allow-private", func(t *testing.T) {
 		got := networkForPolicy(types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: types.AllowPrivate}})
-		if got.AllowInternetAccess != nil || len(got.AllowOut) != 0 || len(got.DenyOut) != 0 {
+		if got.AllowInternetAccess == nil || *got.AllowInternetAccess {
+			t.Fatalf("AllowInternetAccess %+v", got.AllowInternetAccess)
+		}
+		if len(got.AllowOut) != 0 || len(got.DenyOut) != 0 {
 			t.Fatalf("network fields %+v", got)
 		}
 	})

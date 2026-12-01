@@ -132,6 +132,32 @@ func TestOpen(t *testing.T) {
 		}
 	})
 
+	t.Run("empty allow under allow private denies internet on the wire", func(t *testing.T) {
+		var gotReq createRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write([]byte(`{"sandboxID":"sb-empty-allow"}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
+		}))
+		defer srv.Close()
+		s := &Sandbox{cfg: config{template: "tpl"}, c: newTestClient(t, srv)}
+
+		_, err := s.Open(ctx, "", types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: types.AllowPrivate}})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if gotReq.AllowInternetAccess == nil || *gotReq.AllowInternetAccess {
+			t.Fatalf("allow_internet_access %+v, want an explicit false", gotReq.AllowInternetAccess)
+		}
+		if gotReq.Network != nil {
+			t.Fatalf("network block %+v, want none", gotReq.Network)
+		}
+	})
+
 	t.Run("ref in template position", func(t *testing.T) {
 		var gotReq createRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

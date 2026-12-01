@@ -47,6 +47,7 @@ func TestSandboxIsolation(t *testing.T) {
 	if !testing.Short() {
 		t.Run("sandbox.admin-env-isolated", testAdminEnvIsolated)
 		t.Run("sandbox.admin-counter-bounded", testAdminCounterBounded)
+		t.Run("egress-chains-install-batched", testEgressChainsInstallBatched)
 	}
 }
 
@@ -196,6 +197,7 @@ type sandboxTransport struct {
 	mu         sync.Mutex
 	rules      []*faultRule
 	log        []string
+	execBodies []string
 	containers map[string]string // created container id -> image
 	networks   []string
 }
@@ -255,6 +257,7 @@ func (t *sandboxTransport) reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.log = nil
+	t.execBodies = nil
 	t.containers = map[string]string{}
 	t.networks = nil
 }
@@ -303,6 +306,9 @@ func (t *sandboxTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 	}
 	t.log = append(t.log, method+" "+path)
+	if method == "POST" && strings.HasSuffix(path, "/exec") {
+		t.execBodies = append(t.execBodies, string(body))
+	}
 	t.mu.Unlock()
 
 	resp, err := t.base.RoundTrip(req)
@@ -363,6 +369,20 @@ func (t *sandboxTransport) createdNetworks() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.networks...)
+}
+
+// execBodyCount reports how many captured exec-create bodies contain
+// needle.
+func (t *sandboxTransport) execBodyCount(needle string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, b := range t.execBodies {
+		if strings.Contains(b, needle) {
+			n++
+		}
+	}
+	return n
 }
 
 // lastExecIndex returns the log index of the last exec API call, or -1.
@@ -968,7 +988,7 @@ func testAdminCounterBounded(t *testing.T) {
 
 	tr.armDelay("slow_counter_read", 20*time.Second, func(_ *sandboxTransport, method, path string, body []byte) bool {
 		return method == "POST" && path == "/containers/"+ws.anchorID+"/exec" &&
-			bytes.Contains(body, []byte(`"iptables","-L","`+egressDenyChain+`"`))
+			bytes.Contains(body, []byte("-L "+egressDenyChain+" -vnx"))
 	})
 	f.rec.Reset()
 	start := time.Now()
@@ -988,6 +1008,27 @@ func testAdminCounterBounded(t *testing.T) {
 	}
 	if n := f.rec.Denied(); n != 0 {
 		t.Fatalf("failed counter read fabricated %d egress_denied observations, want none", n)
+	}
+}
+
+// testEgressChainsInstallBatched witnesses the batched installation on
+// the real daemon: exactly one administration operation per address
+// family carries the rule script during Open.
+func testEgressChainsInstallBatched(t *testing.T) {
+	f := newConformanceFactory(t)
+	f.NetworkFixture(t)
+	ctx := context.Background()
+	tr := newSandboxTransport()
+	sb := decoratedSandbox(t, f, tr)
+	p := types.SandboxPolicy{Lifecycle: types.PerCall}
+	p.Egress.Allow = []string{"api.example.com:443"}
+	w, err := sb.Open(ctx, "", p)
+	if err != nil {
+		t.Fatalf("open workspace: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close(ctx) })
+	if n := tr.execBodyCount("-A " + egressChain); n != 2 {
+		t.Fatalf("open issued %d rule-script administration calls, want one per address family", n)
 	}
 }
 

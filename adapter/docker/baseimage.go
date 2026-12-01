@@ -18,12 +18,12 @@ const LabelBaseImage = "gohan.sandbox.base"
 // unpacking from a host cache, never a download.
 const provisionTimeout = 120 * time.Second
 
-// ensureBaseImage makes the client's base image carry iptables and capsh
-// so policy setup never installs packages at run time. It is idempotent:
-// a labelled base image whose probe confirms both binaries is left
-// untouched. The install runs in a network-less container from a host
-// APK cache bind-mounted read-only, so provisioning needs no container
-// internet.
+// ensureBaseImage makes the client's base image carry iptables,
+// ip6tables and capsh so policy setup never installs packages at run
+// time. It is idempotent: a labelled base image whose probe confirms
+// the three binaries is left untouched. The install runs in a
+// network-less container from a host APK cache bind-mounted read-only,
+// so provisioning needs no container internet.
 func (c *Client) ensureBaseImage(ctx context.Context, apkCacheDir string) error {
 	insp, err := c.api.ImageInspect(ctx, c.baseImage)
 	switch {
@@ -55,13 +55,13 @@ func (c *Client) pullBaseImage(ctx context.Context) error {
 	return nil
 }
 
-// probeBaseImage asserts both binaries in a one-shot network-less
+// probeBaseImage asserts the three binaries in a one-shot network-less
 // container and returns its exit code.
 func (c *Client) probeBaseImage(ctx context.Context) (int64, error) {
 	created, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
 			Image:       c.baseImage,
-			Cmd:         []string{"sh", "-c", "command -v iptables && command -v capsh"},
+			Cmd:         []string{"sh", "-c", "command -v iptables && command -v ip6tables && command -v capsh"},
 			StopTimeout: &immediateStop,
 		},
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode("none")},

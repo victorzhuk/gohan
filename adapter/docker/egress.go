@@ -65,42 +65,47 @@ func attachEgress(host *container.HostConfig, netName string, fxNetIDs []string)
 	return &network.NetworkingConfig{EndpointsConfig: endpoints}
 }
 
-// installEgressChain builds the default-deny egress chain in the
+// installEgressChain builds the default-deny egress chains in the
 // anchor's network namespace, which the workload shares (D4). Docker's
 // embedded DNS on 127.0.0.11 rides loopback and stays reachable; each
 // allowlisted host is resolved once and permitted by address; under
 // AllowPrivate the private ranges pass, under DenyPrivate they fall to
-// the default deny, matching std/egress. The whole installation runs
-// through the private administration runner against the anchor only and
-// is bounded by a fresh adminTimeout per administration operation,
-// independently of the workload policy. The chain requires iptables
-// already present in the base image; setup installs no packages.
+// the default deny, matching std/egress. Each address family installs
+// through one administration operation under `set -e`, bounded by a
+// fresh adminTimeout, independently of the workload policy. The chains
+// require iptables and ip6tables already present in the base image;
+// setup installs no packages.
 func (w *workspace) installEgressChain(ctx context.Context) error {
-	out, err := w.adminExec(ctx, "sh", "-c", "command -v iptables")
+	out, err := w.adminExec(ctx, "sh", "-c", "command -v iptables && command -v ip6tables")
 	if err != nil {
 		// An administration transport failure fails the setup closed
 		// too: an unprobed anchor proves nothing about enforcement.
-		return fmt.Errorf("docker: probe iptables: %w", err)
+		return fmt.Errorf("docker: probe firewall binaries: %w", err)
 	}
 	if out.ExitCode != 0 {
-		return fmt.Errorf("docker: base image %s lacks iptables", w.baseImage)
+		return fmt.Errorf("docker: base image %s lacks iptables or ip6tables", w.baseImage)
 	}
-	w.egressAllowIPs = w.resolveAllowInside(ctx)
+	allowIPs, err := w.resolveAllowInside(ctx)
+	if err != nil {
+		return err
+	}
+	w.egressAllowIPs = allowIPs
 	w.egressResolvers = w.workloadResolvers(ctx)
-	for _, cmd := range w.egressRules() {
-		if _, err := w.adminRun(ctx, "sh", "-c", cmd); err != nil {
-			return fmt.Errorf("docker: egress rule %q: %w", cmd, err)
+	for _, rules := range [][]string{w.egressRules(), w.egressRules6()} {
+		if _, err := w.adminRun(ctx, "sh", "-c", "set -e\n"+strings.Join(rules, "\n")); err != nil {
+			return fmt.Errorf("docker: install egress rules: %w", err)
 		}
 	}
 	return nil
 }
 
-// egressRules returns the iptables commands building the chain for this
-// workspace's policy. The order is the match order: loopback, the IPv4
-// link-local denial, the private-range decision, the allowlist, the
-// resolvers, then the counted deny.
+// egressRules returns the iptables commands building the IPv4 chain for
+// this workspace's policy. The order is the match order: loopback, the
+// IPv4 link-local denial, the private-range decision, the allowlist,
+// the resolvers, then the counted deny. An empty allow omits the
+// private-range and resolver accepts under either policy, so only
+// loopback passes ahead of the counted deny.
 func (w *workspace) egressRules() []string {
-	p := w.policy.Egress
 	cmds := []string{
 		"iptables -N " + egressChain + " 2>/dev/null || true",
 		"iptables -F " + egressChain,
@@ -113,20 +118,94 @@ func (w *workspace) egressRules() []string {
 	// The counted deny chain exists before any rule jumps to it; IPv4
 	// link-local is the cloud metadata range and no policy reopens it.
 	cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j %s", egressChain, linkLocalCIDR, egressDenyChain))
-	if p.PrivateRanges == types.AllowPrivate {
-		for _, cidr := range privateCIDRs {
-			cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j ACCEPT", egressChain, cidr))
+	if len(w.policy.Egress.Allow) > 0 {
+		if w.policy.Egress.PrivateRanges == types.AllowPrivate {
+			for _, cidr := range privateCIDRs {
+				cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j ACCEPT", egressChain, cidr))
+			}
 		}
-	}
-	for _, ip := range w.egressAllowIPs {
-		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j ACCEPT", egressChain, ip))
-	}
-	for _, ip := range w.egressResolvers {
-		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p udp --dport 53 -j ACCEPT", egressChain, ip))
-		cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p tcp --dport 53 -j ACCEPT", egressChain, ip))
+		for _, ip := range familyIPs(w.egressAllowIPs, false) {
+			cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -j ACCEPT", egressChain, ip))
+		}
+		for _, ip := range familyIPs(w.egressResolvers, false) {
+			cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p udp --dport 53 -j ACCEPT", egressChain, ip))
+			cmds = append(cmds, fmt.Sprintf("iptables -A %s -d %s -p tcp --dport 53 -j ACCEPT", egressChain, ip))
+		}
 	}
 	cmds = append(cmds, fmt.Sprintf("iptables -A %s -j %s", egressChain, egressDenyChain))
 	return cmds
+}
+
+// ndpTypes are the ICMPv6 neighbor-discovery types the IPv6 chain must
+// pass ahead of the default deny: without router and neighbor
+// solicitation and advertisement the bridge gateway's neighbor entry
+// goes stale and every IPv6 destination fails under the deny.
+var ndpTypes = []int{133, 135, 136}
+
+// linkLocalCIDR6 is the IPv6 link-local range, denied ahead of every
+// ACCEPT like its IPv4 counterpart.
+const linkLocalCIDR6 = "fe80::/10"
+
+// privateCIDRs6 are the IPv6 unique-local ranges AllowPrivate admits;
+// no policy reopens IPv6 link-local, denied separately.
+var privateCIDRs6 = []string{"fc00::/7"}
+
+// egressRules6 returns the ip6tables commands building the IPv6 chain
+// with the same default-deny shape as egressRules: loopback and
+// neighbor discovery pass, IPv6 link-local is denied ahead of every
+// ACCEPT, the private-range decision follows the policy, the allowlist
+// and resolvers follow, and the counted deny falls through last. Under
+// DenyPrivate the unique-local and multicast ranges reach the counted
+// deny without explicit rules, mirroring IPv4 where multicast has no
+// explicit rule. An empty allow omits the private-range and
+// resolver accepts under either policy.
+func (w *workspace) egressRules6() []string {
+	cmds := []string{
+		"ip6tables -N " + egressChain + " 2>/dev/null || true",
+		"ip6tables -F " + egressChain,
+		"ip6tables -C OUTPUT -j " + egressChain + " 2>/dev/null || ip6tables -I OUTPUT 1 -j " + egressChain,
+		"ip6tables -A " + egressChain + " -o lo -j ACCEPT",
+	}
+	for _, t := range ndpTypes {
+		cmds = append(cmds, fmt.Sprintf("ip6tables -A %s -p icmpv6 --icmpv6-type %d -j ACCEPT", egressChain, t))
+	}
+	cmds = append(cmds,
+		"ip6tables -N "+egressDenyChain+" 2>/dev/null || true",
+		"ip6tables -F "+egressDenyChain,
+		"ip6tables -A "+egressDenyChain+" -j DROP",
+		fmt.Sprintf("ip6tables -A %s -d %s -j %s", egressChain, linkLocalCIDR6, egressDenyChain),
+	)
+	if len(w.policy.Egress.Allow) > 0 {
+		if w.policy.Egress.PrivateRanges == types.AllowPrivate {
+			for _, cidr := range privateCIDRs6 {
+				cmds = append(cmds, fmt.Sprintf("ip6tables -A %s -d %s -j ACCEPT", egressChain, cidr))
+			}
+		}
+		for _, ip := range familyIPs(w.egressAllowIPs, true) {
+			cmds = append(cmds, fmt.Sprintf("ip6tables -A %s -d %s -j ACCEPT", egressChain, ip))
+		}
+		for _, ip := range familyIPs(w.egressResolvers, true) {
+			cmds = append(cmds, fmt.Sprintf("ip6tables -A %s -d %s -p udp --dport 53 -j ACCEPT", egressChain, ip))
+			cmds = append(cmds, fmt.Sprintf("ip6tables -A %s -d %s -p tcp --dport 53 -j ACCEPT", egressChain, ip))
+		}
+	}
+	cmds = append(cmds, fmt.Sprintf("ip6tables -A %s -j %s", egressChain, egressDenyChain))
+	return cmds
+}
+
+// familyIPs keeps the addresses of one family: v6 selects the IPv6
+// addresses, everything else the IPv4 ones, so each builder cuts rules
+// only its binary accepts.
+func familyIPs(ips []string, v6 bool) []string {
+	var out []string
+	for _, ip := range ips {
+		parsed := net.ParseIP(ip)
+		if parsed == nil || (parsed.To4() != nil) == v6 {
+			continue
+		}
+		out = append(out, ip)
+	}
+	return out
 }
 
 // linkLocalCIDR is the IPv4 link-local range, denied ahead of every ACCEPT.
@@ -139,13 +218,33 @@ var privateCIDRs = []string{
 	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 }
 
+// maxAllowHosts caps the literal allow entries one workspace resolves:
+// 16 entries times the five-second lookup bound are at most 80 seconds
+// of resolution at Open, and a dev allow list fits.
+const maxAllowHosts = 16
+
 // resolveAllowInside resolves the literal allow entries with the
 // container's own resolver, so the chain permits the addresses the
-// container itself dial. Wildcard entries resolve to nothing and so
+// container itself dials. Wildcard entries resolve to nothing and so
 // permit nothing at the network layer; the deny stays default. Resolved
 // addresses the shared types.DeniedAddress refuses are dropped under
-// DenyPrivate, matching std/egress.
-func (w *workspace) resolveAllowInside(ctx context.Context) []string {
+// DenyPrivate, matching std/egress. The literal count precedes the
+// first lookup, so an oversized list is refused before any resolver
+// round-trip.
+func (w *workspace) resolveAllowInside(ctx context.Context) ([]string, error) {
+	literals := 0
+	for _, pattern := range w.policy.Egress.Allow {
+		host := pattern
+		if i := strings.LastIndex(pattern, ":"); i >= 0 {
+			host = pattern[:i]
+		}
+		if !strings.ContainsAny(host, "*?[") {
+			literals++
+		}
+	}
+	if literals > maxAllowHosts {
+		return nil, fmt.Errorf("docker: egress allow list has %d literal hosts, more than the %d this adapter resolves", literals, maxAllowHosts)
+	}
 	var resolved []net.IP
 	for _, pattern := range w.policy.Egress.Allow {
 		host := pattern
@@ -171,18 +270,18 @@ func (w *workspace) resolveAllowInside(ctx context.Context) []string {
 			}
 		}
 	}
-	return permittedAllowIPs(resolved, w.policy.Egress.PrivateRanges)
+	return permittedAllowIPs(resolved, w.policy.Egress.PrivateRanges), nil
 }
 
 // permittedAllowIPs filters the addresses the allowlist resolved to the
-// ones the chain may accept: the OUTPUT filter chain is IPv4, so IPv6
-// answers fall to the default deny, and types.DeniedAddress drops the
-// ranges std/egress refuses, so a hostname resolving into CGNAT or
-// private space never earns an ACCEPT rule.
+// ones the chains may accept: types.DeniedAddress drops the ranges
+// std/egress refuses, so a hostname resolving into CGNAT or private
+// space never earns an ACCEPT rule, and each family's address feeds its
+// own chain's allowlist.
 func permittedAllowIPs(ips []net.IP, ranges types.PrivateRanges) []string {
 	var out []string
 	for _, ip := range ips {
-		if ip.To4() == nil || types.DeniedAddress(ip, ranges) {
+		if types.DeniedAddress(ip, ranges) {
 			continue
 		}
 		out = append(out, ip.String())
@@ -216,11 +315,9 @@ func (w *workspace) workloadResolvers(ctx context.Context) []string {
 	return parseResolvers(tr, w.policy.Egress.PrivateRanges)
 }
 
-// parseResolvers extracts the unique IPv4 nameserver addresses from a
-// resolv.conf stream. A multicast resolver earns no ACCEPT rule under
-// DenyPrivate, matching the policy layer's refusal; unicast resolvers
-// stay in both modes because the Podman gateway is a private address
-// that must keep answering under DenyPrivate.
+// parseResolvers extracts the unique nameserver addresses from a
+// resolv.conf stream; resolverPermitted decides which earn an ACCEPT
+// rule.
 func parseResolvers(r io.Reader, ranges types.PrivateRanges) []string {
 	seen := map[string]bool{}
 	var resolvers []string
@@ -231,16 +328,23 @@ func parseResolvers(r io.Reader, ranges types.PrivateRanges) []string {
 			continue
 		}
 		ip := net.ParseIP(fields[1])
-		if ip == nil || ip.To4() == nil || seen[fields[1]] {
-			continue
-		}
-		if ip.IsMulticast() && ranges == types.DenyPrivate {
+		if ip == nil || seen[fields[1]] || !resolverPermitted(ip, ranges) {
 			continue
 		}
 		seen[fields[1]] = true
 		resolvers = append(resolvers, fields[1])
 	}
 	return resolvers
+}
+
+// resolverPermitted admits a nameserver unless it is link-local, which
+// no policy reopens, or multicast under DenyPrivate, which
+// types.DeniedAddress refuses. The private, loopback and CGNAT clauses
+// stay lifted: the Podman gateway resolver is a private address that
+// must keep answering under DenyPrivate.
+func resolverPermitted(ip net.IP, ranges types.PrivateRanges) bool {
+	return !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() &&
+		(ranges == types.AllowPrivate || !ip.IsMulticast())
 }
 
 // dialFailureMarkers are the stderr signatures of a connect refused at
@@ -291,7 +395,8 @@ func (w *workspace) observeEgress(ctx context.Context, res types.ExecResult) {
 	}
 	ch := make(chan counterRead, 1)
 	go func() {
-		out, err := w.adminRun(ctx, "iptables", "-L", egressDenyChain, "-vnx")
+		out, err := w.adminRun(ctx, "sh", "-c",
+			"iptables -L "+egressDenyChain+" -vnx; ip6tables -L "+egressDenyChain+" -vnx")
 		ch <- counterRead{out: out, err: err}
 	}()
 	var out []byte
@@ -307,15 +412,17 @@ func (w *workspace) observeEgress(ctx context.Context, res types.ExecResult) {
 	var dropped uint64
 	// `iptables -L -vnx` prints a Chain header and a column header
 	// before the rule lines; the counted DROP rule is the line whose
-	// target field is DROP.
+	// target field is DROP, summed across both families' deny chains.
 	for _, line := range strings.Split(string(out), "\n") {
 		lineFields := strings.Fields(line)
-		if len(lineFields) >= 3 && lineFields[2] == "DROP" {
-			if _, err := fmt.Sscanf(lineFields[0], "%d", &dropped); err != nil {
-				return
-			}
-			break
+		if len(lineFields) < 3 || lineFields[2] != "DROP" {
+			continue
 		}
+		var n uint64
+		if _, err := fmt.Sscanf(lineFields[0], "%d", &n); err != nil {
+			return
+		}
+		dropped += n
 	}
 	delta := int64(dropped) - int64(w.denySeen)
 	w.denySeen = dropped

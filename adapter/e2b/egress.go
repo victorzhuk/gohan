@@ -40,20 +40,18 @@ var (
 )
 
 // networkForPolicy maps a sandbox policy onto the control-plane network
-// fields. The zero policy is the documented deny-all. Allowed entries take
-// precedence over denied ones on the provider side, so an entry inside the
-// ranges the policy layer refuses is stripped and those ranges travel as
-// denyOut: link-local under AllowPrivate, private plus multicast under
-// DenyPrivate. The provider omits an empty allowOut on the wire and then
-// leaves egress open, so a stripped-to-empty allowlist sets
-// allow_internet_access false while still sending denyOut; only the
-// zero-allow path sends no network block.
+// fields. Allowed entries take precedence over denied ones on the
+// provider side, so an entry inside the ranges the policy layer refuses
+// is stripped and those ranges travel as denyOut: link-local under
+// AllowPrivate, private plus multicast under DenyPrivate. The provider
+// omits an empty allowOut on the wire and then leaves egress open, so a
+// stripped-to-empty allowlist sets allow_internet_access false while
+// still sending denyOut. An empty allow denies all egress under every
+// policy through the flag alone: without it the provider receives no
+// deny signal at all.
 func networkForPolicy(p types.SandboxPolicy) networkConfig {
 	if len(p.Egress.Allow) == 0 {
-		if p.Egress.PrivateRanges == types.DenyPrivate {
-			return networkConfig{AllowInternetAccess: new(false)}
-		}
-		return networkConfig{}
+		return networkConfig{AllowInternetAccess: new(false)}
 	}
 	n := networkConfig{AllowOut: append([]string(nil), p.Egress.Allow...)}
 	if p.Egress.PrivateRanges == types.DenyPrivate {
@@ -79,31 +77,47 @@ func filterAllowed(entries []string, deny []netip.Prefix) []string {
 	return kept
 }
 
-// overlaps reports whether entry parses into the deny set. netip keeps
-// ::ffff:a.b.c.d/N prefixes in the IPv6 family, so mapped prefixes are
-// compared through their unmapped IPv4 range; a non-IP entry is a hostname
-// and never overlaps.
+// mappedSpace is the IPv4-mapped IPv6 range netip keeps in the IPv6
+// family: an allow entry inside it is judged by the IPv4 range it
+// covers too.
+var mappedSpace = netip.MustParsePrefix("::ffff:0:0/96")
+
+// overlaps reports whether entry parses into the deny set. An IPv6
+// prefix overlapping the mapped space also covers the IPv4 range below
+// it, so both families are compared; a non-IP entry is a hostname and
+// never overlaps.
 func overlaps(entry string, set []netip.Prefix) bool {
-	if prefix, err := netip.ParsePrefix(entry); err == nil {
-		if a := prefix.Addr(); a.Is4In6() && prefix.Bits() >= 96 {
-			prefix = netip.PrefixFrom(a.Unmap(), prefix.Bits()-96)
-		}
+	for _, prefix := range entryPrefixes(entry) {
 		for _, pp := range set {
 			if prefix.Overlaps(pp) {
 				return true
 			}
 		}
-		return false
+	}
+	return false
+}
+
+// entryPrefixes expands one allow entry into the prefixes the deny set
+// is compared against: the parsed prefix itself, plus the unmapped IPv4
+// range an IPv6-family entry overlapping the mapped space covers, and a
+// bare address as a single-host prefix of its unmapped family.
+func entryPrefixes(entry string) []netip.Prefix {
+	prefix, err := netip.ParsePrefix(entry)
+	if err == nil {
+		ranges := []netip.Prefix{prefix}
+		if prefix.Addr().Is6() && prefix.Overlaps(mappedSpace) {
+			addr := netip.IPv4Unspecified()
+			if prefix.Bits() >= 96 {
+				addr = prefix.Addr().Unmap()
+			}
+			ranges = append(ranges, netip.PrefixFrom(addr, max(prefix.Bits()-96, 0)))
+		}
+		return ranges
 	}
 	addr, err := netip.ParseAddr(entry)
 	if err != nil {
-		return false
+		return nil
 	}
 	addr = addr.Unmap()
-	for _, pp := range set {
-		if pp.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return []netip.Prefix{netip.PrefixFrom(addr, addr.BitLen())}
 }
