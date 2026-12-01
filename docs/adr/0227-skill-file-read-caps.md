@@ -1,6 +1,6 @@
 # ADR-0227: Skill file reads carry size caps
 
-Status: accepted · Origin: final grill (2026-11-30)
+Status: accepted · Amended by ADR-0231 (serve cap, streaming hash, attestation instant) · Origin: final grill (2026-11-30)
 
 ## Decision
 

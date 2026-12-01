@@ -72,7 +72,7 @@ The canonical chain is the `chains` requirement *Canonical chain* (`openspec/spe
 > | `types.DefaultMaxQueueDepth`, `types.DefaultMaxInstruments`, `types.DefaultMaxDimensionValues`, `types.DefaultMaxSeries` | `core/types/telemetry_export.go` | 2048, 256, 1024, 10000 | none | `telemetry` export-limit block |
 > | `recoveredEventBound` | `core/recover.go` | 30 s | `TestRecoveryEventTail` (`core/recovery_tail_test.go`) | exception: internal recovery completion-write bound no spec prescribes |
 >
-> Contract constants a spec prescribes directly (`stores.LeaseTTL`, `HeartbeatEvery`, `ReaperEvery`, `MaxPendingSignals`, `InlineBlobBytes`, the session-index page bounds) belong to their ports and are not policy defaults.
+> Contract constants a spec prescribes directly (`stores.LeaseTTL`, `HeartbeatEvery`, `ReaperEvery`, `MaxPendingSignals`, `InlineBlobBytes`, `types.MaxToolArgsBytes`, the session-index page bounds) belong to their ports and are not policy defaults.
 
 New capabilities are frozen until M0 ships; later grill rounds append to `docs/backlog.md`.
 

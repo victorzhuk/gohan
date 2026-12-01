@@ -4,7 +4,7 @@ Status: accepted · Origin: final grill (2026-11-30)
 
 ## Decision
 
-`TakeOver` requires a session log that implements both `SessionControlWriter` and `SessionControlReader` and refuses before any effect when either port is absent: `errControlWriterMissing` names a log without `SetControl`, `errControlReaderMissing` one without `Control`. The precondition runs after operator authorization and before session lookup, cancellation, token expiry and writes. `HandBack` and `OperatorSend` keep their behaviour.
+`TakeOver` requires a session log that implements both `SessionControlWriter` and `SessionControlReader` and refuses before any effect when either port is absent: `errControlWriterMissing` names a log without `SetControl`, `errControlReaderMissing` one without `Control`. The precondition runs after the empty-subject check and before the owner lookup, cancellation, token expiry and writes. ADR-0229 moved it ahead of operator authorization: that authorization is the lookup, so the earlier sentence could not hold on both sides.
 
 ## Context and evidence
 

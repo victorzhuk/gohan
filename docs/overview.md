@@ -59,7 +59,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 <!-- scenario-counts:begin -->
 | Capability | Title | Scenarios |
 |---|---|---|
-| `agui` | Client transport: AG-UI | 17 |
+| `agui` | Client transport: AG-UI | 18 |
 | `assembly` | Context assembly | 3 |
 | `build` | Strategies and Build | 8 |
 | `cache` | Cache contract | 9 |
@@ -68,26 +68,26 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
 | `flags` | Feature flags | 7 |
-| `flow` | Flow and Conversation | 43 |
+| `flow` | Flow and Conversation | 46 |
 | `guards` | Guards and provenance | 11 |
 | `identity` | Identity, approval and run trees | 32 |
 | `interop` | Interop: MCP client and server | 23 |
-| `languages` | Embedded languages and definitions | 8 |
+| `languages` | Embedded languages and definitions | 10 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
 | `limits` | Run limits and uncertainty | 13 |
 | `messages` | Messages and blocks | 18 |
-| `model` | Model and profiles | 62 |
+| `model` | Model and profiles | 63 |
 | `performance` | Harness performance budgets | 9 |
-| `permission` | Permission gate and approvals | 26 |
+| `permission` | Permission gate and approvals | 27 |
 | `recovery` | Crash recovery | 26 |
-| `redaction` | Redaction, erasure and residency | 15 |
+| `redaction` | Redaction, erasure and residency | 20 |
 | `release` | Release safety: shadow runs, release identity, evals | 28 |
 | `routing` | routing | 5 |
-| `runtime` | Runtimes and stepper | 67 |
-| `sandbox` | Sandboxed execution | 60 |
-| `skills` | Skills | 17 |
+| `runtime` | Runtimes and stepper | 71 |
+| `sandbox` | Sandboxed execution | 64 |
+| `skills` | Skills | 18 |
 | `smoke` | No spec dir: send through each constructor | 1 |
-| `stores` | Store ports | 122 |
+| `stores` | Store ports | 124 |
 | `streams` | Events, cancellation and streams | 30 |
 | `structured-output` | Structured output | 16 |
 | `subflows` | Sub-flows | 31 |
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 941 scenarios in `openspec/scenarios.json`.
+Total: 965 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

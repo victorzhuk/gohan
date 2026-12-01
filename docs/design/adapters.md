@@ -122,7 +122,9 @@ See [ADR-0213](../adr/0213-postgres-session-history-row-transition.md) for the d
    ```
 
    Reconstruction commits per session. On error, investigate the named session and repeat after repair. Alternatively restore a consistent backup and account for subsequent writes. A downgrade without reconstruction or a consistent backup loses post-cutover writes.
-7. **Retire.** `adapter/postgres/migrations-retire/00011_session_history_retire.sql` is staged outside `migrations/` and is not embedded in the current head. Promotion requires a later release, a declared reader floor of 11, a fresh backup, a final reconcile and proof that all processes referencing `history` have stopped. After row-only writes, stop writes and reconstruct before that reconcile, since the legacy array no longer receives those writes. The down section restores the column with `DEFAULT '[]'`, not its dropped data. Recover data from a backup or reconstruct it from rows after restoring the column.
+7. **Retire.** `adapter/postgres/migrations-retire/00012_session_history_retire.sql` is staged outside `migrations/` and is not embedded in the current head. Promotion requires a later release, a declared reader floor of 12, a fresh backup, a final reconcile and proof that all processes referencing `history` have stopped. After row-only writes, stop writes and reconstruct before that reconcile, since the legacy array no longer receives those writes. The down section restores the column with `DEFAULT '[]'`, not its dropped data. Recover data from a backup or reconstruct it from rows after restoring the column.
+
+Migration 00011 adds `session_erased` and `run_erased` for subject-erasure retry records.
 
 Successful history commands print summary lines on a TTY and one JSON object per run otherwise. Errors go to stderr and exit non-zero. Backfill output reports work observed in that invocation, not a fleet-wide completion proof. Use repeated small batches and the full reconcile to establish completion.
 

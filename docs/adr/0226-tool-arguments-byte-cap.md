@@ -1,6 +1,6 @@
 # ADR-0226: Tool arguments carry a byte cap
 
-Status: accepted · Origin: final grill (2026-11-30)
+Status: accepted · Amended by ADR-0230 (streamed fragments carry the same cap; the cap is a contract constant) · Origin: final grill (2026-11-30)
 
 ## Decision
 
