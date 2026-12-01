@@ -417,7 +417,7 @@ func TestTakeOverWithoutControlSeam(t *testing.T) {
 	}
 }
 
-// TestTakeOverLeaseInspection pins the takeover wait's contract
+// TestTakeOverLeaseInspection pins the takeover wait's lease-inspection
 // (stores.lease-status-unavailable-refuses): a probe error propagates
 // after one signal while the expiry, control and audit effects stand, and
 // a store with neither lease reader ends the takeover without polling.
@@ -568,4 +568,210 @@ func TestTakeOverLeaseInspection(t *testing.T) {
 			t.Fatalf("send: %v", res.err)
 		}
 	})
+}
+
+// failingControlLog refuses the control write of the wrapped log, so a
+// takeover past the audit record can assert the refused state.
+type failingControlLog struct {
+	*takeoverLog
+	err error
+}
+
+func (l *failingControlLog) SetControl(context.Context, string, stores.SessionControl) error {
+	return l.err
+}
+
+// signalFailRuns refuses every signal, so a takeover past the control
+// write can assert the failed cancellation.
+type signalFailRuns struct {
+	*cancelProbeRuns
+	err error
+}
+
+func (p *signalFailRuns) Signal(context.Context, string, stores.Signal) error {
+	return p.err
+}
+
+// loadCountingLog counts the Load calls a takeover makes before it
+// refuses, so a seam refusal can assert no store read happened.
+type loadCountingLog struct {
+	stores.SessionLog
+	mu    sync.Mutex
+	loads int
+}
+
+func (l *loadCountingLog) Load(ctx context.Context, sessionID string) (stores.History, error) {
+	l.mu.Lock()
+	l.loads++
+	l.mu.Unlock()
+	return l.SessionLog.Load(ctx, sessionID)
+}
+
+func (l *loadCountingLog) loadCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.loads
+}
+
+// TestTakeOverRefusedBeforeEffect pins the refusal order: a takeover
+// without an expiry binding, with a failing audit append or with a
+// failing control write returns that error while the live run is not
+// signalled, the token stays pending and control is unchanged.
+func TestTakeOverRefusedBeforeEffect(t *testing.T) {
+	auditErr := errors.New("gohan: audit refused")
+	controlErr := errors.New("gohan: control write refused")
+	cases := []struct {
+		name string
+		ctx  func(t *testing.T, f *takeoverFixture, exp *seamExpirer) context.Context
+		wrap func(f *takeoverFixture)
+		want error
+	}{
+		{
+			name: "token without expiry binding",
+			ctx: func(t *testing.T, f *takeoverFixture, exp *seamExpirer) context.Context {
+				return principalCtx(context.Background())
+			},
+			want: errApprovalExpiryNeeded,
+		},
+		{
+			name: "audit append fails",
+			ctx: func(t *testing.T, f *takeoverFixture, exp *seamExpirer) context.Context {
+				return WithDecisionAudit(
+					WithApprovalExpiry(principalCtx(context.Background()), exp), &dropAudit{err: auditErr})
+			},
+			want: auditErr,
+		},
+		{
+			name: "control write fails",
+			ctx: func(t *testing.T, f *takeoverFixture, exp *seamExpirer) context.Context {
+				return WithDecisionAudit(
+					WithApprovalExpiry(principalCtx(context.Background()), exp), f.audit)
+			},
+			wrap: func(f *takeoverFixture) { f.conv.log = &failingControlLog{takeoverLog: f.log, err: controlErr} },
+			want: controlErr,
+		},
+	}
+	t.Run("flow.takeover-refused-before-effect", func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					sid := "sess-t"
+					rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+					probe := newCancelProbe()
+					f := takeoverSetupWithRuns(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}, probe)
+					exp := &seamExpirer{pending: map[string]bool{"tok-1": true}}
+					if tc.wrap != nil {
+						tc.wrap(f)
+					}
+					seedSession(t, f, sid)
+					ctx := tc.ctx(t, f, exp)
+
+					streamDone := make(chan streamResult, 1)
+					go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+					<-rt.entered
+
+					if err := f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator); !errors.Is(err, tc.want) {
+						t.Fatalf("TakeOver = %v, want %v", err, tc.want)
+					}
+					if n := len(probe.cancelSignals()); n != 0 {
+						t.Fatalf("cancel signals = %d, want none", n)
+					}
+					if !exp.pending["tok-1"] {
+						t.Fatal("token tok-1 no longer pending after the refused takeover")
+					}
+					if n := len(exp.expired); n != 0 {
+						t.Fatalf("expiry calls = %d, want none", n)
+					}
+					if got := f.log.controlSets(); len(got) != 0 {
+						t.Fatalf("control writes = %v, want none", got)
+					}
+
+					close(rt.gate)
+					if res := <-streamDone; res.err != nil {
+						t.Fatalf("send: %v", res.err)
+					}
+				})
+			})
+		}
+	})
+}
+
+// TestTakeOverSignalFailureKeepsControl pins the commit point: a failed
+// cancel signal returns with control already on the operator and the
+// audit record standing, while the token expiry has not run yet.
+func TestTakeOverSignalFailureKeepsControl(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sid := "sess-t"
+		rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+		probe := newCancelProbe()
+		signalErr := errors.New("gohan: signal refused")
+		f := takeoverSetupWithRuns(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}, &signalFailRuns{cancelProbeRuns: probe, err: signalErr})
+		seedSession(t, f, sid)
+		exp := &seamExpirer{pending: map[string]bool{"tok-1": true}}
+		ctx := WithDecisionAudit(WithApprovalExpiry(principalCtx(context.Background()), exp), f.audit)
+
+		streamDone := make(chan streamResult, 1)
+		go func() { streamDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+		<-rt.entered
+
+		if err := f.conv.TakeOver(ctx, sid, "tok-1", takeoverOperator); !errors.Is(err, signalErr) {
+			t.Fatalf("TakeOver = %v, want the signal error", err)
+		}
+		if got := f.log.controlSets(); len(got) != 1 || got[0] != stores.ControlHuman {
+			t.Fatalf("control sets = %v, want [ControlHuman]", got)
+		}
+		if !exp.pending["tok-1"] {
+			t.Fatal("token tok-1 expired after a failed signal, want it pending")
+		}
+		if n := len(exp.expired); n != 0 {
+			t.Fatalf("expiry calls = %d, want none", n)
+		}
+		if kinds := auditKinds(t, f); len(kinds) != 1 || kinds[0] != auditHandoffAccepted {
+			t.Fatalf("audit kinds = %v, want [handoff_accepted]", kinds)
+		}
+
+		close(rt.gate)
+		if res := <-streamDone; res.err != nil {
+			t.Fatalf("send: %v", res.err)
+		}
+	})
+}
+
+// TestTakeOverSeamBeforeLookup pins the seam preflight: a foreign-tenant
+// operator of a port-less log is refused by the seam before any store
+// read, so the refusal names the missing port, not the session.
+func TestTakeOverSeamBeforeLookup(t *testing.T) {
+	sid := "sess-t"
+	rt := &takeoverRT{}
+	f := takeoverSetup(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))})
+	seedSession(t, f, sid)
+	counting := &loadCountingLog{SessionLog: f.log}
+	f.conv.log = controlReaderOnlyLog{SessionLog: counting}
+	ctx := principalCtx(context.Background())
+
+	foreign := types.Principal{Tenant: "t-b", Subject: "x", Scopes: []string{types.ScopeSessionControl}}
+	if err := f.conv.TakeOver(ctx, sid, "", foreign); !errors.Is(err, errControlWriterMissing) {
+		t.Fatalf("TakeOver = %v, want %v", err, errControlWriterMissing)
+	}
+	if n := counting.loadCount(); n != 0 {
+		t.Fatalf("loads before refusal = %d, want 0", n)
+	}
+}
+
+// TestTakeOverAuditSink pins the audit sink: a stack with an audit log
+// records the transition without a context binding.
+func TestTakeOverAuditSink(t *testing.T) {
+	sid := "sess-t"
+	rt := &takeoverRT{}
+	f := takeoverSetup(t, rt, &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))})
+	seedSession(t, f, sid)
+	f.conv.stack.stores.Audit = f.audit
+	ctx := WithApprovalExpiry(principalCtx(context.Background()), f.expirer)
+
+	if err := f.conv.TakeOver(ctx, sid, "", takeoverOperator); err != nil {
+		t.Fatalf("TakeOver: %v", err)
+	}
+	if kinds := auditKinds(t, f); len(kinds) != 1 || kinds[0] != auditHandoffAccepted {
+		t.Fatalf("audit kinds = %v, want [handoff_accepted]", kinds)
+	}
 }

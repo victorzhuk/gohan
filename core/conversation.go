@@ -43,6 +43,17 @@ type SessionControlReader interface {
 	Control(ctx context.Context, sessionID string) (stores.SessionControl, error)
 }
 
+// sessionControl reads the session's control state once per entry: Send,
+// Continue and Resume share one store read, and a log without the read
+// runs under agent control.
+func (c *conversation) sessionControl(ctx context.Context, sessionID string) (stores.SessionControl, error) {
+	r, ok := c.log.(SessionControlReader)
+	if !ok {
+		return stores.ControlAgent, nil
+	}
+	return r.Control(ctx, sessionID)
+}
+
 // SessionRunFinder is the optional per-session run lookup on a runs store.
 // It lets Cancel reach a run another pod started; without it only runs
 // this process started are cancellable.
@@ -315,14 +326,10 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 		}
 		// The control state is read before Runs.Start, or a session under
 		// human control would record a run it must not.
-		ctrl := stores.ControlAgent
-		if r, ok := c.log.(SessionControlReader); ok {
-			v, err := r.Control(ctx, sessionID)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			ctrl = v
+		ctrl, err := c.sessionControl(ctx, sessionID)
+		if err != nil {
+			yield(nil, err)
+			return
 		}
 		if ctrl == stores.ControlHuman && !c.shadow {
 			hist, err := c.load(ctx, sessionID)

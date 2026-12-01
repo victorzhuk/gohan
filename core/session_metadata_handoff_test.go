@@ -152,6 +152,49 @@ func TestSessionMetadataHandoff(t *testing.T) {
 		})
 	})
 
+	t.Run("flow.handoff-request-needs-session-write", func(t *testing.T) {
+		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+		stack, err := testBuild()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		stack.stores = stores.Stores{SessionLog: log}
+		runs := stores.NewMemoryRuns(
+			stores.WithMemoryRunClock(time.Now),
+			stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+				p, ok := types.PrincipalFrom(ctx)
+				return types.RunInfo{Principal: p}, ok
+			}),
+		)
+		rt := &handoffRT{err: &types.HandoffError{Context: types.HandoffContext{Reason: "needs a human"}}}
+		conv, err := NewConversation(stack, "chat", rt,
+			WithConversationRuns(runs),
+			WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+		)
+		if err != nil {
+			t.Fatalf("new conversation: %v", err)
+		}
+		c, ok := conv.(*conversation)
+		if !ok {
+			t.Fatalf("NewConversation returned %T, want *conversation", conv)
+		}
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "sess-t", 0, userMsg("seed")); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
+
+		writer := types.Principal{Tenant: "t-a", Subject: "u2", Scopes: []string{types.ScopeSessionRead, types.ScopeSessionWrite}}
+		res := collectStream(c.Send(types.WithPrincipal(ctx, writer), "sess-t", userMsg("help")))
+		assertDoneReason(t, res, types.StopHandedOff)
+		control, err := log.Control(principalCtx(ctx), "sess-t")
+		if err != nil {
+			t.Fatalf("control: %v", err)
+		}
+		if control != stores.ControlHandoffRequested {
+			t.Fatalf("control = %v, want ControlHandoffRequested", control)
+		}
+	})
+
 	t.Run("flow.title-generated-after-first-done", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := handoffSetup(t, &titleRT{})

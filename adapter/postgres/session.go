@@ -212,14 +212,26 @@ func (s *SessionLog) getSession(ctx context.Context, q executor, sessionID, scop
 	return r, p, now, nil
 }
 
+// getSessionMeta reads the session metadata under the row lock, so the
+// writers that follow mutate the row they read.
 func (s *SessionLog) getSessionMeta(ctx context.Context, q executor, sessionID, scope string) (*sessionRow, types.Principal, time.Time, error) {
+	return s.readSessionMeta(ctx, q, sessionID, scope, true)
+}
+
+// readSessionMeta reads the session metadata and its store instant; the
+// control read takes no lock, so an entry's control gate cannot block
+// behind a writer holding the row.
+func (s *SessionLog) readSessionMeta(ctx context.Context, q executor, sessionID, scope string, lock bool) (*sessionRow, types.Principal, time.Time, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, types.Principal{}, time.Time{}, err
 	}
 	tsExpr, tsArgs := s.db.clockExpr(2)
-	r, now, err := scanSessionMetaRowStamp(q.QueryRow(ctx,
-		`SELECT `+sessionMetaColumns+`, `+tsExpr+` FROM session_record WHERE session_id = $1 FOR UPDATE`,
+	query := `SELECT ` + sessionMetaColumns + `, ` + tsExpr + ` FROM session_record WHERE session_id = $1`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	r, now, err := scanSessionMetaRowStamp(q.QueryRow(ctx, query,
 		append([]any{sessionID}, tsArgs...)...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, p, time.Time{}, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
@@ -379,8 +391,9 @@ var (
 
 // Control reports the stored control state. A session that has no first
 // append yet runs under agent control, so an absent row is not an error.
+// The read takes no row lock.
 func (s *SessionLog) Control(ctx context.Context, sessionID string) (stores.SessionControl, error) {
-	r, _, _, err := s.getSessionMeta(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead)
+	r, _, _, err := s.readSessionMeta(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead, false)
 	if errors.Is(err, stores.ErrSessionNotFound) {
 		return stores.ControlAgent, nil
 	}
@@ -403,7 +416,15 @@ func (s *SessionLog) SetControl(ctx context.Context, sessionID string, control s
 	}
 	defer tx.Rollback(ctx)
 
-	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, types.ScopeSessionControl)
+	// Admission follows the target value: ControlHandoffRequested is the
+	// outcome of a run the principal was already admitted to, so it
+	// admits the owner or session:write; every other value moves control
+	// and admits only the owner or session:control.
+	scope := types.ScopeSessionControl
+	if control == stores.ControlHandoffRequested {
+		scope = types.ScopeSessionWrite
+	}
+	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scope)
 	if err != nil {
 		return fmt.Errorf("set session %s control: %w", sessionID, err)
 	}
@@ -924,7 +945,7 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	if held {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrRunActive)
 	}
-	if err := s.removeSession(ctx, tx, sessionID); err != nil {
+	if err := s.removeSession(ctx, tx, sessionID, nil); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -942,7 +963,7 @@ type sessionDependentTx interface {
 	deleteSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error
 }
 
-func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID string) error {
+func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID string, erasing map[string]bool) error {
 	rows, err := tx.Query(ctx,
 		`WITH RECURSIVE tree AS (
 			SELECT session_id FROM session_record WHERE session_id = $1
@@ -978,6 +999,24 @@ func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID str
 			return err
 		}
 		for _, d := range s.dependents {
+			// A subject erasure runs the recording entry for every session
+			// it names; the sessions the tree cascade removes beside them
+			// follow the ordinary entry, so a delete or purge records
+			// nothing.
+			if erasing[id] {
+				if et, ok := d.(sessionErasureDependentTx); ok {
+					if err := et.eraseSessionDependentsTx(ctx, tx, id); err != nil {
+						return err
+					}
+					continue
+				}
+				if e, ok := d.(stores.SessionErasureDependent); ok {
+					if err := e.EraseSessionDependents(ctx, id); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if dt, ok := d.(sessionDependentTx); ok {
 				if err := dt.deleteSessionDependentsTx(ctx, tx, id); err != nil {
 					return err
@@ -1123,7 +1162,7 @@ func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived boo
 	if held {
 		return false, nil
 	}
-	if err := s.removeSession(ctx, tx, id); err != nil {
+	if err := s.removeSession(ctx, tx, id, nil); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

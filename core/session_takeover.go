@@ -72,9 +72,9 @@ const (
 	decisionControlHandoffRequested = "control_handoff_requested"
 )
 
-// requireControlSeam refuses takeover before any effect: setControl would
-// otherwise fail after the signal, expiry and token effects already
-// landed, leaving the run cancelled under ControlAgent.
+// requireControlSeam refuses takeover before any store read: the control
+// write would otherwise fail after earlier effects already landed, and
+// the port-less log must leak nothing before the seam refuses.
 func (c *conversation) requireControlSeam() error {
 	if _, ok := c.log.(SessionControlWriter); !ok {
 		return errControlWriterMissing
@@ -85,40 +85,43 @@ func (c *conversation) requireControlSeam() error {
 	return nil
 }
 
-// TakeOver pauses the agent: the live run is cancelled at its next safe
-// point, a pending human-approval token is expired with the handoff
-// verdict, control moves to the operator and the transition lands in the
-// audit trail under the operator's subject. A lease inspection error from
-// the wait propagates; the signal, expiry, control and audit effects
-// stand.
+// TakeOver pauses the agent: control moves to the operator, the live run
+// is cancelled at its next safe point, a pending human-approval token is
+// expired with the handoff verdict and the transition lands in the audit
+// trail under the operator's subject. Refusals that read no store come
+// first, then authorization, then the effects. The control write is the
+// commit point: a failure before it changes nothing but the audit record,
+// and a failure after it leaves every earlier effect standing, so a
+// repeated TakeOver re-applies the remaining effects. A lease inspection
+// error from the wait propagates the same way.
 func (c *conversation) TakeOver(ctx context.Context, sessionID string, token types.ResumeToken, operator types.Principal) error {
 	if operator.Subject == "" {
 		return types.ErrNoPrincipal
 	}
-	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
-		return err
-	}
 	if err := c.requireControlSeam(); err != nil {
 		return err
 	}
+	exp, hasExpiry := approvalExpiryFrom(ctx)
+	if token != "" && !hasExpiry {
+		return errApprovalExpiryNeeded
+	}
+	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
+		return err
+	}
 	run, live := c.find(ctx, sessionID)
+	if err := c.auditControl(ctx, sessionID, run.RunID, operator, auditHandoffAccepted, decisionControlHuman); err != nil {
+		return err
+	}
+	if err := c.setControl(ctx, sessionID, stores.ControlHuman); err != nil {
+		return err
+	}
 	if live {
 		if err := c.runs.Signal(ctx, run.RunID, stores.Signal{Kind: stores.SignalCancel}); err != nil {
 			return err
 		}
 	}
 	if token != "" {
-		exp, ok := approvalExpiryFrom(ctx)
-		if !ok {
-			return errApprovalExpiryNeeded
-		}
 		exp.Expire(token)
-	}
-	if err := c.setControl(ctx, sessionID, stores.ControlHuman); err != nil {
-		return err
-	}
-	if err := c.auditControl(ctx, sessionID, run.RunID, operator, auditHandoffAccepted, decisionControlHuman); err != nil {
-		return err
 	}
 	if live {
 		if err := c.waitForStop(ctx, sessionID); err != nil {
@@ -139,10 +142,12 @@ func (c *conversation) HandBack(ctx context.Context, sessionID string, operator 
 	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
 		return err
 	}
-	if err := c.setControl(ctx, sessionID, stores.ControlAgent); err != nil {
+	// The record precedes the write: a refused hand-back leaves no
+	// committed transition without its audit entry.
+	if err := c.auditControl(ctx, sessionID, "", operator, auditHandback, decisionControlAgent); err != nil {
 		return err
 	}
-	return c.auditControl(ctx, sessionID, "", operator, auditHandback, decisionControlAgent)
+	return c.setControl(ctx, sessionID, stores.ControlAgent)
 }
 
 // OperatorSend appends the operator's message as an assistant turn with
@@ -164,13 +169,15 @@ func (c *conversation) OperatorSend(ctx context.Context, sessionID string, opera
 	if err != nil {
 		return nil, err
 	}
+	run, _ := c.find(ctx, sessionID)
+	// The record precedes the append: a failed append leaves a retry that
+	// cannot duplicate the operator turn behind a duplicate record.
+	if err := c.auditControl(ctx, sessionID, run.RunID, operator, auditOperatorMessage, decisionControlHuman); err != nil {
+		return nil, err
+	}
 	appended := []types.Message{msg}
 	if _, aerr := c.log.Append(ctx, sessionID, h.Version, appended...); aerr != nil {
 		return nil, aerr
-	}
-	run, _ := c.find(ctx, sessionID)
-	if err := c.auditControl(ctx, sessionID, run.RunID, operator, auditOperatorMessage, decisionControlHuman); err != nil {
-		return nil, err
 	}
 	return AssistantMessage{Message: appended[0], MessageID: appended[0].ID, Operator: true}, nil
 }
@@ -206,9 +213,17 @@ func (c *conversation) setControl(ctx context.Context, sessionID string, control
 	return w.SetControl(ctx, sessionID, control)
 }
 
+// auditControl appends the transition record before the caller's first
+// effect. The decision audit bound in ctx wins; a stack with an audit log
+// records the transition without a binding, and with neither there is no
+// record. A nil `a` here is an untyped nil binding only: a typed nil
+// binding is the caller's own sink choice, as in tool_call.
 func (c *conversation) auditControl(ctx context.Context, sessionID, runID string, operator types.Principal, kind stores.AuditKind, decision string) error {
-	a, ok := decisionAuditFrom(ctx)
-	if !ok {
+	a, _ := decisionAuditFrom(ctx)
+	if a == nil && c.stack != nil {
+		a = c.stack.stores.Audit
+	}
+	if a == nil {
 		return nil
 	}
 	return a.Append(ctx, stores.AuditRecord{

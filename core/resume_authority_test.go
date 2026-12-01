@@ -206,6 +206,36 @@ func TestResumeAuthority(t *testing.T) {
 		}
 	})
 
+	t.Run("flow.resume-under-human-control-refused", func(t *testing.T) {
+		h := newAuthHarness(t)
+		token := h.token(t, 1)
+		src := &authPolicySource{}
+		conv := h.conv(t, src, &authCreds{})
+		if err := h.log.SetControl(types.WithPrincipal(ctx, authOwner), "s1", stores.ControlHuman); err != nil {
+			t.Fatalf("hand off session: %v", err)
+		}
+		errs := h.errors(t, conv.Resume(types.WithPrincipal(ctx, authOp), token, Approve()))
+		if len(errs) == 0 || !errors.Is(errs[0], types.ErrSessionHandedOff) {
+			t.Fatalf("resume under human control: got %v, want ErrSessionHandedOff", errs)
+		}
+		if _, err := h.cps.Peek(ctx, token); err != nil {
+			t.Fatalf("refused resume consumed the token: %v", err)
+		}
+		if h.rt.i != 0 {
+			t.Errorf("tool executions: got %d, want 0", h.rt.i)
+		}
+		if err := h.log.SetControl(types.WithPrincipal(ctx, authOwner), "s1", stores.ControlAgent); err != nil {
+			t.Fatalf("hand back session: %v", err)
+		}
+		errs = h.errors(t, conv.Resume(types.WithPrincipal(ctx, authOp), token, Approve()))
+		if len(errs) != 0 {
+			t.Fatalf("resume after hand-back: got %v", errs)
+		}
+		if h.rt.i != 1 {
+			t.Errorf("tool executions: got %d, want 1", h.rt.i)
+		}
+	})
+
 	t.Run("read scope alone is refused", func(t *testing.T) {
 		h := newAuthHarness(t)
 		token := h.token(t, 1)

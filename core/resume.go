@@ -353,6 +353,18 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			yield(nil, err)
 			return
 		}
+		// Control gates the resume after ownership and before any effect:
+		// a session under human control refuses while the token stays
+		// pending and no run is admitted.
+		ctrl, err := c.sessionControl(ctx, cp.SessionID)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		if ctrl == stores.ControlHuman {
+			yield(nil, types.ErrSessionHandedOff)
+			return
+		}
 		if err := validateResumeInput(cp, r); err != nil {
 			yield(nil, err)
 			return

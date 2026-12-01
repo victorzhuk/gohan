@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	"github.com/victorzhuk/gohan/core/stores"
@@ -70,6 +71,33 @@ func TestSessionControlSeam(t *testing.T) {
 		}
 	})
 
+	t.Run("handoff request admits session write", func(t *testing.T) {
+		if _, err := owner.Append(ctx, "s2", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}}); err != nil {
+			t.Fatalf("append session: %v", err)
+		}
+		writer := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(fixedPrincipal(types.Principal{
+			Subject: "writer",
+			Tenant:  bindPrincipal.Tenant,
+			Scopes:  []string{types.ScopeSessionRead, types.ScopeSessionWrite},
+		})))
+		if err := writer.SetControl(ctx, "s2", stores.ControlHandoffRequested); err != nil {
+			t.Fatalf("set handoff requested with session:write: %v", err)
+		}
+		if err := writer.SetControl(ctx, "s2", stores.ControlHuman); !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("set control human with session:write: %v, want ErrSessionForbidden", err)
+		}
+		if err := writer.SetControl(ctx, "s2", stores.ControlAgent); !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("set control agent with session:write: %v, want ErrSessionForbidden", err)
+		}
+		control, err := owner.Control(ctx, "s2")
+		if err != nil {
+			t.Fatalf("control after writes: %v", err)
+		}
+		if control != stores.ControlHandoffRequested {
+			t.Fatalf("control = %v, want ControlHandoffRequested", control)
+		}
+	})
+
 	t.Run("absent session", func(t *testing.T) {
 		control, err := owner.Control(ctx, "s-missing")
 		if err != nil {
@@ -79,4 +107,35 @@ func TestSessionControlSeam(t *testing.T) {
 			t.Fatalf("control = %v, want ControlAgent", control)
 		}
 	})
+}
+
+// TestSessionControlReadTakesNoRowLock pins the control read's locking: a
+// session row locked by another transaction must not block Control, so an
+// entry's control gate cannot queue behind a writer.
+func TestSessionControlReadTakesNoRowLock(t *testing.T) {
+	ctx := context.Background()
+	db := newDB(t, bindSchema("sessioncontrollock"))
+	owner := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(fixedPrincipal(bindPrincipal)))
+	if _, err := owner.Append(ctx, "s2", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}}); err != nil {
+		t.Fatalf("append session: %v", err)
+	}
+
+	tx, err := db.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT session_id FROM "+db.Schema()+".session_record WHERE session_id = $1 FOR UPDATE", "s2"); err != nil {
+		t.Fatalf("lock row: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	control, err := owner.Control(rctx, "s2")
+	if err != nil {
+		t.Fatalf("control under a held row lock: %v", err)
+	}
+	if control != stores.ControlAgent {
+		t.Fatalf("control = %v, want ControlAgent", control)
+	}
 }

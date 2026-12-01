@@ -25,14 +25,10 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			yield(nil, err)
 			return
 		}
-		ctrl := stores.ControlAgent
-		if r, ok := c.log.(SessionControlReader); ok {
-			v, err := r.Control(ctx, sessionID)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			ctrl = v
+		ctrl, err := c.sessionControl(ctx, sessionID)
+		if err != nil {
+			yield(nil, err)
+			return
 		}
 		if ctrl == stores.ControlHuman {
 			yield(nil, types.ErrSessionHandedOff)
