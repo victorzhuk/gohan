@@ -135,7 +135,7 @@ A scenario ID is the exact subtest name that covers it. `task spec:coverage` rep
 The v1-candidate declaration is a shape decision, not a passed gate. Read it as pending review in three specific ways.
 
 - **HTTP API schema and generated code must agree.** `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. This check does not publish the adapter.
-- **A module with no tag is skipped, not compared.** `api:check` prints that it skipped a module and exits 0. An untagged module therefore reports no incompatibility, which is weaker evidence than a clean diff.
+- **A module with no tag before HEAD is skipped, not compared.** `api:check` prints that it skipped the module. The task exits 1 when no module was compared, and a release run exits 1 when the released module has an earlier tag but no baseline.
 - **Workspace success is not release verification.** `task adapters:verify` checks published dependencies and runs full conformance on isolated adapter copies with `GOWORK=off`. CI's `release-verify` job runs the sweep with Docker fixtures. The task reports pending and blocked modules separately and creates no tag or publication.
 
 ## A note on exactly-once

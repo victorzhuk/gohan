@@ -4,6 +4,61 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-01
+
+### Root module
+
+#### Fixed
+
+- `Resume` refuses with `ErrSessionHandedOff` while the session is under human control, before it admits a run or consumes the token. `Send`, `Continue` and `Resume` share one control read.
+- `TakeOver` refuses before any effect on a session log without both control ports, a token without an expiry binding or an unauthorized operator, in that order. It records the `handoff_accepted` audit entry and moves control to the operator before it signals the run or expires the token, so a later failure leaves a retry that converges. `HandBack` and `OperatorSend` audit before their first effect.
+- Control transitions are recorded in the stack's `AuditLog` when the context binds no decision audit.
+- The PostgreSQL `Control` read takes no row lock.
+- With built-in stores, `EraseSubject` resumes interrupted erasure using recorded session and run IDs. A retry removes events for recorded runs when an event eraser is wired. Memory records last for the process lifetime. `EraseReport` gains `Grants`, and `BlobRefs` includes archived sessions.
+- Subject erasure records runs removed by registered dependents for sessions named in the erasure. Other cascade removals use the ordinary deletion path.
+- Subject erasure loads no session history in the driver, erases redaction maps in one call and sorts blob-ref lists once.
+- `MemoryGrantStore` drops expired grants at the next put or lookup of their session.
+- The filesystem skill source refuses a resource above 64 MiB when `Resource` opens it and fails the read when a file crosses the cap while it is served. It hashes resources through a streaming digest with one 32 KiB buffer.
+- `task api:check` compares each module with its newest stable tag before HEAD. A tag on the candidate commit is never a baseline, a release retry compares with the release it follows, and the task fails when no module was compared.
+- Every master push keeps its own CI run, so a superseded push keeps the exact-commit run the release gate requires.
+- The release CI gate re-reads the run after its jobs and refuses an attempt that changed in between.
+- `release.yml` runs `task api:check` in its own step with a timeout that contains the task's budgets.
+- Performance CI cancels superseded pull request runs.
+
+#### Breaking
+
+- `EraseSubject` refuses before any removal when the wired approval grant store does not implement `permission.GrantEraser`. Implement the interface on a custom grant store.
+- `SetControl` admits by target value: `ControlHandoffRequested` admits the owner or `session:write`; every other value still needs `session:control`.
+- Stacks with an `AuditLog` now record control transitions (`handoff_accepted`, `handoff_completed`, `operator_message`, `handoff_requested`) without a context audit binding.
+- A skill resource above 64 MiB is refused when served (`skills.ErrFileTooLarge`), not only when hashed. `load_skill` fails `Permanent` when the loaded tree no longer matches the pinned hash.
+
+#### Added
+
+- `stores.ErasureCompleter`, `stores.RedactionMapBatchEraser`, `stores.HistoryBlobRefs` and `stores.ErasedSessions.BlobRefs`.
+- `stores.SessionErasureDependent` and `stores.RunErasureCompleter`, for recording and completing run erasure.
+- Scenarios `redaction.erasure-resumes-after-events-failure`, `stores.run-erasure-record` and `stores.erasure-cascade-records-runs`.
+- Scenarios `flow.resume-under-human-control-refused`, `flow.takeover-refused-before-effect`, `flow.handoff-request-needs-session-write`, `redaction.erasure-resumes-after-failure`, `redaction.erasure-refuses-unerasable-grants`, `redaction.erasure-reports-archived-blobs`, `redaction.erasure-reports-grants`, `permission.expired-grants-pruned`, `model.tool-args-stream-cap`, `skills.body-pinned-at-load`, `runtime.adkflow-tool-use-block-identity`, `runtime.adkflow-check-entry-input`, `runtime.adkflow-check-probe-deadline`, `agui.websocket-delivery-bounded`, `runtime.eino-seed-keeps-empty-turn`, `languages.negative-budget-refused`, `languages.budget-overrun-classified`, `sandbox.empty-allow-denies-under-allow-private`, `sandbox.mapped-range-entry-stripped`, `sandbox.docker-ipv6-default-deny`, `sandbox.docker-resolver-link-local-refused`.
+
+### Integrations (separate modules)
+
+#### Breaking
+
+- `adapter/docker`: a nonempty `Egress.Allow` requires `ip6tables` in the base image. `Open` refuses more than 16 literal allow hosts.
+- `adapter/adkgo`: `adkflow.Check(wf, in...)` takes the entry input as a variadic argument.
+
+#### Fixed
+
+- `adapter/openai` and `adapter/anthropic`: a streamed tool call whose argument fragments exceed `types.MaxToolArgsBytes` ends the stream with a permanent model error before the set is buffered. Both adapters require root `v0.4.2`.
+- `adapter/openai`: usage estimation keeps a tally instead of the streamed text. The `Transport` contract names who owns redirect refusal.
+- `adapter/e2b`: an empty allow list denies all egress under `AllowPrivate` too, and an allow entry covering IPv4-mapped IPv6 space is judged by the IPv4 range it covers.
+- `adapter/docker`: networked workspaces enforce the egress policy over IPv6 as well as IPv4. Link-local nameservers get no ACCEPT rule under either policy. Docker installs each family's rules in one operation. An empty allow list still opens without a network or firewall dependency.
+- `adapter/adkgo`: a model stream folds into at most one tool-use block per call ID, so a zero-argument call is kept and repeated fragments no longer duplicate a block. `adkflow.Check` takes the entry input as its second argument and returns at its five-second deadline even when a node ignores cancellation.
+- `adapter/agui`: the WebSocket transport also bounds the cumulative time one connection spends inside frame writes to two minutes, then closes the connection.
+- `adapter/eino`: a history seed keeps one role message per source message, including empty and attachment-only messages.
+- `adapter/cel`: a negative `Steps`, `Bytes` or `Duration` fails with `ErrInvalidBudget`; a budget deadline reports a budget overrun even when the caller cancels in the same instant.
+- `adapter/mcp`: tests pin const and enum equality across numeric representations.
+- `adapter/postgres`: migration 00011 adds `session_erased` and `run_erased`; the staged history-retire migration moves to 00012 with reader floor 12. `SessionLog` control writes admit `session:write` for `ControlHandoffRequested` and `Control` takes no row lock.
+
 ## [0.4.2] - 2026-11-30
 
 ### Root module
@@ -412,7 +467,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.2...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/victorzhuk/gohan/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/victorzhuk/gohan/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/victorzhuk/gohan/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/victorzhuk/gohan/compare/v0.3.0...v0.4.0
