@@ -1,4 +1,10 @@
 {
+  "model.tool-args-stream-cap": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestStreamTermination/model.tool-args-stream-cap", "reason": "adapter backend or parity witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestStreamTermination/model.tool-args-stream-cap", "reason": "adapter backend or parity witness"}
+    ]
+  },
   "cache.key-includes-manifest": {
     "bindings": [
       {

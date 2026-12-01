@@ -1,6 +1,6 @@
 # Flow and Conversation
 
-Capability: `flow` · Spec v1.6 (ADR-0219) · Source of truth for this capability.
+Capability: `flow` · Spec v1.7 (ADR-0229) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -71,9 +71,19 @@ type HandoffContext struct {
 
 var ErrSessionHandedOff = errors.New("gohan: session is under human control")
 
-func (s *Stack) TakeOver(ctx context.Context, sessionID string, h HandoffContext) error
-func (s *Stack) HandBack(ctx context.Context, sessionID string) error
-func (s *Stack) OperatorSend(ctx context.Context, sessionID string, msg Message) error
+type SessionControlReader interface {
+	Control(ctx context.Context, sessionID string) (stores.SessionControl, error)
+}
+
+type SessionControlWriter interface {
+	SetControl(ctx context.Context, sessionID string, control stores.SessionControl) error
+}
+
+type SessionController interface {
+	TakeOver(ctx context.Context, sessionID string, token types.ResumeToken, operator types.Principal) error
+	HandBack(ctx context.Context, sessionID string, operator types.Principal) error
+	OperatorSend(ctx context.Context, sessionID string, operator types.Principal, msg Message) (Event, error)
+}
 ```
 
 `ActiveRun` is the owner-authorized discovery a client calls before `Cancel`:
@@ -113,7 +123,13 @@ Implementations:
 
 Streams returned by `Send`, `Resume` and `Attach` follow the error-tuple protocol in `streams`; non-streaming callers use `gohan.Last`/`gohan.Collect`.
 
-**Takeover.** A session's `SessionMeta.Control` is `ControlAgent`, `ControlHandoffRequested` or `ControlHuman`. `TakeOver`, `HandBack` and `OperatorSend` require a principal of the owner's tenant with `session:control`; each is audited (`handoff_requested`, `handoff_accepted`, `handoff_completed`, `operator_message`) with the principal. `TakeOver` on a session with a live run cancels it at its next safe point and expires pending approval tokens (`not_executed: handed_off`), then sets `ControlHuman`. While `ControlHuman`: `Send` appends the user message, emits `Done{Reason: StopHandedOff}` at once, runs nothing and costs nothing; `Continue` and `Resume` fail with `ErrSessionHandedOff`; notes and shared state are untouched. `OperatorSend` appends the message with `RoleAssistant` and `OriginOperator{Subject}` and streams it to attached clients as `AssistantMessage{Operator: true}`. A flow or tool requests a human with `gohan.SuspendTool(HumanHandoff, HandoffContext{…})` (`std/flow` ships the `request_human` tool, `ReadOnly`, `Trusted`): the run ends `Done{Reason: StopHandedOff}` and `Control` becomes `ControlHandoffRequested` for transports and `Waker` to route. `HandBack` sets `ControlAgent`; the next turn assembles operator turns as assistant history wrapped by `PromptSet.OperatorTurn` so the model knows it did not write them, and `Continue` may run to let the agent summarise or close. `evals.Import` never uses an operator turn as an expected output unless `evals.IncludeOperator()` is set. `TakeOver` requires a session log that implements both `SessionControlWriter` and `SessionControlReader` and fails before any effect otherwise.
+**Takeover.** A session's `SessionMeta.Control` is `ControlAgent`, `ControlHandoffRequested` or `ControlHuman`. `SessionController` is the operator control surface; a transport discovers it by type assertion on `Conversation`. `TakeOver`, `HandBack` and `OperatorSend` require a principal of the owner's tenant with `session:control`. Each appends its audit record (`handoff_accepted`, `handoff_completed`, `operator_message`) with the principal before its first effect; an append failure returns with nothing changed. The record goes to the decision audit bound in `ctx`, else to the stack's `AuditLog`; with neither there is no record. `SetControl` admits by target value: `ControlHandoffRequested` admits the owner or `session:write`; every other value admits only the owner or `session:control`. `SessionControlReader.Control` reports `ControlAgent` for a session without a row and takes no row lock.
+
+`TakeOver` refuses before any effect, in this order: an empty subject (`ErrNoPrincipal`); a session log without both `SessionControlWriter` and `SessionControlReader`; a non-empty `token` without an expiry binding in `ctx`; an operator of another tenant or without `session:control` (`ErrSessionForbidden`). Its effects then run in this order: the `handoff_accepted` record, `ControlHuman`, a cancel signal to the live run (it stops at its next safe point), the token's expiry (`not_executed: handed_off`), and a wait for the run's lease. A failure after `ControlHuman` is set leaves every earlier effect standing and returns its error; a repeated `TakeOver` re-applies the remaining effects. The wait returns a lease inspection error with every effect standing, and ends without an error when the lease drops, the caller's context ends or `LeaseTTL` elapses.
+
+The driver's handoff request records `handoff_requested` with the principal when an audit sink is available.
+
+While `ControlHuman`, `Send` appends the user message, emits `Done{Reason: StopHandedOff}` at once, runs nothing and costs nothing. `Continue` and `Resume` fail with `ErrSessionHandedOff`. `Resume` reads control after ownership and before run admission or token consumption, leaving the token pending. Notes and shared state are untouched. `OperatorSend` appends an assistant message with `OriginOperator{Subject}` and streams `AssistantMessage{Operator: true}`. A flow or tool requests a human with `gohan.SuspendTool(HumanHandoff, HandoffContext{…})`: the run ends handed off and control becomes `ControlHandoffRequested`. `HandBack` sets `ControlAgent`. Operator turns enter later history through `PromptSet.OperatorTurn`. `evals.Import` excludes them unless `evals.IncludeOperator()` is set.
 
 **Titles.** `std/flow.Title` is an `Extract[string]` recipe (at most six words, no tools) run by the harness after the first `Done` of a session's first primary run, as its own governed run of `Kind: SessionChild` with cost tag `title`, on the profile from `agent.WithTitleProfile` (default: the cheapest profile in the stack); the result is written with `UpdateSession`. A session whose `TitleLocked` is set is never retitled; a fork inherits the parent's title with the suffix `(edited)` and is not titled again. Until a title exists the index holds an empty `Title`.
 
@@ -208,6 +224,21 @@ ID: `flow.typed-result-on-conversation`
 ID: `flow.takeover-pauses-agent`
 - WHEN an operator calls `TakeOver` while a run is streaming with a pending `HumanApproval` token
 - THEN the run stops at its next safe point, the token is expired with `not_executed: handed_off`, `Control` is `ControlHuman` and audit holds `handoff_accepted` with the operator
+
+#### Scenario: resume under human control refused
+ID: `flow.resume-under-human-control-refused`
+- WHEN an authorized approver resumes a pending token under `ControlHuman`
+- THEN `Resume` fails with `ErrSessionHandedOff`, the token stays pending and no lease is taken
+
+#### Scenario: takeover refused before effect
+ID: `flow.takeover-refused-before-effect`
+- WHEN takeover has a token without an expiry binding, or its audit append or control write fails
+- THEN it returns the error without signalling the run, consuming the token or changing control
+
+#### Scenario: handoff request needs session write
+ID: `flow.handoff-request-needs-session-write`
+- WHEN a same-tenant principal with `session:write` and without `session:control` starts a run that requests a human
+- THEN control becomes `ControlHandoffRequested` and that principal cannot write `ControlHuman` or `ControlAgent`
 
 #### Scenario: operator message carries origin
 ID: `flow.operator-send-origin`

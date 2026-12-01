@@ -41,6 +41,7 @@ type SkillSource interface {
 4. **Trust.** Skills from the service's own repository default to `Trusted`; any other source (`PromptSource`, remote registry, user upload) defaults to `Untrusted`: instructions-only, no scripts, descriptions guarded. Raising trust is an explicit wiring option.
 5. **Required tools.** `RequiredTools` must be a subset of registered tools or `Build` fails naming the skill and the missing tool. `ToolFilter` still applies per turn; a skill cannot bypass it.
 6. **Manifest.** Each skill's `Hash` (frontmatter + body + resource digests) is pinned; a source that yields a different hash for a pinned name is disabled and `gohan.tool.manifest_drift{source="skill"}` increments.
+   The filesystem source streams resources into the digest under the same cap and recomputes `Hash` on every `List` and `Load`. It does not buffer a whole resource. `Hash` attests the tree as read at the last `List` or `Load`. `Resource` serves current bytes without re-hashing. `load_skill` fails with `Permanent` when `Load` yields a hash other than the pin.
 7. **Prompt hygiene.** Skill bodies are not `PromptSet` strings: `Explain` lists loaded skills by name and hash for a run, and `AuditLog` records each load.
 
 Adapters: `adapter/langfuse` offers a `PromptSource`-backed `SkillSource`.
@@ -76,7 +77,7 @@ ID: `skills.resource-to-store`
 
 ### Requirement: Trust and containment
 
-Untrusted skills MUST be instructions-only with no script execution, and skill scripts MUST run only through the sandbox tool set. The filesystem source MUST refuse a `SKILL.md` larger than 1 MiB and any resource larger than 64 MiB with `ErrFileTooLarge`.
+Untrusted skills MUST be instructions-only with no script execution, and skill scripts MUST run only through the sandbox tool set. The filesystem source MUST refuse a `SKILL.md` larger than 1 MiB and any resource larger than 64 MiB with `ErrFileTooLarge`, whether it reads, hashes or serves the file. A resource already above the cap fails at open. A resource that grows past the cap fails the read without delivering the excess byte. The returned reader exposes only `Read` and `Close`, so `io.Copy` cannot bypass the cap.
 
 #### Scenario: untrusted is instructions-only
 ID: `skills.untrusted-no-scripts`
@@ -100,12 +101,17 @@ ID: `skills.body-guarded`
 
 #### Scenario: source refuses oversized files
 ID: `skills.source-refuses-oversized-files`
-- WHEN the filesystem source reads a `SKILL.md` above 1 MiB or a resource above 64 MiB
+- WHEN the filesystem source reads a `SKILL.md` above 1 MiB, or lists, loads or serves a skill holding a resource above 64 MiB
 - THEN the read fails with `ErrFileTooLarge` naming the skill, and the skill never enters the catalog or the hash
 
 ### Requirement: Required tools and manifest
 
 `Build` MUST fail on a missing required tool, skill loading MUST NOT widen the tool set, and a drifted pinned hash MUST disable the skill.
+
+#### Scenario: pinned body served only under its pin
+ID: `skills.body-pinned-at-load`
+- WHEN a pinned skill's tree changes between catalog refresh and a `load_skill` call
+- THEN the call fails `Permanent` naming the skill and the changed body never reaches the model
 
 #### Scenario: missing required tool
 ID: `skills.required-tool-missing`

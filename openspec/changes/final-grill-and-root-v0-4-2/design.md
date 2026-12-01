@@ -11,6 +11,8 @@
 - Publish root `v0.4.2` first. Publish OpenAI, AG-UI, Docker, ADK-Go, Eino, CEL, and MCP at `v0.1.1` on that same commit. The adapters retain their `v0.4.1` root requirement.
 - Check each published version from a fresh public Go proxy consumer. Commit publication evidence separately. Do not move a published tag.
 
+Amendment 2026-11-30: the adapter patches tag the master commit that carries the v0.4.3 review fixes instead of the v0.4.2 commit. anthropic joins the wave at v0.1.1. openai and anthropic pin root v0.4.2; the other patched adapters keep v0.4.1.
+
 ## Out of Scope
 
 PostgreSQL and E2B publication, a dedicated erasure scope, journal erasure, graph identity and governance, multimodal Eino history, spool re-entrancy, and OpenAPI auth design.

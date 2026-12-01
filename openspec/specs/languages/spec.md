@@ -136,6 +136,18 @@ ID: `languages.approval-on-a-definition-step`
 
 `adapter/cel` MUST implement the `ExprLang` port over `github.com/cel-expr/cel-go v0.33.2` and declare exactly `Deterministic|StepLimit|TypeCheck`. `Compile` MUST reject any reference outside the declared `ExprEnv`. `Cost()` MUST derive a `CostEstimate` from the compiled program's AST. `Build` MUST reject an expression whose `Cost()` exceeds the flow's `ExprBudget`. `Program.Eval` MUST enforce `ExprBudget` through the expression language's own cost limit and deadline.
 
+`Program.Eval` MUST refuse negative `Steps`, `Bytes` or `Duration` with `ErrInvalidBudget`. A zero field remains unbounded. A deadline set by the budget MUST report a budget overrun even when the caller cancels simultaneously. Only a caller deadline that has passed reports cancellation.
+
+#### Scenario: negative budget refused
+ID: `languages.negative-budget-refused`
+- WHEN a budget has negative steps, bytes or duration
+- THEN evaluation returns `ErrInvalidBudget`
+
+#### Scenario: budget overrun classified
+ID: `languages.budget-overrun-classified`
+- WHEN a budget deadline expires as the caller cancels without an expired caller deadline
+- THEN evaluation reports a budget overrun
+
 #### Scenario: expression cannot escape
 ID: `languages.expression-cannot-escape`
 - WHEN an expression references a function not in the `ExprEnv`, or attempts to call a tool, a model or `suspend`

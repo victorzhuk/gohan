@@ -417,6 +417,28 @@ ID: `runtime.cancellation`
 
 A backend MUST reach every governed model, tool and message conversion through the exported seams, so mixing a foreign component under the native runtime and mixing governed components inside a foreign graph run the same chains. A message bridge MUST declare the fidelity it keeps, and MUST NOT drop a block the source carried.
 
+Node builders MUST fold a model stream into at most one `ToolUse` block per call ID. A later complete chunk replaces the block in place. An identity-only `DeltaToolArgs` chunk never becomes a block. `adkflow.Check(wf, in...)` MUST seed the entry with `in[0]`, or the zero `types.ModelRequest` when absent. A second input MUST produce one refusal message. The probe MUST return at its five-second deadline even when a node ignores cancellation, reporting that the probe did not return. A chat-model history seed MUST keep one role message per source message; empty text adds no content and never removes a turn.
+
+#### Scenario: ADK tool-use block identity
+ID: `runtime.adkflow-tool-use-block-identity`
+- WHEN complete chunks repeat a call ID
+- THEN the later chunk replaces the earlier block
+
+#### Scenario: ADK check entry input
+ID: `runtime.adkflow-check-entry-input`
+- WHEN a check receives an entry input
+- THEN it probes the entry with that input
+
+#### Scenario: ADK check probe deadline
+ID: `runtime.adkflow-check-probe-deadline`
+- WHEN a probe node ignores cancellation
+- THEN the check returns at its deadline with a diagnostic
+
+#### Scenario: Eino seed keeps empty turn
+ID: `runtime.eino-seed-keeps-empty-turn`
+- WHEN a source message is empty or attachment-only
+- THEN its role message remains in the history seed
+
 #### Scenario: foreign tool under native
 ID: `runtime.foreign-tool-under-native`
 - WHEN an imported eino `InvokableTool` runs under the native runtime

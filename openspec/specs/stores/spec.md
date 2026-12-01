@@ -100,6 +100,12 @@ type SessionLeaseProbe interface {
 	SessionLease(ctx context.Context, sessionID string) (bool, error)
 }
 
+// SessionErasureDependent is the optional cascade entry a subject erasure
+// uses on a SessionDependent.
+type SessionErasureDependent interface {
+	EraseSessionDependents(ctx context.Context, sessionID string) error
+}
+
 // Optional surfaces on Checkpoints, discovered by type assertion
 // (docs/design/compatibility.md). Checkpoint carries the run it belongs to.
 type CheckpointResumer interface {
@@ -731,6 +737,18 @@ ID: `stores.purge-audited`
 ### Requirement: Session deletion
 
 `Stores.DeleteSession` MUST delete the session and its dependent records while retaining audit records with content checksums only.
+
+A session log MUST use `EraseSessionDependents` for each removed session named in `Deleted` when the dependent implements `SessionErasureDependent`. It MUST use `DeleteSessionDependents` for every other removed session. Ordinary `Delete` and `Purge` write no erasure record.
+
+#### Scenario: run erasure record
+ID: `stores.run-erasure-record`
+- WHEN a built-in run store erases a session with several runs and the driver completes some reported run IDs
+- THEN the first call reports every run, and a later call reports the remaining IDs but not the completed IDs
+
+#### Scenario: erasure cascade records runs
+ID: `stores.erasure-cascade-records-runs`
+- WHEN a PostgreSQL or memory session log erases a session with a registered PostgreSQL run dependent
+- THEN the removed runs are recorded with their removal, and an ordinary delete or purge records nothing
 
 #### Scenario: delete cascades
 ID: `stores.delete-cascades`

@@ -110,6 +110,7 @@ Expiry: `OnExpiry` defaults to `RejectOnExpiry` (the pending call becomes a `Fai
 
 The gate MUST check hard blocks before taint policy, session grants and the decider. `Ask` MUST suspend with an `ApprovalRequest` payload. A session grant MUST require the same eligibility as its originating approval.
 
+
 #### Scenario: grant removes the repeat ask
 ID: `permission.grant-removes-the-repeat-ask`
 - WHEN `create_booking` with fingerprint F is approved via `ApproveScope(2h)` by principal `op` and the model calls it again with fingerprint F in the same session
@@ -184,6 +185,15 @@ ID: `permission.expiry-default`
 ID: `permission.queue-flood`
 - WHEN a subject already has the policy's `MaxPending` approvals pending
 - THEN a further `Ask` fails the run with `*LimitExceededError{Limit: "pending_approvals"}`
+
+### Requirement: Expired grants leave the memory store
+
+`MemoryGrantStore` MUST drop an expired grant from its session at the next `Put` or `Find` of that session. It MUST preserve the order of live grants.
+
+#### Scenario: expired grants pruned
+ID: `permission.expired-grants-pruned`
+- WHEN a grant expires and its session receives another `Put` or a `Find`
+- THEN the expired grant is no longer stored and `Find` still returns the matching live grant
 
 ### Requirement: Foreign tool approval reaches the gate on native terms
 

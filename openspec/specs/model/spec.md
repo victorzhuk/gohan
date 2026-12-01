@@ -315,6 +315,7 @@ Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `
 7. **Pass-through.** `Extra` keys that collide with governed request fields (`model`, `messages`, `tools`, `tool_choice`, `max_tokens`, `temperature`, `response_format`/`output_schema`, `stream`) fail `Build` when static and the call (`ClassPermanent`) when dynamic. `AffinityKey` and `Priority` map to documented headers/parameters or are ignored with a `Build` warning; a provider with a documented top-level priority field refuses a nonzero `Priority` at call time with `ClassPermanent` when that field is unconfigured or collides with an adapter-owned or `Extra` key.
 8. **Raw.** Provider blocks gohan does not model round-trip as `Raw{Provider, Value}` to the same provider and are `Dropped` elsewhere. Provider-executed tool blocks are not `Raw`: they are converted per `tools` *Provider-executed tools* and `Usage.ProviderToolCalls` counts them by tool name.
 9. Pass `conformance.Model(t, newModel, fixtures)` (`docs/design/testing.md`).
+10. **Redirects.** `adapter/openai` MUST refuse redirects; a caller-supplied `Transport` other than a policy-less `*http.Client` owns redirect refusal and MUST NOT follow a redirect that replays the credential.
 
 **Provider keys.** Adapters obtain the credential for every call from the stack's `ProviderKeySource` (`agent.WithProviderKeys(src)`; `std/keys` ships env- and map-backed sources) with the tenant taken from `PrincipalFrom(ctx)`, never from an argument. `Keys` per profile: `PlatformKey` (default) asks with an empty tenant; `TenantKey` asks with the tenant and fails closed with `ErrNoProviderKey` when the source has none; `TenantOrPlatformKey` falls back to the platform key only when the source returns `ErrNoProviderKey`, never on a provider `ClassAuth` — a revoked or rejected tenant key surfaces as `gohan.provider_key_rejected` with the key id. Breaker, limiter, `MaxInFlight`, quota pool and hedge budget are keyed by selected profile and credential identity, sharing the profile's anonymous key when the adapter declares no identity through `ProviderKeyIdentity`, so one tenant's exhausted account isolates to that tenant. `ProviderCredential.Token` is never persisted, logged, exported to spans, audit, `Explain`, cassettes (recorded with authorization headers stripped) or error details; `ID` is an opaque handle recorded as `gohan.model.key_id` and `Usage.KeyID` for billing attribution. Sources may cache by `ExpiresAt`; `Build` calls `Validate` (optional `ProviderKeyValidator`) for platform keys and fails on rejection; tenant keys are validated by the onboarding flow with the same method.
 
@@ -549,6 +550,13 @@ ID: `model.version-drift`
 ### Requirement: Tool argument deltas
 
 An adapter MUST yield a `DeltaToolArgs` chunk per tool-call argument fragment and one complete `ToolUse` block at the end. An adapter that receives arguments whole MUST yield exactly one delta before the block.
+
+An adapter that accumulates a call's fragments MUST stop with `ModelError{Class: ClassPermanent}` and emit no `ToolUse` when the fragments exceed `types.MaxToolArgsBytes`. The check runs before buffering, including on the forced-structured path. A complete `ToolUse` MUST carry nonempty `Args`, using `{}` for a zero-argument call, or a `Kind` other than `DeltaToolArgs`. An empty `DeltaToolArgs` chunk is an identity-only preview and no consumer executes it.
+
+#### Scenario: streamed arguments above the byte cap refuse the stream
+ID: `model.tool-args-stream-cap`
+- WHEN a provider streams argument fragments for one call above `types.MaxToolArgsBytes`
+- THEN the adapter yields one permanent `ModelError` and no executable call, finish or usage chunk
 
 #### Scenario: tool args delta kind
 ID: `model.tool-args-delta-kind`

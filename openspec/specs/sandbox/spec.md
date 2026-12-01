@@ -144,6 +144,18 @@ At the end of a non-detached run the harness MUST publish the durable session re
 
 The tool set MUST derive each tool's effect from the policy: `PerCall` with empty `Egress.Allow` is `ReadOnly`, `PerSession` with empty `Egress.Allow` is `Idempotent`, and any `Egress.Allow` entry is `SideEffect`. `WithEffect` MAY only tighten and a loosening option MUST be refused. `Egress` MUST be the `EgressPolicy` of `tools`, enforced by the adapter at the network layer with the same private-range and hop rules. Empty `Egress` MUST mean deny-all, including DNS.
 
+An adapter MUST enforce deny-all for an empty `Egress.Allow` under every `PrivateRanges` value. An adapter MUST strip an allow entry whose range covers any address `types.DeniedAddress` refuses, including IPv4-mapped IPv6 ranges.
+
+#### Scenario: empty allow denies under allow private
+ID: `sandbox.empty-allow-denies-under-allow-private`
+- WHEN the allow list is empty under `AllowPrivate`
+- THEN the adapter denies external egress
+
+#### Scenario: mapped range entry stripped
+ID: `sandbox.mapped-range-entry-stripped`
+- WHEN an allow entry covers a denied IPv4 address through IPv4-mapped IPv6 space
+- THEN the adapter strips that entry
+
 #### Scenario: effect derived
 ID: `sandbox.effect-derived`
 - WHEN a tool set is built with `PerSession` and empty `Egress`
@@ -534,7 +546,7 @@ ID: `sandbox.e2b-drain-bounded`
 
 ### Requirement: Docker IPv4 private ranges match the egress policy
 
-Docker SHALL classify `100.64.0.0/10` as private IPv4 space. IPv4 link-local destinations SHALL remain denied under `AllowPrivate`, including when explicitly allowlisted. This requirement makes no claim about IPv6 firewall enforcement.
+Docker SHALL classify `100.64.0.0/10` as private IPv4 space. IPv4 link-local destinations SHALL remain denied under `AllowPrivate`, including when explicitly allowlisted. IPv6 firewall enforcement is the next requirement.
 
 #### Scenario: Classify shared IPv4 space
 ID: `sandbox.docker-cgnat-private-range`
@@ -545,3 +557,23 @@ ID: `sandbox.docker-cgnat-private-range`
 ID: `sandbox.docker-link-local-denied`
 - WHEN a workspace under `AllowPrivate` reaches an IPv4 link-local address, including an explicitly allowlisted address
 - THEN Docker denies the connection
+
+### Requirement: Docker IPv6 default deny
+
+With a nonempty allow list, Docker SHALL install a default-deny IPv6 egress chain through `ip6tables` in the anchor network namespace. Loopback and ICMPv6 neighbor discovery types 133, 135 and 136 SHALL pass. IPv6 link-local destinations SHALL be denied under either private-range policy. ULA `fc00::/7` SHALL follow the private-range decision. Every other non-allowlisted IPv6 destination SHALL reach the counted deny, which contributes to `gohan.sandbox.egress_denied` with the IPv4 counter. When `Open` installs firewall chains, a base image without `ip6tables` MUST fail `Open` and leave no workspace. Docker MUST install each family's chain in one administration operation. Docker MUST refuse `Open` when `Egress.Allow` contains more than 16 literal hosts.
+
+With an empty allow list, Docker MUST use `NetworkMode none` without requiring `ip6tables`. If built for an empty list, the IPv4 and IPv6 firewall rules MUST omit private-range and resolver accepts under either private-range policy. The rules still permit loopback and IPv6 neighbor discovery.
+
+#### Scenario: Docker IPv6 default deny
+ID: `sandbox.docker-ipv6-default-deny`
+- WHEN Docker applies either private-range policy with a nonempty allow list
+- THEN IPv6 link-local and non-allowlisted destinations are denied and neighbor discovery remains available
+
+### Requirement: Docker resolver admission
+
+A link-local nameserver MUST NOT earn an ACCEPT rule under any policy. A multicast nameserver MUST NOT earn an ACCEPT rule under `DenyPrivate`. Private, loopback and CGNAT nameservers remain eligible under `DenyPrivate` when the allow list is nonempty.
+
+#### Scenario: Docker resolver link-local refused
+ID: `sandbox.docker-resolver-link-local-refused`
+- WHEN a Docker resolver is link-local under either policy
+- THEN it receives no ACCEPT rule

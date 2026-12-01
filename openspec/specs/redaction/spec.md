@@ -59,7 +59,10 @@ type EraseReport struct {
 	Sessions int
 	Entries  int
 	Outputs  int
+	Grants   int
 	Held     []string
+	BlobRefs []string
+	Memory   []string
 }
 
 type RedactionMap struct {
@@ -80,6 +83,28 @@ type RedactionMaps interface {
 
 func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (EraseReport, error)
 ```
+
+The optional store ports use batch-scoped completion:
+
+```go
+type ErasureCompleter interface {
+	CompleteErasure(ctx context.Context, tenant, subject string, sessionIDs []string) error
+}
+
+type RunErasureCompleter interface {
+	CompleteRunErasure(ctx context.Context, runIDs []string) error
+}
+
+type RedactionMapBatchEraser interface {
+	EraseSessions(ctx context.Context, tenant string, sessions []string) (int, error)
+}
+```
+
+The built-in session logs record removed session IDs and their history blob references until the driver completes their ID-keyed erasure. The built-in run stores record each removed run ID under its session when subject erasure removes the run. PostgreSQL records the ID in the statement that removes the run. `EraseSessions` reports a recorded run ID again while its session is named. After the event log releases the IDs, the driver completes the run record with exactly the IDs that call received. If no event eraser is wired, the driver completes the run record without event erasure. A later captured run ID remains pending. The session log completes its record after the remaining ID-keyed stores succeed. Session completion is keyed by session ID, so a recreated session's newer pending record can be cleared by an earlier call.
+
+A session log that cascades subject erasure uses `SessionErasureDependent` for sessions named in `Deleted`. It uses `DeleteSessionDependents` for other removed sessions and for ordinary delete or purge. A retry receives unfinished IDs again. `BlobRefs` includes removed sessions of every kind, including archived sessions. A session log without `ErasureCompleter` keeps no session record. A run store without `RunErasureCompleter` keeps no run record. A dependent without `SessionErasureDependent` follows the ordinary cascade. A redaction-map store without `RedactionMapBatchEraser` is erased one session at a time.
+
+The retry guarantee covers built-in PostgreSQL and memory session and run stores, including mixed pairings and registered run dependents, with an event eraser. Memory records last only for the process lifetime. Runs started after run deletion and cascade-only sessions outside `Deleted` are not covered.
 
 Placement is fixed in the chains and the harness, not chosen by callers:
 1. **Before the prompt** (assembler): user input, tool results and provider context are redacted under the flow's policy; the model sees stable pseudonyms (same entity → same token within a session, tenant-keyed via `redact.KeySource`), so it can still reason about "the customer" and "the booking".
@@ -141,6 +166,35 @@ ID: `redaction.erase-removes-memory`
 ID: `redaction.residency-enforced-at-build`
 - WHEN a residency-bound tenant's flow can route to a profile in another region
 - THEN `Build` fails naming tenant, profile and regions
+
+### Requirement: Erasure is retry-safe and complete
+
+`EraseSubject` MUST include the subject's pending erasure records in the same batch as newly removed sessions. It MUST refuse before removal when the wired grant store cannot erase grants. It MUST report blob references from every removed session, regardless of kind or archived state. It MUST count removed grants in `EraseReport.Grants`.
+
+#### Scenario: erasure resumes after failure
+ID: `redaction.erasure-resumes-after-failure`
+- WHEN `EraseSubject` fails after session removal and runs again for the subject
+- THEN no run, event, checkpoint, grant or redaction map of those sessions remains and the second report counts them
+
+#### Scenario: erasure resumes after events failure
+ID: `redaction.erasure-resumes-after-events-failure`
+- WHEN event erasure fails after the run store removes the erased sessions' runs and `EraseSubject` runs again for the subject
+- THEN the events of every run either call removed are gone and the run store's and session log's records are clear
+
+#### Scenario: erasure refuses unerasable grants
+ID: `redaction.erasure-refuses-unerasable-grants`
+- WHEN the wired grant store does not implement `GrantEraser`
+- THEN `EraseSubject` fails before any session is removed
+
+#### Scenario: erasure reports archived blobs
+ID: `redaction.erasure-reports-archived-blobs`
+- WHEN the subject owns an archived session holding a blob reference
+- THEN `EraseReport.BlobRefs` names it
+
+#### Scenario: erasure reports grants
+ID: `redaction.erasure-reports-grants`
+- WHEN the subject holds stored grants
+- THEN `EraseReport.Grants` equals their number
 
 ### Requirement: Redaction failure fails closed
 
