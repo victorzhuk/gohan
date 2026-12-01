@@ -223,15 +223,18 @@ func TestRuntimeTurns(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		m := &scriptTurns{}
 		cfg := turnConfig{
-			model: func(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			model: func(mctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 				m.reqs = append(m.reqs, req)
 				return func(yield func(types.ModelChunk, error) bool) {
 					if !yield(turnTextChunk("part"), nil) {
 						return
 					}
 					started <- struct{}{}
-					<-ctx.Done()
-					yield(types.ModelChunk{}, ctx.Err())
+					// Wait on the context the driver passed: the driver checks
+					// that lineage for a controlled stop, and a parent cancels
+					// its children only after it closes its own done channel.
+					<-mctx.Done()
+					yield(types.ModelChunk{}, mctx.Err())
 				}
 			},
 			assemble: turnAssemble(nil),
