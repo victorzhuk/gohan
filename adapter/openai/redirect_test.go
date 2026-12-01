@@ -101,6 +101,46 @@ func TestGenerateKeepsCallerRedirectPolicy(t *testing.T) {
 	}
 }
 
+// wrappingClient embeds a caller client: the provider must treat it as a
+// Transport implementation that owns its redirect behavior, not as an
+// *http.Client to copy.
+type wrappingClient struct {
+	*http.Client
+}
+
+func TestGenerateWrapperTransportOwnsRedirects(t *testing.T) {
+	var targetHits atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+	}))
+	defer target.Close()
+
+	var policyRuns atomic.Int64
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer source.Close()
+
+	caller := source.Client()
+	caller.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		policyRuns.Add(1)
+		return nil
+	}
+
+	p := redirectProvider(t, &wrappingClient{Client: caller}, source.URL)
+	if err := drainErr(p, redirectRequest()); err != nil {
+		t.Fatalf("generate with a wrapper transport that follows redirects: %v", err)
+	}
+	if targetHits.Load() != 1 {
+		t.Errorf("redirect target received %d requests, want 1: the wrapper owns redirect refusal", targetHits.Load())
+	}
+	if caller.CheckRedirect == nil {
+		t.Errorf("caller client CheckRedirect was mutated, want the caller policy untouched")
+	}
+}
+
 type redirectingTransport struct{ calls int }
 
 func (t *redirectingTransport) Do(*http.Request) (*http.Response, error) {

@@ -1,12 +1,17 @@
 package openai_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"runtime"
 	"strings"
 	"testing"
 
 	ssewire "github.com/victorzhuk/gohan/adapter/internal/sse"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/tokens"
 )
 
 // TestStreamTermination pins the deferred commit: a recognized finish
@@ -179,28 +184,157 @@ func TestStreamTermination(t *testing.T) {
 			t.Errorf("final finish %q, want %q", got, types.FinishStop)
 		}
 	})
+
+	t.Run("model.tool-args-stream-cap", func(t *testing.T) {
+		valid := "{\"a\":\"" + strings.Repeat("a", types.MaxToolArgsBytes-8) + "\"}"
+		// toolFrame carries wire-encoded arguments, like argsValid: the
+		// quotes of the argument JSON need the backslash escapes on the
+		// frame so the decoded fragment measures len(valid).
+		wire := strings.ReplaceAll(valid, `"`, `\"`)
+		raw := sse(toolFrame(0, "call-1", "echo", wire), finishFrame("tool_calls", ""), sseDone)
+		log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), compositionRequest("args at the cap"))
+		calls := executable(log)
+		if len(calls) != 1 || calls[0].ID != "call-1" {
+			t.Fatalf("completed calls %v, want one executable call-1", calls)
+		}
+		if string(calls[0].Args) != valid {
+			t.Fatalf("call args %d bytes, want the full %d-byte argument set", len(calls[0].Args), len(valid))
+		}
+		if got := log.finalFinish(); got != types.FinishToolUse {
+			t.Errorf("final finish %q, want %q", got, types.FinishToolUse)
+		}
+		assertSingleUsage(t, log, true)
+
+		over := sse(toolFrame(0, "call-1", "echo", wire), toolFrame(0, "", "", "b"), finishFrame("tool_calls", ""), sseDone)
+		log = drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: over}), compositionRequest("args past the cap"))
+		me := assertSingleErr(t, log)
+		if me.Class != types.ClassPermanent {
+			t.Errorf("class %v, want permanent", me.Class)
+		}
+		if !strings.Contains(me.Error(), `tool call "call-1" carries arguments above the byte cap`) {
+			t.Errorf("error %q does not name the capped call", me.Error())
+		}
+		if calls := executable(log); len(calls) != 0 {
+			t.Errorf("completed calls %v, want none", calls)
+		}
+		if got := log.finalFinish(); got != "" {
+			t.Errorf("final finish %q, want none", got)
+		}
+		assertNoUsage(t, log)
+
+		req := compositionRequest("args past the cap, forced")
+		req.Options.ResponseSchema = json.RawMessage(`{"type":"object"}`)
+		log = drain(t, fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Constrained = true }), &sseTransport{status: 200, raw: over}), req)
+		me = assertSingleErr(t, log)
+		if me.Class != types.ClassPermanent {
+			t.Errorf("forced class %v, want permanent", me.Class)
+		}
+		if !strings.Contains(me.Error(), `tool call "call-1" carries arguments above the byte cap`) {
+			t.Errorf("forced error %q does not name the capped call", me.Error())
+		}
+		if calls := executable(log); len(calls) != 0 {
+			t.Errorf("forced completed calls %v, want none", calls)
+		}
+		assertNoUsage(t, log)
+	})
+
+	t.Run("estimate-retains-no-streamed-text", func(t *testing.T) {
+		base := heapAlloc()
+		p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, reader: &lazyFrames{frames: 128}})
+		var output, grown int64
+		finishes := 0
+		for c, e := range p.Generate(context.Background(), compositionRequest("estimate retains no text")) {
+			if e != nil {
+				t.Fatalf("stream surfaced error %v, want none", e)
+			}
+			if c.Finish == "" {
+				continue
+			}
+			finishes++
+			if c.Usage == nil {
+				t.Fatal("finish chunk carries no usage")
+			}
+			output = int64(c.Usage.OutputTokens)
+			runtime.GC()
+			grown = heapAlloc() - base
+		}
+		if finishes != 1 {
+			t.Fatalf("stream reported %d finish chunks, want one", finishes)
+		}
+		if want := int64(8 + (128<<20)/4); output != want {
+			t.Fatalf("OutputTokens %d, want %d", output, want)
+		}
+		if grown >= 64<<20 {
+			t.Fatalf("heap grew %d bytes across a 128 MiB stream, want the streamed text retained by no path", grown)
+		}
+	})
+}
+
+// heapAlloc reads the live heap; the retention subtests compare its growth
+// against the bytes the stream carried.
+func heapAlloc() int64 {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return int64(ms.HeapAlloc)
+}
+
+// lazyFrames streams one-MiB text frames one at a time, so the fixture
+// never holds the whole body the adapter streams through.
+type lazyFrames struct {
+	frames  int
+	emitted int
+	buf     []byte
+	done    bool
+}
+
+func (l *lazyFrames) Read(p []byte) (int, error) {
+	for len(l.buf) == 0 {
+		if l.emitted >= l.frames {
+			if l.done {
+				return 0, io.EOF
+			}
+			l.buf = append(l.buf, finishFrame("stop", "")...)
+			l.buf = append(l.buf, sseDone...)
+			l.done = true
+			continue
+		}
+		l.buf = append(l.buf[:0], textFrame(strings.Repeat("a", 1<<20))...)
+		l.emitted++
+	}
+	n := copy(p, l.buf)
+	l.buf = l.buf[n:]
+	return n, nil
 }
 
 // TestUsageEstimateReference pins the estimate rule against the shared
 // heuristic: the streamed text and reasoning plus the original request
 // must produce the same counts the sibling provider reports.
 func TestUsageEstimateReference(t *testing.T) {
-	raw := sse(textFrame("hello"), finishFrame("stop", ""), sseDone)
-	log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), types.ModelRequest{
-		Messages: []types.Message{
-			{ID: "probe", Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "conformance probe"}}},
-		},
+	t.Run("fragmented-stream-matches-heuristic", func(t *testing.T) {
+		reference := types.ModelRequest{
+			Messages: []types.Message{
+				{ID: "probe", Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "conformance probe"}}},
+			},
+		}
+		raw := sse(textFrame("hel"), textFrame("lo"), finishFrame("stop", ""), sseDone)
+		log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), reference)
+		u := assertSingleUsage(t, log, true)
+		if u.InputTokens != 14 || u.OutputTokens != 10 {
+			t.Fatalf("usage (%d, %d), want the reference (14, 10)", u.InputTokens, u.OutputTokens)
+		}
+		joined := types.ModelRequest{
+			Messages: []types.Message{{Blocks: []types.Block{types.Text{Text: "hello"}}}},
+		}
+		if want := tokens.Heuristic.Estimate(joined, proofCaps(nil)); u.OutputTokens != want {
+			t.Fatalf("estimated output %d, want the heuristic over the joined text (%d)", u.OutputTokens, want)
+		}
+		if u.KeyID != "fixture-key-1" {
+			t.Errorf("KeyID %q, want fixture-key-1", u.KeyID)
+		}
+		if u.ModelVersion != "served-1" {
+			t.Errorf("ModelVersion %q, want served-1", u.ModelVersion)
+		}
 	})
-	u := assertSingleUsage(t, log, true)
-	if u.InputTokens != 14 || u.OutputTokens != 10 {
-		t.Fatalf("usage (%d, %d), want the reference (14, 10)", u.InputTokens, u.OutputTokens)
-	}
-	if u.KeyID != "fixture-key-1" {
-		t.Errorf("KeyID %q, want fixture-key-1", u.KeyID)
-	}
-	if u.ModelVersion != "served-1" {
-		t.Errorf("ModelVersion %q, want served-1", u.ModelVersion)
-	}
 }
 
 // servedTextFrame streams one content delta naming the model that served it.

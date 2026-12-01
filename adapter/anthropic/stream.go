@@ -10,12 +10,50 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	gohansse "github.com/victorzhuk/gohan/adapter/internal/sse"
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/tokens"
 )
+
+// textTally carries the three inputs the token heuristic reads from text,
+// so a stream is estimated without keeping its text.
+type textTally struct {
+	bytes, nonASCII int
+	head            byte
+	seen            bool
+}
+
+func (t *textTally) add(s string) {
+	t.bytes += len(s)
+	for _, r := range s {
+		if r >= utf8.RuneSelf {
+			t.nonASCII += utf8.RuneLen(r)
+		}
+	}
+	if !t.seen {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			t.head, t.seen = trimmed[0], true
+		}
+	}
+}
+
+// tokens is the heuristic's text rule: JSON-like bytes/3, more than a
+// quarter non-ASCII bytes/2, otherwise bytes/4, rounding up.
+func (t textTally) tokens() int {
+	switch {
+	case t.bytes == 0:
+		return 0
+	case t.head == '{' || t.head == '[':
+		return (t.bytes + 2) / 3
+	case 4*t.nonASCII > t.bytes:
+		return (t.bytes + 1) / 2
+	default:
+		return (t.bytes + 3) / 4
+	}
+}
 
 // blockState owns one content block index: its call identity, its own
 // argument fragments and its lifecycle, so two indices never share an
@@ -36,7 +74,7 @@ type streamState struct {
 	usage        types.Usage
 	usageSeen    bool
 	req          types.ModelRequest
-	streamed     strings.Builder
+	streamed     textTally
 	// stop and stopSeen record the message_delta stop reason; the finish
 	// chunk is owed only at the terminal decision.
 	stop         types.FinishReason
@@ -191,8 +229,8 @@ func emitBatch(st *streamState, yield func(types.ModelChunk, error) bool) bool {
 func (m *Model) reportUsage(st *streamState, keyID string, yield func(types.ModelChunk, error) bool) {
 	output := func() int {
 		return tokens.Heuristic.Estimate(types.ModelRequest{
-			Messages: []types.Message{{Blocks: []types.Block{types.Text{Text: st.streamed.String()}}}},
-		}, m.cfg.Profile.Caps)
+			Messages: []types.Message{{Blocks: []types.Block{types.Text{}}}},
+		}, m.cfg.Profile.Caps) + st.streamed.tokens()
 	}
 	if !st.usageSeen {
 		st.usage.InputTokens = tokens.Heuristic.Estimate(st.req, m.cfg.Profile.Caps)
@@ -282,10 +320,10 @@ func contentBlockDelta(st *streamState, data []byte, yield func(types.ModelChunk
 	}
 	switch payload.Delta.Type {
 	case "text_delta":
-		st.streamed.WriteString(payload.Delta.Text)
+		st.streamed.add(payload.Delta.Text)
 		return yield(types.ModelChunk{Kind: types.DeltaText, Delta: payload.Delta.Text}, nil)
 	case "thinking_delta":
-		st.streamed.WriteString(payload.Delta.Thinking)
+		st.streamed.add(payload.Delta.Thinking)
 		return yield(types.ModelChunk{Kind: types.DeltaReasoning, Delta: payload.Delta.Thinking}, nil)
 	case "signature_delta":
 		raw, err := base64.StdEncoding.DecodeString(payload.Delta.Signature)
@@ -293,12 +331,20 @@ func contentBlockDelta(st *streamState, data []byte, yield func(types.ModelChunk
 			yield(types.ModelChunk{}, decodeErr(err))
 			return false
 		}
-		st.streamed.Write(raw)
+		st.streamed.add(string(raw))
 		return yield(types.ModelChunk{Kind: types.DeltaReasoning, Delta: string(raw)}, nil)
 	case "input_json_delta":
 		b := st.blocks[payload.Index]
 		if b == nil || !b.tool {
 			return true
+		}
+		if b.args.Len()+len(payload.Delta.PartialJSON) > types.MaxToolArgsBytes {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: providerName,
+				Err:      fmt.Errorf("content block %d streamed tool arguments above the byte cap", b.index),
+			})
+			return false
 		}
 		b.args.WriteString(payload.Delta.PartialJSON)
 		if b.forced {
@@ -332,7 +378,7 @@ func contentBlockStop(st *streamState, data []byte, yield func(types.ModelChunk,
 		if args == "" {
 			return true
 		}
-		st.streamed.WriteString(args)
+		st.streamed.add(args)
 		return yield(types.ModelChunk{Kind: types.DeltaText, Delta: args}, nil)
 	}
 	// The ordinary batch stages here: the terminal decision validates the
@@ -399,7 +445,7 @@ func flushOpenBlocks(st *streamState, yield func(types.ModelChunk, error) bool) 
 		}
 		b.emitted = true
 		if b.forced {
-			st.streamed.WriteString(args)
+			st.streamed.add(args)
 			if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: args}, nil) {
 				return false
 			}

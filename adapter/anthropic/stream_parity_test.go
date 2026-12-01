@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -442,6 +444,97 @@ func TestStreamTermination(t *testing.T) {
 			t.Fatalf("finishes %v, want exactly one FinishStop from the multiline frame", finishes)
 		}
 	})
+
+	t.Run("model.tool-args-stream-cap", func(t *testing.T) {
+		valid := "{\"a\":\"" + strings.Repeat("a", types.MaxToolArgsBytes-8) + "\"}"
+		capped := &captureTransport{status: 200, body: sse(
+			compMsgStart(),
+			compToolStart(0, "toolu_c", "search"),
+			compArgsDelta(0, valid),
+			compArgsDelta(0, "b"),
+			compBlockStop(0),
+			compMsgDelta("tool_use"),
+			compStop(),
+		)}
+		chunks, errs := drainAll(newTestModel(t, capped, nil), probeReq())
+		me := soleError(t, errs)
+		if me.Class != types.ClassPermanent {
+			t.Errorf("class %v, want permanent", me.Class)
+		}
+		if !strings.Contains(me.Error(), "content block 0 streamed tool arguments above the byte cap") {
+			t.Errorf("error %q does not name the capped block", me.Error())
+		}
+		if got := executableArgs(chunks); len(got) != 0 {
+			t.Errorf("executable calls %v, want none", got)
+		}
+		for _, c := range chunks {
+			if c.Finish != "" {
+				t.Errorf("finish %q emitted past the cap, want none", c.Finish)
+			}
+			if c.Usage != nil {
+				t.Errorf("usage %+v emitted past the cap, want none", c.Usage)
+			}
+		}
+
+		atCap := &captureTransport{status: 200, body: sse(
+			compMsgStart(),
+			compToolStart(0, "toolu_c", "search"),
+			compArgsDelta(0, valid),
+			compBlockStop(0),
+			compMsgDelta("tool_use"),
+			compStop(),
+		)}
+		chunks, errs = drainAll(newTestModel(t, atCap, nil), probeReq())
+		if len(errs) != 0 {
+			t.Fatalf("stream at the cap surfaced errors %v, want none", errs)
+		}
+		if got := executableArgs(chunks); len(got) != 1 || got[0] != valid {
+			t.Fatalf("executable calls %v, want one call holding the full argument set", got)
+		}
+	})
+
+	t.Run("estimate-retains-no-streamed-text", func(t *testing.T) {
+		events := make([]string, 0, 132)
+		events = append(events, compMsgStart())
+		events = append(events, event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`))
+		for range 128 {
+			events = append(events, textDelta(strings.Repeat("a", 1<<20)))
+		}
+		events = append(events, event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`), compStop())
+		tr := &captureTransport{status: 200, body: sse(events...)}
+		base := heapAlloc()
+		var output, grown int64
+		usageChunks := 0
+		for c, err := range newTestModel(t, tr, nil).Generate(context.Background(), parityRequest()) {
+			if err != nil {
+				t.Fatalf("estimate stream surfaced error %v, want none", err)
+			}
+			if c.Usage == nil {
+				continue
+			}
+			usageChunks++
+			output = int64(c.Usage.OutputTokens)
+			runtime.GC()
+			grown = heapAlloc() - base
+		}
+		if usageChunks != 1 {
+			t.Fatalf("stream reported %d usage chunks, want one", usageChunks)
+		}
+		if want := int64(8 + (128<<20)/4); output != want {
+			t.Fatalf("OutputTokens %d, want %d", output, want)
+		}
+		if grown >= 64<<20 {
+			t.Fatalf("heap grew %d bytes across a 128 MiB stream, want the streamed text retained by no path", grown)
+		}
+	})
+}
+
+// heapAlloc reads the live heap; the retention subtests compare its growth
+// against the bytes the stream carried.
+func heapAlloc() int64 {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return int64(ms.HeapAlloc)
 }
 
 func TestRetryAfterDate(t *testing.T) {

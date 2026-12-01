@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/victorzhuk/gohan/adapter/internal/sse"
 	gohan "github.com/victorzhuk/gohan/core"
@@ -47,6 +48,43 @@ type wireChunk struct {
 	Usage *wireUsage `json:"usage"`
 }
 
+// textTally carries the three inputs the token heuristic reads from text,
+// so a stream is estimated without keeping its text.
+type textTally struct {
+	bytes, nonASCII int
+	head            byte
+	seen            bool
+}
+
+func (t *textTally) add(s string) {
+	t.bytes += len(s)
+	for _, r := range s {
+		if r >= utf8.RuneSelf {
+			t.nonASCII += utf8.RuneLen(r)
+		}
+	}
+	if !t.seen {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			t.head, t.seen = trimmed[0], true
+		}
+	}
+}
+
+// tokens is the heuristic's text rule: JSON-like bytes/3, more than a
+// quarter non-ASCII bytes/2, otherwise bytes/4, rounding up.
+func (t textTally) tokens() int {
+	switch {
+	case t.bytes == 0:
+		return 0
+	case t.head == '{' || t.head == '[':
+		return (t.bytes + 2) / 3
+	case 4*t.nonASCII > t.bytes:
+		return (t.bytes + 1) / 2
+	default:
+		return (t.bytes + 3) / 4
+	}
+}
+
 // toolCall accumulates one streamed tool call: the identity the provider
 // sent and the argument fragments. The fragments stay apart from the
 // identity so a preview never carries an executable argument set.
@@ -54,6 +92,7 @@ type toolCall struct {
 	id        string
 	name      string
 	fragments []string
+	bytes     int
 }
 
 // args joins the accumulated fragments once, when the call completes.
@@ -80,7 +119,7 @@ type streamRun struct {
 
 	served    string
 	finish    string
-	streamed  strings.Builder
+	streamed  textTally
 	pending   map[int]*toolCall
 	order     []int
 	completed []types.ToolUse
@@ -216,7 +255,7 @@ func (r *streamRun) consume(chunk wireChunk) bool {
 			if r.canceled() {
 				return r.reportCancel()
 			}
-			r.streamed.WriteString(choice.Delta.Content)
+			r.streamed.add(choice.Delta.Content)
 			if !r.yield(types.ModelChunk{Kind: types.DeltaText, Delta: choice.Delta.Content}, nil) {
 				return false
 			}
@@ -231,7 +270,7 @@ func (r *streamRun) consume(chunk wireChunk) bool {
 			if r.canceled() {
 				return r.reportCancel()
 			}
-			r.streamed.WriteString(reasoning)
+			r.streamed.add(reasoning)
 			if !r.yield(types.ModelChunk{Kind: types.DeltaReasoning, Delta: reasoning}, nil) {
 				return false
 			}
@@ -248,7 +287,8 @@ func (r *streamRun) consume(chunk wireChunk) bool {
 // preview streams one argument fragment with the identity of its call. The
 // arguments stay empty: a preview carries the identity, never an argument
 // set that could reach tool execution. A forced response previews
-// nothing: its payload surfaces as text.
+// nothing: its payload surfaces as text. The cap stops a hostile endpoint
+// from growing the heap before core can refuse the set.
 func (r *streamRun) preview(delta wireToolCallDelta) bool {
 	if r.canceled() {
 		return r.reportCancel()
@@ -264,6 +304,11 @@ func (r *streamRun) preview(delta wireToolCallDelta) bool {
 	if fragment == "" {
 		return true
 	}
+	if acc.bytes+len(fragment) > types.MaxToolArgsBytes {
+		r.fail(types.ClassPermanent, fmt.Errorf("tool call %q carries arguments above the byte cap", acc.id))
+		return false
+	}
+	acc.bytes += len(fragment)
 	acc.fragments = append(acc.fragments, fragment)
 	if r.forced {
 		return true
@@ -299,7 +344,7 @@ func (r *streamRun) completeBatch() bool {
 			if r.canceled() {
 				return r.reportCancel()
 			}
-			r.streamed.WriteString(string(calls[i].Args))
+			r.streamed.add(string(calls[i].Args))
 			if !r.yield(types.ModelChunk{Kind: types.DeltaText, Delta: string(calls[i].Args)}, nil) {
 				return false
 			}
@@ -401,7 +446,7 @@ func (r *streamRun) terminal(finish types.FinishReason) bool {
 	}
 	use := r.provider.usageFrom(r.wire, r.keyID, version)
 	if use == nil {
-		use = r.provider.estimatedUsage(r.req, r.keyID, version, r.streamed.String())
+		use = r.provider.estimatedUsage(r.req, r.keyID, version, r.streamed)
 	}
 	if use != nil {
 		gohan.CountProviderCalls(r.req.Tools, r.completed, use)
@@ -450,11 +495,11 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usag
 	return use
 }
 
-func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version, streamed string) *types.Usage {
+func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version string, streamed textTally) *types.Usage {
 	caps := p.profile.Caps
 	out := tokens.Heuristic.Estimate(types.ModelRequest{
-		Messages: []types.Message{{Blocks: []types.Block{types.Text{Text: streamed}}}},
-	}, caps)
+		Messages: []types.Message{{Blocks: []types.Block{types.Text{}}}},
+	}, caps) + streamed.tokens()
 	return &types.Usage{
 		InputTokens:  tokens.Heuristic.Estimate(req, caps),
 		OutputTokens: out,

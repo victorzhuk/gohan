@@ -29,7 +29,11 @@ type Config struct {
 	Now           func() time.Time
 }
 
-// Transport performs the provider call; *http.Client satisfies it.
+// Transport performs the provider call; *http.Client satisfies it. Do MUST
+// NOT follow a redirect: the credential rides the request header. An
+// *http.Client with no CheckRedirect is copied with a refusing policy; a
+// client with its own policy and every other implementation own that
+// refusal.
 type Transport interface {
 	Do(*http.Request) (*http.Response, error)
 }
@@ -72,8 +76,8 @@ func New(cfg Config) (*Provider, error) {
 		transport = roundTripperTransport{rt: http.DefaultTransport}
 	}
 	if client, ok := transport.(*http.Client); ok && client.CheckRedirect == nil {
-		// The caller's client is copied, never mutated: a redirect would
-		// replay the bearer key to a target the configuration never chose.
+		// The caller's client is copied, never mutated, so its redirect
+		// policy stays the caller's.
 		c := *client
 		c.CheckRedirect = noRedirects
 		transport = &c
