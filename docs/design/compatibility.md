@@ -13,8 +13,9 @@ Normative process for `github.com/victorzhuk/gohan` and the `adapter/*` modules 
 - Publication evidence, dated 2026-11-15: root `v0.3.0` published (`CHANGELOG.md` `[0.3.0]`, tag `v0.3.0` on origin, module-proxy entry).
 - Publication evidence, dated 2026-11-29: root [`v0.4.0`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.0) and [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1) published. Both versions build in a fresh module via the public Go proxy.
 - Publication evidence, dated 2026-11-29: 15 adapter releases published on GitHub at `d10d9244b1ebee401e15931c172257f44dcd432a`; all 15 pass the [public consumer proof](review-2026-11-29-readiness-findings.md#adapter-publication). PostgreSQL and E2B received no tag.
-
-Current cut target: root `v0.4.2`. It is not yet published or downloadable.
+- On 2026-11-30, root `v0.4.2` published at `f032459`. A fresh consumer downloaded that commit from the public Go proxy, built the root packages and ran the offline quickstart. [Release and consumer evidence](review-2026-11-30-final-grill-findings.md#release-evidence).
+- On 2026-12-02, root [`v0.4.3`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.3) published at `f355fb8`. A fresh public Go proxy consumer built the root packages and ran the quickstart. [Release and consumer evidence](review-2026-11-30-final-grill-findings.md#release-evidence).
+- On 2026-12-02, `adkgo`, `agui`, `anthropic`, `cel`, `docker`, `eino`, `mcp` and `openai` published `v0.1.1` at `f355fb8`. Fresh public Go proxy consumers passed for all eight. Anthropic and OpenAI pin root `v0.4.2`; the other six pin `v0.4.1`. PostgreSQL and E2B remain untagged. [Release and consumer evidence](review-2026-11-30-final-grill-findings.md#release-evidence).
 
 Per-adapter pins, verifier-required roots and statuses are recorded in [architecture §5](architecture.md#5-repository-layout-and-modules). Run `task adapters:verify -- -list` to inspect the current verifier inventory.
 

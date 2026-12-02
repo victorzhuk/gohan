@@ -240,7 +240,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 |---|---|---|---|
 | `adapter/adkgo` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/agui` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/anthropic` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/anthropic` | `v0.4.2` | `v0.4.2` | eligible |
 | `adapter/cel` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/docker` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/e2b` | `v0.2.0` | `v0.2.0` | blocked: needs a live E2B cloud credential (`E2B_API_KEY`) and network transport |
@@ -250,7 +250,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 | `adapter/langfuse` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/lispico` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/mcp` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/openai` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/openai` | `v0.4.2` | `v0.4.2` | eligible |
 | `adapter/openfeature` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/otel` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/postgres` | `v0.4.1` | `v0.4.1` | pending: isolated `TestMigrations` timed out after 10 minutes in hosted CI |
@@ -275,7 +275,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The last recorded published root is `v0.4.1`. `v0.4.2` is the cut target, not publication evidence. A root publication does not publish any adapter. See [compatibility](compatibility.md#versions-and-timeline) for dated publication evidence.
+- The published root is `v0.4.3`. Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
 - `task adapters:verify` checks published dependencies, builds and requires passing conformance events from isolated copies with `GOWORK=off`. CI's `release-verify` job provisions Docker fixtures for the sandbox and store conformance. The task creates no tag or publication. Workspace replacements cannot satisfy it.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.

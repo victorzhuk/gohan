@@ -17,15 +17,15 @@
 
 ## Install
 
-To install root `v0.4.2` from an existing Go module once the version is available:
+Install root `v0.4.3` from an existing Go module.
 
 ```sh
-go get github.com/victorzhuk/gohan/core@v0.4.2
+go get github.com/victorzhuk/gohan/core@v0.4.3
 ```
 
 Import `github.com/victorzhuk/gohan/core` for the framework and `github.com/victorzhuk/gohan/std` for defaults. Optional integrations are separate modules with independent versions. The root release does not publish them.
 
-Before v1, breaking changes are possible. See the [v0.4.2 migration notes](CHANGELOG.md#042---2026-11-30), [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
+Before v1, breaking changes are possible. See the [v0.4.3 migration notes](CHANGELOG.md#043---2026-12-01), [v0.4.2 migration notes](CHANGELOG.md#042---2026-11-30), [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
 
 - [Quickstart](#quickstart)
 - [What is implemented](#what-is-implemented)
@@ -70,29 +70,29 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The latest verified published root is [`v0.4.1`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.1). This checkout prepares `v0.4.2`. Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
+The current published root is [`v0.4.3`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.3). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
-These adapter versions built in fresh modules using the public Go proxy and root `v0.4.1`:
+These adapter versions built in fresh modules using the public Go proxy. Anthropic and OpenAI require root `v0.4.2`; the others require root `v0.4.1`.
 
 | Adapter | Install |
 |---|---|
-| ADK Go | `go get github.com/victorzhuk/gohan/adapter/adkgo@v0.1.0` |
-| AG-UI | `go get github.com/victorzhuk/gohan/adapter/agui@v0.1.0` |
-| Anthropic | `go get github.com/victorzhuk/gohan/adapter/anthropic@v0.1.0` |
-| CEL | `go get github.com/victorzhuk/gohan/adapter/cel@v0.1.0` |
-| Docker | `go get github.com/victorzhuk/gohan/adapter/docker@v0.1.0` |
-| Eino | `go get github.com/victorzhuk/gohan/adapter/eino@v0.1.0` |
+| ADK Go | `go get github.com/victorzhuk/gohan/adapter/adkgo@v0.1.1` |
+| AG-UI | `go get github.com/victorzhuk/gohan/adapter/agui@v0.1.1` |
+| Anthropic | `go get github.com/victorzhuk/gohan/adapter/anthropic@v0.1.1` |
+| CEL | `go get github.com/victorzhuk/gohan/adapter/cel@v0.1.1` |
+| Docker | `go get github.com/victorzhuk/gohan/adapter/docker@v0.1.1` |
+| Eino | `go get github.com/victorzhuk/gohan/adapter/eino@v0.1.1` |
 | HTTP API | `go get github.com/victorzhuk/gohan/adapter/httpapi@v0.1.0` |
 | Jev | `go get github.com/victorzhuk/gohan/adapter/jev@v0.1.0` |
 | Langfuse | `go get github.com/victorzhuk/gohan/adapter/langfuse@v0.1.0` |
 | Lispico | `go get github.com/victorzhuk/gohan/adapter/lispico@v0.1.0` |
-| MCP | `go get github.com/victorzhuk/gohan/adapter/mcp@v0.1.0` |
-| OpenAI | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.0` |
+| MCP | `go get github.com/victorzhuk/gohan/adapter/mcp@v0.1.1` |
+| OpenAI | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.1` |
 | OpenFeature | `go get github.com/victorzhuk/gohan/adapter/openfeature@v0.1.0` |
 | OpenTelemetry | `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.1` |
 | Redis | `go get github.com/victorzhuk/gohan/adapter/redis@v0.1.0` |
 
-All 15 adapter versions from this release wave passed the public Go proxy consumer build and appear above. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
+All 15 listed adapter versions passed public Go proxy consumer builds across their respective release waves. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
 
 ## Task targets
 
