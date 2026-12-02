@@ -9,12 +9,12 @@
 - [x] 5. Cut the root and integration changelog. Verify root tag validation and release notes.
   At `f032459`, tag validation returned `root`. All 1,626 bytes of the extracted notes matched the [published release](https://github.com/victorzhuk/gohan/releases/tag/v0.4.2).
 - [x] 6. Pass the local release floor, including the live M4 spec gate.
-  The candidate passed lint, tooling, short, race, property and full tests, API checks and the live M4 gate. On December 1 the tagged tree also passed the build, security scan, eligible adapter checks, example tests, all 12 example runs and the standalone quickstart. [Release evidence](../../../docs/design/review-2026-11-30-final-grill-findings.md#release-evidence).
+  The candidate passed lint, tooling, short, race, property and full tests, API checks and the live M4 gate. On December 1 the tagged tree also passed the build, security scan, eligible adapter checks, example tests, all 12 example runs and the standalone quickstart. [Release evidence](../../../../docs/design/review-2026-11-30-final-grill-findings.md#release-evidence).
 - [x] 7. Pass candidate PR checks, fast-forward master, and verify push CI on the exact candidate commit.
   [PR #5](https://github.com/victorzhuk/gohan/pull/5) and [master push CI](https://github.com/victorzhuk/gohan/actions/runs/46496545608) passed at `f032459`.
 - [x] 8. Publish the root and eight adapter patch releases. Verify every tag and release.
   Root [`v0.4.2`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.2) published at `f032459`. All eight signed `v0.1.1` adapter tags peel to `f355fb8` locally and on origin. Both release jobs passed for each tag, and all eight published releases matched their notes. Root [`v0.4.3`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.3) remains Latest.
 - [x] 9. Build fresh public Go proxy consumers for the root and all eight adapters.
-  Nine fresh consumers verified the versions at `f355fb8` and built without replacements or direct fallback. Root `v0.4.3` ran the quickstart. Anthropic and OpenAI selected root `v0.4.2`; the other six adapters selected `v0.4.1`. [Consumer evidence](../../../docs/design/review-2026-11-30-final-grill-findings.md#release-evidence).
+  Nine fresh consumers verified the versions at `f355fb8` and built without replacements or direct fallback. Root `v0.4.3` ran the quickstart. Anthropic and OpenAI selected root `v0.4.2`; the other six adapters selected `v0.4.1`. [Consumer evidence](../../../../docs/design/review-2026-11-30-final-grill-findings.md#release-evidence).
 - [x] 10. Commit publication evidence and push it to master.
-- [ ] 11. Validate and archive the change. Record the archive in the implementation order.
+- [x] 11. Validate and archive the change. Record the archive in the implementation order.
