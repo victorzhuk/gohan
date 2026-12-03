@@ -63,7 +63,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `assembly` | Context assembly | 3 |
 | `build` | Strategies and Build | 8 |
 | `cache` | Cache contract | 9 |
-| `chains` | Chains, prompts and Explain | 22 |
+| `chains` | Chains, prompts and Explain | 23 |
 | `context` | Context management | 49 |
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 965 scenarios in `openspec/scenarios.json`.
+Total: 966 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

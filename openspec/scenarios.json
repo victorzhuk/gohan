@@ -4736,5 +4736,6 @@
   "runtime.eino-seed-keeps-empty-turn": {"capability": "runtime", "origin": "ADR-0233", "title": "Eino seed keeps empty turn"},
   "agui.websocket-delivery-bounded": {"capability": "agui", "origin": "ADR-0233", "title": "WebSocket delivery bounded"},
   "languages.negative-budget-refused": {"capability": "languages", "origin": "ADR-0233", "title": "negative budget refused"},
-  "languages.budget-overrun-classified": {"capability": "languages", "origin": "ADR-0233", "title": "budget overrun classified"}
+  "languages.budget-overrun-classified": {"capability": "languages", "origin": "ADR-0233", "title": "budget overrun classified"},
+  "chains.model-step-declares-applies": {"capability": "chains", "origin": "ADR-0235", "title": "model step declares applies"}
 }

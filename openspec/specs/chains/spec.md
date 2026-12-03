@@ -1,6 +1,6 @@
 # Chains, prompts and Explain
 
-Capability: `chains` · Spec v1.1 (ADR-0128) · Source of truth for this capability.
+Capability: `chains` · Spec v1.2 (ADR-0235) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -330,3 +330,17 @@ Chain validation SHALL allow both user positions defined in the chain order.
 ID: `chains.two-user-slots-validate`
 - WHEN a tool chain or model chain holds two `KindUser` steps in the drawn positions
 - THEN validation passes
+
+### Requirement: Model steps apply to every call
+
+`Applies` filters tools by spec and is a tool chain concern; a model step
+governs every model call. `ValidateModelChain` SHALL reject a model chain
+whose step declares a non-nil `Applies` with the error
+`chains: model step %q declares Applies: model steps apply to every call`,
+and `Build` SHALL reject the flow through `ValidateModelChain`, so `Explain`
+only sees admitted chains.
+
+#### Scenario: model step declares applies
+ID: `chains.model-step-declares-applies`
+- WHEN a model chain step carries a non-nil `Applies`
+- THEN `ValidateModelChain` rejects the chain and names the step in the error

@@ -25,9 +25,15 @@ var modelOrderingRules = []orderingRule{
 }
 
 // ValidateModelChain checks a chain against the canonical ordering
-// constraints on model step kinds. An empty chain is valid: a flow built
-// with it calls the raw model.
+// constraints on model step kinds and rejects a model step that declares
+// Applies. An empty chain is valid: a flow built with it calls the raw
+// model.
 func ValidateModelChain(ch ModelChain) error {
+	for _, s := range ch {
+		if s.Applies != nil {
+			return fmt.Errorf("chains: model step %q declares Applies: model steps apply to every call", s.Name)
+		}
+	}
 	pos := make(map[StepKind]int, len(ch))
 	for i, s := range ch {
 		if prev, dup := pos[s.Kind]; dup && s.Kind != KindUser {
