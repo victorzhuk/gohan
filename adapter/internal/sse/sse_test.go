@@ -317,5 +317,48 @@ func TestFrames(t *testing.T) {
 				t.Fatalf("event %d bytes data %q, want a %d byte event and data %q", len(frames[0].Event), frames[0].Data, MaxFrame-1, "v")
 			}
 		})
+
+		t.Run("leading byte order mark is skipped", func(t *testing.T) {
+			cases := []struct {
+				name string
+				r    io.Reader
+			}{
+				{"whole mark", strings.NewReader("\ufeffdata: a\n\n")},
+				{"mark split across reads", &chunkReader{parts: [][]byte{
+					[]byte("\xef"),
+					[]byte("\xbb"),
+					[]byte("\xbfdata: a\n\n"),
+				}}},
+			}
+			for _, tc := range cases {
+				frames, errs := collectReader(tc.r)
+				if len(frames) != 1 || len(errs) != 0 {
+					t.Fatalf("%s: frames %d errs %d, want one frame and no error", tc.name, len(frames), len(errs))
+				}
+				if got := string(frames[0].Data); got != "a" {
+					t.Fatalf("%s: data %q, want %q", tc.name, got, "a")
+				}
+			}
+		})
+
+		t.Run("incomplete mark at the start is content", func(t *testing.T) {
+			frames, errs := collect("\xef\xbbdata: a\n\n")
+			if len(frames) != 0 || len(errs) != 0 {
+				t.Fatalf("frames %d errs %d, want no frame and no error", len(frames), len(errs))
+			}
+		})
+
+		t.Run("mark after the stream start is content", func(t *testing.T) {
+			frames, errs := collect("data: a\n\n\ufeffdata: b\n\ndata: \ufeffc\n\n")
+			if len(frames) != 2 || len(errs) != 0 {
+				t.Fatalf("frames %d errs %d, want two frames and no error", len(frames), len(errs))
+			}
+			if got := string(frames[0].Data); got != "a" {
+				t.Fatalf("first data %q, want %q", got, "a")
+			}
+			if got := string(frames[1].Data); got != "\ufeffc" {
+				t.Fatalf("second data %q, want %q", got, "\ufeffc")
+			}
+		})
 	})
 }

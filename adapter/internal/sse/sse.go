@@ -21,6 +21,9 @@ type Frame struct {
 
 const readSize = 64 << 10
 
+// utf8BOM is the byte order mark stripped from the start of the stream.
+const utf8BOM = "\xef\xbb\xbf"
+
 var candidateNames = [candFresh + 1]string{
 	candData:  "data",
 	candEvent: "event",
@@ -66,14 +69,46 @@ type decoder struct {
 // Frames yields each complete frame in r and stops reading when the
 // consumer stops. Buffers are reused: Frame is valid only until the next
 // iteration step. A read failure or an oversized frame ends the sequence
-// with one error.
+// with one error. One leading UTF-8 byte order mark is stripped.
 func Frames(r io.Reader) iter.Seq2[Frame, error] {
 	return func(yield func(Frame, error) bool) {
 		d := &decoder{cand: candFresh}
 		buf := make([]byte, readSize)
+		// held keeps the leading bytes in buf while they may still
+		// complete the leading byte order mark, so the next read fills the
+		// remainder. atStart stays true until the mark is settled.
+		held := 0
+		atStart := true
 		for {
-			n, rerr := r.Read(buf)
-			for i := 0; i < n; {
+			var n int
+			var rerr error
+			start := 0
+			if atStart {
+				var read int
+				read, rerr = r.Read(buf[held:])
+				n = held + read
+				for start < n && start < len(utf8BOM) && buf[start] == utf8BOM[start] {
+					start++
+				}
+				switch {
+				case start == len(utf8BOM):
+					atStart = false
+				case start < n:
+					// A held byte diverges from the mark: it is content.
+					atStart = false
+					start = 0
+				case rerr != nil:
+					// The stream ended inside the mark: the held bytes are content.
+					atStart = false
+					start = 0
+				default:
+					held = n
+					continue
+				}
+			} else {
+				n, rerr = r.Read(buf)
+			}
+			for i := start; i < n; {
 				if d.pending {
 					d.pending = false
 					if buf[i] == '\n' {
