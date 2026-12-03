@@ -405,6 +405,29 @@ func TestStreamTermination(t *testing.T) {
 		}
 	})
 
+	t.Run("repeated content block index refuses the stream", func(t *testing.T) {
+		tr := &captureTransport{status: 200, body: sse(
+			compMsgStart(),
+			compToolStart(0, "toolu_a", "search"),
+			compArgsDelta(0, `{"q":"one"}`),
+			compToolStart(0, "toolu_b", "search"),
+			compBlockStop(0),
+			compMsgDelta("end_turn"),
+			compStop(),
+		)}
+		chunks, errs := drainAll(newTestModel(t, tr, nil), probeReq())
+		me := soleError(t, errs)
+		if me.Class != types.ClassPermanent {
+			t.Errorf("class %v, want permanent", me.Class)
+		}
+		if got := me.Err.Error(); got != "provider repeated content block index 0" {
+			t.Errorf("error %q, want the repeated index verdict", got)
+		}
+		if got := executableArgs(chunks); len(got) != 0 {
+			t.Errorf("calls %v emitted for a refused stream, want none", got)
+		}
+	})
+
 	t.Run("message stop without a stop reason", func(t *testing.T) {
 		tr := &captureTransport{status: 200, body: sse(compMsgStart(), compStop())}
 		chunks, errs := drainAll(newTestModel(t, tr, nil), probeReq())

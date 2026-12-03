@@ -300,6 +300,14 @@ func contentBlockStart(st *streamState, data []byte, yield func(types.ModelChunk
 	if st.blocks == nil {
 		st.blocks = make(map[int]*blockState)
 	}
+	if _, dup := st.blocks[payload.Index]; dup {
+		yield(types.ModelChunk{}, &types.ModelError{
+			Class:    types.ClassPermanent,
+			Provider: providerName,
+			Err:      fmt.Errorf("provider repeated content block index %d", payload.Index),
+		})
+		return false
+	}
 	st.blocks[payload.Index] = b
 	return true
 }
