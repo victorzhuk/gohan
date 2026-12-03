@@ -8,6 +8,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/toolmanifest"
 )
 
 // ReleaseManifest is the release identity Build computes: a hash per
@@ -41,11 +42,11 @@ func hashString(s string) string {
 }
 
 // computeReleaseManifest hashes what M0 can pin: the configured profile
-// versions, every PromptSet string, the reviewed tool hashes from the
-// pinned manifest when one was supplied, and the referenced prompt
-// bindings the registered flow definitions declare. The absent sections
-// stay empty and named.
-func computeReleaseManifest(profiles map[string]types.ModelProfile, prompts chains.PromptSet, pinned *types.PinnedManifest, refs []PromptRef) ReleaseManifest {
+// versions, every PromptSet string, and the referenced prompt bindings the
+// registered flow definitions declare. The tool hashes come from the
+// admitted tool specs through admitToolManifest; the absent sections stay
+// empty and named.
+func computeReleaseManifest(profiles map[string]types.ModelProfile, prompts chains.PromptSet, refs []PromptRef) ReleaseManifest {
 	m := ReleaseManifest{
 		Models:      map[string]string{},
 		Prompts:     map[string]string{},
@@ -63,27 +64,40 @@ func computeReleaseManifest(profiles map[string]types.ModelProfile, prompts chai
 	for _, ref := range refs {
 		m.Prompts["ref:"+ref.Name+"/"+ref.Label] = hashString(ref.Name + "\x00" + ref.Label)
 	}
-	if pinned != nil {
-		for _, t := range pinned.Tools {
-			m.Tools[t.Name] = t.Hash
-		}
-	}
 	return m
 }
 
-// manifestID combines the resolved matrix and the manifest into the
-// release identity Build reports: a change in either changes the ID.
-func manifestID(m ReleaseManifest, entries []matrixEntry) string {
-	sorted := make([]matrixEntry, len(entries))
-	copy(sorted, entries)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Flow < sorted[j].Flow })
-	b, err := json.Marshal(struct {
-		Manifest ReleaseManifest
-		Matrix   []matrixEntry
-	}{m, sorted})
-	if err != nil {
-		return ""
+// admitToolManifest hashes the tool specs every resolved flow admits and,
+// when a pinned manifest is supplied, holds the pin against those hashes:
+// a pinned tool that no flow admits, or whose admitted hash differs from
+// the pin, fails the build with ErrManifestDrift. Two flows admitting one
+// tool name under different specs fail the same way: the manifest names a
+// tool once.
+func admitToolManifest(native map[string]*resolvedNativeConfig, pinned *types.PinnedManifest) (map[string]string, error) {
+	hashes := make(map[string]string)
+	for _, cfg := range native {
+		for _, spec := range cfg.specs {
+			h := toolmanifest.ToolManifestHash(spec)
+			if prev, seen := hashes[spec.Name]; seen && prev != h {
+				return nil, types.ErrManifestDrift{Tool: spec.Name}
+			}
+			hashes[spec.Name] = h
+		}
 	}
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
+	if pinned == nil {
+		return hashes, nil
+	}
+	names := make([]string, 0, len(pinned.Tools))
+	byName := make(map[string]string, len(pinned.Tools))
+	for _, t := range pinned.Tools {
+		names = append(names, t.Name)
+		byName[t.Name] = t.Hash
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if h, ok := hashes[name]; !ok || h != byName[name] {
+			return nil, types.ErrManifestDrift{Tool: name}
+		}
+	}
+	return hashes, nil
 }

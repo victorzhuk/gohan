@@ -3,14 +3,12 @@
 package std
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/toolmanifest"
 )
 
 // manifestVersion is the pinned-file schema version. Any change to the
@@ -22,15 +20,7 @@ const manifestVersion = 1
 // The algorithm and field set are frozen here; a change is a manifest
 // version bump and a re-review of every pinned set, like a lockfile bump.
 func ToolManifestHash(spec types.ToolSpec) string {
-	h := sha256.Sum256([]byte(strings.Join([]string{
-		spec.Name,
-		spec.Description,
-		string(spec.Schema),
-		fmt.Sprint(int(spec.Effect)),
-		strings.Join(spec.RequiredScopes, ","),
-		fmt.Sprint(int(spec.Trust)),
-	}, "\n")))
-	return hex.EncodeToString(h[:])
+	return toolmanifest.ToolManifestHash(spec)
 }
 
 // PinnedTool is one entry of a pinned manifest.
@@ -43,11 +33,7 @@ type PinnedManifest = types.PinnedManifest
 
 // ManifestOf hashes every spec into a name → hash map.
 func ManifestOf(specs []types.ToolSpec) map[string]string {
-	m := make(map[string]string, len(specs))
-	for _, s := range specs {
-		m[s.Name] = ToolManifestHash(s)
-	}
-	return m
+	return toolmanifest.ManifestOf(specs)
 }
 
 // MarshalManifest renders the pinned file for a tool set, entries sorted

@@ -1,9 +1,13 @@
 package std_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"iter"
 	"testing"
 
+	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
 	std "github.com/victorzhuk/gohan/std"
 )
@@ -41,6 +45,25 @@ func TestToolManifestAndFilter(t *testing.T) {
 
 		if err := std.CheckPinnedManifest(pinnedMap, std.ManifestOf(specs)); err != nil {
 			t.Fatalf("unchanged set must pass: %v", err)
+		}
+
+		stack, err := gohan.Build(
+			gohan.WithModels(manifestBuildModel{profile: types.ModelProfile{
+				Name: "primary",
+				Caps: types.Caps{Tools: true, ParallelTools: true},
+			}}),
+			gohan.WithLimits("agent", types.InteractiveLimits),
+			gohan.WithNativeAgent(gohan.NativeSpec{
+				Request: gohan.FlowRequest{Name: "agent"},
+				Profile: "primary",
+				Tools:   []types.Tool{&manifestBuildTool{spec: specs[0]}},
+			}),
+		)
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if got, want := stack.Manifest().Tools[specs[0].Name], std.ToolManifestHash(specs[0]); got != want {
+			t.Fatalf("manifest hash = %q, want std hash %q", got, want)
 		}
 	})
 
@@ -99,4 +122,20 @@ func names(specs []types.ToolSpec) []string {
 		out = append(out, s.Name)
 	}
 	return out
+}
+
+type manifestBuildModel struct{ profile types.ModelProfile }
+
+func (m manifestBuildModel) Profile() types.ModelProfile { return m.profile }
+
+func (m manifestBuildModel) Generate(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	return func(yield func(types.ModelChunk, error) bool) {}
+}
+
+type manifestBuildTool struct{ spec types.ToolSpec }
+
+func (t *manifestBuildTool) Spec() types.ToolSpec { return t.spec }
+
+func (t *manifestBuildTool) Call(context.Context, json.RawMessage) (types.ToolResult, error) {
+	return types.ToolResult{}, nil
 }

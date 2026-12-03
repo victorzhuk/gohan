@@ -79,46 +79,38 @@ func TestBuildResolvedMatrix(t *testing.T) {
 
 	t.Run("release.id-deterministic", func(t *testing.T) {
 		prompts := chains.PromptSet{FenceOpen: "<fence>", Version: "v1"}
-		pinned := &types.PinnedManifest{Version: 1, Tools: []types.PinnedTool{{Name: "search", Hash: "abc"}}}
-
-		var bufA, bufB bytes.Buffer
-		_, entriesA := matrixStack(t, &bufA)
-		_, entriesB := matrixStack(t, &bufB)
-		idA := manifestID(computeReleaseManifest(testProfiles(), prompts, pinned, nil), entriesA)
-		idB := manifestID(computeReleaseManifest(testProfiles(), prompts, pinned, nil), entriesB)
-		if idA == "" || idA != idB {
+		build := func(ps chains.PromptSet, version string) *Stack {
+			t.Helper()
+			s, err := testBuild(
+				WithModels(fakeModel{profile: testProfile("primary", version, true)}),
+				WithPrompts(ps),
+			)
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			return s
+		}
+		idA := build(prompts, "2026-10-01").Manifest().ID()
+		if idA == "" {
+			t.Fatal("empty manifest ID")
+		}
+		if idB := build(prompts, "2026-10-01").Manifest().ID(); idA != idB {
 			t.Fatalf("identical builds must yield identical IDs: %q vs %q", idA, idB)
 		}
 
 		changed := prompts
 		changed.FenceOpen = "<changed>"
-		if got := manifestID(computeReleaseManifest(testProfiles(), changed, pinned, nil), entriesA); got == idA {
+		if got := build(changed, "2026-10-01").Manifest().ID(); got == idA {
 			t.Error("changing one prompt string must change the ID")
 		}
 
-		otherPinned := &types.PinnedManifest{Version: 1, Tools: []types.PinnedTool{{Name: "search", Hash: "def"}}}
-		if got := manifestID(computeReleaseManifest(testProfiles(), prompts, otherPinned, nil), entriesA); got == idA {
-			t.Error("a changed pinned tool hash must change the ID")
-		}
-
-		fbProfiles := testProfiles()
-		p := fbProfiles["primary"]
-		p.Version = "2026-11-01"
-		fbProfiles["primary"] = p
-		if got := manifestID(computeReleaseManifest(fbProfiles, prompts, pinned, nil), entriesA); got == idA {
+		if got := build(prompts, "2026-11-01").Manifest().ID(); got == idA {
 			t.Error("a changed profile version must change the ID")
-		}
-
-		var bufC bytes.Buffer
-		_, entriesC := matrixStack(t, &bufC)
-		entriesC[0].Structured = "none"
-		if got := manifestID(computeReleaseManifest(testProfiles(), prompts, pinned, nil), entriesC); got == idA {
-			t.Error("a changed resolution must change the ID")
 		}
 	})
 
 	t.Run("manifest names absent sections", func(t *testing.T) {
-		m := computeReleaseManifest(testProfiles(), chains.PromptSet{Version: "v1"}, nil, nil)
+		m := computeReleaseManifest(testProfiles(), chains.PromptSet{Version: "v1"}, nil)
 		for _, section := range []string{"Skills", "Chains", "Definitions"} {
 			if m.Models == nil || m.Prompts == nil || m.Tools == nil {
 				t.Fatalf("manifest sections must be non-nil")

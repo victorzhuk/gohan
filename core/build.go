@@ -341,7 +341,14 @@ func Build(opts ...Option) (*Stack, error) {
 	if err := s.admitDefinitions(&cfg, profiles); err != nil {
 		return nil, err
 	}
-	s.manifest = computeReleaseManifest(profiles, cfg.prompts, cfg.pinned, promptRefs(cfg.native, cfg.foreign))
+	s.manifest = computeReleaseManifest(profiles, cfg.prompts, promptRefs(cfg.native, cfg.foreign))
+	tools, err := admitToolManifest(s.native, cfg.pinned)
+	if err != nil {
+		return nil, fmt.Errorf("build: %w", err)
+	}
+	for name, hash := range tools {
+		s.manifest.Tools[name] = hash
+	}
 	if s.skillSet != nil {
 		for k, v := range s.skillSet.SkillHashes() {
 			s.manifest.Skills[k] = v
