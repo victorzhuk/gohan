@@ -13,6 +13,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/runtime"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -331,4 +332,93 @@ func TestExplainEmptyChains(t *testing.T) {
 			t.Fatalf("messages = %v, want the user input alone", got.Messages)
 		}
 	})
+}
+
+type explainPromptSource struct {
+	prompt types.Prompt
+	err    error
+	calls  *atomic.Int64
+}
+
+func (s explainPromptSource) Prompt(context.Context, string, string) (types.Prompt, error) {
+	if s.calls != nil {
+		s.calls.Add(1)
+	}
+	return s.prompt, s.err
+}
+
+type explainProjection struct{}
+
+func (explainProjection) Project(_ context.Context, h stores.History, _ types.ModelProfile) (stores.History, error) {
+	return h, nil
+}
+
+type explainDetector struct{}
+
+func (explainDetector) Detect(context.Context, []types.Block) ([]types.Span, error) {
+	return nil, nil
+}
+
+func explainBoundPromptStack(t *testing.T, src types.PromptSource) *Stack {
+	t.Helper()
+	spec := nativeSpec("agent", "primary")
+	spec.PromptRef = &PromptRef{Name: "assist", Label: "production"}
+	pure := func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+		return types.ModelRequest{System: in.System}, nil
+	}
+	spec.Assemble = pure
+	spec.Preview = pure
+	s, err := testBuild(
+		WithModels(&explainModel{profile: profile("primary", true)}),
+		WithPrompts(chains.PromptSet{Version: "v1", RepairInstruction: "repair: retry with valid JSON"}),
+		WithPromptSource(src),
+		WithLimits("agent", types.InteractiveLimits),
+		WithNativeAgent(spec),
+	)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return s
+}
+
+func TestExplainBoundPromptUnavailable(t *testing.T) {
+	var calls atomic.Int64
+	src := explainPromptSource{prompt: types.Prompt{Name: "assist", Label: "production", Version: "3", Text: "production prompt body"}, calls: &calls}
+	s := explainBoundPromptStack(t, src)
+	ex := s.Explain("agent")
+	if !strings.Contains(ex.SampleUnavailable, "assist") || !strings.Contains(ex.SampleUnavailable, "production") {
+		t.Fatalf("sample unavailable = %q, want the bound prompt assist/production named", ex.SampleUnavailable)
+	}
+	if !reflect.DeepEqual(ex.Sample, types.ModelRequest{}) {
+		t.Errorf("sample = %+v, want the zero request", ex.Sample)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("prompt source calls = %d, want 0: Explain must not call the prompt source", n)
+	}
+}
+
+func TestExplainProjectionsSkipSample(t *testing.T) {
+	spec := nativeSpec("agent", "primary")
+	spec.ContextPolicy = stores.ContextPolicy{Projections: []stores.Projection{explainProjection{}}}
+	pure := func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+		return types.ModelRequest{System: in.System}, nil
+	}
+	spec.Assemble = pure
+	spec.Preview = pure
+	s, err := testBuild(
+		WithModels(&explainModel{profile: profile("primary", true)}),
+		WithPrompts(chains.PromptSet{Version: "v1", RepairInstruction: "repair: retry with valid JSON"}),
+		WithLimits("agent", types.InteractiveLimits),
+		WithNativeAgent(spec),
+	)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ex := s.Explain("agent")
+	if ex.SampleUnavailable == "" || !strings.Contains(ex.SampleUnavailable, "explainProjection") {
+		t.Fatalf("sample unavailable = %q, want the declared projections named", ex.SampleUnavailable)
+	}
+	if !reflect.DeepEqual(ex.Sample, types.ModelRequest{}) {
+		t.Errorf("sample = %+v, want no sample through declared projections", ex.Sample)
+	}
 }

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/runtime"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -79,6 +81,14 @@ func (s *Stack) Explain(f any) chains.Explanation {
 		ex.SampleUnavailable = "the flow declares no safe preview"
 		return ex
 	}
+	if names := projectionNames(cfg.contextPolicy.Projections); len(names) > 0 {
+		ex.SampleUnavailable = fmt.Sprintf("the flow declares context projections %s; Explain renders no sample through them", strings.Join(names, ", "))
+		return ex
+	}
+	if cfg.promptRef != nil {
+		ex.SampleUnavailable = fmt.Sprintf("the flow binds the prompt %q (label %q); Explain renders no sample from a prompt source", cfg.promptRef.Name, cfg.promptRef.Label)
+		return ex
+	}
 	in := types.AssembleInput{Profile: cfg.profile, System: cfg.instruction, Tools: cfg.specs}
 	req, err := previewAssemble(cfg.preview, context.Background(), in, s.prompts)
 	if err != nil {
@@ -140,4 +150,17 @@ func appliesNames(applies func(types.ToolSpec) bool, specs []types.ToolSpec) []s
 	}
 	sort.Strings(names)
 	return names
+}
+
+// projectionNames types each declared projection so the unavailable sample
+// names what it omits.
+func projectionNames(ps []stores.Projection) []string {
+	if len(ps) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, fmt.Sprintf("%T", p))
+	}
+	return out
 }
