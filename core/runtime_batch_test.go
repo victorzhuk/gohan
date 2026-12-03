@@ -184,6 +184,83 @@ func TestRuntimeBatchProtocol(t *testing.T) {
 		}
 	})
 
+	t.Run("exec error fails the calls it did not run", func(t *testing.T) {
+		g := batchGate(batchDecider{"search": permission.Allow})
+		calls := []types.ToolUse{{ID: "search-a", Name: "search"}, {ID: "search-b", Name: "search"}}
+		report, err := runtime.Batch{
+			Calls:  calls,
+			Limits: bigLimits,
+			Gate:   g,
+			Exec: func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+				if call.ID == "search-b" {
+					return types.ToolResult{}, errors.New("tool runner stopped")
+				}
+				return types.ToolResult{ID: call.ID, Outcome: types.Succeeded}, nil
+			},
+		}.Run(context.Background())
+		if err == nil {
+			t.Fatal("expected the execution error to surface")
+		}
+		if len(report.Results) != 2 {
+			t.Fatalf("got %d results, want 2", len(report.Results))
+		}
+		if report.Results[0].Result.Outcome != types.Succeeded || report.Results[0].Result.ID != "search-a" {
+			t.Fatalf("executed result = %+v, want the accepted Succeeded result", report.Results[0].Result)
+		}
+		res := report.Results[1].Result
+		if res.Outcome != types.Failed || res.Error == nil || res.Error.Kind != types.Permanent {
+			t.Fatalf("unexecuted result = %+v, want Failed(Permanent)", res)
+		}
+		if res.ID != "search-b" {
+			t.Fatalf("unexecuted id = %q, want search-b", res.ID)
+		}
+		if !strings.HasPrefix(res.Error.Message, runtime.NotExecutedPrefix) {
+			t.Fatalf("reason = %q, want the not_executed prefix", res.Error.Message)
+		}
+	})
+
+	t.Run("exec error keeps a structured failure with an empty id", func(t *testing.T) {
+		g := batchGate(batchDecider{"search": permission.Allow})
+		calls := []types.ToolUse{{ID: "search-a", Name: "search"}, {ID: "search-b", Name: "search"}}
+		report, err := runtime.Batch{
+			Calls:  calls,
+			Limits: bigLimits,
+			Gate:   g,
+			Exec: func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+				if call.ID == "search-a" {
+					return types.ToolResult{
+						Outcome: types.Failed,
+						Error:   &types.ToolError{Kind: types.Permanent, Message: "tool rejected the arguments"},
+					}, nil
+				}
+				return types.ToolResult{}, errors.New("tool runner stopped")
+			},
+		}.Run(context.Background())
+		if err == nil {
+			t.Fatal("expected the execution error to surface")
+		}
+		if len(report.Results) != 2 {
+			t.Fatalf("got %d results, want 2", len(report.Results))
+		}
+		kept := report.Results[0].Result
+		if kept.Error == nil || kept.Error.Message != "tool rejected the arguments" {
+			t.Fatalf("structured failure = %+v, want the recorded failure kept", kept)
+		}
+		if strings.HasPrefix(kept.Error.Message, runtime.NotExecutedPrefix) {
+			t.Fatalf("structured failure = %+v, want it kept without the not_executed prefix", kept)
+		}
+		res := report.Results[1].Result
+		if res.Outcome != types.Failed || res.Error == nil || res.Error.Kind != types.Permanent {
+			t.Fatalf("unexecuted result = %+v, want Failed(Permanent)", res)
+		}
+		if res.ID != "search-b" {
+			t.Fatalf("unexecuted id = %q, want search-b", res.ID)
+		}
+		if !strings.HasPrefix(res.Error.Message, runtime.NotExecutedPrefix) {
+			t.Fatalf("reason = %q, want the not_executed prefix", res.Error.Message)
+		}
+	})
+
 	t.Run("runtime.batch-one-result-per-call", func(t *testing.T) {
 		rec := &batchRecorder{}
 		report, err := rec.run(t, batchCalls("search", "wipe", "search"), bigLimits, 0)

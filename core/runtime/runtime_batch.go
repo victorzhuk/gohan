@@ -115,6 +115,18 @@ func (b Batch) Run(ctx context.Context) (BatchReport, error) {
 		report.Results[allowedSlots[j]].Result = res
 	}
 	if err != nil {
+		for _, slot := range allowedSlots {
+			res := report.Results[slot].Result
+			if res.ID != "" || res.Error != nil {
+				continue
+			}
+			call := report.Results[slot].Call
+			report.Results[slot].Result = types.ToolResult{
+				ID:      call.ID,
+				Outcome: types.Failed,
+				Error:   &types.ToolError{Kind: types.Permanent, Message: NotExecutedPrefix + err.Error()},
+			}
+		}
 		return report, err
 	}
 	return report, nil
