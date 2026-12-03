@@ -218,7 +218,7 @@ func (s *Stack) admitDefinitions(cfg *config, profiles map[string]types.ModelPro
 	versions := make(map[string]map[string]struct{}, len(cfg.definitions))
 	admitted := make([]admittedDefinition, len(cfg.definitions))
 	for i, src := range cfg.definitions {
-		def, err := parseDefinitionSource(i, src)
+		def, carried, err := parseDefinitionSource(i, src)
 		if err != nil {
 			return err
 		}
@@ -241,6 +241,13 @@ func (s *Stack) admitDefinitions(cfg *config, profiles map[string]types.ModelPro
 		canonical, err := flowdef.CanonicalJSON(def)
 		if err != nil {
 			return err
+		}
+		if carried {
+			owned, err := flowdef.DecodeJSON(canonical)
+			if err != nil {
+				return fmt.Errorf("definition %q: canonical decode: %w", def.Name, err)
+			}
+			def = owned
 		}
 		sum := sha256.Sum256(canonical)
 		admitted[i] = admittedDefinition{
@@ -419,22 +426,25 @@ func definitionEndpoints(name string, admitted []admittedDefinition, registered 
 }
 
 // parseDefinitionSource resolves one source to a definition: a carried
-// definition wins, otherwise the parser parses the source bytes.
-func parseDefinitionSource(i int, src DefinitionSource) (flowdef.Definition, error) {
+// definition wins, otherwise the parser parses the source bytes. carried
+// reports that the value came from the caller, so admission decodes an
+// owned copy from the canonical encoding.
+func parseDefinitionSource(i int, src DefinitionSource) (flowdef.Definition, bool, error) {
 	hasDef := src.Def.Name != "" || src.Def.Version != "" || len(src.Def.Steps) > 0
 	hasSrc := src.Parser != nil || len(src.Src) > 0
 	switch {
 	case hasDef && hasSrc:
-		return flowdef.Definition{}, fmt.Errorf("definition %q: source carries both a parsed definition and parser source", src.Def.Name)
+		return flowdef.Definition{}, false, fmt.Errorf("definition %q: source carries both a parsed definition and parser source", src.Def.Name)
 	case !hasDef && !hasSrc:
-		return flowdef.Definition{}, fmt.Errorf("definition source %d: carries neither a parsed definition nor parser source", i)
+		return flowdef.Definition{}, false, fmt.Errorf("definition source %d: carries neither a parsed definition nor parser source", i)
 	case !hasDef:
 		if src.Parser == nil {
-			return flowdef.Definition{}, fmt.Errorf("definition source %d: no parser", i)
+			return flowdef.Definition{}, false, fmt.Errorf("definition source %d: no parser", i)
 		}
-		return src.Parser.Parse(src.Src)
+		parsed, err := src.Parser.Parse(src.Src)
+		return parsed, false, err
 	default:
-		return src.Def, nil
+		return src.Def, true, nil
 	}
 }
 

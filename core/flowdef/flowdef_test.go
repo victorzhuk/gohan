@@ -295,3 +295,45 @@ func TestDecodeJSONRefusesTrailingData(t *testing.T) {
 		t.Fatal("want trailing document refused")
 	}
 }
+
+func TestCanonicalDefOwnsInputMemory(t *testing.T) {
+	def := validDef()
+	def.Steps[1].Call.Out.Doc = json.RawMessage(`  { "type" : "object" }  `)
+	def.Steps[5].Switch.Expr = ""
+	def.Steps[5].Switch.Classify = &ClassifyStep{Profile: "support", Labels: []string{"billing", "other"}}
+
+	got, err := canonicalDef(def)
+	if err != nil {
+		t.Fatalf("canonicalDef() error = %v", err)
+	}
+
+	def.Steps[1].Call.Out.Doc[3] = 'X'
+	def.Steps[5].Switch.Classify.Profile = "hacked"
+	def.Steps[5].Switch.Classify.Labels[0] = "hacked"
+	def.Steps[7].Wait.Duration = 99 * time.Second
+	def.Steps[8].Listen.Event = "hacked"
+	def.Steps[9].Raise.Message = "hacked"
+	def.Steps[2].Do[0].Set.Expr = "hacked"
+
+	if gotDoc := string(got.Steps[1].Call.Out.Doc); gotDoc != `{"type":"object"}` {
+		t.Errorf("canonical Doc = %s, want the compacted copy", gotDoc)
+	}
+	if got.Steps[5].Switch.Classify.Profile != "support" {
+		t.Errorf("canonical Classify.Profile = %q, want %q", got.Steps[5].Switch.Classify.Profile, "support")
+	}
+	if labels := got.Steps[5].Switch.Classify.Labels; labels[0] != "billing" || labels[1] != "other" {
+		t.Errorf("canonical Labels = %v, want [billing other]", labels)
+	}
+	if got.Steps[7].Wait.Duration != 1500*time.Millisecond {
+		t.Errorf("canonical Wait.Duration = %v, want 1.5s", got.Steps[7].Wait.Duration)
+	}
+	if got.Steps[8].Listen.Event != "tick" {
+		t.Errorf("canonical Listen.Event = %q, want %q", got.Steps[8].Listen.Event, "tick")
+	}
+	if got.Steps[9].Raise.Message != "done" {
+		t.Errorf("canonical Raise.Message = %q, want %q", got.Steps[9].Raise.Message, "done")
+	}
+	if got.Steps[2].Do[0].Set.Expr != "1" {
+		t.Errorf("canonical nested Set.Expr = %q, want %q", got.Steps[2].Do[0].Set.Expr, "1")
+	}
+}

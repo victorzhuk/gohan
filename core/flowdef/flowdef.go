@@ -276,6 +276,15 @@ func canonicalStep(s Step) (Step, error) {
 			}
 			sw.Cases = cases
 		}
+		if sw.Classify != nil {
+			cls := *sw.Classify
+			if cls.Labels != nil {
+				labels := make([]string, len(cls.Labels))
+				copy(labels, cls.Labels)
+				cls.Labels = labels
+			}
+			sw.Classify = &cls
+		}
 		s.Switch = &sw
 	}
 	if s.Try != nil {
@@ -287,6 +296,22 @@ func canonicalStep(s Step) (Step, error) {
 			return Step{}, err
 		}
 		s.Try = &try
+	}
+	if s.Wait != nil {
+		wait := *s.Wait
+		s.Wait = &wait
+	}
+	if s.Listen != nil {
+		listen := *s.Listen
+		s.Listen = &listen
+	}
+	if s.Set != nil {
+		set := *s.Set
+		s.Set = &set
+	}
+	if s.Raise != nil {
+		raise := *s.Raise
+		s.Raise = &raise
 	}
 	return s, nil
 }

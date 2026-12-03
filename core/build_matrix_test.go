@@ -184,6 +184,48 @@ func TestBuildMatrix(t *testing.T) {
 	})
 }
 
+func TestBuildOwnsCarriedDefinition(t *testing.T) {
+	def := flowdef.Definition{
+		Name:    "checkout",
+		Version: "1",
+		Steps: []flowdef.Step{{
+			ID:    "deny",
+			Kind:  flowdef.StepRaise,
+			Raise: &flowdef.RaiseStep{Message: "checkout is not implemented"},
+		}},
+	}
+	s, err := testBuild(
+		WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
+		WithDefinitions(DefinitionSource{Def: def}),
+		WithDefinitionCompiler(stubCompiler),
+	)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	retained := s.definitions["checkout"].versions["1"].def
+	wantHash := s.Manifest().Definitions["checkout@1"]
+
+	shared := def.Steps
+	shared[0].ID = "tampered"
+	shared[0].Raise = &flowdef.RaiseStep{Message: "tampered"}
+	def.Steps = append(def.Steps, flowdef.Step{
+		ID:    "extra",
+		Kind:  flowdef.StepRaise,
+		Raise: &flowdef.RaiseStep{Message: "extra"},
+	})
+
+	if len(retained.Steps) != 1 {
+		t.Fatalf("admitted definition holds %d steps, want 1", len(retained.Steps))
+	}
+	if retained.Steps[0].ID != "deny" || retained.Steps[0].Raise.Message != "checkout is not implemented" {
+		t.Fatalf("admitted definition followed the caller's edit: id %q message %q",
+			retained.Steps[0].ID, retained.Steps[0].Raise.Message)
+	}
+	if got := s.Manifest().Definitions["checkout@1"]; got != wantHash {
+		t.Fatalf("manifest hash changed after the caller edited its value: %q vs %q", got, wantHash)
+	}
+}
+
 func testProfiles() map[string]types.ModelProfile {
 	return map[string]types.ModelProfile{
 		"primary": testProfile("primary", "2026-10-01", true),
