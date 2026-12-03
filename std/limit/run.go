@@ -82,6 +82,10 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
 						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						if callCtx.Err() != nil && ctx.Err() == nil {
+							yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
+							return
+						}
 						yield(chunk, cerr)
 						return
 					}

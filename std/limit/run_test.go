@@ -12,6 +12,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/retry"
 )
 
 var testPricing = types.Pricing{Input: 0.01, Output: 0.02}
@@ -137,6 +138,29 @@ func TestRunLimits(t *testing.T) {
 				t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxWallClock}", err)
 			}
 		})
+	})
+
+	t.Run("a retry sleep cut by the wall clock reports MaxWallClock", func(t *testing.T) {
+		start := time.Now()
+		synctest.Test(t, func(t *testing.T) {
+			st := chains.NewLimitsState()
+			ctx := chains.WithLimitsState(context.Background(), st)
+			mw := Limits(types.RunLimits{MaxWallClock: 100 * time.Millisecond}, testPricing)
+			transient := &types.ModelError{Class: types.ClassTransient, Provider: "test", RetryAfter: 2 * time.Second}
+			model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(yield func(types.ModelChunk, error) bool) {
+					yield(types.ModelChunk{}, transient)
+				}
+			}
+			err := collect(mw(retry.RetryAfter()(model))(ctx, types.ModelRequest{}))
+			var over *types.LimitExceededError
+			if !errors.As(err, &over) || over.Limit != "MaxWallClock" {
+				t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxWallClock}", err)
+			}
+		})
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("test took %v, want under 5s", elapsed)
+		}
 	})
 
 	t.Run("passing MaxTurns records the counter and does not refuse", func(t *testing.T) {
