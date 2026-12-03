@@ -12,6 +12,17 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
 - `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
+- `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
+
+## [0.4.5] - 2026-12-03
+
+### Root module
+
+#### Fixed
+
+- Recovered native runs enforce the inherited wall-clock budget saved at suspension.
+- Recovered primary runs use the configured consolidation and terminal evaluation. Recovery sends terminal notices to the run's stored endpoint.
+- `Cancel` reaches a live resumed run even when the runs store cannot look up a run by session. The memory store accepts cancellation in `Resuming` as well as `Running`.
 
 ## [0.4.4] - 2026-12-03
 
@@ -487,7 +498,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.4...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/victorzhuk/gohan/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/victorzhuk/gohan/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/victorzhuk/gohan/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/victorzhuk/gohan/compare/v0.4.1...v0.4.2
