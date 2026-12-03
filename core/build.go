@@ -373,6 +373,9 @@ func Build(opts ...Option) (*Stack, error) {
 			s.manifest.Definitions[name+"@"+version] = compiled.hash
 		}
 	}
+	if s.releaseID == "" {
+		s.releaseID = s.manifest.ID()
+	}
 	logger := cfg.logger
 	if logger == nil {
 		logger = slog.Default()

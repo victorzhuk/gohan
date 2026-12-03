@@ -125,8 +125,25 @@ func TestCostTagsForwarded(t *testing.T) {
 		if want := 100 * pricing.Input; cost.value < want-1e-9 || cost.value > want+1e-9 {
 			t.Errorf("cost value = %v, want %v", cost.value, want)
 		}
-		if len(cost.attrs) != 1 || cost.attrs[0].Key != types.KeyFlow || cost.attrs[0].Value != "chat" {
-			t.Errorf("cost attrs = %+v, want only flow=chat", cost.attrs)
+		var flows, releases int
+		for _, a := range cost.attrs {
+			switch a.Key {
+			case types.KeyFlow:
+				flows++
+				if a.Value != "chat" {
+					t.Errorf("flow attr = %q, want chat", a.Value)
+				}
+			case types.KeyRelease:
+				releases++
+				if want := stack.Manifest().ID(); a.Value != want {
+					t.Errorf("release attr = %q, want manifest ID %q", a.Value, want)
+				}
+			default:
+				t.Errorf("unexpected cost attr %s=%q", a.Key, a.Value)
+			}
+		}
+		if flows != 1 || releases != 1 {
+			t.Errorf("cost attrs = %+v, want exactly one %s and one %s label", cost.attrs, types.KeyFlow, types.KeyRelease)
 		}
 	})
 }
