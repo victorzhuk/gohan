@@ -117,6 +117,26 @@ func TestEventLog(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("non-positive capacity keeps the default", func(t *testing.T) {
+		s := NewMemoryEventLog(WithMemoryEventLogCapacity(0))
+		ctx := t.Context()
+		for i := range 2 {
+			if err := s.Append(ctx, "run-0", Event{Payload: types.LimitWarning{Limit: "tokens", Ratio: float64(i)}}); err != nil {
+				t.Fatalf("append %d: %v", i, err)
+			}
+		}
+		var seqs []int64
+		for e, err := range s.Read(ctx, "run-0", 0) {
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			seqs = append(seqs, e.Meta.Seq)
+		}
+		if !slices.Equal(seqs, []int64{1, 2}) {
+			t.Fatalf("seqs with capacity 0 = %v, want [1 2]", seqs)
+		}
+	})
 }
 
 func TestEventLogExpireWrappedRing(t *testing.T) {

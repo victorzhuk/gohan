@@ -111,6 +111,9 @@ func NewMemoryEventLog(opts ...MemoryEventLogOption) *MemoryEventLog {
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.capacity <= 0 {
+		s.capacity = DefaultEventLogCapacity
+	}
 	return s
 }
 
