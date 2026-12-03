@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -171,6 +172,158 @@ func compModel(t *testing.T, fx *compFixture) *Model {
 		t.Fatalf("New: %v", err)
 	}
 	return m
+}
+
+// compDetachedModel builds the fixture model with no fixture server; the
+// caller wires the client and transport the model talks to.
+func compDetachedModel(t *testing.T, mutate func(*Config)) *Model {
+	t.Helper()
+	cfg := Config{
+		Endpoint: "https://gohan.invalid/v1/messages",
+		APIKey:   "test" + "-key",
+		KeyID:    "test-key-1",
+		Profile: types.ModelProfile{
+			Name:    "claude-composition",
+			Version: "claude-composition-1",
+			Caps: types.Caps{
+				Tools:            true,
+				Constrained:      true,
+				Streaming:        true,
+				Cache:            types.CacheExplicit,
+				CacheBreakpoints: 2,
+			},
+		},
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	m, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return m
+}
+
+// gatedStreamTransport answers one 200 event stream per request. The body
+// serves the head events, stalls for pause on the caller's clock before
+// the terminal events, and aborts the read when the request context ends,
+// so a whole-call client timeout is visible.
+type gatedStreamTransport struct {
+	head  []byte
+	tail  []byte
+	pause time.Duration
+}
+
+type gatedStreamBody struct {
+	tr     *gatedStreamTransport
+	req    *http.Request
+	off    int
+	paused bool
+	err    error
+}
+
+func (t *gatedStreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       &gatedStreamBody{tr: t, req: r},
+		Request:    r,
+	}, nil
+}
+
+func (b *gatedStreamBody) Read(p []byte) (int, error) {
+	if b.err != nil {
+		return 0, b.err
+	}
+	if b.off < len(b.tr.head) {
+		n := copy(p, b.tr.head[b.off:])
+		b.off += n
+		return n, nil
+	}
+	if !b.paused {
+		b.paused = true
+		select {
+		case <-time.After(b.tr.pause):
+		case <-b.req.Context().Done():
+			b.err = b.req.Context().Err()
+			return 0, b.err
+		}
+	}
+	if b.off >= len(b.tr.head)+len(b.tr.tail) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.tr.tail[b.off-len(b.tr.head):])
+	b.off += n
+	return n, nil
+}
+
+func (b *gatedStreamBody) Close() error { return nil }
+
+// TestDefaultClientStreamsGatedStream witnesses the default client's body
+// read under modelled time: a stream that stalls mid-body past the old
+// two-minute whole-call cap resumes and completes with usage, while a
+// timeout client cut by the same stall fails at its cap.
+func TestDefaultClientStreamsGatedStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := compTextEvents("done")
+		const pause = 3 * time.Minute
+		tr := &gatedStreamTransport{
+			head:  sse(events[:2]...),
+			tail:  sse(events[2:]...),
+			pause: pause,
+		}
+		mDefault := compDetachedModel(t, nil)
+		mDefault.hc.Transport = tr
+		mCapped := compDetachedModel(t, func(c *Config) {
+			c.Client = &http.Client{Timeout: 2 * time.Minute, Transport: tr}
+		})
+
+		start := time.Now()
+		defaultDone := make(chan []types.ModelChunk, 1)
+		defaultErrs := make(chan []error, 1)
+		cappedErrs := make(chan []error, 1)
+		go func() {
+			chunks, errs := drainAll(mDefault, parityRequest())
+			defaultDone <- chunks
+			defaultErrs <- errs
+		}()
+		go func() {
+			_, errs := drainAll(mCapped, parityRequest())
+			cappedErrs <- errs
+		}()
+		// The bubble main blocks on the results, so the modelled clock
+		// advances through the stall: the capped client is cut at its
+		// two-minute cap, the default client resumes when the pause ends.
+		errs := <-cappedErrs
+		chunks := <-defaultDone
+		if elapsed := time.Since(start); elapsed < pause {
+			t.Fatalf("modelled elapsed time %v, want at least the %v stall advanced", elapsed, pause)
+		}
+
+		if defaultErrs := <-defaultErrs; len(defaultErrs) != 0 {
+			t.Fatalf("default-client stream surfaced errors %v, want none", defaultErrs)
+		}
+		if u := soleUsage(t, chunks); u.OutputTokens != 5 {
+			t.Errorf("OutputTokens %d, want the reported 5", u.OutputTokens)
+		}
+
+		if len(errs) == 0 {
+			t.Fatal("timeout client survived a stall past its whole-call cap, want a cut")
+		}
+		me, ok := errors.AsType[*types.ModelError](errs[0])
+		if !ok {
+			t.Fatalf("capped-stream error = %v (%T), want a *types.ModelError", errs[0], errs[0])
+		}
+		if me.Class != types.ClassTransient {
+			t.Errorf("Class = %v, want ClassTransient for a whole-call cut", me.Class)
+		}
+		if !errors.Is(errs[0], context.DeadlineExceeded) {
+			t.Errorf("error %v does not carry context.DeadlineExceeded", errs[0])
+		}
+	})
 }
 
 func compAssemble(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {

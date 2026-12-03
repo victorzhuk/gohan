@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -82,8 +83,24 @@ func TestRedirectCarriesNoCredential(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		if m.hc.Timeout <= 0 {
-			t.Error("default client has no timeout backstop")
+		if m.hc.Timeout != 0 {
+			t.Error("default client sets a whole-call timeout, want none")
+		}
+		tr, ok := m.hc.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("default client transport = %T, want *http.Transport", m.hc.Transport)
+		}
+		if tr.DialContext == nil {
+			t.Fatal("default transport has no dialer")
+		}
+		if defaultDialer.Timeout != 30*time.Second {
+			t.Errorf("dial timeout %v, want 30s", defaultDialer.Timeout)
+		}
+		if tr.TLSHandshakeTimeout != 30*time.Second {
+			t.Errorf("TLS handshake timeout %v, want 30s", tr.TLSHandshakeTimeout)
+		}
+		if tr.ResponseHeaderTimeout != 2*time.Minute {
+			t.Errorf("response header timeout %v, want 2m", tr.ResponseHeaderTimeout)
 		}
 
 		_, err = collectChunks(t.Context(), m, probeReq())

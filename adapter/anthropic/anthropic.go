@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -82,19 +83,27 @@ func credentialSource(cfg Config) (types.ProviderKeySource, error) {
 	return nil, fmt.Errorf("anthropic: no credential configured: %w", types.ErrNoProviderKey)
 }
 
-// defaultSendTimeout bounds one provider call on a client the caller did
-// not configure.
-const defaultSendTimeout = 2 * time.Minute
+// defaultDialer bounds the dial phase of the default client's transport;
+// the dialer lives inside DialContext, so the clock stays here where the
+// timeout tests can read it.
+var defaultDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 
 func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // servedClient returns the client the adapter serves calls on. The
 // credential travels in the request header, so a redirect would replay it
 // to a target the configuration never chose; the first response is the
-// verdict. A caller-supplied client keeps its own timeout.
+// verdict. The default client bounds the connection phases only: dial
+// 30 s, TLS handshake 30 s, response header 2 m. The body read follows the
+// call context, so a stream lives as long as the caller allows.
+// A caller-supplied client keeps its own timeout.
 func servedClient(cfg Config) *http.Client {
 	if cfg.Client == nil {
-		return &http.Client{Timeout: defaultSendTimeout, CheckRedirect: noRedirects}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = defaultDialer.DialContext
+		tr.TLSHandshakeTimeout = 30 * time.Second
+		tr.ResponseHeaderTimeout = 2 * time.Minute
+		return &http.Client{Transport: tr, CheckRedirect: noRedirects}
 	}
 	if cfg.Client.CheckRedirect != nil {
 		return cfg.Client
