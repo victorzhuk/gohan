@@ -27,7 +27,8 @@ const MaxToolArgsBytes = 1 << 20
 
 // ValidateToolArgs rejects arguments that are not a strict JSON object:
 // malformed syntax, duplicate member names, invalid UTF-8, a non-object
-// top level, or a value above MaxToolArgsBytes. The decoder's default
+// top level, trailing data after the object, or a value above
+// MaxToolArgsBytes. The decoder's default
 // options reject duplicate names, so no separate name-tracking pass is
 // needed.
 func ValidateToolArgs(args jsontext.Value) error {
@@ -62,7 +63,26 @@ func ValidateToolArgs(args jsontext.Value) error {
 			Message: "tool arguments are not valid JSON: " + err.Error(),
 		}
 	}
+	if rest := args[d.InputOffset():]; !jsonSpaceOnly(rest) {
+		return &ToolArgsError{
+			Reason:  "syntax",
+			Message: "tool arguments hold more than one JSON value",
+		}
+	}
 	return nil
+}
+
+// jsonSpaceOnly reports whether b holds nothing but the whitespace the
+// JSON grammar allows between values.
+func jsonSpaceOnly(b []byte) bool {
+	for _, c := range b {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // ArgsErrorResult renders a validation failure as the failed tool result the

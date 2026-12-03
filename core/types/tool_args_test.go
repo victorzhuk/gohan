@@ -96,6 +96,28 @@ func TestToolArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("trailing data is syntax", func(t *testing.T) {
+		for _, args := range []jsontext.Value{
+			jsontext.Value(`{"a":1} {"b":2}`),
+			jsontext.Value(`{"a":1}garbage`),
+		} {
+			err := ValidateToolArgs(args)
+			var argsErr *ToolArgsError
+			if err == nil || !asToolArgsError(err, &argsErr) {
+				t.Fatalf("ValidateToolArgs(%s) = %v, want *ToolArgsError", args, err)
+			}
+			if argsErr.Reason != "syntax" {
+				t.Fatalf("Reason = %q, want syntax", argsErr.Reason)
+			}
+		}
+	})
+
+	t.Run("trailing whitespace passes", func(t *testing.T) {
+		if err := ValidateToolArgs(jsontext.Value("{\"a\":1} \t\n\r")); err != nil {
+			t.Fatalf("ValidateToolArgs() = %v, want nil", err)
+		}
+	})
+
 	t.Run("arguments cap", func(t *testing.T) {
 		prefix := `{"a":"`
 		suffix := "\"}"
