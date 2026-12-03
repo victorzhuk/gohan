@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -108,28 +109,39 @@ func retryAfter(header http.Header, now time.Time) (time.Duration, bool) {
 	if d, ok := types.ParseRetryAfter(header, now); ok {
 		return d, true
 	}
-	for name, fallback := range map[string]string{
-		"X-Ratelimit-Reset-Tokens":   "1ms",
-		"X-Ratelimit-Reset-Requests": "1ms",
-		"X-Ratelimit-Reset":          "1ms",
+	for _, name := range []string{
+		"X-Ratelimit-Reset-Tokens",
+		"X-Ratelimit-Reset-Requests",
+		"X-Ratelimit-Reset",
 	} {
 		v := strings.TrimSpace(header.Get(name))
 		if v == "" {
 			continue
 		}
-		if d, ok := parseReset(v, fallback); ok {
+		if d, ok := parseReset(v); ok {
 			return d, true
 		}
 	}
 	return 0, false
 }
 
-func parseReset(v, unit string) (time.Duration, bool) {
+// parseReset accepts a positive duration or seconds value that fits in a
+// time.Duration. Zero, negative, non-finite, sub-nanosecond and overflowing
+// values are invalid and yield no delay.
+func parseReset(v string) (time.Duration, bool) {
 	if d, err := time.ParseDuration(v); err == nil {
+		if d <= 0 {
+			return 0, false
+		}
 		return d, true
 	}
-	if secs, err := strconv.ParseFloat(v, 64); err == nil {
-		return time.Duration(secs * float64(time.Second)), true
+	secs, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0, false
 	}
-	return 0, false
+	ns := secs * float64(time.Second)
+	if !(ns >= 1 && ns < float64(math.MaxInt64)) {
+		return 0, false
+	}
+	return time.Duration(ns), true
 }

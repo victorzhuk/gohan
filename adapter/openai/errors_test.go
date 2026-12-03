@@ -131,6 +131,30 @@ func TestMapResponseErrorEnvelope(t *testing.T) {
 			wantCode:  "rate_limit_error",
 		},
 		{
+			name:      "negative reset header yields no delay",
+			status:    429,
+			body:      `{"error":{"message":"Slow down.","type":"rate_limit_error"}}`,
+			header:    http.Header{"X-Ratelimit-Reset-Requests": []string{"-3"}},
+			wantClass: types.ClassRateLimited,
+			wantCode:  "rate_limit_error",
+		},
+		{
+			name:      "zero reset header yields no delay",
+			status:    429,
+			body:      `{"error":{"message":"Slow down.","type":"rate_limit_error"}}`,
+			header:    http.Header{"X-Ratelimit-Reset-Tokens": []string{"0"}},
+			wantClass: types.ClassRateLimited,
+			wantCode:  "rate_limit_error",
+		},
+		{
+			name:      "overflowing reset header yields no delay",
+			status:    429,
+			body:      `{"error":{"message":"Slow down.","type":"rate_limit_error"}}`,
+			header:    http.Header{"X-Ratelimit-Reset": []string{"1e30"}},
+			wantClass: types.ClassRateLimited,
+			wantCode:  "rate_limit_error",
+		},
+		{
 			name:      "numeric code stays permanent at 400",
 			status:    400,
 			body:      `{"error":{"message":"No access.","type":"insufficient_quota","code":429}}`,
@@ -202,6 +226,45 @@ func TestMapResponseErrorEnvelope(t *testing.T) {
 			}
 			if me.RetryAfter != tc.wantRetry {
 				t.Errorf("RetryAfter = %v, want %v", me.RetryAfter, tc.wantRetry)
+			}
+		})
+	}
+}
+
+// TestRetryResetRejectsInvalidDelays pins that a reset header only yields a
+// positive delay that fits in a time.Duration; zero, negative, non-finite
+// and overflowing values are invalid.
+func TestRetryResetRejectsInvalidDelays(t *testing.T) {
+	now := time.Unix(0, 0)
+	cases := []struct {
+		name   string
+		header string
+		value  string
+		want   time.Duration
+	}{
+		{"negative seconds", "X-Ratelimit-Reset-Requests", "-3", 0},
+		{"zero seconds", "X-Ratelimit-Reset-Tokens", "0", 0},
+		{"zero duration", "X-Ratelimit-Reset", "0s", 0},
+		{"not a number", "X-Ratelimit-Reset", "NaN", 0},
+		{"positive infinity", "X-Ratelimit-Reset", "Inf", 0},
+		{"overflowing seconds", "X-Ratelimit-Reset", "1e30", 0},
+		{"fractional seconds", "X-Ratelimit-Reset", "2.5", 2500 * time.Millisecond},
+		{"duration", "X-Ratelimit-Reset", "1ms", time.Millisecond},
+		{"near-bound fractional seconds", "X-Ratelimit-Reset", "9223372036.8547754", time.Duration(9223372036)*time.Second + 854774784},
+		{"sub-nanosecond seconds", "X-Ratelimit-Reset", "1e-12", 0},
+		{"overflow-boundary seconds", "X-Ratelimit-Reset", "9223372036.8547763824", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := retryAfter(http.Header{tc.header: []string{tc.value}}, now)
+			if tc.want == 0 {
+				if ok {
+					t.Errorf("retryAfter(%q) accepted %v, want no delay", tc.value, got)
+				}
+				return
+			}
+			if !ok || got != tc.want {
+				t.Errorf("retryAfter(%q) = (%v, %v), want (%v, true)", tc.value, got, ok, tc.want)
 			}
 		})
 	}
