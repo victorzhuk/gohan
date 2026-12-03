@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -513,4 +514,202 @@ func TestPostgres(t *testing.T) {
 			t.Fatalf("Preempted(10) = %d rows (%v), want legacy run-l and run-p with the human approval filtered out", len(out), out)
 		}
 	})
+
+	t.Run("HeartbeatSessionLockBeforeRowLock", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		base := time.Now().Truncate(time.Microsecond)
+		type clockStamp struct {
+			phase int
+			at    time.Time
+		}
+		var (
+			mu       sync.Mutex
+			phase    int
+			clockLog []clockStamp
+		)
+		hbEntered := make(chan struct{})
+		releaseHB := make(chan struct{})
+		var hbOnce, releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseHB) }) }
+		clk := func() time.Time {
+			mu.Lock()
+			p := phase
+			var at time.Time
+			switch p {
+			case 1:
+				at = base.Add(600 * time.Millisecond)
+			case 2:
+				at = base.Add(1200 * time.Millisecond)
+			default:
+				at = base
+			}
+			clockLog = append(clockLog, clockStamp{phase: p, at: at})
+			mu.Unlock()
+			if p == 1 {
+				hbOnce.Do(func() { close(hbEntered) })
+				<-releaseHB
+			}
+			return at
+		}
+		db := newDB(t, "hb_row_lock", postgres.WithClock(clk))
+		runs := newPgRuns(t, db)
+		const sess = "s-hb-lock"
+		l := seedRun(t, ctx, runs, sess, "run-a", time.Second)
+
+		var hbLease stores.Lease
+		var hbErr error
+		hbDone := make(chan struct{})
+		var startLease stores.Lease
+		var startErr error
+		startDone := make(chan struct{})
+		// Every exit path releases the blocked heartbeat and joins both
+		// workers, so no goroutine outlives the subtest.
+		defer func() {
+			release()
+			select {
+			case <-hbDone:
+			case <-time.After(30 * time.Second):
+				t.Error("heartbeat worker never finished")
+			}
+			select {
+			case <-startDone:
+			case <-time.After(30 * time.Second):
+				t.Error("start worker never finished")
+			}
+		}()
+
+		mu.Lock()
+		phase = 1
+		mu.Unlock()
+		go func() {
+			defer close(hbDone)
+			hbLease, hbErr = runs.Heartbeat(ctx, l)
+		}()
+		<-hbEntered
+
+		mu.Lock()
+		phase = 2
+		mu.Unlock()
+		go func() {
+			defer close(startDone)
+			startLease, startErr = runs.Start(ctx, stores.Run{SessionID: sess, RunID: "run-b"}, time.Hour)
+		}()
+
+		// The concurrent admission must block on the session advisory lock
+		// the heartbeat holds. An admission that completes while the
+		// heartbeat is inside its transaction means the renewal ran
+		// without the lock.
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			select {
+			case <-startDone:
+				t.Fatalf("start admitted run-b while the heartbeat held the session lease: err = %v, lease = %+v", startErr, startLease)
+			default:
+			}
+			keyed, total := advisoryWaiters(t, ctx, db, sess)
+			if keyed > 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("start never waited on the session advisory lock: keyed waiters = %d, advisory waiters = %d", keyed, total)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		release()
+		<-hbDone
+		<-startDone
+
+		if hbErr != nil {
+			t.Fatalf("heartbeat run-a: %v", hbErr)
+		}
+		if !errors.Is(startErr, types.ErrRunActive) {
+			t.Fatalf("start err = %v, want ErrRunActive while the renewed run-a lease holds the session", startErr)
+		}
+		if !strings.Contains(startErr.Error(), "run-a") {
+			t.Fatalf("start err = %v, want the live owner run-a named", startErr)
+		}
+		if _, err := runs.ByID(ctx, "run-b"); !errors.Is(err, stores.ErrRunNotFound) {
+			t.Fatalf("refused run-b lookup err = %v, want ErrRunNotFound", err)
+		}
+		if !runs.SessionLeaseActive(ctx, sess) {
+			t.Fatal("renewed run-a must hold the only live session lease")
+		}
+
+		// The stamped clock order: the heartbeat stamped the renewal
+		// before the admission read the session, and the renewed expiry
+		// still covers the admission instant.
+		mu.Lock()
+		log := append([]clockStamp(nil), clockLog...)
+		mu.Unlock()
+		hbIdx, startIdx := -1, -1
+		for i, s := range log {
+			if s.phase == 1 && hbIdx < 0 {
+				hbIdx = i
+			}
+			if s.phase == 2 && startIdx < 0 {
+				startIdx = i
+			}
+		}
+		if hbIdx < 0 || startIdx < 0 {
+			t.Fatalf("clock log = %+v, want a heartbeat stamp and an admission stamp", log)
+		}
+		if hbIdx >= startIdx {
+			t.Fatalf("clock log = %+v, want the heartbeat stamp before the admission stamp", log)
+		}
+		if !log[startIdx].at.Equal(base.Add(1200 * time.Millisecond)) {
+			t.Fatalf("admission stamp = %s, want %s", log[startIdx].at, base.Add(1200*time.Millisecond))
+		}
+
+		var heartbeatAt, leaseExpires time.Time
+		if err := db.Pool().QueryRow(ctx,
+			`SELECT heartbeat_at, lease_expires FROM run_record WHERE run_id = $1`, "run-a",
+		).Scan(&heartbeatAt, &leaseExpires); err != nil {
+			t.Fatalf("read run-a stamps: %v", err)
+		}
+		if !heartbeatAt.Equal(base.Add(600 * time.Millisecond)) {
+			t.Fatalf("run-a heartbeat stamp = %s, want %s", heartbeatAt, base.Add(600*time.Millisecond))
+		}
+		if !leaseExpires.Equal(base.Add(1600 * time.Millisecond)) {
+			t.Fatalf("run-a lease expiry = %s, want %s", leaseExpires, base.Add(1600*time.Millisecond))
+		}
+		if !hbLease.Expires.Equal(base.Add(1600 * time.Millisecond)) {
+			t.Fatalf("heartbeat lease expiry = %s, want %s", hbLease.Expires, base.Add(1600*time.Millisecond))
+		}
+		if !log[startIdx].at.Before(leaseExpires) {
+			t.Fatalf("admission stamp %s must fall inside the renewed lease %s", log[startIdx].at, leaseExpires)
+		}
+
+		// Exactly one live lease in the session: the renewed run-a.
+		live := count(t, db, `SELECT count(*) FROM run_record
+			WHERE session_id = $1 AND state IN ($2::smallint, $3::smallint)
+			  AND lease_expires IS NOT NULL AND lease_expires > $4::timestamptz`,
+			sess, int(stores.Running), int(stores.Resuming), base.Add(1200*time.Millisecond))
+		if live != 1 {
+			t.Fatalf("live leases in session %s = %d, want exactly one", sess, live)
+		}
+	})
+}
+
+// advisoryWaiters counts the backends blocked on a session advisory lock.
+// The store takes it as pg_advisory_xact_lock(hashtext(session_id)), so the
+// waiters of one session carry the key derived from that hash. keyed counts
+// the waiters on this session's lock; total counts every advisory waiter in
+// the database.
+func advisoryWaiters(t *testing.T, ctx context.Context, db *postgres.DB, sessionID string) (keyed, total int) {
+	t.Helper()
+	err := db.Pool().QueryRow(ctx,
+		`SELECT
+			count(*) FILTER (WHERE l.classid = (((hashtext($1::text)::bigint) >> 32) & 4294967295)::oid
+			                 AND l.objid = ((hashtext($1::text)::bigint) & 4294967295)::oid),
+			count(*)
+		 FROM pg_locks l
+		 WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+		   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+		sessionID).Scan(&keyed, &total)
+	if err != nil {
+		t.Fatalf("advisory waiter probe: %v", err)
+	}
+	return keyed, total
 }

@@ -302,7 +302,9 @@ func (s *Runs) Start(ctx context.Context, r stores.Run, ttl time.Duration) (stor
 }
 
 // Heartbeat refreshes the lease by store time; an expired or foreign lease
-// refuses the refresh.
+// refuses the refresh. The session advisory lock precedes the run row
+// lock, matching Start's order, so a renewal cannot extend a lease past a
+// concurrent admission decision for the same session.
 func (s *Runs) Heartbeat(ctx context.Context, l stores.Lease) (stores.Lease, error) {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
@@ -310,6 +312,13 @@ func (s *Runs) Heartbeat(ctx context.Context, l stores.Lease) (stores.Lease, err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 
+	sessionID, err := s.sessionOf(ctx, txConn{tx}, l.RunID)
+	if err != nil {
+		return stores.Lease{}, fmt.Errorf("heartbeat run %s: %w", l.RunID, err)
+	}
+	if err := lockSession(ctx, txConn{tx}, sessionID); err != nil {
+		return stores.Lease{}, fmt.Errorf("heartbeat run %s: %w", l.RunID, err)
+	}
 	tsExpr, tsArgs := s.db.clockExpr(2)
 	r, now, err := scanRunRowStamp(tx.QueryRow(ctx,
 		`SELECT `+runColumns+`, `+tsExpr+` FROM run_record WHERE run_id = $1 FOR UPDATE`,
