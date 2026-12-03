@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -135,11 +136,12 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 		if !ok {
 			return fmt.Errorf("flow %q: profile %q not configured", name, spec.Profile)
 		}
-		if err := checkSuccessorOptions(name, spec.ModelOptions, profiles[spec.Profile], profiles); err != nil {
+		static := cloneModelOptions(spec.ModelOptions)
+		if err := checkSuccessorOptions(name, static, profiles[spec.Profile], profiles); err != nil {
 			return err
 		}
 		req := spec.Request
-		if key, ok := governedExtraKey(spec.ModelOptions.Extra); ok {
+		if key, ok := governedExtraKey(static.Extra); ok {
 			return fmt.Errorf("flow %q: %w", name, types.ErrExtraGovernedKey{Key: key})
 		}
 		req.Tools = toolSpecs(spec.Tools)
@@ -176,8 +178,8 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 		if err != nil {
 			return err
 		}
-		if plan.Structured == StructuredConstrained && len(spec.ModelOptions.ResponseSchema) > 0 {
-			if err := types.ValidateStrictSchema(spec.ModelOptions.ResponseSchema); err != nil {
+		if plan.Structured == StructuredConstrained && len(static.ResponseSchema) > 0 {
+			if err := types.ValidateStrictSchema(static.ResponseSchema); err != nil {
 				return fmt.Errorf("flow %q: %w", name, err)
 			}
 		}
@@ -185,8 +187,8 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			return err
 		}
 		assemble := spec.Assemble
-		if assemble != nil && staticOptionsSet(spec.ModelOptions) {
-			opts := spec.ModelOptions
+		if assemble != nil && staticOptionsSet(static) {
+			opts := static
 			assemble = func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 				req, err := spec.Assemble(ctx, in)
 				if err != nil {
@@ -197,8 +199,8 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			}
 		}
 		preview := spec.Preview
-		if preview != nil && staticOptionsSet(spec.ModelOptions) {
-			opts := spec.ModelOptions
+		if preview != nil && staticOptionsSet(static) {
+			opts := static
 			preview = func(ctx context.Context, in types.AssembleInput) (types.ModelRequest, error) {
 				req, err := spec.Preview(ctx, in)
 				if err != nil {
@@ -277,7 +279,7 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			plan:               plan,
 			request:            req,
 			instruction:        cloneBlocks(spec.Instruction),
-			promptRef:          spec.PromptRef,
+			promptRef:          clonePromptRef(spec.PromptRef),
 			tools:              cloneTools(spec.Tools),
 			specs:              req.Tools,
 			clients:            clients,
@@ -292,9 +294,9 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			controlWait:        s.controlWait,
 			verifier:           verifier,
 			redactor:           redactor,
-			redactionPolicy:    redactionPolicy,
+			redactionPolicy:    cloneRedactionPolicy(redactionPolicy),
 			memoryPolicy:       spec.MemoryPolicy,
-			contextPolicy:      spec.ContextPolicy,
+			contextPolicy:      cloneContextPolicy(spec.ContextPolicy),
 			compactionFallback: fallback,
 			compactionCount:    count,
 			contextGuard:       guard,
@@ -471,4 +473,46 @@ func cloneModelChain(ch chains.ModelChain) chains.ModelChain {
 	out := make(chains.ModelChain, len(ch))
 	copy(out, ch)
 	return out
+}
+
+// cloneModelOptions copies the static option values the resolved
+// configuration retains: the caller keeps owning the spec's pointer, byte
+// slice and map and may change them after Build.
+func cloneModelOptions(o types.ModelOptions) types.ModelOptions {
+	clone := o
+	if o.Temperature != nil {
+		clone.Temperature = new(*o.Temperature)
+	}
+	clone.ResponseSchema = append(json.RawMessage(nil), o.ResponseSchema...)
+	clone.Extra = maps.Clone(o.Extra)
+	return clone
+}
+
+// clonePromptRef copies the reference into a fresh value so the resolved
+// configuration never aliases the spec's pointer.
+func clonePromptRef(r *PromptRef) *PromptRef {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	return &c
+}
+
+// cloneRedactionPolicy copies the policy's slices; detector values stay
+// shared.
+func cloneRedactionPolicy(p types.RedactionPolicy) types.RedactionPolicy {
+	return types.RedactionPolicy{
+		Detectors: slices.Clone(p.Detectors),
+		Mode:      p.Mode,
+		Preserve:  slices.Clone(p.Preserve),
+	}
+}
+
+// cloneContextPolicy copies the projection list; projection values stay
+// shared.
+func cloneContextPolicy(p stores.ContextPolicy) stores.ContextPolicy {
+	return stores.ContextPolicy{
+		Projections: slices.Clone(p.Projections),
+		Compactor:   p.Compactor,
+	}
 }

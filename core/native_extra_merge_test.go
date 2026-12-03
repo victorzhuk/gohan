@@ -45,7 +45,7 @@ func TestNativeExtraMerge(t *testing.T) {
 			return types.ModelRequest{}, nil
 		}
 		opts := assembled(build(spec))
-		if opts.MaxTokens != 512 || opts.Temperature != &staticTemp || opts.ToolChoice != types.ToolChoiceAuto {
+		if opts.MaxTokens != 512 || opts.Temperature == nil || *opts.Temperature != staticTemp || opts.ToolChoice != types.ToolChoiceAuto {
 			t.Fatalf("options = %+v, want static fields merged", opts)
 		}
 		if opts.Extra["top_p"] != 0.9 || opts.Extra["user_tag"] != "flow" {

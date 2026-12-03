@@ -2,8 +2,10 @@ package gohan
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"iter"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -218,4 +220,101 @@ func TestNativeConversationDefinitionMutationDoesNotChangeExecution(t *testing.T
 	if finished != 1 || done == 0 {
 		t.Errorf("tool results %d, done %d, want 1 result and a done", finished, done)
 	}
+}
+
+func TestNativeSnapshotOwnsSpecValues(t *testing.T) {
+	tool := &fakeNativeTool{spec: types.ToolSpec{Name: "search", Executor: types.ByHarness}}
+	spec := nativeSpec("agent", "primary")
+	spec.Tools = []types.Tool{tool}
+	wantTemp := 0.7
+	wantSchema := `{"type":"object","additionalProperties":false,"required":[]}`
+	spec.ModelOptions = types.ModelOptions{
+		MaxTokens:      256,
+		Temperature:    new(wantTemp),
+		ResponseSchema: json.RawMessage(wantSchema),
+		Extra:          map[string]any{"top_k": float64(5)},
+	}
+	spec.PromptRef = &PromptRef{Name: "assist", Label: "production"}
+	spec.ContextPolicy = stores.ContextPolicy{Projections: []stores.Projection{explainProjection{}}}
+	pure := func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+		return types.ModelRequest{System: in.System}, nil
+	}
+	spec.Assemble = pure
+	spec.Preview = pure
+	redaction := types.RedactionPolicy{
+		Detectors: []types.Detector{explainDetector{}},
+		Mode:      types.HMACToken,
+		Preserve:  []types.EntityKind{types.EntityEmail},
+	}
+	s, err := testBuild(
+		WithModels(&explainModel{profile: profile("primary", true)}),
+		WithPrompts(chains.PromptSet{Version: "v1", RepairInstruction: "repair: retry with valid JSON"}),
+		WithPromptSource(explainPromptSource{prompt: types.Prompt{Name: "assist", Label: "production", Version: "3", Text: "production prompt body"}}),
+		WithRedactionPolicy(redaction),
+		WithLimits("agent", types.InteractiveLimits),
+		WithNativeAgent(spec),
+	)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	cfg, ok := s.resolvedNative("agent")
+	if !ok {
+		t.Fatal("flow not resolved")
+	}
+	before, err := cfg.assemble(context.Background(), types.AssembleInput{})
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+
+	*spec.ModelOptions.Temperature = 0.1
+	spec.ModelOptions.ResponseSchema[1] = 'x'
+	spec.ModelOptions.Extra["top_k"] = float64(99)
+	spec.PromptRef.Name = "renamed"
+	spec.PromptRef.Label = "staging"
+	spec.ContextPolicy.Projections[0] = mutatedProjection{}
+	redaction.Detectors[0] = mutatedDetector{}
+	redaction.Preserve[0] = types.EntityPhone
+
+	after, err := cfg.assemble(context.Background(), types.AssembleInput{})
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("assembled request after spec mutation = %+v, want the build-time request %+v", after, before)
+	}
+	if after.Options.Temperature == nil {
+		t.Error("assembled request after spec mutation carries no temperature")
+	} else if *after.Options.Temperature != wantTemp {
+		t.Errorf("assembled temperature after spec mutation = %v, want %v", *after.Options.Temperature, wantTemp)
+	}
+	if string(after.Options.ResponseSchema) != wantSchema {
+		t.Errorf("assembled response schema after spec mutation = %s, want %s", after.Options.ResponseSchema, wantSchema)
+	}
+	if got := after.Options.Extra["top_k"]; got != float64(5) {
+		t.Errorf("assembled extra top_k after spec mutation = %v, want 5", got)
+	}
+	if cfg.promptRef.Name != "assist" || cfg.promptRef.Label != "production" {
+		t.Errorf("resolved prompt ref = %s/%s, want assist/production", cfg.promptRef.Name, cfg.promptRef.Label)
+	}
+	if len(cfg.contextPolicy.Projections) != 1 || cfg.contextPolicy.Projections[0] != stores.Projection(explainProjection{}) {
+		t.Errorf("resolved projections = %+v, want the build-time projection", cfg.contextPolicy.Projections)
+	}
+	if len(cfg.redactionPolicy.Detectors) != 1 || cfg.redactionPolicy.Detectors[0] != types.Detector(explainDetector{}) {
+		t.Errorf("resolved detectors = %+v, want the build-time detector", cfg.redactionPolicy.Detectors)
+	}
+	if len(cfg.redactionPolicy.Preserve) != 1 || cfg.redactionPolicy.Preserve[0] != types.EntityEmail {
+		t.Errorf("resolved preserve = %+v, want [email]", cfg.redactionPolicy.Preserve)
+	}
+}
+
+type mutatedProjection struct{}
+
+func (mutatedProjection) Project(_ context.Context, h stores.History, _ types.ModelProfile) (stores.History, error) {
+	return h, nil
+}
+
+type mutatedDetector struct{}
+
+func (mutatedDetector) Detect(context.Context, []types.Block) ([]types.Span, error) {
+	return nil, nil
 }
