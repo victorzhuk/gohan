@@ -15,8 +15,8 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-// bridgeSentinel is the error identity the imported tool wraps.
-var bridgeSentinel = errors.New("bridge: sentinel failure")
+// errBridgeSentinel is the error identity the imported tool wraps.
+var errBridgeSentinel = errors.New("bridge: sentinel failure")
 
 // countingTool is an imported eino InvokableTool that counts Info calls
 // and invocations and reports a scripted reply or error.
@@ -226,13 +226,13 @@ func TestForeignToolBridge(t *testing.T) {
 	})
 
 	t.Run("runtime.foreign-tool-error-identity", func(t *testing.T) {
-		tl := &countingTool{runErr: fmt.Errorf("wrapped: %w", bridgeSentinel)}
+		tl := &countingTool{runErr: fmt.Errorf("wrapped: %w", errBridgeSentinel)}
 		got, err := NewForeignTool(ctx, tl, types.ToolSpec{Name: "echo"})
 		if err != nil {
 			t.Fatalf("construct: %v", err)
 		}
 		_, err = got.Call(ctx, json.RawMessage(`{}`))
-		if !errors.Is(err, bridgeSentinel) {
+		if !errors.Is(err, errBridgeSentinel) {
 			t.Fatalf("errors.Is(sentinel) = false for %v", err)
 		}
 	})

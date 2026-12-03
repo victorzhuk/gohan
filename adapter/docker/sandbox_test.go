@@ -45,7 +45,7 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open from ref %s: %v", ref, err)
 	}
-	defer restored.Close(ctx)
+	defer func() { _ = restored.Close(ctx) }()
 	got, err := restored.Get(ctx, "/tmp/keeper.txt")
 	if err != nil {
 		t.Fatalf("get from restored: %v", err)

@@ -29,7 +29,7 @@ func NewClient(baseImage string) (*Client, error) {
 	if baseImage == "" {
 		baseImage = DefaultBaseImage
 	}
-	api, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	api, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("docker: build client: %w", err)
 	}

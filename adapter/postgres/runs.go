@@ -240,7 +240,7 @@ func (s *Runs) Start(ctx context.Context, r stores.Run, ttl time.Duration) (stor
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("start run %s: %w", r.RunID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	tenant := s.tenant(ctx)
 	if r.OperationID != "" {
@@ -310,7 +310,7 @@ func (s *Runs) Heartbeat(ctx context.Context, l stores.Lease) (stores.Lease, err
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("heartbeat run %s: %w", l.RunID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	sessionID, err := s.sessionOf(ctx, txConn{tx}, l.RunID)
 	if err != nil {
@@ -414,7 +414,7 @@ func (s *Runs) Resuming(ctx context.Context, runID string, ttl time.Duration) (s
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("resume run %s: %w", runID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	sessionID, err := s.sessionOf(ctx, txConn{tx}, runID)
 	if err != nil {
@@ -486,7 +486,7 @@ func (s *Runs) ResumingCheckpoint(ctx context.Context, runID string, t types.Res
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("resume checkpoint %s: %w", runID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	sessionID, err := s.sessionOf(ctx, txConn{tx}, runID)
 	if err != nil {
@@ -604,7 +604,7 @@ func (s *Runs) Reclaim(ctx context.Context, r stores.Run, ttl time.Duration) (st
 	if err != nil {
 		return stores.Lease{}, fmt.Errorf("reclaim run %s: %w", r.RunID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	sessionID, err := s.sessionOf(ctx, txConn{tx}, r.RunID)
 	if err != nil {
@@ -691,7 +691,7 @@ func (s *Runs) Signal(ctx context.Context, runID string, sig stores.Signal) erro
 	if err != nil {
 		return fmt.Errorf("signal run %s: %w", runID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	var state stores.RunState
 	err = tx.QueryRow(ctx, `SELECT state FROM run_record WHERE run_id = $1`, runID).Scan(&state)
@@ -730,7 +730,7 @@ func (s *Runs) Drain(ctx context.Context, l stores.Lease) ([]stores.Signal, erro
 	if err != nil {
 		return nil, fmt.Errorf("drain run %s: %w", l.RunID, err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	r, err := scanRunRow(tx.QueryRow(ctx, `SELECT `+runColumns+` FROM run_record WHERE run_id = $1 FOR UPDATE`, l.RunID))
 	if errors.Is(err, pgx.ErrNoRows) {

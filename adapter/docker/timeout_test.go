@@ -37,12 +37,12 @@ func TestExecTimeoutKill(t *testing.T) {
 		if err != nil {
 			t.Skipf("docker daemon unavailable: %v", err)
 		}
-		defer sb.c.Close()
+		defer func() { _ = sb.c.Close() }()
 		w, err := sb.Open(ctx, "", types.SandboxPolicy{MaxExecTime: 2 * time.Second})
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
-		defer w.Close(ctx)
+		defer func() { _ = w.Close(ctx) }()
 
 		start := time.Now()
 		res, err := w.Exec(ctx, types.ExecRequest{Argv: []string{"sleep", "30"}})

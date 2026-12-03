@@ -414,7 +414,7 @@ func (s *SessionLog) SetControl(ctx context.Context, sessionID string, control s
 	if err != nil {
 		return fmt.Errorf("set session %s control: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	// Admission follows the target value: ControlHandoffRequested is the
 	// outcome of a run the principal was already admitted to, so it
@@ -459,7 +459,7 @@ func (s *SessionLog) Append(ctx context.Context, sessionID string, expectedVersi
 	if err != nil {
 		return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	plan, err := s.appendLocked(ctx, tx, sessionID, expectedVersion, msgs)
 	if err != nil {
@@ -925,7 +925,7 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
@@ -1278,7 +1278,7 @@ func (s *SessionLog) materializeSessionCursor(ctx context.Context, cursorID stri
 	if err != nil {
 		return fmt.Errorf("list sessions: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO session_cursor (cursor_id, tenant, subject, filters, created_at, expires_at)
 		 VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -1452,7 +1452,7 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 	if err != nil {
 		return fmt.Errorf("update session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {

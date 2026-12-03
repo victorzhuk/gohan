@@ -11,7 +11,7 @@ func TestClientConnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	if c.BaseImage() != DefaultBaseImage {
 		t.Fatalf("base image = %q, want default %q", c.BaseImage(), DefaultBaseImage)
 	}

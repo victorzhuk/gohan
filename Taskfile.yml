@@ -82,9 +82,23 @@ tasks:
 
   lint:
     desc: Run linters (extra flags after --)
+    vars:
+      MODFMT: '{{"{{.Dir}}"}}'
     cmds:
       - golangci-lint run {{.CLI_ARGS}}
       - go run ./tools/lintbudget
+      - |
+        set -euo pipefail
+        inventory="$(go list -m -f '{{.MODFMT}}')"
+        [ -n "$inventory" ] || { echo "lint: empty module inventory" >&2; exit 1; }
+        root="$(pwd)"
+        for dir in $inventory; do
+          case "$dir" in
+            "$root" | "$root/examples" | "$root/adapter/redis") continue ;;
+          esac
+          echo "lint: $dir"
+          (cd "$dir" && golangci-lint run -c "$root/.golangci.yml" ./... {{.CLI_ARGS}}) || exit $?
+        done
       - golangci-lint run -c examples/.golangci.yml ./examples/... {{.CLI_ARGS}}
       - go run ./tools/examplelint
       - go -C adapter/postgres run ./internal/lint/cmd/pgtxlint ../../examples/...

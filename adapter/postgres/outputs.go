@@ -54,7 +54,7 @@ func (s *Outputs) Put(ctx context.Context, ri types.RunInfo, content []types.Blo
 	if err != nil {
 		return "", fmt.Errorf("output put: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 	if err := lockRefsTx(ctx, tx, []string{ref}); err != nil {
 		return "", fmt.Errorf("output put: %w", err)
 	}
@@ -97,7 +97,7 @@ func (s *Outputs) EraseSubject(ctx context.Context, tenant, subject string) (int
 	if err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 	refs, err := claimedRefsTx(ctx, tx,
 		`SELECT ref FROM output_claim WHERE tenant = $1 AND subject = $2
 		 UNION SELECT ref FROM output_legacy_claim WHERE tenant = $1 AND subject = $2`,
@@ -138,7 +138,7 @@ func (s *Outputs) DeleteSessionDependents(ctx context.Context, sessionID string)
 	if err != nil {
 		return fmt.Errorf("delete outputs of session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 	if err := s.deleteSessionDependentsTx(ctx, tx, sessionID); err != nil {
 		return err
 	}

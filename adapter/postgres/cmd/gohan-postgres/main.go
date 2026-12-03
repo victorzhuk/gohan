@@ -27,7 +27,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err := run(context.Background(), os.Args[2:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "gohan-postgres:", err)
+		_, _ = fmt.Fprintln(os.Stderr, "gohan-postgres:", err)
 		os.Exit(1)
 	}
 }
@@ -40,10 +40,10 @@ func verb() string {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: gohan-postgres migrate -dsn <url> [-schema <name>] [-target <version>] [-min-reader <version>]")
-	fmt.Fprintln(w, "usage: gohan-postgres maintain -dsn <url> [-schema <name>] [-window <days>] [-retention <duration>] [-reap-batch <n>] [-max-reap-batches <n>]")
-	fmt.Fprintln(w, "usage: gohan-postgres history-backfill -dsn <url> [-schema <name>] [-batch <n>] [-max-batches <n>] [-session <id>]")
-	fmt.Fprintln(w, "usage: gohan-postgres history-reconcile -dsn <url> [-schema <name>] [-session <id>]")
-	fmt.Fprintln(w, "usage: gohan-postgres history-cutover -dsn <url> [-schema <name>] -confirm-legacy-stopped")
-	fmt.Fprintln(w, "usage: gohan-postgres history-reconstruct -dsn <url> [-schema <name>] [-session <id>] [-verify]")
+	_, _ = fmt.Fprintln(w, "usage: gohan-postgres migrate -dsn <url> [-schema <name>] [-target <version>] [-min-reader <version>]")
+	_, _ = fmt.Fprintln(w, "usage: gohan-postgres maintain -dsn <url> [-schema <name>] [-window <days>] [-retention <duration>] [-reap-batch <n>] [-max-reap-batches <n>]")
+	_, _ = fmt.Fprintln(w, "usage: gohan-postgres history-backfill -dsn <url> [-schema <name>] [-batch <n>] [-max-batches <n>] [-session <id>]")
+	_, _ = fmt.Fprintln(w, "usage: gohan-postgres history-reconcile -dsn <url> [-schema <name>] [-session <id>]")
+	_, _ = fmt.Fprintln(w, "usage: gohan-postgres history-cutover -dsn <url> [-schema <name>] -confirm-legacy-stopped")
+	_, _ = fmt.Fprintln(w, "usage: gohan-postgres history-reconstruct -dsn <url> [-schema <name>] [-session <id>] [-verify]")
 }

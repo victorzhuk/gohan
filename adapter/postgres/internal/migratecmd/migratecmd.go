@@ -36,10 +36,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if out, ok := stdout.(*os.File); ok && isTTY(out) {
 		for _, v := range applied {
-			fmt.Fprintf(out, "applied version %d\n", v)
+			_, _ = fmt.Fprintf(out, "applied version %d\n", v)
 		}
 		if len(applied) == 0 {
-			fmt.Fprintln(out, "nothing to apply")
+			_, _ = fmt.Fprintln(out, "nothing to apply")
 		}
 		return nil
 	}

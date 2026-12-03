@@ -45,8 +45,8 @@ func RunBackfill(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 	if out, ok := stdout.(*os.File); ok && isTTY(out) {
-		fmt.Fprintf(out, "backfill: %d sessions, %d rows copied in %d batches\n", report.Sessions, report.Rows, report.Batches)
-		fmt.Fprintf(out, "completed %d, pending %d\n", report.Completed, report.Pending)
+		_, _ = fmt.Fprintf(out, "backfill: %d sessions, %d rows copied in %d batches\n", report.Sessions, report.Rows, report.Batches)
+		_, _ = fmt.Fprintf(out, "completed %d, pending %d\n", report.Completed, report.Pending)
 		return nil
 	}
 	out := struct {
@@ -85,9 +85,9 @@ func RunReconcile(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return err
 	}
 	if out, ok := stdout.(*os.File); ok && isTTY(out) {
-		fmt.Fprintf(out, "reconcile: %d sessions, %d rows\n", report.Sessions, report.Rows)
+		_, _ = fmt.Fprintf(out, "reconcile: %d sessions, %d rows\n", report.Sessions, report.Rows)
 		for _, m := range report.Mismatches {
-			fmt.Fprintf(out, "session %s: %s\n", m.SessionID, m.Detail)
+			_, _ = fmt.Fprintf(out, "session %s: %s\n", m.SessionID, m.Detail)
 		}
 	} else {
 		out := struct {
@@ -128,7 +128,7 @@ func RunCutover(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return err
 	}
 	if out, ok := stdout.(*os.File); ok && isTTY(out) {
-		fmt.Fprintf(out, "cutover barrier: %d rows across %d sessions verified at %s\n",
+		_, _ = fmt.Fprintf(out, "cutover barrier: %d rows across %d sessions verified at %s\n",
 			barrier.RowsVerified, barrier.SessionsVerified, barrier.CutoverAt.UTC())
 		return nil
 	}
@@ -172,7 +172,7 @@ func RunReconstruct(ctx context.Context, args []string, stdout, stderr io.Writer
 		if *verify {
 			verified = " (verified)"
 		}
-		fmt.Fprintf(out, "reconstructed %d sessions from %d rows%s\n", report.Sessions, report.Rows, verified)
+		_, _ = fmt.Fprintf(out, "reconstructed %d sessions from %d rows%s\n", report.Sessions, report.Rows, verified)
 		return nil
 	}
 	out := struct {

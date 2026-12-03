@@ -444,10 +444,9 @@ func decoratedSandbox(t *testing.T, f *Factory, tr *sandboxTransport) *Sandbox {
 		t.Fatalf("configure daemon transport: %v", err)
 	}
 	tr.base = base
-	api, err := client.NewClientWithOpts(
+	api, err := client.New(
 		client.WithHost(host),
 		client.WithHTTPClient(&http.Client{Transport: tr}),
-		client.WithAPIVersionNegotiation(),
 	)
 	if err != nil {
 		t.Fatalf("build decorated docker client: %v", err)

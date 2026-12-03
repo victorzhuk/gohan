@@ -66,7 +66,7 @@ func (s *Runs) finish(ctx context.Context, l stores.Lease, state stores.RunState
 	if err != nil {
 		return fmt.Errorf("finish run %s: %w", l.RunID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	r, err := scanRunRow(tx.QueryRow(ctx, `SELECT `+runColumns+` FROM run_record WHERE run_id = $1 FOR UPDATE`, l.RunID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -146,7 +146,7 @@ func (s *Runs) suspend(ctx context.Context, l stores.Lease, t types.ResumeToken,
 	if err != nil {
 		return fmt.Errorf("suspend run %s: %w", l.RunID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	r, err := scanRunRow(tx.QueryRow(ctx, `SELECT `+runColumns+` FROM run_record WHERE run_id = $1 FOR UPDATE`, l.RunID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -255,7 +255,7 @@ func (s *Runs) Notices(ctx context.Context, limit int) ([]types.RunNotice, error
 	if err != nil {
 		return nil, fmt.Errorf("list notices: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	var claimNow *time.Time
 	if s.db.clock != nil {

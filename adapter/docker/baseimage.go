@@ -48,7 +48,7 @@ func (c *Client) pullBaseImage(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("docker: pull base image %s: %w", c.baseImage, err)
 	}
-	defer res.Close()
+	defer func() { _ = res.Close() }()
 	if err := res.Wait(ctx); err != nil {
 		return fmt.Errorf("docker: pull base image %s: %w", c.baseImage, err)
 	}
@@ -69,7 +69,7 @@ func (c *Client) probeBaseImage(ctx context.Context) (int64, error) {
 	if err != nil {
 		return -1, fmt.Errorf("docker: create base image probe: %w", err)
 	}
-	defer removeContainer(ctx, c.api, created.ID, true)
+	defer func() { _ = removeContainer(ctx, c.api, created.ID, true) }()
 	return awaitContainer(ctx, c.api, created.ID)
 }
 
@@ -97,7 +97,7 @@ func (c *Client) rebuildBaseImage(ctx context.Context, apkCacheDir string) error
 	}
 	// The log tail is read through the same bounded context before the
 	// deferred removal runs, so a failed install names its cause.
-	defer removeContainer(pctx, c.api, created.ID, true)
+	defer func() { _ = removeContainer(pctx, c.api, created.ID, true) }()
 	code, err := awaitContainer(pctx, c.api, created.ID)
 	if err != nil {
 		return err
@@ -149,7 +149,7 @@ func (c *Client) apkLogTail(ctx context.Context, id string) string {
 	if err != nil {
 		return ""
 	}
-	defer logs.Close()
+	defer func() { _ = logs.Close() }()
 	var tail bytes.Buffer
 	_, _ = stdcopy.StdCopy(&tail, &tail, logs)
 	return tail.String()

@@ -454,7 +454,7 @@ func (s *Checkpoints) EraseSessions(ctx context.Context, sessionIDs []string) ([
 	if err != nil {
 		return nil, fmt.Errorf("erase checkpoints: %w", err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	rows, err := tx.Query(ctx,
 		`SELECT payload FROM checkpoint_record WHERE session_id = ANY($1)`, sessionIDs)

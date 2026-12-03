@@ -333,7 +333,7 @@ func TestWebSocketBatchOrderAndFork(t *testing.T) {
 					Path:  "/plan",
 					Value: gatedValue{gate: marshalGate},
 				}}},
-				Meta:    types.EventMeta{Seq: 2, ChildRunID: "child-1"},
+				Meta: types.EventMeta{Seq: 2, ChildRunID: "child-1"},
 			}, nil)
 			yield(stores.Event{
 				Payload: types.TextDelta{MessageID: "m1", Delta: "b"},

@@ -46,16 +46,16 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if out, ok := stdout.(*os.File); ok && isTTY(out) {
 		for _, name := range report.Created {
-			fmt.Fprintf(out, "created partition %s\n", name)
+			_, _ = fmt.Fprintf(out, "created partition %s\n", name)
 		}
 		for _, name := range report.Dropped {
-			fmt.Fprintf(out, "dropped partition %s\n", name)
+			_, _ = fmt.Fprintf(out, "dropped partition %s\n", name)
 		}
 		if report.Reaped > 0 {
-			fmt.Fprintf(out, "reaped %d runs\n", report.Reaped)
+			_, _ = fmt.Fprintf(out, "reaped %d runs\n", report.Reaped)
 		}
 		if len(report.Created) == 0 && len(report.Dropped) == 0 && report.Reaped == 0 {
-			fmt.Fprintln(out, "nothing to do")
+			_, _ = fmt.Fprintln(out, "nothing to do")
 		}
 		return nil
 	}

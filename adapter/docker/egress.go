@@ -303,7 +303,7 @@ func (w *workspace) workloadResolvers(ctx context.Context) []string {
 	if err != nil {
 		return nil
 	}
-	defer res.Content.Close()
+	defer func() { _ = res.Content.Close() }()
 	body, err := io.ReadAll(res.Content)
 	if err != nil {
 		return nil
