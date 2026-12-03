@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"time"
 
@@ -167,9 +168,20 @@ func (s *Stack) Notifier() types.Notifier { return s.notifier }
 // model-facing strings here instead of carrying a literal of their own.
 func (s *Stack) Prompts() chains.PromptSet { return s.prompts }
 
-// Manifest returns the release identity Build computed over the pinned
-// profiles, prompts and tool hashes.
-func (s *Stack) Manifest() ReleaseManifest { return s.manifest }
+// Manifest returns a copy of the release identity Build computed over the
+// admitted tools, the pinned profile versions and the prompt hashes. A
+// caller that mutates the returned maps does not change the stack's
+// manifest.
+func (s *Stack) Manifest() ReleaseManifest {
+	return ReleaseManifest{
+		Models:      maps.Clone(s.manifest.Models),
+		Prompts:     maps.Clone(s.manifest.Prompts),
+		Tools:       maps.Clone(s.manifest.Tools),
+		Skills:      maps.Clone(s.manifest.Skills),
+		Chains:      maps.Clone(s.manifest.Chains),
+		Definitions: maps.Clone(s.manifest.Definitions),
+	}
+}
 
 // promptRefs collects the deduped prompt references the registered flow
 // definitions declare, native and foreign; Build hashes the name and label
