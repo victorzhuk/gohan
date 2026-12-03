@@ -238,6 +238,7 @@ func (m *Model) reportUsage(st *streamState, keyID string, yield func(types.Mode
 		st.usage.Estimated = true
 	} else if st.usage.OutputTokens == 0 {
 		st.usage.OutputTokens = output()
+		st.usage.Estimated = true
 	}
 	st.usage.KeyID = keyID
 	st.usage.ModelVersion = orDefault(st.usage.ModelVersion, m.cfg.Profile.Version)

@@ -130,6 +130,27 @@ func TestUsageEstimateParity(t *testing.T) {
 			t.Errorf("ModelVersion %q, want the served version preserved", u.ModelVersion)
 		}
 
+		t.Run("reported input with heuristic output is marked estimated", func(t *testing.T) {
+			tr := &captureTransport{status: 200, body: sse(
+				event("message_start", `{"type":"message_start","message":{"model":"served-9","usage":{"input_tokens":14}}}`),
+				event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`),
+				textDelta("hello"),
+				blockStop(0),
+				event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`),
+				compStop(),
+			)}
+			u := soleUsage(t, mustChunks(t, newTestModel(t, tr, nil), parityRequest()))
+			if u.InputTokens != 14 {
+				t.Errorf("InputTokens %d, want the reported 14", u.InputTokens)
+			}
+			if u.OutputTokens == 0 {
+				t.Errorf("OutputTokens 0, want the heuristic fill")
+			}
+			if !u.Estimated {
+				t.Errorf("Estimated false, want the mark on the heuristic output fill")
+			}
+		})
+
 		t.Run("configured version without a served model", func(t *testing.T) {
 			tr := &captureTransport{status: 200, body: estimateEvents(`{"type":"message_start","message":{}}`)}
 			u := soleUsage(t, mustChunks(t, newTestModel(t, tr, nil), parityRequest()))
