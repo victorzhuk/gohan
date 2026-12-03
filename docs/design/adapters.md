@@ -11,8 +11,8 @@ The eino mapping (§7.1) was verified against eino v0.9.x (`adk`, `compose`, `co
 | suspend from tool | `adk.StatefulInterrupt(ctx, info, state)` (*verify* callable from tool context) |
 | graph flow | `compose.Graph[I, O]` / `Workflow` / `Chain` compiled to `Runnable[I, O]`; `Invoke`, `Stream`; interrupts via `compose.StatefulInterrupt`, `Resume`, `ResumeWithData` |
 | checkpoint store | `CheckPointStore` backed by `Checkpoint.Data` (*verify* interface methods) |
-| events | `AgentEvent` = `TypedAgentEvent[*schema.Message]`; `AgentAction.Interrupted` → `Suspended`; `Exit` → `Done` |
-| Message | `*schema.Message` ↔ `Message` |
+| legacy runtime events | `AgentEvent` = `TypedAgentEvent[*schema.Message]`; `AgentAction.Interrupted` → `Suspended`; `Exit` → `Done` |
+| Message bridge | `EncodeMessages` and `DecodeMessages` convert between `Message` and `*schema.AgenticMessage`; the legacy runtime uses `*schema.Message` |
 | Tool export/import | `tool.InvokableTool{Info(ctx) (*schema.ToolInfo, error); InvokableRun(ctx, argsJSON string, ...Option) (string, error)}`; `StreamableTool` imported by draining |
 | Model export/import | `model.ToolCallingChatModel` (*verify* name/methods) |
 
