@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	gohan "github.com/victorzhuk/gohan/core"
@@ -46,6 +48,7 @@ func (t *countingTelemetry) total(name string) int64 {
 type fixture struct {
 	mu    sync.Mutex
 	tools []*mcp.Tool
+	call  func(*mcp.CallToolRequest) (*mcp.CallToolResult, error)
 }
 
 func (f *fixture) setTools(tools ...*mcp.Tool) {
@@ -66,6 +69,9 @@ func (f *fixture) serve(t *testing.T) string {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "0"}, nil)
 		for _, tool := range f.snapshot() {
 			srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				if f.call != nil {
+					return f.call(req)
+				}
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
 			})
 		}
@@ -106,6 +112,107 @@ func findTool(t *testing.T, tools []types.Tool, name string) types.ToolSpec {
 	}
 	t.Fatalf("tool %s not found among %d", name, len(tools))
 	return types.ToolSpec{}
+}
+
+func TestImportedResultBounded(t *testing.T) {
+	const textCap = 64 << 10
+	const truncationMark = "[gohan: result truncated]"
+
+	callOne := func(t *testing.T, f *fixture) types.ToolResult {
+		t.Helper()
+		set := connect(t, f.serve(t))
+		tools, err := set.Tools(context.Background())
+		if err != nil {
+			t.Fatalf("Tools: %v", err)
+		}
+		if len(tools) != 1 {
+			t.Fatalf("got %d tools, want 1", len(tools))
+		}
+		res, err := tools[0].Call(context.Background(), json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+		return res
+	}
+	textOf := func(t *testing.T, res types.ToolResult) string {
+		t.Helper()
+		text, ok := res.Content[0].(types.Text)
+		if !ok {
+			t.Fatalf("content %T, want types.Text", res.Content[0])
+		}
+		return text.Text
+	}
+
+	t.Run("oversized text truncates to the cap", func(t *testing.T) {
+		f := &fixture{tools: []*mcp.Tool{readOnlyTool("big")}}
+		f.call = func(*mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: strings.Repeat("a", 70<<10)}},
+			}, nil
+		}
+		text := textOf(t, callOne(t, f))
+		if len(text) > textCap+len(truncationMark) {
+			t.Fatalf("content length %d, want at most %d", len(text), textCap+len(truncationMark))
+		}
+		body := strings.TrimSuffix(text, truncationMark)
+		if len(body) != textCap {
+			t.Fatalf("retained %d bytes, want the full %d-byte cap", len(body), textCap)
+		}
+		if strings.Trim(body, "a") != "" {
+			t.Fatal("retained content is not the start of the source text")
+		}
+	})
+
+	t.Run("truncation keeps whole runes", func(t *testing.T) {
+		f := &fixture{tools: []*mcp.Tool{readOnlyTool("runes")}}
+		f.call = func(*mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "a" + strings.Repeat("é", 40<<10)}},
+			}, nil
+		}
+		text := textOf(t, callOne(t, f))
+		if !strings.HasSuffix(text, truncationMark) {
+			t.Fatalf("content of %d bytes does not end with the truncation marker", len(text))
+		}
+		body := strings.TrimSuffix(text, truncationMark)
+		if len(body) != textCap-1 {
+			t.Fatalf("retained %d bytes, want %d after the rune boundary walk-back", len(body), textCap-1)
+		}
+		if !utf8.ValidString(body) {
+			t.Fatal("retained content is not valid UTF-8")
+		}
+	})
+
+	t.Run("non-text content marks", func(t *testing.T) {
+		f := &fixture{tools: []*mcp.Tool{readOnlyTool("img")}}
+		f.call = func(*mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.ImageContent{Data: []byte("aGk="), MIMEType: "image/png"}},
+			}, nil
+		}
+		text := textOf(t, callOne(t, f))
+		if want := "[non-text content: *mcp.ImageContent]"; text != want {
+			t.Fatalf("text %q, want %q", text, want)
+		}
+	})
+
+	t.Run("blocks join with newlines inside the cap", func(t *testing.T) {
+		f := &fixture{tools: []*mcp.Tool{readOnlyTool("mixed")}}
+		f.call = func(*mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: ""},
+					&mcp.TextContent{Text: "one"},
+					&mcp.ImageContent{Data: []byte("aGk="), MIMEType: "image/png"},
+					&mcp.TextContent{Text: "two"},
+				},
+			}, nil
+		}
+		text := textOf(t, callOne(t, f))
+		if want := "one\n[non-text content: *mcp.ImageContent]\ntwo"; text != want {
+			t.Fatalf("text %q, want %q", text, want)
+		}
+	})
 }
 
 func TestClient(t *testing.T) {

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	gohan "github.com/victorzhuk/gohan/core"
@@ -213,19 +215,44 @@ func (t *importedTool) Call(ctx context.Context, args json.RawMessage) (types.To
 	}, nil
 }
 
+// maxImportedResultBytes bounds one imported MCP result and mirrors the
+// core tool inline cap; adapters do not import the root internal packages.
+const maxImportedResultBytes = 64 << 10
+
+// importedResultTruncated marks a result the limit cut short.
+const importedResultTruncated = "[gohan: result truncated]"
+
 func joinText(res *mcp.CallToolResult) string {
-	out := ""
+	var b strings.Builder
 	for _, c := range res.Content {
-		tc, ok := c.(*mcp.TextContent)
-		if !ok {
+		text := ""
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text = tc.Text
+		} else {
+			text = fmt.Sprintf("[non-text content: %T]", c)
+		}
+		room := maxImportedResultBytes - b.Len()
+		if b.Len() > 0 {
+			if room <= 0 {
+				b.WriteString(importedResultTruncated)
+				return b.String()
+			}
+			b.WriteString("\n")
+			room--
+		}
+		if len(text) <= room {
+			b.WriteString(text)
 			continue
 		}
-		if out != "" {
-			out += "\n"
+		cut := room
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
 		}
-		out += tc.Text
+		b.WriteString(text[:cut])
+		b.WriteString(importedResultTruncated)
+		return b.String()
 	}
-	return out
+	return b.String()
 }
 
 func (s *Set) buildTool(t *mcp.Tool) (*importedTool, types.ToolSpec, error) {
