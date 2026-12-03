@@ -23,7 +23,7 @@ A Go library that fixes the structure, governance, identity, durability and tele
 1. Pick the change under `openspec/changes/` for the current milestone; take the next unchecked task.
 2. Read the capability spec(s) the task names and the scenario IDs it must turn green.
 3. Implement in the package the core budget rule dictates; write the subtests first.
-4. Definition of done: listed scenarios pass; `task lint`, `task spec:types`, `task spec:coverage`, `task test` green.
+4. Definition of done: listed scenarios pass; `task lint`, `task spec` (types index, ledger, then the `M4` gate) and `task test` (`-short`) are green.
 5. If the spec is wrong or incomplete: write the ADR, edit the spec, regenerate `types.md`, then implement.
 
 ## Milestones
