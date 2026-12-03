@@ -127,6 +127,66 @@ func TestMemoryPut(t *testing.T) {
 		}
 	})
 
+	t.Run("memoryEntriesHideExpiredAtTTL", func(t *testing.T) {
+		now := time.Unix(1_800_000_000, 0)
+		clock := now
+		s := NewMemoryNotes(
+			WithMemoryNotesClock(func() time.Time { return clock }),
+			WithMemoryNotesPolicy(MemoryPolicy{TTL: time.Hour}),
+		)
+		if err := s.Put(ctx, memoryKey(), memoryEntry(`"only"`)); err != nil {
+			t.Fatal(err)
+		}
+		clock = now.Add(time.Hour - time.Nanosecond)
+		entries, err := s.Entries(ctx, memoryKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("entries just before the ttl = %d, want 1", len(entries))
+		}
+		clock = now.Add(time.Hour)
+		entries, err = s.Entries(ctx, memoryKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("entries at the ttl boundary = %d, want none without a further Put", len(entries))
+		}
+	})
+
+	t.Run("memoryEntriesOwnTheirBytes", func(t *testing.T) {
+		value := json.RawMessage(`{"sku":"A"}`)
+		origins := []types.Origin{{Kind: types.OriginUser}}
+		in := memoryEntry(`"x"`)
+		in.Value = value
+		in.Origins = origins
+		s := NewMemoryNotes()
+		if err := s.Put(ctx, memoryKey(), in); err != nil {
+			t.Fatal(err)
+		}
+		value[0] = '"'
+		origins[0] = types.Origin{}
+		first, err := s.Entries(ctx, memoryKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(first[0].Value) != `{"sku":"A"}` || len(first[0].Origins) != 1 ||
+			first[0].Origins[0].Kind != types.OriginUser {
+			t.Fatalf("stored entry aliased the caller's value: %#v", first[0])
+		}
+		first[0].Value[0] = '"'
+		first[0].Origins[0] = types.Origin{}
+		second, err := s.Entries(ctx, memoryKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(second[0].Value) != `{"sku":"A"}` || len(second[0].Origins) != 1 ||
+			second[0].Origins[0].Kind != types.OriginUser {
+			t.Fatalf("returned entry aliased the stored value: %#v", second[0])
+		}
+	})
+
 	t.Run("working-state.memory-ttl-eviction.max-entries", func(t *testing.T) {
 		now := time.Unix(1_800_000_000, 0)
 		clock := now

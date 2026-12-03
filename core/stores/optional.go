@@ -55,9 +55,19 @@ type memoryRecord struct {
 func (s *MemoryNotes) Entries(ctx context.Context, key NotesKey) ([]MemoryEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ttl := s.memPolicy.TTL
+	if ttl <= 0 {
+		ttl = DefaultMemoryTTL
+	}
+	now := s.memoryClock()
 	out := make([]MemoryEntry, 0, len(s.memory[key]))
 	for _, rec := range s.memory[key] {
+		if rec.entry.StoredAt.IsZero() || now.Sub(rec.entry.StoredAt) >= ttl {
+			continue
+		}
 		e := rec.entry
+		e.Value = append(json.RawMessage(nil), e.Value...)
+		e.Origins = append([]types.Origin(nil), e.Origins...)
 		e.Version = rec.version
 		out = append(out, e)
 	}
@@ -138,6 +148,8 @@ func (s *MemoryNotes) Put(ctx context.Context, key NotesKey, e MemoryEntry) erro
 	}
 	e.StoredAt = now
 	e.Version = version
+	e.Value = append(json.RawMessage(nil), e.Value...)
+	e.Origins = append([]types.Origin(nil), e.Origins...)
 	s.memory[key] = append(kept, memoryRecord{entry: e, version: version})
 	return nil
 }
