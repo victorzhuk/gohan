@@ -14,7 +14,7 @@ The archived monolith `docs/archive/gohan-spec-v0.13.md` is history, not a sourc
 
 ## Rules
 
-- **Core budget** (`architecture.md` §4.2a): `core/` holds ports, types, events, errors and the driver; every default, matcher, preset or policy value lives in `std/`; anything with a third-party dependency lives in `adapter/<name>/` as its own module. `core` is a package tree — `core/` is the driver package `gohan`, `core/types` is the floor (ADR-0139).
+- **Core budget** (`architecture.md` §4.2a): `core/` holds ports, types, events, errors and the driver; defaults, matchers, presets and policy values live in `std/` except for the prescribed defaults and recorded exceptions in §4.2a; anything with a third-party dependency lives in `adapter/<name>/` as its own module. `core` is a package tree — `core/` is the driver package `gohan`, `core/types` is the floor (ADR-0139).
 - **Contract tiers**: code blocks in a spec's *Contract* section are normative unless marked `(illustrative)`; prose rules are normative; requirements are normative.
 - **Scenario binding**: a scenario is covered by a subtest whose name is exactly its ID — `t.Run("flow.plain-invoke", …)`. No comments, no tags. By default that subtest is the only owner; an approved multi-owner entry in `openspec/scenario_bindings.json` (`CONTEXT.md`) lists the packages and test paths that may also carry the ID. `task spec:coverage` matches `openspec/scenarios.json` against `go test -json` subtests across the nineteen workspace legs that `tools/spec_legs.py` runs. `task spec:gate` runs the same matching as a gate at milestone `M4` by default (`GATE=` overrides).
 - **Types index**: after editing any spec run `task spec:types`; it fails on duplicate or undefined identifiers.
