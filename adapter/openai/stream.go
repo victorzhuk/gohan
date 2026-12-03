@@ -295,10 +295,14 @@ func (r *streamRun) preview(delta wireToolCallDelta) bool {
 	}
 	acc := r.call(delta.Index)
 	if delta.ID != "" {
+		if acc.id != "" && acc.id != delta.ID {
+			r.fail(types.ClassPermanent, fmt.Errorf("tool call index %d changed id from %q to %q", delta.Index, acc.id, delta.ID))
+			return false
+		}
 		acc.id = delta.ID
 	}
 	if delta.Function.Name != "" {
-		acc.name = delta.Function.Name
+		acc.name += delta.Function.Name
 	}
 	fragment := delta.Function.Arguments
 	if fragment == "" {
@@ -353,6 +357,10 @@ func (r *streamRun) completeBatch() bool {
 		return true
 	}
 	for _, call := range calls {
+		if call.ID == "" || call.Name == "" {
+			r.fail(types.ClassPermanent, fmt.Errorf("tool call %q completed with an empty id or name", call.ID))
+			return false
+		}
 		if !json.Valid(call.Args) {
 			r.fail(types.ClassPermanent, fmt.Errorf("tool call %q carries invalid arguments %q", call.ID, string(call.Args)))
 			return false
@@ -447,6 +455,9 @@ func (r *streamRun) terminal(finish types.FinishReason) bool {
 	use := r.provider.usageFrom(r.wire, r.keyID, version)
 	if use == nil {
 		use = r.provider.estimatedUsage(r.req, r.keyID, version, r.streamed)
+	} else if use.OutputTokens == 0 {
+		use.OutputTokens = r.provider.estimatedOutput(r.streamed)
+		use.Estimated = true
 	}
 	if use != nil {
 		gohan.CountProviderCalls(r.req.Tools, r.completed, use)
@@ -495,14 +506,19 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usag
 	return use
 }
 
-func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version string, streamed textTally) *types.Usage {
-	caps := p.profile.Caps
-	out := tokens.Heuristic.Estimate(types.ModelRequest{
+// estimatedOutput estimates the tokens of the completion alone: the
+// heuristic on an empty request plus the streamed tally. The full estimate
+// and the report that lacks output tokens share it.
+func (p *Provider) estimatedOutput(streamed textTally) int {
+	return tokens.Heuristic.Estimate(types.ModelRequest{
 		Messages: []types.Message{{Blocks: []types.Block{types.Text{}}}},
-	}, caps) + streamed.tokens()
+	}, p.profile.Caps) + streamed.tokens()
+}
+
+func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version string, streamed textTally) *types.Usage {
 	return &types.Usage{
-		InputTokens:  tokens.Heuristic.Estimate(req, caps),
-		OutputTokens: out,
+		InputTokens:  tokens.Heuristic.Estimate(req, p.profile.Caps),
+		OutputTokens: p.estimatedOutput(streamed),
 		KeyID:        keyID,
 		ModelVersion: version,
 		Estimated:    true,

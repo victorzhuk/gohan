@@ -955,7 +955,10 @@ func TestProviderComposition(t *testing.T) {
 			tr := &sseTransport{status: 200, raw: sse(textFrame("a"), textFrame("b"), finishFrame("stop", usageTotals), sseDone)}
 			p := fixtureProvider(t, proofCaps(nil), tr)
 			consumeGuarded(t, func() {
-				for range p.Generate(context.Background(), proofRequest("range break")) {
+				for _, err := range p.Generate(context.Background(), proofRequest("range break")) {
+					if err != nil {
+						t.Errorf("range break surfaced error %v before the first item", err)
+					}
 					break
 				}
 			})
@@ -1369,4 +1372,127 @@ func TestProviderComposition(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestToolCallIntegrity pins that streamed tool-call identity stays
+// consistent: an id that changes under one index, an empty id or an empty
+// name never completes an executable call, and name fragments join.
+func TestToolCallIntegrity(t *testing.T) {
+	executable := func(log *yieldLog) []types.ToolUse {
+		var out []types.ToolUse
+		for _, c := range log.chunks {
+			if c.Kind == types.DeltaToolArgs {
+				continue
+			}
+			if c.ToolUse != nil && len(c.ToolUse.Args) > 0 {
+				out = append(out, *c.ToolUse)
+			}
+		}
+		return out
+	}
+	singleErr := func(t *testing.T, log *yieldLog) *types.ModelError {
+		t.Helper()
+		if len(log.errs) != 1 {
+			t.Fatalf("streamed %d errors (%v), want exactly one", len(log.errs), log.errs)
+		}
+		me := log.firstModelErr()
+		if me == nil {
+			t.Fatalf("error %v is not a model error", log.errs[0])
+		}
+		return me
+	}
+
+	t.Run("changed id fails the stream", func(t *testing.T) {
+		raw := sse(
+			toolFrame(0, "call-a", "echo", argsOpen),
+			toolFrame(0, "call-b", "echo", `\"go\"}`),
+			finishFrame("tool_calls", ""),
+			sseDone,
+		)
+		log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), compositionRequest("changed call id"))
+		me := singleErr(t, log)
+		if me.Class != types.ClassPermanent {
+			t.Errorf("class %v, want permanent", me.Class)
+		}
+		if !strings.Contains(me.Error(), `tool call index 0 changed id from "call-a" to "call-b"`) {
+			t.Errorf("error %q does not name the changed id", me.Error())
+		}
+		if calls := executable(log); len(calls) != 0 {
+			t.Errorf("completed calls %v, want none", calls)
+		}
+		if reports := log.usageReports(); len(reports) != 0 {
+			t.Errorf("streamed %d usage reports after the identity failure, want none", len(reports))
+		}
+	})
+
+	empty := []struct {
+		name string
+		id   string
+		call string
+	}{
+		{"empty id fails the stream", "", "echo"},
+		{"empty name fails the stream", "call-1", ""},
+	}
+	for _, tc := range empty {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := sse(toolFrame(0, tc.id, tc.call, argsValid), finishFrame("tool_calls", ""), sseDone)
+			log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), compositionRequest(tc.name))
+			me := singleErr(t, log)
+			if me.Class != types.ClassPermanent {
+				t.Errorf("class %v, want permanent", me.Class)
+			}
+			if !strings.Contains(me.Error(), "empty id or name") {
+				t.Errorf("error %q does not name the missing identity", me.Error())
+			}
+			if calls := executable(log); len(calls) != 0 {
+				t.Errorf("completed calls %v, want none", calls)
+			}
+		})
+	}
+
+	t.Run("name fragments join", func(t *testing.T) {
+		raw := sse(
+			toolFrame(0, "call-1", "sea", argsOpen),
+			toolFrame(0, "", "rch", `\"go\"}`),
+			finishFrame("tool_calls", ""),
+			sseDone,
+		)
+		log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), compositionRequest("split name"))
+		if len(log.errs) != 0 {
+			t.Fatalf("stream surfaced errors %v, want none", log.errs)
+		}
+		calls := executable(log)
+		if len(calls) != 1 {
+			t.Fatalf("completed calls %v, want one", calls)
+		}
+		if calls[0].Name != "search" {
+			t.Errorf("call name %q, want %q joined from both fragments", calls[0].Name, "search")
+		}
+		if string(calls[0].Args) != `{"q":"go"}` {
+			t.Errorf("call args %q, want the joined argument set", string(calls[0].Args))
+		}
+	})
+}
+
+// TestUsageEstimateFillsMissingOutput pins that a wire report carrying
+// prompt tokens and no completion tokens keeps the reported input and fills
+// the output with an estimate marked Estimated.
+func TestUsageEstimateFillsMissingOutput(t *testing.T) {
+	const promptOnly = `{"prompt_tokens":40,"completion_tokens":0}`
+	raw := sse(textFrame("hello"), finishFrame("stop", promptOnly), sseDone)
+	log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), compositionRequest("prompt-only usage"))
+	reports := log.usageReports()
+	if len(reports) != 1 {
+		t.Fatalf("streamed %d usage reports, want exactly one", len(reports))
+	}
+	use := reports[0]
+	if use.InputTokens != 40 {
+		t.Errorf("InputTokens %d, want the reported 40 preserved", use.InputTokens)
+	}
+	if use.OutputTokens <= 0 {
+		t.Errorf("OutputTokens %d, want a positive estimate filling the missing report", use.OutputTokens)
+	}
+	if !use.Estimated {
+		t.Errorf("Estimated false, want true for the filled output estimate")
+	}
 }
