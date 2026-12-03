@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // envdPort is the envd HTTPS port published by the provider spec.
@@ -31,10 +32,15 @@ const (
 
 var errNoEnvdEndpoint = errors.New(errNoEnvdEndpointText)
 
+// defaultEnvdTimeout bounds one unary envd call when the caller passes no
+// earlier deadline. It matches the control-plane client.
+const defaultEnvdTimeout = 30 * time.Second
+
 type envdClient struct {
-	base  string
-	token string
-	http  *http.Client
+	base    string
+	token   string
+	http    *http.Client
+	timeout time.Duration
 }
 
 // newEnvdClient composes the envd base URL from the sandbox id and its
@@ -47,43 +53,74 @@ func newEnvdClient(sandboxID, token, domain string) *envdClient {
 	}
 	host = strings.TrimSuffix(host, "/")
 	if host == "" {
-		return &envdClient{token: token, http: &http.Client{}}
+		return &envdClient{token: token, http: &http.Client{}, timeout: defaultEnvdTimeout}
 	}
 	return &envdClient{
-		base:  "https://" + strconv.Itoa(envdPort) + "-" + sandboxID + "." + host,
-		token: token,
-		http:  &http.Client{},
+		base:    "https://" + strconv.Itoa(envdPort) + "-" + sandboxID + "." + host,
+		token:   token,
+		http:    &http.Client{},
+		timeout: defaultEnvdTimeout,
 	}
+}
+
+// callContext bounds one unary call by the client timeout. A zero timeout
+// falls back to the default.
+func (e *envdClient) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	t := e.timeout
+	if t <= 0 {
+		t = defaultEnvdTimeout
+	}
+	return context.WithTimeout(ctx, t)
+}
+
+// cancelOnClose releases the per-call timeout when the caller closes a
+// streamed response body.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }
 
 func (e *envdClient) get(ctx context.Context, path string) (io.ReadCloser, error) {
 	if e.base == "" {
 		return nil, errNoEnvdEndpoint
 	}
+	ctx, cancel := e.callContext(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.base+"/files?path="+url.QueryEscape(path), nil)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	req.Header.Set("X-Access-Token", e.token)
 	resp, err := e.http.Do(req)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
+		cancel()
 		return nil, fmt.Errorf("gohan/e2b: get %q: %w", path, ErrNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
+		cancel()
 		return nil, fmt.Errorf("gohan/e2b: get %q: unexpected status %d", path, resp.StatusCode)
 	}
-	return resp.Body, nil
+	return &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}, nil
 }
 
 func (e *envdClient) put(ctx context.Context, path string, r io.Reader) error {
 	if e.base == "" {
 		return errNoEnvdEndpoint
 	}
+	ctx, cancel := e.callContext(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.base+"/files?path="+url.QueryEscape(path), r)
 	if err != nil {
 		return err
@@ -255,6 +292,8 @@ func (e *envdClient) unary(ctx context.Context, method string, in any) error {
 	if e.base == "" {
 		return errNoEnvdEndpoint
 	}
+	ctx, cancel := e.callContext(ctx)
+	defer cancel()
 	payload, err := json.Marshal(in)
 	if err != nil {
 		return err

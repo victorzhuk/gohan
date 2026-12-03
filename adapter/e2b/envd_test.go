@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func connectEnvelope(flag byte, payload string) []byte {
@@ -249,6 +250,51 @@ func TestEnvDUnary(t *testing.T) {
 	}
 	if err := e.unary(ctx, "CloseStdin", closeStdinRequest{Process: sel}); err != nil {
 		t.Fatalf("CloseStdin: %v", err)
+	}
+}
+
+func TestEnvDUnaryDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+	e := newEnvdClient("sb-1", "tok", "")
+	e.base = srv.URL
+	e.timeout = 50 * time.Millisecond
+
+	ctx := context.Background()
+	calls := []struct {
+		name string
+		fn   func() error
+	}{
+		{"get", func() error {
+			rc, err := e.get(ctx, "/f")
+			if err == nil {
+				_ = rc.Close()
+			}
+			return err
+		}},
+		{"put", func() error { return e.put(ctx, "/f", bytes.NewBufferString("x")) }},
+		{"unary", func() error { return e.unary(ctx, "CloseStdin", closeStdinRequest{}) }},
+	}
+	for _, c := range calls {
+		t.Run(c.name, func(t *testing.T) {
+			errCh := make(chan error, 1)
+			go func() { errCh <- c.fn() }()
+			select {
+			case err := <-errCh:
+				if err == nil {
+					t.Fatal("expected a deadline error")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("call did not end within 1s")
+			}
+		})
 	}
 }
 
