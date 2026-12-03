@@ -266,6 +266,8 @@ func Build(opts ...Option) (*Stack, error) {
 	profiles := make(map[string]types.ModelProfile, len(cfg.models))
 	for _, m := range cfg.models {
 		p := m.Profile()
+		p.Caps.ProviderTools = maps.Clone(p.Caps.ProviderTools)
+		p.Pricing.ProviderCall = maps.Clone(p.Pricing.ProviderCall)
 		profiles[p.Name] = p
 		if v, ok := m.(types.ProviderKeyValidator); ok && cfg.keys != nil {
 			if err := validateProviderKeys(context.Background(), []types.ModelProfile{p}, cfg.keys, v); err != nil {
