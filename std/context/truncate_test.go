@@ -56,17 +56,21 @@ func profile(window int) types.ModelProfile {
 
 func TestTruncate(t *testing.T) {
 	t.Run("assembly.truncate-policy", func(t *testing.T) {
-		h := history(textTurn(100), textTurn(100), textTurn(100))
-		before := len(h.Messages)
-		out, err := NewTruncate(WithTruncateEstimator(textEstimator{})).Project(context.Background(), h, profile(200))
+		turn := func(r rune) []types.Message {
+			s := strings.Repeat(string(r), 100)
+			return []types.Message{
+				{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: s}}},
+				{Role: types.RoleAssistant, Blocks: []types.Block{types.Text{Text: "ok " + s}}},
+			}
+		}
+		h := history(turn('a'), turn('b'), turn('c'), turn('d'), turn('e'), turn('f'))
+		out, err := NewTruncate(WithTruncateEstimator(textEstimator{})).Project(context.Background(), h, profile(800))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(out.Messages) >= before {
-			t.Fatalf("projection kept %d of %d messages, want a strict subset", len(out.Messages), before)
-		}
-		if got := len(out.Messages); got == 0 || got%2 != 0 {
-			t.Fatalf("kept %d messages; whole turns come in pairs", got)
+		want := history(turn('a'), turn('e'), turn('f'))
+		if !reflect.DeepEqual(out.Messages, want.Messages) {
+			t.Fatalf("projection kept %d messages; want the anchor turn followed by the two newest turns, oldest dropped first", len(out.Messages))
 		}
 		if h.Version != 7 {
 			t.Fatalf("Version changed to %d", h.Version)

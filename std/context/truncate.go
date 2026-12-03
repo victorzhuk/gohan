@@ -84,7 +84,7 @@ func (t Truncate) Project(_ context.Context, h stores.History, p types.ModelProf
 			est += t.estimate(m, p)
 		}
 	}
-	for i := len(turns) - 1; i > 0 && est > t.limit(p); i-- {
+	for i := 1; i < len(turns) && est > t.limit(p); i++ {
 		if keep[i] && !droppable(turns[i]) {
 			continue
 		}
