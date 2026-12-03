@@ -4,15 +4,6 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
-### Root module
-
-#### Fixed
-
-- Context truncation keeps the anchor and drops the oldest eligible turns first.
-- `Build` hashes admitted tools in the release manifest, checks pins against them and uses the manifest ID as the default run release identity.
-- Memory notes hide expired entries and own their stored values and origins. Tool argument validation rejects trailing data.
-- Hedged winner usage is settled once, and a wall-clock limit reached during retry reports `MaxWallClock`.
-
 ### Integrations (separate modules)
 
 #### Fixed
@@ -21,6 +12,17 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
 - `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
+
+## [0.4.4] - 2026-12-03
+
+### Root module
+
+#### Fixed
+
+- Context truncation keeps the anchor and drops the oldest eligible turns first.
+- `Build` hashes admitted tools in the release manifest, checks pins against them and uses the manifest ID as the default run release identity.
+- Memory notes hide expired entries and own their stored values and origins. Tool argument validation rejects trailing data.
+- Hedged winner usage is settled once, and a wall-clock limit reached during retry reports `MaxWallClock`.
 
 ## [0.4.3] - 2026-12-01
 
@@ -485,7 +487,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.3...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/victorzhuk/gohan/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/victorzhuk/gohan/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/victorzhuk/gohan/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/victorzhuk/gohan/compare/v0.4.0...v0.4.1

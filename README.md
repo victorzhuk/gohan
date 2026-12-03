@@ -17,10 +17,10 @@
 
 ## Install
 
-Install root `v0.4.3` from an existing Go module.
+Install root `v0.4.4` from an existing Go module.
 
 ```sh
-go get github.com/victorzhuk/gohan/core@v0.4.3
+go get github.com/victorzhuk/gohan/core@v0.4.4
 ```
 
 Import `github.com/victorzhuk/gohan/core` for the framework and `github.com/victorzhuk/gohan/std` for defaults. Optional integrations are separate modules with independent versions. The root release does not publish them.
@@ -70,7 +70,7 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The current published root is [`v0.4.3`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.3). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
+The root release is [`v0.4.4`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.4). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
 These adapter versions built in fresh modules using the public Go proxy. Anthropic and OpenAI require root `v0.4.2`; the others require root `v0.4.1`.
 
