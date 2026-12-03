@@ -175,6 +175,12 @@ def check_provenance(registry, specs_dir, exceptions):
     return sorted(failures)
 
 
+def require_binding_objects(entry, key, sid):
+    for item in entry.get(key) or []:
+        if not isinstance(item, dict):
+            raise UsageError(f"bindings {key} entry is not an object: {sid}")
+
+
 def binding_list(entry, key):
     out = []
     for item in entry.get(key) or []:
@@ -199,6 +205,7 @@ def check_bindings(registry, observed, bindings):
 
     for sid in sorted(registry):
         entry = bindings.get(sid) or {}
+        require_binding_objects(entry, "bindings", sid)
         approved = binding_list(entry, "bindings")
         owners = sorted(by_segment.get(sid, ()))
         sid_failures = []
@@ -216,9 +223,12 @@ def check_bindings(registry, observed, bindings):
                     elif not reason.strip():
                         sid_failures.append(f"binding_missing_approval {sid}")
         else:
-            for pkg, test, _ in approved:
+            for pkg, test, reason in approved:
                 if (pkg, test) not in owners:
                     sid_failures.append(f"binding_approved_absent {sid} ({pkg} {test})")
+                elif not reason.strip():
+                    sid_failures.append(f"binding_missing_approval {sid}")
+        require_binding_objects(entry, "full_lane", sid)
         for pkg, test, _ in binding_list(entry, "full_lane"):
             if (pkg, test) not in observed:
                 unexecuted.append((sid, pkg, test))

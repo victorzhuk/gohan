@@ -387,6 +387,16 @@ ID: `flow.plain-invoke`
         out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
+    def test_approved_single_owner_blank_reason_fails(self):
+        b = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "  "},
+        ]}})
+        events = [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+                  self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_missing_approval flow.plain-invoke", out.stdout)
+
     def test_approved_owner_absent_fails(self):
         b = self.bindings_file({"flow.plain-invoke": {"bindings": [
             {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "core boundary witness"},
@@ -397,6 +407,41 @@ ID: `flow.plain-invoke`
         out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
         self.assertEqual(out.returncode, 1)
         self.assertIn("binding_approved_absent flow.plain-invoke (example.com/b TestOther/flow.plain-invoke)", out.stdout)
+
+    def test_malformed_binding_entry_fails_gate(self):
+        b = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            "core boundary witness",
+        ]}})
+        events = [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+                  self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("bindings bindings entry is not an object: flow.plain-invoke", out.stderr)
+
+    def test_malformed_binding_entry_multi_owner_fails_gate(self):
+        b = self.bindings_file({"flow.plain-invoke": {"bindings": [
+            "core boundary witness",
+            {"package": "example.com/a", "test": "TestFlow/flow.plain-invoke", "reason": "core witness"},
+        ]}})
+        events = (
+            [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+             self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+            + [self.pev("example.com/b", "run", "TestOther/flow.plain-invoke"),
+               self.pev("example.com/b", "pass", "TestOther/flow.plain-invoke")]
+        )
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("bindings bindings entry is not an object: flow.plain-invoke", out.stderr)
+
+    def test_malformed_full_lane_entry_fails_gate(self):
+        b = self.bindings_file({"flow.plain-invoke": {"full_lane": [
+            "postgres full lane",
+        ]}})
+        events = [self.pev("example.com/a", "run", "TestFlow/flow.plain-invoke"),
+                  self.pev("example.com/a", "pass", "TestFlow/flow.plain-invoke")]
+        out = self.stream(events, ["--check-bindings", "--bindings", str(b)])
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("bindings full_lane entry is not an object: flow.plain-invoke", out.stderr)
 
     def test_repeated_pass_events_count_once(self):
         b = self.bindings_file({})
