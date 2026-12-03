@@ -376,9 +376,11 @@ func (s *step) run(
 		if !flush(w.pending, yield) {
 			return
 		}
+		w.forwarded = true
 		if !yield(first.chunk, first.err) {
 			return
 		}
+		w.forwarded = true
 		for it := range w.ch {
 			if it.err != nil {
 				yield(types.ModelChunk{}, it.err)
