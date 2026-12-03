@@ -71,6 +71,11 @@ The canonical chain is the `chains` requirement *Canonical chain* (`openspec/spe
 > | `stores.DefaultEventLogCapacity` | `core/stores/events.go` | 1024 events per run | none | exception: a bound of the memory store that no spec prescribes |
 > | `types.DefaultMaxQueueDepth`, `types.DefaultMaxInstruments`, `types.DefaultMaxDimensionValues`, `types.DefaultMaxSeries` | `core/types/telemetry_export.go` | 2048, 256, 1024, 10000 | none | `telemetry` export-limit block |
 > | `recoveredEventBound` | `core/recover.go` | 30 s | `TestRecoveryEventTail` (`core/recovery_tail_test.go`) | exception: internal recovery completion-write bound no spec prescribes |
+> | `AttachStream` cross-instance poll interval | `core/conversation_stream.go` | 100 ms | none | exception: internal event-log polling interval |
+> | `waitLeaseDrop` poll backoff | `core/conversation.go` | 1 ms initially, doubling to a 50 ms cap | none | exception: internal lease polling backoff |
+> | `waitInflight` poll interval | `core/shutdown.go` | 1 ms | none | exception: internal shutdown polling interval |
+> | `maxExactNumberDigits` | `core/types/exact_json.go` | 4096 digits | none | exception: bound on exact JSON number expansion |
+> | `cheapestProfile` definition fallback | `core/definition_options.go` | lowest uncached input plus output price; ties go to the lexicographically smaller name | none | compatibility exception: implicit profile selection for definitions |
 >
 > Contract constants a spec prescribes directly (`stores.LeaseTTL`, `HeartbeatEvery`, `ReaperEvery`, `MaxPendingSignals`, `InlineBlobBytes`, `types.MaxToolArgsBytes`, the session-index page bounds) belong to their ports and are not policy defaults.
 
