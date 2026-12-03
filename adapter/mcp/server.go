@@ -382,7 +382,7 @@ func (h *handler) startTask(ctx context.Context, ef exposedFlow, req *mcp.CallTo
 	if err != nil {
 		return errorResult(err), nil
 	}
-	go exec(context.Background())
+	go func() { _ = exec(context.WithoutCancel(ctx)) }()
 	select {
 	case oc := <-outcome:
 		var se *types.SuspendError

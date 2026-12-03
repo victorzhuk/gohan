@@ -204,7 +204,7 @@ func TestTaskRunRecordsTerminalEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch: %v", err)
 	}
-	impl.run(func(ctx context.Context) error { return nil }, ref.RunID)
+	impl.run(ctx, func(ctx context.Context) error { return nil }, ref.RunID)
 
 	deadline := time.Now().Add(5 * time.Second)
 	var evs []stores.Event
@@ -256,5 +256,32 @@ func TestTasksGetUnknownTask(t *testing.T) {
 	var re *jsonrpc.Error
 	if !errors.As(err, &re) || re.Code != jsonrpc.CodeInvalidParams {
 		t.Fatalf("err = %v, want code -32602", err)
+	}
+}
+
+func TestTasksDetachedCarriesPrincipal(t *testing.T) {
+	principalCh := make(chan types.Principal, 1)
+	flow := &scriptedFlow{
+		invokeFn: func(ctx context.Context, in map[string]any) (map[string]any, error) {
+			p, _ := types.PrincipalFrom(ctx)
+			principalCh <- p
+			return map[string]any{"ok": true}, nil
+		},
+		resumeFn: func(ctx context.Context, token types.ResumeToken, in stores.ResumeInput) (map[string]any, error) {
+			return map[string]any{"ok": true}, nil
+		},
+	}
+	cs, _ := startTasksServer(t, Expose("whoami", flow, Tasks()))
+	res := callTool(t, cs, &sdk.CallToolParams{Name: "whoami"})
+	if res.IsError {
+		t.Fatalf("tools/call returned error: %v", res.Content)
+	}
+	select {
+	case p := <-principalCh:
+		if p.Subject != testPrincipalSubject || p.Tenant != "tenant-1" {
+			t.Fatalf("detached flow principal = %+v, want subject %q tenant %q", p, testPrincipalSubject, "tenant-1")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("detached flow never ran")
 	}
 }

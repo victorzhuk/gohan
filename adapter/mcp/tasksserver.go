@@ -80,15 +80,15 @@ func (l *taskLauncherImpl) launch(ctx context.Context, tool string, se *types.Su
 	return TaskRef{TaskID: id, RunID: id}, nil
 }
 
-// run executes fn in a goroutine for a Tasks-marked flow and closes the
-// run row out: a new suspension keeps the row working, anything else
-// records the terminal event and finishes the run.
-func (l *taskLauncherImpl) run(fn func(ctx context.Context) error, runID string) {
+// run executes fn detached from the caller's context for a Tasks-marked
+// flow and closes the run row out: a new suspension keeps the row
+// working, anything else records the terminal event and finishes the run.
+func (l *taskLauncherImpl) run(ctx context.Context, fn func(ctx context.Context) error, runID string) {
 	if fn == nil {
 		return
 	}
 	go func() {
-		l.closeOut(fn(context.Background()), runID, "")
+		l.closeOut(fn(context.WithoutCancel(ctx)), runID, "")
 	}()
 }
 
