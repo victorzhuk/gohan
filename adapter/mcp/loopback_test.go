@@ -224,7 +224,7 @@ func TestLoopback(t *testing.T) {
 			t.Fatalf("ResumeChild with non-conforming data: %v, want ErrInputInvalid", err)
 		}
 
-		invokes, resumes := flow.snapshot()
+		_, resumes := flow.snapshot()
 		if resumes != 0 {
 			t.Fatalf("flow resumes = %d, want 0 after rejected delivery", resumes)
 		}
@@ -237,7 +237,7 @@ func TestLoopback(t *testing.T) {
 		if json.Unmarshal(out, &res) != nil || res["a"] != "answered" {
 			t.Fatalf("resume = %s, want the flow output", out)
 		}
-		invokes, resumes = flow.snapshot()
+		invokes, resumes := flow.snapshot()
 		if invokes != 1 || resumes != 1 {
 			t.Fatalf("flow invokes %d resumes %d, want 1 and 1", invokes, resumes)
 		}
