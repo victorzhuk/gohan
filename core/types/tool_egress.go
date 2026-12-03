@@ -42,9 +42,12 @@ func DeriveExfil(spec ToolSpec) bool {
 
 // DeniedAddress reports whether ip falls in a range the connection policy
 // denies: link-local always, and under DenyPrivate also the CGNAT range
-// 100.64.0.0/10 plus private, loopback, unspecified and multicast space.
-// AllowPrivate clears every restriction except link-local. std/egress and
-// the sandbox adapters apply it so every layer enforces the same ranges.
+// 100.64.0.0/10 plus private, loopback, unspecified and multicast space,
+// the deprecated IPv4-compatible form ::a.b.c.d when the embedded IPv4
+// address falls in one of those classes, and the deprecated site-local
+// range fec0::/10. AllowPrivate clears every restriction except
+// link-local. std/egress and the sandbox adapters apply it so every layer
+// enforces the same ranges.
 func DeniedAddress(ip net.IP, ranges PrivateRanges) bool {
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true
@@ -52,10 +55,31 @@ func DeniedAddress(ip net.IP, ranges PrivateRanges) bool {
 	if ranges == AllowPrivate {
 		return false
 	}
+	if isIPv4Compatible(ip) {
+		ip = ip[12:16]
+	}
+	if len(ip) == 16 && ip[0] == 0xfe && ip[1]&0xc0 == 0xc0 {
+		return true
+	}
 	if b := ip.To4(); b != nil && b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
 		return true
 	}
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+// isIPv4Compatible reports whether ip is 16 bytes whose first 12 bytes are
+// zero without being one of the two assigned such addresses, the
+// unspecified :: and the loopback ::1, which keep their IPv6 classes.
+func isIPv4Compatible(ip net.IP) bool {
+	if len(ip) != 16 || ip.IsLoopback() || ip.IsUnspecified() {
+		return false
+	}
+	for _, b := range ip[:12] {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // privateEntry reports whether an Allow entry stays inside the private

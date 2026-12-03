@@ -73,6 +73,15 @@ func TestDeniedAddress(t *testing.T) {
 		{"::1", DenyPrivate, true},
 		{"8.8.8.8", DenyPrivate, false},
 		{"100.64.0.1", AllowPrivate, false},
+		{"::10.0.0.5", DenyPrivate, true},
+		{"::127.0.0.1", DenyPrivate, true},
+		{"::100.64.0.1", DenyPrivate, true},
+		{"::", DenyPrivate, true},
+		{"fec0::1", DenyPrivate, true},
+		{"febf::1", DenyPrivate, true},
+		{"2600::1", DenyPrivate, false},
+		{"fec0::1", AllowPrivate, false},
+		{"fe80::1", AllowPrivate, true},
 	}
 	for _, c := range cases {
 		if got := DeniedAddress(net.ParseIP(c.ip), c.pr); got != c.deny {
