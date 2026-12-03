@@ -89,6 +89,30 @@ func TestModelChainHedge(t *testing.T) {
 		}
 		_ = called
 	})
+	t.Run("custom-targets-supplier-label", func(t *testing.T) {
+		r, err := route.NewRouter([]types.Model{chainModel{"a"}, chainModel{"b"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		one := ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{
+			Targets: func() []types.Model { return r.Eligible()[:1] },
+		}))
+		if err := chains.ValidateModelChain(one); err != nil {
+			t.Fatal(err)
+		}
+		if one[1].Name != "hedge (inert: single target)" {
+			t.Fatalf("one custom target step name = %q, want the inert note", one[1].Name)
+		}
+		two := ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{
+			Targets: func() []types.Model { return r.Eligible() },
+		}))
+		if err := chains.ValidateModelChain(two); err != nil {
+			t.Fatal(err)
+		}
+		if two[1].Name != "hedge" {
+			t.Fatalf("two custom targets step name = %q, want a live hedge", two[1].Name)
+		}
+	})
 	t.Run("fallback-step-bound-only-with-endpoint-chain", func(t *testing.T) {
 		r, err := route.NewRouter([]types.Model{chainModel{"a"}, chainModel{"b"}})
 		if err != nil {

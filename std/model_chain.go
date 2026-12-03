@@ -17,9 +17,9 @@ import (
 // never becomes a hedge target and no probe is consumed by looking, and its
 // default After reads the rolling P90 the latency window records.
 //
-// When the router offers fewer than two eligible targets the step can never
-// find a different endpoint, so the chain names the step inert and Explain
-// carries the note in the step's name.
+// When the hedge's targets supplier offers fewer than two targets the step
+// can never find a different endpoint, so the chain names the step inert and
+// Explain carries the note in the step's name.
 //
 // Compose the limit step outside this chain: the hedge forwards only the
 // winner's stream and std/limit.Limits settles it at the served endpoint's
@@ -42,7 +42,7 @@ func ModelChain(r *route.Router, opts ...ChainOption) chains.ModelChain {
 		}))
 	}
 	name := "hedge"
-	if len(r.Eligible()) < 2 {
+	if len(p.Targets()) < 2 {
 		name = "hedge (inert: single target)"
 	}
 	var fallback types.ModelMiddleware
