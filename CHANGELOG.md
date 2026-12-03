@@ -4,6 +4,24 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+### Root module
+
+#### Fixed
+
+- Context truncation keeps the anchor and drops the oldest eligible turns first.
+- `Build` hashes admitted tools in the release manifest, checks pins against them and uses the manifest ID as the default run release identity.
+- Memory notes hide expired entries and own their stored values and origins. Tool argument validation rejects trailing data.
+- Hedged winner usage is settled once, and a wall-clock limit reached during retry reports `MaxWallClock`.
+
+### Integrations (separate modules)
+
+#### Fixed
+
+- `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities. Missing output usage is marked as estimated.
+- `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
+- `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
+- `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
+
 ## [0.4.3] - 2026-12-01
 
 ### Root module
