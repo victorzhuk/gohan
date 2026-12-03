@@ -178,7 +178,11 @@ func (m *Model) Profile() types.ModelProfile { return m.cfg.Profile }
 func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	return func(yield func(types.ModelChunk, error) bool) {
 		if err := ctx.Err(); err != nil {
-			yield(types.ModelChunk{}, err)
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassTransient,
+				Provider: providerName,
+				Err:      fmt.Errorf("send request: %w", context.Cause(ctx)),
+			})
 			return
 		}
 		body, state, err := m.assemble(ctx, req)
@@ -226,11 +230,15 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, 
 	req.Header.Set("x-api-key", cred.Token)
 	resp, err := m.hc.Do(req)
 	if err != nil {
-		class := types.ClassTransient
+		cause := err
 		if ctxErr := context.Cause(ctx); ctxErr != nil {
-			return nil, "", ctxErr
+			cause = ctxErr
 		}
-		return nil, "", &types.ModelError{Class: class, Provider: providerName, Err: err}
+		return nil, "", &types.ModelError{
+			Class:    types.ClassTransient,
+			Provider: providerName,
+			Err:      fmt.Errorf("send request: %w", cause),
+		}
 	}
 	return resp, cred.ID, nil
 }

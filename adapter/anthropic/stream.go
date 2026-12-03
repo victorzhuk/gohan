@@ -93,11 +93,19 @@ func (m *Model) decode(ctx context.Context, r io.Reader, req types.ModelRequest,
 	st := &streamState{schemaForced: state.schemaForced, specs: state.specs, req: req}
 	for frame, err := range gohansse.Frames(r) {
 		if err != nil {
-			yield(types.ModelChunk{}, err)
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassTransient,
+				Provider: providerName,
+				Err:      fmt.Errorf("read stream: %w", err),
+			})
 			return
 		}
 		if err := ctx.Err(); err != nil {
-			yield(types.ModelChunk{}, err)
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassTransient,
+				Provider: providerName,
+				Err:      fmt.Errorf("read stream: %w", err),
+			})
 			return
 		}
 		if !m.dispatch(st, frame, keyID, yield) {

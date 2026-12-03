@@ -399,7 +399,10 @@ func TestStreamTermination(t *testing.T) {
 			compBlockStop(0),
 		)}
 		chunks, errs := drainAll(newTestModel(t, tr, nil), probeReq())
-		soleError(t, errs)
+		me := soleError(t, errs)
+		if me.Class != types.ClassTransient {
+			t.Errorf("class %v, want transient for a premature eof", me.Class)
+		}
 		if got := executableArgs(chunks); len(got) != 0 {
 			t.Errorf("staged call %v emitted at eof, want it withheld", got)
 		}
