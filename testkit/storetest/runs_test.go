@@ -232,7 +232,7 @@ func (s *fakeRuns) Signal(_ context.Context, runID string, sig Signal) error {
 	defer s.mu.Unlock()
 
 	rec, ok := s.runs[runID]
-	if !ok || rec.row.State != RunRunning {
+	if !ok || (rec.row.State != RunRunning && (rec.row.State != RunResuming || sig.Kind != SignalCancel)) {
 		return fmt.Errorf("%w: run %s not running", types.ErrRunNotActive, runID)
 	}
 	if len(rec.signals) >= maxPendingSignals {

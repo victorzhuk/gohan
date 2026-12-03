@@ -1,6 +1,6 @@
 # Store ports
 
-Capability: `stores` · Spec v1.11 (ADR-0219) · Source of truth for this capability.
+Capability: `stores` · Spec v1.12 (ADR-0236) · Source of truth for this capability.
 
 > **Contract tiers.** Code blocks in *Contract* are **normative** (ports, interfaces, error classes, stored shapes, event types, ordering rules) unless a block is marked `(illustrative)`, in which case names may change during M0 without a spec change. Prose rules in *Contract* are normative. Requirements are normative and each scenario ID is referenced by a test.
 
@@ -636,12 +636,13 @@ ID: `stores.notice-written-with-finish`
 
 ### Requirement: Run mailbox
 
-Every run MUST have a mailbox in `Runs`. `Signal` appends for a run whose state is `Running` and fails with `ErrRunNotActive` otherwise, and with `ErrMailboxFull` past `MaxPendingSignals`; `Drain` returns and removes the pending signals in arrival order for the lease holder only. `Cancel` is `Signal{SignalCancel}`.
+Every run MUST have a mailbox in `Runs`. `Signal` MUST append signals for `Running` runs and MUST append `SignalCancel` for `Resuming` runs. It MUST return `ErrRunNotActive` for other state and signal combinations, and `ErrMailboxFull` past `MaxPendingSignals`. `Drain` MUST return and remove pending signals in arrival order for the lease holder only. `Cancel` is `Signal{SignalCancel}`.
 
 #### Scenario: cancel signal crosses pods
 ID: `stores.signal-cancel-cross-pod`
-- WHEN pod A calls `Signal(runID, SignalCancel)` while pod B holds the lease
+- WHEN pod A calls `Signal(runID, SignalCancel)` while pod B holds a `Running` or `Resuming` lease
 - THEN pod B's next `Drain` returns the cancel and the run stops at that safe point
+- AND a steer sent to a `Resuming` run is refused with `ErrRunNotActive`
 
 #### Scenario: mailbox full
 ID: `stores.mailbox-full`

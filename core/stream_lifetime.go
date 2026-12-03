@@ -131,16 +131,25 @@ func (c *conversation) lifecycleOptions(ctx context.Context, sessionID string, l
 }
 
 // evalHistoryLoader binds the session log the lifecycle loads the
-// completion's history through. A conversation without a log evaluates
+// completion's history through. A stack without a session log evaluates
 // from a nil history, which settles every dimension unscored.
+func (s *Stack) evalHistoryLoader(sessionID string) HistoryLoader {
+	if s.stores.SessionLog == nil {
+		return nil
+	}
+	log := s.stores.SessionLog
+	return func(ctx context.Context, _ int64) (stores.History, error) {
+		return log.Load(ctx, sessionID)
+	}
+}
+
+// evalHistoryLoader keeps an unbound conversation's nil loader: without a
+// log the evaluation settles every dimension unscored.
 func (c *conversation) evalHistoryLoader(sessionID string) HistoryLoader {
 	if c.log == nil {
 		return nil
 	}
-	log := c.log
-	return func(ctx context.Context, _ int64) (stores.History, error) {
-		return log.Load(ctx, sessionID)
-	}
+	return c.stack.evalHistoryLoader(sessionID)
 }
 
 // requestHandoff performs the session-side transition of a model handoff:

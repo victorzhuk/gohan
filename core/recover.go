@@ -232,7 +232,7 @@ func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run st
 	if !ok {
 		return s.abandonRun(ctx, lease, run)
 	}
-	st, cp, in, err := s.replayState(ctx, run, rt)
+	st, cp, env, in, err := s.replayState(ctx, run, rt)
 	if err != nil {
 		return s.abandonRun(ctx, lease, run)
 	}
@@ -240,7 +240,7 @@ func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run st
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, cctx, lease, run, rt, st, cp, in, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, cp, env, in, p)
 }
 
 // reconcileJournalUnknowns reconciles every Unknown journal entry the
@@ -273,7 +273,7 @@ func resumeDecided(in stores.ResumeInput) bool {
 // drive ends and the run is still Running or Resuming, nothing recorded a
 // terminal transition — the run is closed as failed instead of silently
 // left open.
-func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, lease stores.Lease, run stores.Run, rt runtime.Runtime, st runtime.State, cp *stores.Checkpoint, in stores.ResumeInput, p types.Principal) error {
+func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, lease stores.Lease, run stores.Run, rt runtime.Runtime, st runtime.State, cp *stores.Checkpoint, env *checkpointEnvelope, in stores.ResumeInput, p types.Principal) error {
 	pre := NewPreemptor()
 	if err := s.beginRun(run.RunID, pre); err != nil {
 		return err
@@ -322,13 +322,33 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		WithLifecycleTelemetry(s.telemetry),
 		WithLifecycleSandboxHandles(s.sandboxHandles),
 	}
+	if s.tenant.Residency != "" {
+		opts = append(opts, WithLifecycleResidency(s.tenant.Residency))
+	}
+	if run.NoticeEndpoint != "" {
+		opts = append(opts, WithLifecycleNoticeEndpoint(run.NoticeEndpoint))
+	}
+	// A primary recovered run closes like a live one: consolidation,
+	// terminal evaluation over the session history and the session index.
+	// A shadow run keeps the live guard's restrictions: none of the three.
+	if run.Mode != types.Shadow {
+		if s.consolidator != nil {
+			opts = append(opts, WithLifecycleConsolidation(s.consolidation(run.Flow), s.stores.Audit))
+		}
+		if s.evaluator != nil {
+			opts = append(opts, WithLifecycleEvaluation(s.evaluator, s.evalHistoryLoader(run.SessionID)))
+		}
+		if idx, ok := s.stores.SessionLog.(stores.SessionIndex); ok {
+			opts = append(opts, WithLifecycleSessions(idx))
+		}
+	}
 	// The restore runs before any tool executes, so it cannot race a tool
 	// call. A refused restore abandons the run instead of re-driving it
 	// against a workspace state the checkpoint does not match.
 	if err := s.restoreWorkspace(ctx, run.SessionID, cp); err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	if p.Subject != "" {
+	if p.Subject != "" || p.Tenant != "" || len(p.Scopes) > 0 {
 		opts = append(opts, WithLifecycleOriginator(p))
 	}
 	if s.approvalPolicy != nil {
@@ -393,6 +413,16 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		// reports as spent. The re-drive can suspend again through the same
 		// effects a live run uses.
 		ledger := chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry))
+		if env != nil && env.Budget != nil {
+			// The checkpointed budget survives recovery: the re-drive
+			// continues under the wall clock its parent still granted,
+			// the way Resume re-issues it, and the lifecycle receives
+			// the branched ledger.
+			ctx = types.WithRunBudget(ctx, types.RunBudget(*env.Budget))
+			if env.Budget.WallClock > 0 {
+				ledger = ledger.BranchInherited(env.Budget.WallClock, time.Now())
+			}
+		}
 		ctx = chains.WithLimitsState(ctx, ledger)
 		ctx = chains.WithRunLimits(ctx, cfg.limits)
 		var hist stores.History
@@ -725,19 +755,21 @@ func (s *Stack) recoveryAppender(run stores.Run) HistoryAppender {
 // continues from its checkpoint with the pending resume input applied, a
 // Running one re-enters the step whose pending calls the session log
 // already carries.
-func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runtime) (runtime.State, *stores.Checkpoint, stores.ResumeInput, error) {
+func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runtime) (runtime.State, *stores.Checkpoint, *checkpointEnvelope, stores.ResumeInput, error) {
 	var st runtime.State
 	if run.State == stores.Resuming {
 		cp, in, err := s.stores.Checkpoints.PendingInput(ctx, run.RunID)
 		if err != nil {
-			return st, nil, in, fmt.Errorf("recover run: %w", err)
+			return st, nil, nil, in, fmt.Errorf("recover run: %w", err)
 		}
+		var env *checkpointEnvelope
 		if len(cp.Data) > 0 {
-			_, decoded, derr := decodeCheckpoint(cp, rt, run.Flow)
+			decodedEnv, decoded, derr := decodeCheckpoint(cp, rt, run.Flow)
 			if derr != nil {
-				return st, nil, in, fmt.Errorf("recover run: %w", derr)
+				return st, nil, nil, in, fmt.Errorf("recover run: %w", derr)
 			}
 			st = decoded
+			env = &decodedEnv
 		}
 		// The run continues as the originator before any history append
 		// touches the session.
@@ -752,7 +784,7 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 			// recorded input replays even when it is an empty Continue(),
 			// which applies nothing.
 			if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in); aerr != nil {
-				return st, nil, in, fmt.Errorf("recover run: %w", aerr)
+				return st, nil, env, in, fmt.Errorf("recover run: %w", aerr)
 			}
 			// The consume that stranded the run is the decision the resume
 			// lease never delivered: without the ready mark the replayed ask
@@ -762,11 +794,11 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 			// approving by omission.
 			if cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
 				if rerr := markAskReady(&st); rerr != nil {
-					return st, nil, in, fmt.Errorf("recover run: %w", rerr)
+					return st, nil, env, in, fmt.Errorf("recover run: %w", rerr)
 				}
 			}
 		}
-		return st, &cp, in, nil
+		return st, &cp, env, in, nil
 	}
 	st = runtime.State{
 		Turn: run.Turn,
@@ -779,16 +811,16 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 		// native bytes: Backend stays empty and the recovered drive
 		// rebuilds admission accounting from the run's admission records.
 		st.Pending = run.Pending
-		return st, nil, stores.ResumeInput{}, nil
+		return st, nil, nil, stores.ResumeInput{}, nil
 	}
 	if _, ok := s.resolvedNative(run.Flow); ok {
 		if err := s.reconstructNativeRunning(ctx, run, &st); err != nil {
-			return st, nil, stores.ResumeInput{}, fmt.Errorf("recover run: %w", err)
+			return st, nil, nil, stores.ResumeInput{}, fmt.Errorf("recover run: %w", err)
 		}
 	} else {
 		st.Pending = run.Pending
 	}
-	return st, nil, stores.ResumeInput{}, nil
+	return st, nil, nil, stores.ResumeInput{}, nil
 }
 
 // recoverChainedDecision drives a chained suspension the way live resume
@@ -1006,6 +1038,7 @@ func (s *Stack) recoveryContext(ctx context.Context, run stores.Run, st runtime.
 		Turn:        st.Turn,
 		Depth:       run.Depth,
 		Mode:        run.Mode,
+		Residency:   s.tenant.Residency,
 		Principal:   p,
 	})
 	if s.credentials != nil {

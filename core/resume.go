@@ -489,6 +489,11 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			yield(nil, err)
 			return
 		}
+		// A resumed run is tracked like a sent run: Cancel finds it on
+		// the live map before the store, and every exit path — including
+		// a preparation failure past the lease — clears the entry.
+		c.track(cp.SessionID, consumed.RunID)
+		defer c.untrack(cp.SessionID)
 		// A preparation failure past this point never reaches the drive, so
 		// nothing else will release the lease: the run finishes Failed
 		// instead of sitting Resuming behind a live lease.

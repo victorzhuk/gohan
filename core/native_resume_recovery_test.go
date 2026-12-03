@@ -521,7 +521,7 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("recovery context: %v", err)
 		}
-		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, stores.ResumeInput{}, p); err != nil {
+		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, nil, stores.ResumeInput{}, p); err != nil {
 			t.Fatalf("driveRecovered: %v", err)
 		}
 		if ran := note.ran(); len(ran) != 1 || ran[0] != "n1" {
@@ -544,7 +544,7 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("recovery context: %v", err)
 		}
-		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, stores.ResumeInput{}, p); err != nil {
+		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, nil, stores.ResumeInput{}, p); err != nil {
 			t.Fatalf("driveRecovered: %v", err)
 		}
 		if ran := note.ran(); len(ran) != 0 {

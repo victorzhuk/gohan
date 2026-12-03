@@ -701,7 +701,7 @@ func (s *Runs) Signal(ctx context.Context, runID string, sig stores.Signal) erro
 	if err != nil {
 		return fmt.Errorf("signal run %s: %w", runID, err)
 	}
-	if state != stores.Running {
+	if state != stores.Running && (state != stores.Resuming || sig.Kind != stores.SignalCancel) {
 		return runNotActive(runID)
 	}
 	var pending int

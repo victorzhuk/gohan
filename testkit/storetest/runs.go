@@ -387,6 +387,36 @@ func Runs(t *testing.T, newRuns RunFactory) {
 		if err != nil || len(got) != 0 {
 			t.Fatalf("second Drain returned %v, %v", got, err)
 		}
+
+		// The same rule holds while pod B holds a resume lease: a
+		// steer is refused, the cancel lands and drains exactly once.
+		l2, err := s.Start(ctx, RunRow{SessionID: "sess-h2", RunID: "run-h2"}, time.Minute)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := s.Suspend(ctx, l2, "tok-h2"); err != nil {
+			t.Fatalf("Suspend: %v", err)
+		}
+		lr, err := s.Resuming(ctx, "run-h2", time.Minute)
+		if err != nil {
+			t.Fatalf("Resuming: %v", err)
+		}
+		if err := s.Signal(ctx, "run-h2", Signal{Kind: SignalSteer}); !errors.Is(err, types.ErrRunNotActive) {
+			t.Fatalf("Signal steer on resuming run: %v, want ErrRunNotActive", err)
+		}
+		if err := s.Signal(ctx, "run-h2", Signal{Kind: SignalCancel}); err != nil {
+			t.Fatalf("Signal cancel on resuming run: %v", err)
+		}
+		got, err = s.Drain(ctx, lr)
+		if err != nil {
+			t.Fatalf("Drain on resuming run: %v", err)
+		}
+		if len(got) != 1 || got[0].Kind != SignalCancel {
+			t.Fatalf("Drain on resuming run returned %v, want exactly one cancel", got)
+		}
+		if got, err = s.Drain(ctx, lr); err != nil || len(got) != 0 {
+			t.Fatalf("second Drain on resuming run returned %v, %v", got, err)
+		}
 	})
 
 	t.Run("stores.mailbox-full", func(t *testing.T) {

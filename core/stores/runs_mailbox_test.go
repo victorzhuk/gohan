@@ -40,6 +40,24 @@ func TestRunsMailbox(t *testing.T) {
 			t.Fatalf("second Drain = %+v, err = %v, want empty", got, err)
 		}
 
+		// A resumed run takes the cancel too; steers stay Running-only.
+		if err := s.Suspend(ctx, l, "tok-1"); err != nil {
+			t.Fatalf("Suspend err = %v", err)
+		}
+		l, err = s.Resuming(ctx, "run-m1", time.Minute)
+		if err != nil {
+			t.Fatalf("Resuming err = %v", err)
+		}
+		if err := s.Signal(ctx, "run-m1", Signal{Kind: SignalSteer}); !errors.Is(err, types.ErrRunNotActive) {
+			t.Fatalf("Signal steer on resuming run err = %v, want ErrRunNotActive", err)
+		}
+		if err := s.Signal(ctx, "run-m1", Signal{Kind: SignalCancel}); err != nil {
+			t.Fatalf("Signal cancel on resuming run err = %v", err)
+		}
+		if got, err := s.Drain(ctx, l); err != nil || len(got) != 1 || got[0].Kind != SignalCancel {
+			t.Fatalf("Drain on resuming run = %+v, err = %v, want one SignalCancel", got, err)
+		}
+
 		// A non-running run rejects signals; the holder-only rule rejects
 		// a drain without a live lease.
 		if err := s.Signal(ctx, "run-missing", Signal{Kind: SignalCancel}); !errors.Is(err, ErrRunNotFound) {

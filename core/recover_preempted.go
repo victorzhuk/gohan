@@ -84,7 +84,7 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 		return s.abandonRun(ctx, lease, run)
 	}
 	run.State = stores.Resuming
-	st, _, _, err := s.replayState(ctx, run, rt)
+	st, _, env, _, err := s.replayState(ctx, run, rt)
 	if err != nil {
 		return s.abandonRun(ctx, lease, run)
 	}
@@ -92,5 +92,5 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, cctx, lease, run, rt, st, &cp, in, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, &cp, env, in, p)
 }
