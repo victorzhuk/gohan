@@ -103,7 +103,7 @@ task spec           # spec:types, then spec:ledger, then spec:gate
 task spec:types     # regenerate docs/design/types.md; fails on duplicate or undefined identifiers
 task spec:coverage  # scenarios without a subtest, and subtests named like an unregistered ID
 task spec:gate      # coverage gate across every module in the workspace (GATE overrides the milestone)
-task api:check      # check generated HTTP API and compare tagged module APIs with their latest tags
+task api:check      # check generated HTTP API and compare modules with their newest reachable stable tags before HEAD
 task adapters:verify # verify isolated adapters without tagging or publishing
 task lint           # golangci-lint, examples import-boundary check, postgres and redis legs
 task test           # short tests across root, adapters and examples
