@@ -163,6 +163,26 @@ func TestJournalReserve(t *testing.T) {
 		}
 	})
 
+	t.Run("reserve returns its own args copy", func(t *testing.T) {
+		j := NewMemoryJournal()
+		k := types.CallKey{SessionID: "s1", CallID: "c1"}
+		e, _, err := j.Reserve(context.Background(), k, "create_booking", "fp", json.RawMessage(`{"room":7}`))
+		if err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		e.Args[8] = '9'
+		if err := j.Complete(context.Background(), k, types.ToolResult{ID: "c1"}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		entries, err := j.ByFingerprint(context.Background(), "s1", "fp")
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("ByFingerprint: %d entries, err=%v", len(entries), err)
+		}
+		if string(entries[0].Args) != `{"room":7}` {
+			t.Fatalf("stored args = %s, want the reserved arguments unchanged", entries[0].Args)
+		}
+	})
+
 	t.Run("expired entry is replaced by store time", func(t *testing.T) {
 		now := time.Unix(0, 0)
 		j := NewMemoryJournal(WithMemoryJournalClock(func() time.Time { return now }), WithJournalTTL(time.Minute))

@@ -136,7 +136,9 @@ func (s *MemoryJournal) Reserve(ctx context.Context, k types.CallKey, tool strin
 		s.byKey = make(map[types.CallKey]*journalRecord)
 	}
 	s.byKey[k] = rec
-	return rec.entry, true, nil
+	out := rec.entry
+	out.Args = append(json.RawMessage(nil), rec.entry.Args...)
+	return out, true, nil
 }
 
 // Complete records the result and moves the entry to Completed. The result
