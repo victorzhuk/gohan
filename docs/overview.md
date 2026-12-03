@@ -24,7 +24,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 - An ACL engine (gohan carries identity; downstream services enforce).
 - A scheduler or queue (gohan exposes a `Waker` port).
 - Inference engine features (gohan configures them, never implements them).
-- Prompt management UI; transfer-of-control handoffs (sub-flows are typed `FlowAsTool` calls, see `subflows`).
+- Prompt management UI; agent-to-agent transfer-of-control handoffs (sub-flows are typed `FlowAsTool` calls, see `subflows`). Human operator control ships through `TakeOver`, `HandBack` and `OperatorSend`.
 
 
 ## 2. Principles
@@ -155,7 +155,7 @@ Each scenario also carries an `origin` label: a requirement heading of the archi
 | Q7 | Parallel tool execution in native runtime | resolved by ADR-0114: batch protocol — gate all first, `ReadOnly` concurrent under `MaxParallelTools`, effects sequential, asks last, one result per call |
 | Q8 | Session history retention defaults and purge scheduling | caller-driven `Purge` |
 | Q9 | `PromptSource` selector for A/B: sticky by session hash vs per-request random; where the variant weight lives | sticky by session; weights in the source's label config |
-| Q10 | Handoff semantics beyond `FlowAsTool` | none planned; `FlowAsTool` is the surviving pattern upstream |
+| Q10 | Agent-to-agent handoff semantics beyond `FlowAsTool` | none planned; `FlowAsTool` is the surviving pattern upstream. Human operator control ships through `TakeOver`, `HandBack` and `OperatorSend` |
 | Q26 | CaMeL-style planner: privileged model emits programs run by the `flowdef`/`ExprLang` runtime with variable-level capabilities | after the script tier (Q21); taint policy covers the agent loop until then |
 | Q25 | Detached children with push-based completion (parent suspends `AwaitingExternal` keyed by child `RunID`; child outlives parent's request) | after v1; synchronous children only until then |
 | Q19 | Whether `examples/` should be one module or one per example (build time vs isolation) | one module until CI time forces a split |
