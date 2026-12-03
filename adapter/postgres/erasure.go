@@ -141,7 +141,7 @@ func (s *SessionLog) EraseSessions(ctx context.Context, tenant, subject string) 
 	if err != nil {
 		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	out := stores.ErasedSessions{}
 	deleted := make(map[string]struct{})
@@ -374,7 +374,7 @@ func (s *Runs) EraseSessions(ctx context.Context, sessionIDs []string) ([]string
 	if err != nil {
 		return nil, fmt.Errorf("erase runs: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	if _, err := tx.Exec(ctx,
 		`WITH removed AS (
@@ -426,7 +426,7 @@ func (s *EventLog) EraseRuns(ctx context.Context, runIDs []string) (int, error) 
 	if err != nil {
 		return 0, fmt.Errorf("erase events: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	tag, err := tx.Exec(ctx, `DELETE FROM event_record WHERE run_id = ANY($1)`, runIDs)
 	if err != nil {
@@ -454,7 +454,7 @@ func (s *Checkpoints) EraseSessions(ctx context.Context, sessionIDs []string) ([
 	if err != nil {
 		return nil, fmt.Errorf("erase checkpoints: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.WithoutCancel(ctx))
 
 	rows, err := tx.Query(ctx,
 		`SELECT payload FROM checkpoint_record WHERE session_id = ANY($1)`, sessionIDs)

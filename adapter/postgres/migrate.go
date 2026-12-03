@@ -128,7 +128,7 @@ func migrateFS(ctx context.Context, pool *pgxpool.Pool, src fs.FS, opts MigrateO
 	if err != nil {
 		return nil, fmt.Errorf("postgres migrate: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	// One advisory lock per database and schema: concurrent pods wait
 	// here, then find the versions already applied.
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('gohan:' || $1))", schema); err != nil {

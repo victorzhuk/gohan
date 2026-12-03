@@ -50,7 +50,7 @@ func (a *AuditLog) Append(ctx context.Context, r stores.AuditRecord) error {
 	if err != nil {
 		return fmt.Errorf("audit append: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	rec := r
 	var prev string
 	if _, err := tx.Exec(ctx,
@@ -208,7 +208,7 @@ func (a *AuditLog) reseal(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("audit reseal: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	for _, r := range out {
 		if _, err := tx.Exec(ctx,
 			`UPDATE audit_record SET prev_hash = $1, hash = $2, payload = $3 WHERE session_id = $4 AND seq = $5`,

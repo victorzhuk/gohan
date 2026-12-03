@@ -53,7 +53,7 @@ func (j *Journal) Reserve(ctx context.Context, k types.CallKey, tool string, fp 
 	if err != nil {
 		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	entry, created, err := reserveOnTx(ctx, txConn{tx}, j.schemas, k, tool, fp, args, now, j.ttl)
 	if err != nil {
 		return stores.Entry{}, false, err
@@ -108,7 +108,7 @@ func (j *Journal) completePool(ctx context.Context, k types.CallKey, res types.T
 	if err != nil {
 		return fmt.Errorf("journal complete: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if _, err := completeOnTx(ctx, j.db, txConn{tx}, j.schemas, k, res, mc, j.ttl); err != nil {
 		return err
 	}

@@ -127,7 +127,7 @@ func historyStep(ctx context.Context, pool *pgxpool.Pool, schema, sessionID stri
 	if err != nil {
 		return historyStepResult{}, fmt.Errorf("backfill session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	var exists bool
 	err = tx.QueryRow(ctx,
@@ -522,7 +522,7 @@ func CutoverHistory(ctx context.Context, pool *pgxpool.Pool, opts HistoryCutover
 	if err != nil {
 		return HistoryBarrier{}, fmt.Errorf("history cutover: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO `+quoteIdent(schema)+`.session_message_barrier
 			 (singleton, cutover_at, rows_verified, sessions_verified)
@@ -594,7 +594,7 @@ func reconstructSession(ctx context.Context, pool *pgxpool.Pool, schema, session
 	if err != nil {
 		return 0, fmt.Errorf("reconstruct session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	var exists bool
 	err = tx.QueryRow(ctx,

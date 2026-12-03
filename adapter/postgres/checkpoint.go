@@ -174,7 +174,7 @@ func (s *Checkpoints) Consume(ctx context.Context, t types.ResumeToken, in store
 	if err != nil {
 		return stores.Checkpoint{}, fmt.Errorf("consume checkpoint: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	r, err := s.live(ctx, txConn{tx}, t)
 	if err != nil {
@@ -253,7 +253,7 @@ func (s *Checkpoints) ConsumeIf(ctx context.Context, t types.ResumeToken, expect
 	if err != nil {
 		return stores.Checkpoint{}, fmt.Errorf("consume if: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	r, err := s.live(ctx, txConn{tx}, t)
 	if err != nil {
@@ -289,7 +289,7 @@ func (s *Checkpoints) UpdatePending(ctx context.Context, t types.ResumeToken, ex
 	if err != nil {
 		return fmt.Errorf("update pending: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	r, err := s.live(ctx, txConn{tx}, t)
 	if err != nil {

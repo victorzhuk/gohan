@@ -55,7 +55,7 @@ func (s *EventLog) Append(ctx context.Context, runID string, e stores.Event) err
 	if err != nil {
 		return fmt.Errorf("event append: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	var seq int64
 	var at time.Time
 	if err := tx.QueryRow(ctx,
@@ -156,7 +156,7 @@ func (s *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 	if err != nil {
 		return false, fmt.Errorf("event compaction append: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	// The unique insert is the deduplication barrier: at READ COMMITTED a
 	// competing writer blocks until the winner commits, the insert then
