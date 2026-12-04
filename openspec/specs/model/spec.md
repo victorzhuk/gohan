@@ -306,13 +306,13 @@ These obligations bind the adapter call path; the shared conformance suite that 
 
 Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `gohantest.ScriptedModel`) SHALL:
 
-1. **Errors.** Return every failure as `*ModelError`. Mapping: HTTP 429 and provider quota codes → `ClassRateLimited` with `RetryAfter` parsed from `Retry-After` / `x-ratelimit-reset-*` when present; 5xx, connection errors, `Connect`/`FirstChunk` timeouts → `ClassTransient`; context-length errors → `ClassContextOverflow`; safety refusals at the request level → `ClassContentPolicy`; model-retired/not-found → `ClassDeprecated`; 401/403 → `ClassAuth`; 400 and everything else → `ClassPermanent`; a `Usage.ModelVersion` that differs from `Profile.Version` on a profile with `Caps.StrictVersion` → `ClassVersionDrift`. `RetryAfter` rides on the error so the transport can send `Retry-After`; the chain never retries `ClassRateLimited` on the same endpoint, so `retry.RetryAfter` does not apply to it (`chains`).
+1. **Errors.** Return failures as `*ModelError`, except caller cancellation. Caller cancellation surfaces as the context error itself carrying `context.Cause`, never as a classified `*ModelError`. Mapping: HTTP 429 and provider quota codes → `ClassRateLimited` with `RetryAfter` parsed from `Retry-After` / `x-ratelimit-reset-*` when present; 5xx, connection errors, `Connect`/`FirstChunk` timeouts → `ClassTransient`; context-length errors → `ClassContextOverflow`; safety refusals at the request level → `ClassContentPolicy`; model-retired/not-found → `ClassDeprecated`; 401/403 → `ClassAuth`; 400 and everything else → `ClassPermanent`; a `Usage.ModelVersion` that differs from `Profile.Version` on a profile with `Caps.StrictVersion` → `ClassVersionDrift`. `RetryAfter` rides on the error so the transport can send `Retry-After`; the chain never retries `ClassRateLimited` on the same endpoint, so `retry.RetryAfter` does not apply to it (`chains`).
 2. **Fidelity.** Declare `Caps.Fidelity` for every `BlockKind` the adapter may receive; `KindText`, `KindToolUse`, `KindToolResult` default to `Preserved`, all other kinds must be declared explicitly. `Build` fails when a flow can produce a kind the profile leaves undeclared. `Degraded` conversions are deterministic and documented per adapter.
 3. **Cache.** `CacheNone`: `CacheBreak` blocks are dropped. `CacheAuto`: provider-side prefix caching, `CacheBreak` dropped, `Usage.CachedInputTokens` filled from the provider's usage. `CacheExplicit`: the first `Caps.CacheBreakpoints` `CacheBreak`s map to provider cache markers in order, later ones are dropped with `gohan.cache.breakpoints_dropped`; cache-write tokens are reported in `Usage.CacheWriteTokens`.
 4. **Structured output.** `ResponseSchema` on a profile without `Caps.Constrained` is a `ClassPermanent` `ModelError` at call time; adapters never silently ignore a schema. `std/structured.ToolSchema` is the app-side fallback the strategy resolver picks at `Build`.
 5. **Usage.** Fill `Usage` on the final chunk: input, cached input, cache write, output tokens, `ModelVersion` as served; zero is never reported when the provider gives no usage — the adapter sets `Usage.Estimated = true` and a tokenizer estimate.
 6. **Streaming.** Emit typed deltas in provider order; `ToolUse` blocks complete; a `max_tokens` finish marks any open `ToolUse` as truncated (`structured-output`); honour `Timeout` per ADR-0104; stop promptly on ctx cancellation (iterator contract below).
-7. **Pass-through.** `Extra` keys that collide with governed request fields (`model`, `messages`, `tools`, `tool_choice`, `max_tokens`, `temperature`, `response_format`/`output_schema`, `stream`) fail `Build` when static and the call (`ClassPermanent`) when dynamic. `AffinityKey` and `Priority` map to documented headers/parameters or are ignored with a `Build` warning; a provider with a documented top-level priority field refuses a nonzero `Priority` at call time with `ClassPermanent` when that field is unconfigured or collides with an adapter-owned or `Extra` key.
+7. **Pass-through.** `Extra` keys that collide with governed request fields (`model`, `messages`, `tools`, `tool_choice`, `max_tokens`, `max_completion_tokens`, `temperature`, `response_format`/`output_schema`, `stream`, `stream_options`) fail `Build` when static and the call (`ClassPermanent`) when dynamic. `AffinityKey` and `Priority` map to documented headers/parameters or are ignored with a `Build` warning; a provider with a documented top-level priority field refuses a nonzero `Priority` at call time with `ClassPermanent` when that field is unconfigured or collides with an adapter-owned or `Extra` key.
 8. **Raw.** Provider blocks gohan does not model round-trip as `Raw{Provider, Value}` to the same provider and are `Dropped` elsewhere. Provider-executed tool blocks are not `Raw`: they are converted per `tools` *Provider-executed tools* and `Usage.ProviderToolCalls` counts them by tool name.
 9. Pass `conformance.Model(t, newModel, fixtures)` (`docs/design/testing.md`).
 10. **Redirects.** `adapter/openai` MUST refuse redirects; a caller-supplied `Transport` other than a policy-less `*http.Client` owns redirect refusal and MUST NOT follow a redirect that replays the credential.
@@ -332,7 +332,7 @@ Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `
 
 ### Requirement: Provider adapter contract
 
-The implementation MUST carry the *Provider adapter contract* on the public adapter path.
+The implementation MUST carry the *Provider adapter contract* on the public adapter path. A caller cancellation MUST surface as the context error itself, never as a classified `*ModelError`: an already-cancelled context, a caller deadline and a caller-supplied cause return with `context.Cause`. Retry, failover and breaker accounting MUST NOT observe it or reset failure history, and provider timeouts remain classified failures.
 
 #### Scenario: status maps to class
 ID: `model.status-to-class`
@@ -388,6 +388,89 @@ ID: `model.cost-tags-forwarded-as-metadata`
 ID: `model.provider-no-metadata-channel`
 - WHEN the same request is sent through an adapter whose provider has no request-metadata channel
 - THEN the call succeeds with the tags unsent, no error is raised, and no field is invented
+
+#### Scenario: caller cancellation is not a provider failure
+ID: `model.caller-cancel-not-retryable`
+- **WHEN** the caller cancels while the transport is sending the request, the endpoint's breaker holds a nonzero failure count, and a fallback endpoint is configured
+- **THEN** the call yields the context error, no retry or failover runs, the breaker keeps its failure count, and the attempt records neither a failure nor a success
+
+#### Scenario: cancellation keeps the caller cause
+ID: `model.caller-cancel-entry-and-cause`
+- **WHEN** the context is already cancelled at entry, the caller's deadline expires, or the caller cancels with a custom cause
+- **THEN** the terminal error is that context error carrying `context.Cause`, never a `*ModelError`
+- **AND** a provider first-chunk timeout while the caller still waits remains the classified `ClassTransient`
+
+### Requirement: OpenAI streaming request wire
+
+Every OpenAI chat-completions request MUST carry `"stream": true` and `stream_options: {"include_usage": true}`. `stream_options` is governed. `types.GovernedModelOptionKeys` keeps its signature. Membership uses `types.IsGovernedModelOptionKey`. Both keys are sent to every OpenAI-compatible endpoint the adapter serves; an endpoint that rejects either key is not supported.
+
+#### Scenario: request asks for a stream with usage
+ID: `model.openai-stream-request-fields`
+- **WHEN** the adapter assembles any chat-completions request
+- **THEN** the body carries `"stream": true` and `stream_options: {"include_usage": true}` for a native OpenAI profile and for a gateway profile that declares no extra caps
+- **AND** a static `Extra` naming either key fails `Build` with `types.ErrExtraGovernedKey`, and a dynamic `Extra` naming either key returns `ClassPermanent` before transport
+
+#### Scenario: request-sensitive endpoint proves the switch
+ID: `model.openai-stream-wire-witness`
+- **WHEN** an HTTP endpoint returns one JSON body unless `stream` and `stream_options.include_usage` are both present, and SSE with a terminal usage block only when they are
+- **THEN** the adapter consumes SSE deltas and reports the wire totals with `Estimated` false; the JSON body is never observed
+
+#### Scenario: wire usage wins over the estimate
+ID: `model.openai-stream-usage-reported`
+- **WHEN** the stream's final frames carry a usage block
+- **THEN** `Usage` reports the wire totals with `Estimated` false and the estimator is not consulted
+
+#### Scenario: usage totals are authoritative only when reported
+ID: `model.openai-stream-usage-zero`
+- **WHEN** the final frames carry a usage block with every detail field, a block with only `prompt_tokens` and `completion_tokens`, a block with nonzero input and zero output, an all-zero block, or a nonzero report followed by a trailing all-zero block
+- **THEN** the first three are reported as served, absent detail fields stay zero and are not estimated, the all-zero block is treated as absent so the estimator fills `Usage` with `Estimated` true, and a trailing all-zero block leaves the earlier nonzero report in place
+
+### Requirement: OpenAI stream terminal frames
+
+An in-stream `error` frame MUST fail the stream once with the class the adapter's code table gives its code, or its type when the code is absent; an unrecognized frame stays `ClassTransient`. A `delta.refusal` MUST stage `FinishRefusal`; a later finish reason MUST NOT override it and pending tool arguments MUST NOT execute. Usage MUST be taken from the wire when the provider reports a nonzero total.
+
+#### Scenario: in-stream error frame keeps its class
+ID: `model.openai-in-stream-error`
+- **WHEN** a data frame carries an `error` object with a quota code and message, as a string or as a JSON number
+- **THEN** the stream fails once with `ClassRateLimited` and the provider's message, never a reasonless `Transient`, and no success, finish or usage chunk follows
+
+#### Scenario: in-stream error codes keep their classes
+ID: `model.openai-in-stream-error-classes`
+- **WHEN** an in-stream error carries a context-length code, a retired-model code, a type matching a quota code with no code, an unrecognized code and type, or an unrecognized code with a recognized type
+- **THEN** the stream fails once with `ClassContextOverflow`, `ClassDeprecated`, `ClassRateLimited`, and `ClassTransient` for the last two, keeping the provider message
+
+#### Scenario: refusal delta ends the stream
+ID: `model.openai-refusal-finish`
+- **WHEN** a delta carries a `refusal` string with pending tool arguments and a later finish reason — including `error` or an unrecognized reason — arrives with trailing usage
+- **THEN** the terminal chunk reports `FinishRefusal`, the pending arguments are never executed, the later reason does not override the refusal, and the trailing usage is retained once
+
+### Requirement: OpenAI token limit field
+
+The adapter MUST select the token-limit wire field from its configuration: `max_tokens` by default, `max_completion_tokens` as the only opt-in, and any other value refused at construction. Both field names are governed. `Build` fails a static `Extra` collision with `types.ErrExtraGovernedKey`. An adapter that passes `Extra` refuses a dynamic collision with `ClassPermanent` before transport.
+
+#### Scenario: token limit field is selectable
+ID: `model.openai-token-limit-field`
+- **WHEN** the adapter is configured with the completion-tokens field and `MaxTokens` is set
+- **THEN** the body carries `max_completion_tokens`, a default build keeps `max_tokens`, the unselected spelling is absent, and any other configured value fails construction
+- **AND** supplying either spelling in dynamic `Extra` fails before transport under either configuration
+
+#### Scenario: token limit collisions refuse once
+ID: `model.openai-token-limit-collisions`
+- **WHEN** a static flow `Extra` names `max_tokens` or `max_completion_tokens` under either configuration
+- **THEN** `Build` fails with `types.ErrExtraGovernedKey` naming that key
+- **WHEN** a per-call `Extra` names either spelling under either configuration
+- **THEN** the call returns `ClassPermanent` before transport and no request is sent
+- **WHEN** `Config.PriorityField` names either spelling
+- **THEN** body assembly refuses `ClassPermanent` before transport, and construction still accepts the setting
+
+### Requirement: OpenAI cost-tag metadata collision
+
+The cost-tag `metadata` body entry is adapter-owned and never model content (ADR-0159). An `Extra` key named `metadata` MUST refuse `ClassPermanent` before transport, whether static or dynamic. The adapter MUST NOT merge, override or forward that key. `Build` owns the governed names when static; the adapter owns `metadata` in both forms, so no collision is silently dropped or refused twice.
+
+#### Scenario: extra cannot override cost-tag metadata
+ID: `model.extra-metadata-collision`
+- **WHEN** a static flow `Extra` or a per-call `Extra` carries `metadata`
+- **THEN** the OpenAI call returns `ClassPermanent` before transport, the body carries only the run's cost-tag entry when tags exist, and the value is never forwarded
 
 ### Requirement: Shared provider conformance contract
 

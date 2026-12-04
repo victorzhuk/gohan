@@ -4737,5 +4737,17 @@
   "agui.websocket-delivery-bounded": {"capability": "agui", "origin": "ADR-0233", "title": "WebSocket delivery bounded"},
   "languages.negative-budget-refused": {"capability": "languages", "origin": "ADR-0233", "title": "negative budget refused"},
   "languages.budget-overrun-classified": {"capability": "languages", "origin": "ADR-0233", "title": "budget overrun classified"},
-  "chains.model-step-declares-applies": {"capability": "chains", "origin": "ADR-0235", "title": "model step declares applies"}
+  "chains.model-step-declares-applies": {"capability": "chains", "origin": "ADR-0235", "title": "model step declares applies"},
+  "model.caller-cancel-not-retryable": {"capability": "model", "origin": "ADR-0237", "title": "caller cancellation is not a provider failure"},
+  "model.caller-cancel-entry-and-cause": {"capability": "model", "origin": "ADR-0237", "title": "cancellation keeps the caller cause"},
+  "model.openai-stream-request-fields": {"capability": "model", "origin": "ADR-0237", "title": "request asks for a stream with usage"},
+  "model.openai-stream-wire-witness": {"capability": "model", "origin": "ADR-0237", "title": "request-sensitive endpoint proves the switch"},
+  "model.openai-stream-usage-reported": {"capability": "model", "origin": "ADR-0237", "title": "wire usage wins over the estimate"},
+  "model.openai-stream-usage-zero": {"capability": "model", "origin": "ADR-0237", "title": "usage totals are authoritative only when reported"},
+  "model.openai-in-stream-error": {"capability": "model", "origin": "ADR-0237", "title": "in-stream error frame keeps its class"},
+  "model.openai-in-stream-error-classes": {"capability": "model", "origin": "ADR-0237", "title": "in-stream error codes keep their classes"},
+  "model.openai-refusal-finish": {"capability": "model", "origin": "ADR-0237", "title": "refusal delta ends the stream"},
+  "model.openai-token-limit-field": {"capability": "model", "origin": "ADR-0237", "title": "token limit field is selectable"},
+  "model.openai-token-limit-collisions": {"capability": "model", "origin": "ADR-0237", "title": "token limit collisions refuse once"},
+  "model.extra-metadata-collision": {"capability": "model", "origin": "ADR-0237", "title": "extra cannot override cost-tag metadata"}
 }

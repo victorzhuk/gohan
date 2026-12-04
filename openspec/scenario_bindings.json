@@ -5,6 +5,18 @@
       {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestStreamTermination/model.tool-args-stream-cap", "reason": "adapter backend or parity witness"}
     ]
   },
+  "model.caller-cancel-not-retryable": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestCallerCancel/model.caller-cancel-not-retryable", "reason": "adapter/anthropic backend or parity witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestCallerCancel/model.caller-cancel-not-retryable", "reason": "adapter/openai backend or parity witness"}
+    ]
+  },
+  "model.caller-cancel-entry-and-cause": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestCallerCancel/model.caller-cancel-entry-and-cause", "reason": "adapter/anthropic backend or parity witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestCallerCancel/model.caller-cancel-entry-and-cause", "reason": "adapter/openai backend or parity witness"}
+    ]
+  },
   "cache.key-includes-manifest": {
     "bindings": [
       {
