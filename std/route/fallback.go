@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"iter"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -97,6 +98,10 @@ func tryEndpoint(
 			}
 			continue
 		}
+		if callerCanceled(ctx, streamErr) {
+			yield(types.ModelChunk{}, streamErr)
+			return true, streamErr
+		}
 		r.RecordFailure(name, streamErr)
 		if chunks > 0 || !failoverEligible(streamErr) {
 			yield(types.ModelChunk{}, streamErr)
@@ -123,4 +128,17 @@ func served(r *Router, cfg *FallbackConfig, m types.Model) {
 func failoverEligible(err error) bool {
 	e, ok := retry.Eligible(err)
 	return ok && e.Failover
+}
+
+// callerCanceled reports whether streamErr is the caller's own
+// cancellation: the context has ended and the error is the context's Err
+// or Cause. The adapters report the cause and the stream supervisor
+// reports ctx.Err(), so both shapes occur; such an error is the caller's
+// verdict, never the endpoint's: it surfaces at once without failover and
+// the breaker keeps its history.
+func callerCanceled(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	return errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))
 }
