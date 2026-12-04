@@ -27,4 +27,4 @@
 ## 5. Spec sync
 
 - [x] 5.1 Register the new scenario IDs in `openspec/scenarios.json`, run `task spec:types` and `task spec:ledger`, and add `stream_options` and `max_completion_tokens` to the pass-through enumeration.
-- [ ] 5.2 Confirm the M4 gate with `task spec`. The last run did not pass the live performance scenarios or `tools.activation-persists-across-resume`.
+- [x] 5.2 Confirm the M4 gate with `task spec`.
