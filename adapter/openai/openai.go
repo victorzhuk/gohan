@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -208,11 +210,8 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 }
 
 func governedExtraKey(extra map[string]any) (string, bool) {
-	if len(extra) == 0 {
-		return "", false
-	}
-	for _, key := range types.GovernedModelOptionKeys() {
-		if _, ok := extra[key]; ok {
+	for _, key := range slices.Sorted(maps.Keys(extra)) {
+		if types.IsGovernedModelOptionKey(key) {
 			return key, true
 		}
 	}

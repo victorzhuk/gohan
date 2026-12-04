@@ -144,6 +144,15 @@ func (r *streamRun) reportCancel() bool {
 	return false
 }
 
+// reportUsage keeps the last wire report whose total is nonzero: an
+// all-zero block counts as absent and never replaces an earlier report.
+func (r *streamRun) reportUsage(u *wireUsage) {
+	if u == nil || (u.PromptTokens == 0 && u.CompletionTokens == 0) {
+		return
+	}
+	r.wire = u
+}
+
 // stage records a recognized finish reason and defers the commit to
 // [DONE] or clean EOF. A provider error or an unknown reason fails at
 // once, before any pending call can be emitted.
@@ -229,9 +238,7 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 		if !run.consume(chunk) {
 			return
 		}
-		if chunk.Usage != nil {
-			run.wire = chunk.Usage
-		}
+		run.reportUsage(chunk.Usage)
 		if finish != "" && !run.stage(finish) {
 			return
 		}
@@ -441,7 +448,7 @@ func (r *streamRun) end(raw string) bool {
 }
 
 // terminal yields the last chunk of the stream: the finish reason and the
-// usage, with the estimate filling a missing provider report at every
+// usage, with the estimate filling an absent provider report at every
 // terminal. Both usage paths resolve the model version once here: the
 // served model when the stream named one, otherwise the configured version.
 func (r *streamRun) terminal(finish types.FinishReason) bool {
@@ -455,9 +462,6 @@ func (r *streamRun) terminal(finish types.FinishReason) bool {
 	use := r.provider.usageFrom(r.wire, r.keyID, version)
 	if use == nil {
 		use = r.provider.estimatedUsage(r.req, r.keyID, version, r.streamed)
-	} else if use.OutputTokens == 0 {
-		use.OutputTokens = r.provider.estimatedOutput(r.streamed)
-		use.Estimated = true
 	}
 	if use != nil {
 		gohan.CountProviderCalls(r.req.Tools, r.completed, use)
@@ -494,9 +498,6 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usag
 	switch p.profile.Caps.Cache {
 	case types.CacheExplicit:
 		use.CacheWriteTokens = wire.CacheWriteTokens
-		if use.CacheWriteTokens == 0 {
-			use.CacheWriteTokens = use.CachedInputTokens
-		}
 	case types.CacheAuto:
 		if wire.PromptTokensDetails != nil {
 			use.CachedInputTokens = wire.PromptTokensDetails.CachedTokens
@@ -506,19 +507,12 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usag
 	return use
 }
 
-// estimatedOutput estimates the tokens of the completion alone: the
-// heuristic on an empty request plus the streamed tally. The full estimate
-// and the report that lacks output tokens share it.
-func (p *Provider) estimatedOutput(streamed textTally) int {
-	return tokens.Heuristic.Estimate(types.ModelRequest{
-		Messages: []types.Message{{Blocks: []types.Block{types.Text{}}}},
-	}, p.profile.Caps) + streamed.tokens()
-}
-
 func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version string, streamed textTally) *types.Usage {
 	return &types.Usage{
-		InputTokens:  tokens.Heuristic.Estimate(req, p.profile.Caps),
-		OutputTokens: p.estimatedOutput(streamed),
+		InputTokens: tokens.Heuristic.Estimate(req, p.profile.Caps),
+		OutputTokens: tokens.Heuristic.Estimate(types.ModelRequest{
+			Messages: []types.Message{{Blocks: []types.Block{types.Text{}}}},
+		}, p.profile.Caps) + streamed.tokens(),
 		KeyID:        keyID,
 		ModelVersion: version,
 		Estimated:    true,

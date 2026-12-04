@@ -1121,10 +1121,10 @@ func TestProviderComposition(t *testing.T) {
 					t.Errorf("CachedInputTokens %d, want the reported 4", u.CachedInputTokens)
 				}
 			})
-		absent("cache_explicit_unchanged_control", proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), usageSmallCmp,
+		absent("cache_explicit_absent_write_zero", proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), usageSmallCmp,
 			func(t *testing.T, u *types.Usage) {
-				if u.CachedInputTokens != 4 || u.CacheWriteTokens != 4 {
-					t.Errorf("explicit cache tokens (read %d, write %d), want (4,4) unchanged", u.CachedInputTokens, u.CacheWriteTokens)
+				if u.CachedInputTokens != 4 || u.CacheWriteTokens != 0 {
+					t.Errorf("explicit cache tokens (read %d, write %d), want (4,0); an absent cache_write_tokens stays zero", u.CachedInputTokens, u.CacheWriteTokens)
 				}
 			})
 	})
@@ -1472,27 +1472,4 @@ func TestToolCallIntegrity(t *testing.T) {
 			t.Errorf("call args %q, want the joined argument set", string(calls[0].Args))
 		}
 	})
-}
-
-// TestUsageEstimateFillsMissingOutput pins that a wire report carrying
-// prompt tokens and no completion tokens keeps the reported input and fills
-// the output with an estimate marked Estimated.
-func TestUsageEstimateFillsMissingOutput(t *testing.T) {
-	const promptOnly = `{"prompt_tokens":40,"completion_tokens":0}`
-	raw := sse(textFrame("hello"), finishFrame("stop", promptOnly), sseDone)
-	log := drain(t, fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw}), compositionRequest("prompt-only usage"))
-	reports := log.usageReports()
-	if len(reports) != 1 {
-		t.Fatalf("streamed %d usage reports, want exactly one", len(reports))
-	}
-	use := reports[0]
-	if use.InputTokens != 40 {
-		t.Errorf("InputTokens %d, want the reported 40 preserved", use.InputTokens)
-	}
-	if use.OutputTokens <= 0 {
-		t.Errorf("OutputTokens %d, want a positive estimate filling the missing report", use.OutputTokens)
-	}
-	if !use.Estimated {
-		t.Errorf("Estimated false, want true for the filled output estimate")
-	}
 }

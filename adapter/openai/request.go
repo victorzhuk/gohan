@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -16,12 +15,14 @@ import (
 
 const cacheBreakpointMarker = "gohan:cache_breakpoint"
 
-var governedKeys = types.GovernedModelOptionKeys()
-
 // assembleBody maps one ModelRequest onto the chat-completions body. Every
 // capability decision comes from the profile, never from call state.
 func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (map[string]any, error) {
-	body := map[string]any{"model": p.profile.Version}
+	body := map[string]any{
+		"model":          p.profile.Version,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+	}
 	// messages stays untyped so the opaque compaction item can ride
 	// through as the provider sent it: json.RawMessage marshals
 	// byte-identically and is never pruned or rewritten.
@@ -183,7 +184,7 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 		}
 	}
 	if p.priorityField != "" {
-		if slices.Contains(governedKeys[:], p.priorityField) || p.priorityField == "metadata" {
+		if types.IsGovernedModelOptionKey(p.priorityField) || p.priorityField == "metadata" {
 			return nil, &types.ModelError{
 				Class:    types.ClassPermanent,
 				Provider: p.profile.Name,
@@ -212,7 +213,7 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 		body["metadata"] = meta
 	}
 	for key, value := range req.Options.Extra {
-		if slices.Contains(governedKeys[:], key) {
+		if types.IsGovernedModelOptionKey(key) {
 			continue
 		}
 		body[key] = value
