@@ -33,18 +33,37 @@ type ModelOptions struct {
 	Extra          map[string]any
 }
 
-func GovernedModelOptionKeys() [9]string {
-	return [9]string{
-		"model",
-		"messages",
-		"tools",
-		"tool_choice",
-		"max_tokens",
-		"temperature",
-		"response_format",
-		"output_schema",
-		"stream",
+// governedModelOptionKeys lists the request keys providers derive themselves,
+// so Extra can never carry one; the first nine keep the deprecated
+// GovernedModelOptionKeys order.
+var governedModelOptionKeys = [11]string{
+	"model",
+	"messages",
+	"tools",
+	"tool_choice",
+	"max_tokens",
+	"temperature",
+	"response_format",
+	"output_schema",
+	"stream",
+	"stream_options",
+	"max_completion_tokens",
+}
+
+// IsGovernedModelOptionKey reports whether key names a request field the
+// provider derives itself, so ModelOptions.Extra must not carry it.
+func IsGovernedModelOptionKey(key string) bool {
+	for _, k := range governedModelOptionKeys {
+		if k == key {
+			return true
+		}
 	}
+	return false
+}
+
+// Deprecated: use IsGovernedModelOptionKey, which covers all governed keys.
+func GovernedModelOptionKeys() [9]string {
+	return [9]string(governedModelOptionKeys[:9])
 }
 
 // ToolChoice governs whether the provider may call tools.

@@ -33,4 +33,33 @@ func TestModelBuildScenarios(t *testing.T) {
 			t.Fatalf("Build error = %v, want undeclared KindFile fidelity", err)
 		}
 	})
+
+	t.Run("governed-extra-keys", func(t *testing.T) {
+		for _, key := range []string{
+			"model",
+			"messages",
+			"tools",
+			"tool_choice",
+			"max_tokens",
+			"temperature",
+			"response_format",
+			"output_schema",
+			"stream",
+			"stream_options",
+			"max_completion_tokens",
+		} {
+			t.Run(key, func(t *testing.T) {
+				spec := nativeSpec("agent", "primary")
+				spec.ModelOptions.Extra = map[string]any{key: 1}
+				_, err := testBuild(
+					WithModels(fakeModel{profile: profile("primary", true)}),
+					WithNativeAgent(spec),
+				)
+				var collision types.ErrExtraGovernedKey
+				if !errors.As(err, &collision) || collision.Key != key {
+					t.Fatalf("Build error = %v, want governed %q collision", err, key)
+				}
+			})
+		}
+	})
 }

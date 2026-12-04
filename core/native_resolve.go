@@ -355,8 +355,8 @@ func cacheRefusal(specs []types.ToolSpec) string {
 }
 
 func governedExtraKey(extra map[string]any) (string, bool) {
-	for _, key := range types.GovernedModelOptionKeys() {
-		if _, ok := extra[key]; ok {
+	for _, key := range slices.Sorted(maps.Keys(extra)) {
+		if types.IsGovernedModelOptionKey(key) {
 			return key, true
 		}
 	}
