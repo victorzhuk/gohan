@@ -13,12 +13,28 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
+// wireErrorDetail is the inner error object the OpenAI wire carries both
+// on the HTTP envelope and inside a stream frame.
+type wireErrorDetail struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    any    `json:"code"`
+}
+
+// code returns the wire code as its string spelling: the decoder reads
+// numeric codes as JSON numbers.
+func (e wireErrorDetail) code() string {
+	switch typed := e.Code.(type) {
+	case string:
+		return typed
+	case float64:
+		return strconv.Itoa(int(typed))
+	}
+	return ""
+}
+
 type wireError struct {
-	Error struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    any    `json:"code"`
-	} `json:"error"`
+	Error wireErrorDetail `json:"error"`
 }
 
 // mapResponseError runs the provider failure through the single classifier:
@@ -31,12 +47,7 @@ func (p *Provider) mapResponseError(resp *http.Response) *types.ModelError {
 	var code, message string
 	if json.Unmarshal(body, &wire) == nil {
 		message = wire.Error.Message
-		switch typed := wire.Error.Code.(type) {
-		case string:
-			code = typed
-		case float64:
-			code = strconv.Itoa(int(typed))
-		}
+		code = wire.Error.code()
 		if code == "" {
 			code = wire.Error.Type
 		}
@@ -64,6 +75,26 @@ func (p *Provider) mapResponseError(resp *http.Response) *types.ModelError {
 // other providers, and vice versa; a code recognized here always wins over
 // the status mapping.
 func classifyProviderError(status int, code string) types.ErrorClass {
+	if class := codeClass(code); class != 0 {
+		return class
+	}
+	switch {
+	case status == 429:
+		return types.ClassRateLimited
+	case status >= 500:
+		return types.ClassTransient
+	case status == 401 || status == 403:
+		return types.ClassAuth
+	default:
+		return types.ClassPermanent
+	}
+}
+
+// codeClass resolves a wire code against the adapter's code tables and
+// returns the zero class when no table matches, leaving the fallback to
+// the caller. The match is a substring of the lower-cased code, mirroring
+// the table the shared helper shipped.
+func codeClass(code string) types.ErrorClass {
 	code = strings.ToLower(code)
 	switch {
 	case containsAny(quotaCodes, code):
@@ -74,15 +105,26 @@ func classifyProviderError(status int, code string) types.ErrorClass {
 		return types.ClassContentPolicy
 	case containsAny(retiredModelCodes, code):
 		return types.ClassDeprecated
-	case status == 429:
-		return types.ClassRateLimited
-	case status >= 500:
-		return types.ClassTransient
-	case status == 401 || status == 403:
-		return types.ClassAuth
 	default:
-		return types.ClassPermanent
+		return 0
 	}
+}
+
+// frameErrorClass classifies an in-stream error frame, which carries no
+// HTTP status. The code, when present, decides alone; the type is consulted
+// only for a frame without a code, because a present-but-unrecognized code
+// says more about the provider than a recognized type can. Anything the
+// table does not recognize stays transient: no status exists to judge
+// permanence from.
+func frameErrorClass(detail wireErrorDetail) types.ErrorClass {
+	value := detail.code()
+	if value == "" {
+		value = detail.Type
+	}
+	if class := codeClass(value); class != 0 {
+		return class
+	}
+	return types.ClassTransient
 }
 
 // Code fragments this adapter's wire can carry; matched as substrings of the

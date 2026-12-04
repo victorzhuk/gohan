@@ -1,0 +1,260 @@
+package openai_test
+
+import (
+	"strconv"
+	"testing"
+
+	"github.com/victorzhuk/gohan/core/types"
+)
+
+// frameErrorChunk builds one SSE data frame carrying an in-stream error
+// object with a string code; an empty code omits the field.
+func frameErrorChunk(code, typ, message string) string {
+	fields := `"message":` + strconv.Quote(message) + `,"type":` + strconv.Quote(typ)
+	if code != "" {
+		fields += `,"code":` + strconv.Quote(code)
+	}
+	return "data: {\"error\":{" + fields + "}}\n\n"
+}
+
+// frameNumericErrorChunk builds the same frame with a JSON number code.
+func frameNumericErrorChunk(code int, typ, message string) string {
+	fields := `"message":` + strconv.Quote(message) + `,"type":` + strconv.Quote(typ) + `,"code":` + strconv.Itoa(code)
+	return "data: {\"error\":{" + fields + "}}\n\n"
+}
+
+// frameRefusalChunk builds one SSE data frame carrying a refusal delta.
+func frameRefusalChunk(text string) string {
+	return `data: {"model":"served-1","choices":[{"index":0,"delta":{"refusal":` + strconv.Quote(text) + `}}]}` + "\n\n"
+}
+
+// assertFrameTerminalError pins the contract every in-stream error case
+// shares: exactly one ModelError of the wanted class carrying the provider
+// message, and no success, finish or usage output after it.
+func assertFrameTerminalError(t *testing.T, log *yieldLog, wantClass types.ErrorClass, wantMessage string) {
+	t.Helper()
+	if n := len(log.errs); n != 1 {
+		t.Errorf("stream yielded %d errors, want exactly one; an in-stream error frame fails the stream once", n)
+	}
+	merr := log.firstModelErr()
+	if merr == nil {
+		t.Fatalf("in-stream error frame produced no ModelError; the stream must fail on the frame")
+	}
+	if merr.Class != wantClass {
+		t.Errorf("in-stream error class %d, want %d; the frame classifier must keep the table class", merr.Class, wantClass)
+	}
+	if merr.Provider != fixtureProfile {
+		t.Errorf("error provider %q, want %q", merr.Provider, fixtureProfile)
+	}
+	if got := merr.Err.Error(); got != wantMessage {
+		t.Errorf("error message %q, want %q; the provider message must survive", got, wantMessage)
+	}
+	if after := log.chunksAfterError(); after != 0 {
+		t.Errorf("%d chunks yielded after the in-stream error; no success, finish or usage chunk may follow", after)
+	}
+	if fin := log.finalFinish(); fin != "" {
+		t.Errorf("failed stream finalized with finish %q, want none", fin)
+	}
+	if u := len(log.usageReports()); u != 0 {
+		t.Errorf("failed stream yielded %d usage reports, want none", u)
+	}
+}
+
+func TestStreamFrames(t *testing.T) {
+	t.Run("model.openai-stream-usage-reported", func(t *testing.T) {
+		raw := sse(textFrame("ok"), finishFrame("stop", ""), usageFrame(usageTotals), sseDone)
+		p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+		log := drain(t, p, compositionRequest("reported usage"))
+		u := assertSingleUsage(t, log, false)
+		if u.InputTokens != 40 || u.OutputTokens != 10 {
+			t.Errorf("reported totals (%d,%d), want the wire totals (40,10); the estimator must not be consulted when the wire reports", u.InputTokens, u.OutputTokens)
+		}
+		if u.ModelVersion != fixtureVersion {
+			t.Errorf("model version %q, want the served version %q", u.ModelVersion, fixtureVersion)
+		}
+		if u.KeyID != fixtureKeyID {
+			t.Errorf("key id %q, want %q", u.KeyID, fixtureKeyID)
+		}
+	})
+
+	t.Run("model.openai-stream-usage-zero", func(t *testing.T) {
+		t.Run("full_details_reported", func(t *testing.T) {
+			const detailFull = `{"prompt_tokens":40,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":4},"cache_write_tokens":3}`
+			raw := sse(textFrame("ok"), finishFrame("stop", detailFull), sseDone)
+			p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("full usage details"))
+			u := assertSingleUsage(t, log, false)
+			if u.InputTokens != 40 || u.OutputTokens != 10 {
+				t.Errorf("reported totals (%d,%d), want the wire totals (40,10)", u.InputTokens, u.OutputTokens)
+			}
+			if u.CachedInputTokens != 4 || u.CacheWriteTokens != 3 {
+				t.Errorf("cache details (read %d, write %d), want the reported (4,3)", u.CachedInputTokens, u.CacheWriteTokens)
+			}
+		})
+		t.Run("totals_only_reported", func(t *testing.T) {
+			raw := sse(textFrame("ok"), finishFrame("stop", usageSmall), sseDone)
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("totals-only usage"))
+			u := assertSingleUsage(t, log, false)
+			if u.InputTokens != 11 || u.OutputTokens != 7 {
+				t.Errorf("reported totals (%d,%d), want the wire totals (11,7)", u.InputTokens, u.OutputTokens)
+			}
+			if u.CachedInputTokens != 0 || u.CacheWriteTokens != 0 {
+				t.Errorf("absent cache details (read %d, write %d), want zeros; absent detail fields are never estimated", u.CachedInputTokens, u.CacheWriteTokens)
+			}
+		})
+		t.Run("nonzero_input_zero_output_reported", func(t *testing.T) {
+			const promptOnly = `{"prompt_tokens":40,"completion_tokens":0}`
+			raw := sse(textFrame("hello"), finishFrame("stop", promptOnly), sseDone)
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("prompt-only usage"))
+			u := assertSingleUsage(t, log, false)
+			if u.InputTokens != 40 {
+				t.Errorf("InputTokens %d, want the reported 40 preserved", u.InputTokens)
+			}
+			if u.OutputTokens != 0 {
+				t.Errorf("OutputTokens %d, want the reported 0; a zero output total is authoritative", u.OutputTokens)
+			}
+		})
+		t.Run("all_zero_block_counts_absent", func(t *testing.T) {
+			const usageZero = `{"prompt_tokens":0,"completion_tokens":0}`
+			raw := sse(textFrame("ok"), finishFrame("stop", usageZero), sseDone)
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("all-zero usage"))
+			u := assertSingleUsage(t, log, true)
+			if u.InputTokens <= 0 || u.OutputTokens <= 0 {
+				t.Errorf("estimated totals (%d,%d), want both positive; an all-zero block must read as absent", u.InputTokens, u.OutputTokens)
+			}
+		})
+		t.Run("trailing_zero_block_after_report", func(t *testing.T) {
+			const usageZero = `{"prompt_tokens":0,"completion_tokens":0}`
+			raw := sse(textFrame("ok"), finishFrame("stop", usageTotals), usageFrame(usageZero), sseDone)
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("zero block after a report"))
+			u := assertSingleUsage(t, log, false)
+			if u.InputTokens != 40 || u.OutputTokens != 10 {
+				t.Errorf("reported totals (%d,%d), want the earlier wire totals (40,10); a trailing all-zero block must not replace a nonzero report", u.InputTokens, u.OutputTokens)
+			}
+		})
+	})
+
+	t.Run("model.openai-in-stream-error", func(t *testing.T) {
+		raw := sse(
+			frameErrorChunk("insufficient_quota", "insufficient_quota", "You exceeded your current quota."),
+			textFrame("never"),
+			finishFrame("stop", usageTotals),
+			sseDone,
+		)
+		p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+		log := drain(t, p, compositionRequest("in-stream quota error"))
+		assertFrameTerminalError(t, log, types.ClassRateLimited, "provider error: You exceeded your current quota.")
+		t.Run("numeric_code", func(t *testing.T) {
+			raw := sse(
+				frameNumericErrorChunk(429, "rate_limit_error", "Numeric quota code."),
+				textFrame("never"),
+				sseDone,
+			)
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("numeric error code"))
+			assertFrameTerminalError(t, log, types.ClassTransient, "provider error: Numeric quota code.")
+		})
+	})
+
+	t.Run("model.openai-in-stream-error-classes", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			code      string
+			typ       string
+			wantClass types.ErrorClass
+		}{
+			{"context_length_code", "context_length_exceeded", "invalid_request_error", types.ClassContextOverflow},
+			{"retired_model_code", "model_retired", "invalid_request_error", types.ClassDeprecated},
+			{"quota_type_without_code", "", "rate_limit_exceeded", types.ClassRateLimited},
+			{"unrecognized_code_and_type", "future_unknown_code", "server_error", types.ClassTransient},
+			{"unrecognized_code_recognized_type", "future_unknown_code", "rate_limit_exceeded", types.ClassTransient},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := sse(
+					frameErrorChunk(tc.code, tc.typ, "The model refused."),
+					textFrame("never"),
+					finishFrame("stop", usageTotals),
+					sseDone,
+				)
+				p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+				log := drain(t, p, compositionRequest("in-stream class "+tc.name))
+				assertFrameTerminalError(t, log, tc.wantClass, "provider error: The model refused.")
+			})
+		}
+	})
+
+	t.Run("model.openai-refusal-finish", func(t *testing.T) {
+		raw := sse(
+			toolFrame(0, "call-1", "echo", argsOpen),
+			frameRefusalChunk("I cannot help with that request."),
+			finishFrame("stop", usageTotals),
+			sseDone,
+		)
+		p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+		log := drain(t, p, compositionRequest("refusal finish"))
+		if fin := log.finalFinish(); fin != types.FinishRefusal {
+			t.Errorf("terminal finish %q, want FinishRefusal; the staged refusal must not be overridden by the later stop reason", fin)
+		}
+		for _, c := range log.chunks {
+			if c.Kind == types.DeltaText && c.Delta != "" {
+				t.Errorf("refusal surfaced a text delta %q; a refusal stages the finish without emitting text", c.Delta)
+			}
+			if c.ToolUse != nil && c.Kind != types.DeltaToolArgs {
+				t.Errorf("refused stream completed call %s(%s); pending arguments must never execute after a refusal", c.ToolUse.ID, string(c.ToolUse.Args))
+			}
+		}
+		u := assertSingleUsage(t, log, false)
+		if u.InputTokens != 40 || u.OutputTokens != 10 {
+			t.Errorf("trailing usage (%d,%d), want the wire totals (40,10) retained exactly once", u.InputTokens, u.OutputTokens)
+		}
+		t.Run("refusal_eof_without_done", func(t *testing.T) {
+			raw := sse(frameRefusalChunk("I cannot help with that request."))
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest("refusal at clean EOF"))
+			if fin := log.finalFinish(); fin != types.FinishRefusal {
+				t.Errorf("EOF finish %q, want FinishRefusal; a staged refusal must end a clean EOF", fin)
+			}
+			assertSingleUsage(t, log, true)
+		})
+		refusalSurvivesReason := func(t *testing.T, reason, note string) {
+			t.Helper()
+			raw := sse(
+				toolFrame(0, "call-1", "echo", argsOpen),
+				frameRefusalChunk("I cannot help with that request."),
+				finishFrame(reason, usageTotals),
+				sseDone,
+			)
+			p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+			log := drain(t, p, compositionRequest(note))
+			if fin := log.finalFinish(); fin != types.FinishRefusal {
+				t.Errorf("terminal finish %q, want FinishRefusal; the reason %q must not override a staged refusal", fin, reason)
+			}
+			if n := len(log.errs); n != 0 {
+				t.Errorf("stream yielded %d errors (%v), want none; the staged refusal must commit", n, log.errs)
+			}
+			for _, c := range log.chunks {
+				if c.Kind == types.DeltaText && c.Delta != "" {
+					t.Errorf("refusal surfaced a text delta %q; a refusal stages the finish without emitting text", c.Delta)
+				}
+				if c.ToolUse != nil && c.Kind != types.DeltaToolArgs {
+					t.Errorf("refused stream completed call %s(%s); pending arguments must never execute after a refusal", c.ToolUse.ID, string(c.ToolUse.Args))
+				}
+			}
+			u := assertSingleUsage(t, log, false)
+			if u.InputTokens != 40 || u.OutputTokens != 10 {
+				t.Errorf("trailing usage (%d,%d), want the wire totals (40,10) retained", u.InputTokens, u.OutputTokens)
+			}
+		}
+		t.Run("refusal_then_error_reason", func(t *testing.T) {
+			refusalSurvivesReason(t, "error", "refusal then error reason")
+		})
+		t.Run("refusal_then_unknown_reason", func(t *testing.T) {
+			refusalSurvivesReason(t, "quantum_flap", "refusal then unknown reason")
+		})
+	})
+}

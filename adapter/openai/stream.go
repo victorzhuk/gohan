@@ -41,11 +41,13 @@ type wireChunk struct {
 			Content          string              `json:"content"`
 			ReasoningContent *string             `json:"reasoning_content"`
 			Reasoning        *string             `json:"reasoning"`
+			Refusal          string              `json:"refusal"`
 			ToolCalls        []wireToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *wireUsage `json:"usage"`
+	Usage *wireUsage       `json:"usage"`
+	Error *wireErrorDetail `json:"error"`
 }
 
 // textTally carries the three inputs the token heuristic reads from text,
@@ -125,6 +127,7 @@ type streamRun struct {
 	completed []types.ToolUse
 	wire      *wireUsage
 	reported  bool
+	refused   bool
 }
 
 // canceled reports the caller's cancellation: the context of the run
@@ -155,8 +158,12 @@ func (r *streamRun) reportUsage(u *wireUsage) {
 
 // stage records a recognized finish reason and defers the commit to
 // [DONE] or clean EOF. A provider error or an unknown reason fails at
-// once, before any pending call can be emitted.
+// once, before any pending call can be emitted. A staged refusal wins
+// over whatever reason follows: the commit reports the refusal.
 func (r *streamRun) stage(raw string) bool {
+	if r.refused {
+		return true
+	}
 	switch raw {
 	case "tool_calls", "length", "content_filter", "stop":
 		r.finish = raw
@@ -171,12 +178,13 @@ func (r *streamRun) stage(raw string) bool {
 }
 
 // commit ends the stream at [DONE] (done) or at clean EOF. EOF without a
-// staged reason and without a pending call is a premature end.
+// staged reason and without a pending call is a premature end; a staged
+// refusal ends a clean EOF too.
 func (r *streamRun) commit(done bool) bool {
 	if r.canceled() {
 		return r.reportCancel()
 	}
-	if !done && r.finish == "" && len(r.pending) == 0 {
+	if !done && r.finish == "" && !r.refused && len(r.pending) == 0 {
 		r.fail(types.ClassTransient, errors.New("provider ended the stream without a finish reason"))
 		return false
 	}
@@ -226,6 +234,10 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 			})
 			return
 		}
+		if chunk.Error != nil {
+			run.fail(frameErrorClass(*chunk.Error), fmt.Errorf("provider error: %s", chunk.Error.Message))
+			return
+		}
 		if chunk.Model != "" {
 			run.served = chunk.Model
 		}
@@ -258,6 +270,10 @@ func (p *Provider) forcedSchema(req types.ModelRequest) bool {
 // one chunk. It reports false when the consumer refused the chunk.
 func (r *streamRun) consume(chunk wireChunk) bool {
 	for _, choice := range chunk.Choices {
+		if choice.Delta.Refusal != "" {
+			r.refused = true
+			r.streamed.add(choice.Delta.Refusal)
+		}
 		if choice.Delta.Content != "" {
 			if r.canceled() {
 				return r.reportCancel()
@@ -416,8 +432,13 @@ func (r *streamRun) clear() {
 // end closes the stream: it completes or abandons the pending calls and
 // reports the terminal reason and the usage exactly once. It reports false
 // when the stream must stop: the consumer refused the terminal chunk or the
-// terminal was a failure.
+// terminal was a failure. A staged refusal abandons the pending calls and
+// wins over whatever finish reason follows it.
 func (r *streamRun) end(raw string) bool {
+	if r.refused {
+		r.abandon()
+		return r.terminal(types.FinishRefusal)
+	}
 	switch raw {
 	case "tool_calls":
 		if !r.completeBatch() {
