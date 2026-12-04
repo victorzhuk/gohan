@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -110,93 +112,253 @@ func TestStreamReadErrorClassified(t *testing.T) {
 	}
 }
 
-// cancelDuringSend cancels the call context inside RoundTrip, after the
-// pre-send check passed, so the decoder observes a mid-flight
-// cancellation on its first frame.
-type cancelDuringSend struct {
-	cancel func()
+// cancelInDo cancels the call context inside RoundTrip and fails the
+// send, so send observes the ended context instead of the transport
+// failure.
+type cancelInDo struct {
+	cancel   func()
+	requests int
 }
 
-func (t *cancelDuringSend) RoundTrip(r *http.Request) (*http.Response, error) {
-	t.cancel()
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"text/event-stream"}},
-		Body:       io.NopCloser(bytes.NewReader(sse(compMsgStart()))),
-		Request:    r,
-	}, nil
-}
-
-func TestStreamCancelClassified(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	tr := &cancelDuringSend{cancel: cancel}
-	m := newTestModel(t, &captureTransport{}, func(c *Config) { c.Client = &http.Client{Transport: tr} })
-	_, err := collectChunks(ctx, m, probeReq())
-	me, ok := errors.AsType[*types.ModelError](err)
-	if !ok {
-		t.Fatalf("error = %v (%T), want a *types.ModelError", err, err)
-	}
-	if me.Class != types.ClassTransient {
-		t.Errorf("Class = %v, want ClassTransient for a cancelled call", me.Class)
-	}
-	if me.Provider != providerName {
-		t.Errorf("Provider = %q, want %q", me.Provider, providerName)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("error %v does not carry context.Canceled", err)
-	}
-}
-
-// deadTransport cancels the context and reports a transport failure, so
-// send classifies the cancellation instead of surfacing a raw ctx error.
-type deadTransport struct {
-	cancel func()
-}
-
-func (t *deadTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (t *cancelInDo) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.requests++
 	t.cancel()
 	return nil, errors.New("connection refused")
 }
 
-func TestSendCancelClassified(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	tr := &deadTransport{cancel: cancel}
-	m := newTestModel(t, &captureTransport{}, func(c *Config) { c.Client = &http.Client{Transport: tr} })
-	_, err := collectChunks(ctx, m, probeReq())
-	me, ok := errors.AsType[*types.ModelError](err)
-	if !ok {
-		t.Fatalf("error = %v (%T), want a *types.ModelError", err, err)
+// cancelInRead cancels the call context inside RoundTrip and serves a
+// body whose read fails, so the decoder sees the cancellation while
+// reading a frame.
+type cancelInRead struct {
+	cancel   func()
+	requests int
+}
+
+func (t *cancelInRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.requests++
+	t.cancel()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(errBody{err: errors.New("read failed after cancellation")}),
+		Request:    r,
+	}, nil
+}
+
+// cancelInStatusRead cancels the call context inside RoundTrip and serves
+// a non-2xx response whose body read fails, so the status classification
+// sees the cancellation while reading the error frame.
+type cancelInStatusRead struct {
+	cancel   func()
+	requests int
+}
+
+func (t *cancelInStatusRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.requests++
+	t.cancel()
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(errBody{err: errors.New("read failed after cancellation")}),
+		Request:    r,
+	}, nil
+}
+
+// servedStream answers every request with one complete 200 event stream,
+// so the decoder reaches the terminal decision over a live transport.
+type servedStream struct{ head []byte }
+
+func (t *servedStream) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(t.head)),
+		Request:    r,
+	}, nil
+}
+
+// cancelInKeys cancels the call context inside the credential lookup and
+// fails it, so send observes the ended context instead of the lookup
+// failure.
+type cancelInKeys struct {
+	cancel   func()
+	requests int
+}
+
+func (t *cancelInKeys) ProviderKey(_ context.Context, _, _ string) (types.ProviderCredential, error) {
+	t.requests++
+	t.cancel()
+	return types.ProviderCredential{}, errors.New("key lookup failed")
+}
+
+// cancelHanging holds the send until the call context ends, so only the
+// supervisor's first-chunk clock can produce a verdict while the caller
+// waits.
+type cancelHanging struct{}
+
+func (cancelHanging) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// cancelErr asserts err is the caller's own cancellation: the context
+// error carrying want, never a classified model error.
+func cancelErr(t *testing.T, err error, want error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("err = nil, want the caller's context error")
 	}
-	if me.Class != types.ClassTransient {
-		t.Errorf("Class = %v, want ClassTransient for a cancelled send", me.Class)
+	if me, ok := errors.AsType[*types.ModelError](err); ok {
+		t.Fatalf("err = a %v model error, want the caller's own context error", me.Class)
 	}
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("error %v does not carry context.Canceled", err)
+	if !errors.Is(err, want) {
+		t.Fatalf("err = %v, want it to carry %v", err, want)
 	}
 }
 
-// TestGeneratePreCanceledClassified witnesses the pre-send guard: a call
-// whose context is already cancelled before the first byte yields a
-// transient model error carrying the provider and the cancellation cause,
-// not a raw context error.
-func TestGeneratePreCanceledClassified(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	m := newTestModel(t, &captureTransport{}, nil)
-	_, err := collectChunks(ctx, m, probeReq())
-	me, ok := errors.AsType[*types.ModelError](err)
-	if !ok {
-		t.Fatalf("error = %v (%T), want a *types.ModelError", err, err)
-	}
-	if me.Class != types.ClassTransient {
-		t.Errorf("Class = %v, want ClassTransient for a pre-cancelled call", me.Class)
-	}
-	if me.Provider != providerName {
-		t.Errorf("Provider = %q, want %q", me.Provider, providerName)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("error %v does not carry context.Canceled", err)
-	}
+// TestCallerCancel witnesses the caller-cancellation contract: entry,
+// send, key lookup, decode and the error-frame read surface
+// context.Cause(ctx) untouched, and a provider first-chunk timeout stays
+// a transient model error while the caller waits.
+func TestCallerCancel(t *testing.T) {
+	t.Run("model.caller-cancel-entry-and-cause", func(t *testing.T) {
+		tr := &captureTransport{}
+		m := newTestModel(t, tr, nil)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := collectChunks(ctx, m, probeReq())
+		cancelErr(t, err, context.Canceled)
+		if tr.requests != 0 {
+			t.Fatalf("sent %d requests after a pre-cancelled entry", tr.requests)
+		}
+
+		ctx, cancel = context.WithTimeout(context.Background(), -time.Second)
+		defer cancel()
+		_, err = collectChunks(ctx, m, probeReq())
+		cancelErr(t, err, context.DeadlineExceeded)
+		if tr.requests != 0 {
+			t.Fatalf("sent %d requests after an expired deadline", tr.requests)
+		}
+
+		cause := errors.New("caller stopped waiting")
+		causeCtx, cancelCause := context.WithCancelCause(context.Background())
+		cancelCause(cause)
+		_, err = collectChunks(causeCtx, m, probeReq())
+		cancelErr(t, err, cause)
+		if tr.requests != 0 {
+			t.Fatalf("sent %d requests after a caused cancellation", tr.requests)
+		}
+
+		hung := newTestModel(t, &captureTransport{}, func(c *Config) {
+			c.Client = &http.Client{Transport: cancelHanging{}}
+			c.Profile.Timeout = types.ModelTimeout{FirstChunk: time.Millisecond, Idle: time.Hour}
+		})
+		stream := gohan.NewModelStream(hung)
+		var timeoutErr error
+		for _, e := range stream.Generate(context.Background(), probeReq()) {
+			if e != nil {
+				timeoutErr = e
+				break
+			}
+		}
+		me, ok := errors.AsType[*types.ModelError](timeoutErr)
+		if !ok {
+			t.Fatalf("error = %v (%T), want a *types.ModelError", timeoutErr, timeoutErr)
+		}
+		if me.Class != types.ClassTransient {
+			t.Errorf("Class = %v, want ClassTransient for a first-chunk timeout", me.Class)
+		}
+		// The supervisor attributes the timeout to the endpoint profile,
+		// not to the adapter.
+		if me.Provider != "claude-test" {
+			t.Errorf("Provider = %q, want the profile name", me.Provider)
+		}
+	})
+
+	t.Run("model.caller-cancel-not-retryable", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			config func(cancel func()) (mutate func(*Config), reached func() int)
+		}{
+			{"cancel during send", func(cancel func()) (func(*Config), func() int) {
+				tr := &cancelInDo{cancel: cancel}
+				return func(c *Config) { c.Client = &http.Client{Transport: tr} },
+					func() int { return tr.requests }
+			}},
+			{"cancel during read", func(cancel func()) (func(*Config), func() int) {
+				tr := &cancelInRead{cancel: cancel}
+				return func(c *Config) { c.Client = &http.Client{Transport: tr} },
+					func() int { return tr.requests }
+			}},
+			{"cancel during error read", func(cancel func()) (func(*Config), func() int) {
+				tr := &cancelInStatusRead{cancel: cancel}
+				return func(c *Config) { c.Client = &http.Client{Transport: tr} },
+					func() int { return tr.requests }
+			}},
+			{"cancel during key lookup", func(cancel func()) (func(*Config), func() int) {
+				keys := &cancelInKeys{cancel: cancel}
+				return func(c *Config) { c.KeySource = keys },
+					func() int { return keys.requests }
+			}},
+		} {
+			ctx, cancel := context.WithCancel(context.Background())
+			mutate, reached := tc.config(cancel)
+			m := newTestModel(t, &captureTransport{}, mutate)
+			_, err := collectChunks(ctx, m, probeReq())
+			cancel()
+			cancelErr(t, err, context.Canceled)
+			if n := reached(); n != 1 {
+				t.Fatalf("%s: reached the cancelled phase %d times, want the call to pass entry and reach it once", tc.name, n)
+			}
+		}
+	})
+
+	t.Run("cancel during terminal batch emission", func(t *testing.T) {
+		tr := &servedStream{head: sse(
+			compMsgStart(),
+			compToolStart(0, "toolu_1", "search"),
+			compArgsDelta(0, `{"q":"go"}`),
+			compBlockStop(0),
+			compToolStart(1, "toolu_2", "store"),
+			compArgsDelta(1, `{"v":2}`),
+			compBlockStop(1),
+			compMsgDelta("tool_use"),
+			compStop(),
+		)}
+		m := newTestModel(t, &captureTransport{}, func(c *Config) {
+			c.Client = &http.Client{Transport: tr}
+		})
+
+		cause := errors.New("caller stopped waiting")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		var term error
+		var after []types.ModelChunk
+		fired := false
+		for chunk, err := range m.Generate(ctx, probeReq()) {
+			if err != nil {
+				term = err
+				continue
+			}
+			if fired {
+				after = append(after, chunk)
+				continue
+			}
+			// A staged call carries its complete arguments; the per-frame
+			// previews carry fragments without them, so the first staged
+			// call lands inside the batch emission.
+			if chunk.Kind == types.DeltaToolArgs && len(chunk.ToolUse.Args) > 0 {
+				fired = true
+				cancel(cause)
+			}
+		}
+		if !fired {
+			t.Fatal("no staged tool call was emitted, the test never reached the terminal batch")
+		}
+		cancelErr(t, term, cause)
+		if len(after) > 0 {
+			t.Fatalf("%d chunks followed the cancellation, want none: %+v", len(after), after)
+		}
+	})
 }

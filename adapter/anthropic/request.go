@@ -23,8 +23,8 @@ type assembled struct {
 }
 
 func (m *Model) assemble(ctx context.Context, req types.ModelRequest) ([]byte, *assembled, error) {
-	for _, key := range types.GovernedModelOptionKeys() {
-		if _, ok := req.Options.Extra[key]; ok {
+	for key := range req.Options.Extra {
+		if types.IsGovernedModelOptionKey(key) {
 			return nil, nil, &types.ModelError{
 				Class:    types.ClassPermanent,
 				Provider: providerName,

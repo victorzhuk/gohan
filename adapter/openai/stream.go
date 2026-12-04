@@ -143,7 +143,7 @@ func (r *streamRun) reportCancel() bool {
 		return false
 	}
 	r.reported = true
-	r.yield(types.ModelChunk{}, r.ctx.Err())
+	r.yield(types.ModelChunk{}, context.Cause(r.ctx))
 	return false
 }
 

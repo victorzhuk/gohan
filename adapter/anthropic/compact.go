@@ -86,6 +86,9 @@ func (c *ProviderCompact) compact(ctx context.Context, h stores.History, p types
 	}
 	cred, err := resolveKey(ctx, c.keys, p)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
 		return "", &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, compactEndpoint(c.cfg.Endpoint), strings.NewReader(string(body)))

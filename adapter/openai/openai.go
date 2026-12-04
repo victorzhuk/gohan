@@ -124,7 +124,7 @@ func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastR
 func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	return func(yield func(types.ModelChunk, error) bool) {
 		if err := ctx.Err(); err != nil {
-			yield(types.ModelChunk{}, err)
+			yield(types.ModelChunk{}, context.Cause(ctx))
 			return
 		}
 		if key, ok := governedExtraKey(req.Options.Extra); ok {
@@ -161,6 +161,10 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 		}
 		cred, err := p.resolveKey(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassAuth,
 				Provider: p.profile.Name,
@@ -193,6 +197,10 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 		}
 		resp, err := p.transport.Do(hreq)
 		if err != nil {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassTransient,
 				Provider: p.profile.Name,
@@ -202,6 +210,10 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode/100 != 2 {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			yield(types.ModelChunk{}, p.mapResponseError(resp))
 			return
 		}

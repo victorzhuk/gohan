@@ -70,6 +70,7 @@ type blockState struct {
 }
 
 type streamState struct {
+	ctx          context.Context
 	schemaForced bool
 	usage        types.Usage
 	usageSeen    bool
@@ -90,9 +91,13 @@ type streamState struct {
 }
 
 func (m *Model) decode(ctx context.Context, r io.Reader, req types.ModelRequest, state *assembled, keyID string, yield func(types.ModelChunk, error) bool) {
-	st := &streamState{schemaForced: state.schemaForced, specs: state.specs, req: req}
+	st := &streamState{ctx: ctx, schemaForced: state.schemaForced, specs: state.specs, req: req}
 	for frame, err := range gohansse.Frames(r) {
 		if err != nil {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassTransient,
 				Provider: providerName,
@@ -100,12 +105,8 @@ func (m *Model) decode(ctx context.Context, r io.Reader, req types.ModelRequest,
 			})
 			return
 		}
-		if err := ctx.Err(); err != nil {
-			yield(types.ModelChunk{}, &types.ModelError{
-				Class:    types.ClassTransient,
-				Provider: providerName,
-				Err:      fmt.Errorf("read stream: %w", err),
-			})
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
 			return
 		}
 		if !m.dispatch(st, frame, keyID, yield) {
@@ -136,6 +137,19 @@ func (m *Model) dispatch(st *streamState, frame gohansse.Frame, keyID string, yi
 	return true
 }
 
+// canceled reports the caller's cancellation: the context of the stream
+// ended.
+func (st *streamState) canceled() bool {
+	return st.ctx.Err() != nil
+}
+
+// reportCancel yields the terminal cancellation exactly once: no chunk,
+// no finish and no usage may follow it.
+func (st *streamState) reportCancel(yield func(types.ModelChunk, error) bool) bool {
+	yield(types.ModelChunk{}, context.Cause(st.ctx))
+	return false
+}
+
 // end is the terminal decision: message_stop (stopped) or clean EOF. A
 // stream with neither a recognized stop reason at message_stop nor an
 // open tool block ends prematurely: a malformed staged batch refuses as
@@ -144,6 +158,10 @@ func (m *Model) dispatch(st *streamState, frame gohansse.Frame, keyID string, yi
 // index order, the finish follows, and usage is reported once.
 func (m *Model) end(st *streamState, keyID string, stopped bool, yield func(types.ModelChunk, error) bool) {
 	if !flushOpenBlocks(st, yield) {
+		return
+	}
+	if st.canceled() {
+		st.reportCancel(yield)
 		return
 	}
 	if !st.truncated && (!st.stopSeen || !stopped) {
@@ -163,6 +181,10 @@ func (m *Model) end(st *streamState, keyID string, stopped bool, yield func(type
 		return
 	}
 	if !emitBatch(st, yield) {
+		return
+	}
+	if st.canceled() {
+		st.reportCancel(yield)
 		return
 	}
 	finish := st.stop
@@ -214,11 +236,17 @@ func batchRefusal(st *streamState) error {
 // per completed block in block-index order; the refusal wins over any
 // emission.
 func emitBatch(st *streamState, yield func(types.ModelChunk, error) bool) bool {
+	if st.canceled() {
+		return st.reportCancel(yield)
+	}
 	if err := batchRefusal(st); err != nil {
 		yield(types.ModelChunk{}, err)
 		return false
 	}
 	for _, b := range completedBlocks(st) {
+		if st.canceled() {
+			return st.reportCancel(yield)
+		}
 		if !yield(types.ModelChunk{
 			Kind:    types.DeltaToolArgs,
 			ToolUse: &types.ToolUse{ID: b.id, Name: b.name, Args: jsontext.Value(b.args.String())},
@@ -235,6 +263,10 @@ func emitBatch(st *streamState, yield func(types.ModelChunk, error) bool) bool {
 // reasoning, and provider-executed calls are counted after the fallback
 // record exists.
 func (m *Model) reportUsage(st *streamState, keyID string, yield func(types.ModelChunk, error) bool) {
+	if st.canceled() {
+		st.reportCancel(yield)
+		return
+	}
 	output := func() int {
 		return tokens.Heuristic.Estimate(types.ModelRequest{
 			Messages: []types.Message{{Blocks: []types.Block{types.Text{}}}},
@@ -459,6 +491,9 @@ func flushOpenBlocks(st *streamState, yield func(types.ModelChunk, error) bool) 
 		args := b.args.String()
 		if args == "" {
 			continue
+		}
+		if st.canceled() {
+			return st.reportCancel(yield)
 		}
 		b.emitted = true
 		if b.forced {

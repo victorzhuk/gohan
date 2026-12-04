@@ -3,6 +3,7 @@ package retry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"testing"
 	"testing/synctest"
@@ -215,6 +216,33 @@ func consumeCtx(ctx context.Context, next types.ModelFunc) ([]types.ModelChunk, 
 		return true
 	})
 	return chunks, err
+}
+
+// TestRetryCallerCancel pins the cancellation short-circuit: the caller's
+// cause wrapped in a retryable model error is the caller's verdict, so the
+// attempt error surfaces unchanged and no second attempt runs, even though
+// the wrapped class is retryable.
+func TestRetryCallerCancel(t *testing.T) {
+	cause := fmt.Errorf("caller stopped waiting: %w", transientErr(0))
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	defer cancel(nil)
+
+	attemptErr := fmt.Errorf("stream failed: %w", cause)
+	var attempts int
+	rec := recording{attempt: func() { attempts++ }}
+	next := Exponential(WithMaxRetries(3), WithBackoff(time.Hour))(
+		rec.model([]error{attemptErr, errors.New("poisoned second attempt")}, 0))
+	_, err := consumeCtx(ctx, next)
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1 on a caller cancellation", attempts)
+	}
+	if err != attemptErr {
+		t.Fatalf("err = %v, want the attempt error surfaced unchanged", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want it to carry the caller's cause %v", err, cause)
+	}
 }
 
 // The first chunk reaches the consumer while the attempt is still running:

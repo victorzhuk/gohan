@@ -101,6 +101,10 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					if attemptErr == nil {
 						return
 					}
+					if callerCanceled(ctx, attemptErr) {
+						yield(types.ModelChunk{}, attemptErr)
+						return
+					}
 					chunks := 0
 					if emitted {
 						chunks = 1
@@ -121,6 +125,18 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 			}
 		}
 	}
+}
+
+// callerCanceled reports whether err is the caller's own cancellation:
+// the context has ended and the error is the context's Err or Cause. The
+// adapters report the cause and the stream supervisor reports ctx.Err(),
+// so both shapes occur. Such an error is the caller's verdict, never a
+// retryable provider failure, even when its class says retry.
+func callerCanceled(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	return errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))
 }
 
 // retryableBeforeFirstChunk holds the class table: only ClassTransient is

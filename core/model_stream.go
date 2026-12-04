@@ -232,7 +232,7 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 		for {
 			select {
 			case <-ctx.Done():
-				yield(types.ModelChunk{}, ctx.Err())
+				yield(types.ModelChunk{}, context.Cause(ctx))
 				return
 			case p, ok := <-buf.ch:
 				if !ok {
@@ -253,7 +253,7 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 					default:
 					}
 					if err := ctx.Err(); err != nil {
-						yield(types.ModelChunk{}, err)
+						yield(types.ModelChunk{}, context.Cause(ctx))
 						return
 					}
 					return

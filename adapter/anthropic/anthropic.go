@@ -174,15 +174,12 @@ func validated(ctx context.Context, keys types.ProviderKeySource, profile string
 func (m *Model) Profile() types.ModelProfile { return m.cfg.Profile }
 
 // Generate translates the request, calls the endpoint and streams the
-// response as model chunks. Every failure is a *types.ModelError.
+// response as model chunks. The caller's own cancellation surfaces as the
+// context error; every other failure is a *types.ModelError.
 func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	return func(yield func(types.ModelChunk, error) bool) {
-		if err := ctx.Err(); err != nil {
-			yield(types.ModelChunk{}, &types.ModelError{
-				Class:    types.ClassTransient,
-				Provider: providerName,
-				Err:      fmt.Errorf("send request: %w", context.Cause(ctx)),
-			})
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
 			return
 		}
 		body, state, err := m.assemble(ctx, req)
@@ -197,6 +194,10 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			yield(types.ModelChunk{}, mapError(resp.StatusCode, resp.Header, resp.Body))
 			return
 		}
@@ -219,6 +220,9 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, 
 	}
 	cred, err := resolveKey(ctx, m.keys, m.cfg.Profile)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", context.Cause(ctx)
+		}
 		return nil, "", &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(body)))
@@ -230,14 +234,13 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, 
 	req.Header.Set("x-api-key", cred.Token)
 	resp, err := m.hc.Do(req)
 	if err != nil {
-		cause := err
-		if ctxErr := context.Cause(ctx); ctxErr != nil {
-			cause = ctxErr
+		if ctx.Err() != nil {
+			return nil, "", context.Cause(ctx)
 		}
 		return nil, "", &types.ModelError{
 			Class:    types.ClassTransient,
 			Provider: providerName,
-			Err:      fmt.Errorf("send request: %w", cause),
+			Err:      fmt.Errorf("send request: %w", err),
 		}
 	}
 	return resp, cred.ID, nil
