@@ -164,7 +164,7 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 		}
 	}
 	if req.Options.MaxTokens > 0 {
-		body["max_tokens"] = req.Options.MaxTokens
+		body[p.maxTokensField] = req.Options.MaxTokens
 	}
 	if req.Options.Temperature != nil {
 		body["temperature"] = *req.Options.Temperature

@@ -5,13 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/adapter/openai"
+	gohan "github.com/victorzhuk/gohan/core"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/testkit/conformance"
 )
@@ -774,6 +780,182 @@ func TestBlobProviderID(t *testing.T) {
 					t.Errorf("transport called %d times before refusal", len(tp.requests))
 				}
 			})
+		}
+	})
+}
+
+// nativeFlowAssemble joins the conversation history with the turn input;
+// the flow's static model options merge onto the request after it.
+func nativeFlowAssemble(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+	return types.ModelRequest{
+		Messages: append(append([]types.Message{}, in.History...), in.Input...),
+		Metadata: types.RequestMetadata{CostTags: in.Run.CostTags},
+	}, nil
+}
+
+// nativeWireServer answers every model call with one finished text turn and
+// records each request body the flow sent.
+type nativeWireServer struct {
+	mu     sync.Mutex
+	bodies [][]byte
+	server *httptest.Server
+}
+
+func (w *nativeWireServer) calls() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.bodies)
+}
+
+func (w *nativeWireServer) lastBody(t *testing.T) map[string]any {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.bodies) == 0 {
+		t.Fatalf("the flow sent no request bodies")
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.bodies[len(w.bodies)-1], &body); err != nil {
+		t.Fatalf("decode request body: %v", err)
+	}
+	return body
+}
+
+// runStaticTurn builds one static native flow over the recording endpoint
+// and runs a single user turn under ctx, returning the terminal send error.
+func runStaticTurn(t *testing.T, spec gohan.NativeSpec, ctx context.Context) (*nativeWireServer, error) {
+	t.Helper()
+	wire := &nativeWireServer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/chat/completions", func(wr http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(wr, err.Error(), http.StatusBadRequest)
+			return
+		}
+		wire.mu.Lock()
+		wire.bodies = append(wire.bodies, body)
+		wire.mu.Unlock()
+		wr.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(wr, sse(textFrame("done"), finishFrame("stop", usageTotals), sseDone))
+	})
+	wire.server = httptest.NewServer(mux)
+	t.Cleanup(wire.server.Close)
+	p, err := openai.New(openai.Config{
+		Profile: types.ModelProfile{
+			Name:    fixtureProfile,
+			Version: fixtureVersion,
+			Keys:    types.PlatformKey,
+			Caps:    proofCaps(nil),
+		},
+		Keys:      simpleKeys(fixtureKeyID, fixtureToken),
+		Transport: wire.server.Client(),
+		Endpoint:  wire.server.URL,
+	})
+	if err != nil {
+		t.Fatalf("build provider: %v", err)
+	}
+	stack, err := gohan.Build(
+		gohan.WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
+		gohan.WithModels(p),
+		gohan.WithLimits(spec.Request.Name, wireRunLimits()),
+		gohan.WithNativeAgent(spec),
+	)
+	if err != nil {
+		t.Fatalf("build stack: %v", err)
+	}
+	conv, err := gohan.NewNativeConversation(stack, spec.Request.Name,
+		gohan.WithConversationRuns(stores.NewMemoryRuns(
+			stores.WithMemoryRunClock(time.Now),
+			stores.WithMemoryRunInfo(types.RunInfoFrom),
+		)),
+		gohan.WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+	)
+	if err != nil {
+		t.Fatalf("new native conversation: %v", err)
+	}
+	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	var sendErr error
+	for _, err := range conv.Send(ctx, "s-native-wire", userMsg("run the flow")) {
+		if err != nil {
+			sendErr = err
+			break
+		}
+	}
+	return wire, sendErr
+}
+
+func TestExtraMetadataCollision(t *testing.T) {
+	t.Run("model.extra-metadata-collision", func(t *testing.T) {
+		assertRefusal := func(t *testing.T, tp *captureTransport, err error) {
+			t.Helper()
+			var modelErr *types.ModelError
+			if !errors.As(err, &modelErr) {
+				t.Fatalf("metadata extra yielded %v, want a *ModelError", err)
+			}
+			if modelErr.Class != types.ClassPermanent {
+				t.Errorf("class %d, want permanent", modelErr.Class)
+			}
+			if !strings.Contains(modelErr.Error(), "metadata") {
+				t.Errorf("error %q does not name the reserved entry", modelErr.Error())
+			}
+			if len(tp.requests) != 0 {
+				t.Errorf("transport called %d times before refusal", len(tp.requests))
+			}
+		}
+
+		tp := &captureTransport{}
+		p := proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+		req := proofRequest("usage reported")
+		req.Options.Extra["metadata"] = map[string]any{"tenant": "acme-1"}
+		assertRefusal(t, tp, drainErr(p, req))
+
+		static := gohan.NativeSpec{
+			Request:      gohan.FlowRequest{Name: "agent"},
+			Profile:      fixtureProfile,
+			ModelOptions: types.ModelOptions{Extra: map[string]any{"metadata": map[string]any{"tenant": "acme-1"}}},
+			Assemble:     nativeFlowAssemble,
+		}
+		wire, sendErr := runStaticTurn(t, static, types.WithPrincipal(context.Background(), types.Principal{Tenant: "t-a", Subject: "u1"}))
+		var modelErr *types.ModelError
+		if !errors.As(sendErr, &modelErr) {
+			t.Fatalf("static metadata flow yielded %v, want a *ModelError", sendErr)
+		}
+		if modelErr.Class != types.ClassPermanent {
+			t.Errorf("static flow class %d, want permanent", modelErr.Class)
+		}
+		if !strings.Contains(modelErr.Error(), "metadata") {
+			t.Errorf("static flow error %q does not name the reserved entry", modelErr.Error())
+		}
+		if got := wire.calls(); got != 0 {
+			t.Errorf("endpoint received %d requests for a refused static flow, want 0", got)
+		}
+
+		tagged := gohan.NativeSpec{
+			Request:  gohan.FlowRequest{Name: "agent"},
+			Profile:  fixtureProfile,
+			Assemble: nativeFlowAssemble,
+		}
+		taggedCtx := types.WithRunInfo(
+			types.WithPrincipal(context.Background(), types.Principal{Tenant: "t-a", Subject: "u1"}),
+			types.RunInfo{CostTags: types.CostTags{Feature: "search", Environment: "prod", CostCenter: "cc-9"}},
+		)
+		wire, sendErr = runStaticTurn(t, tagged, taggedCtx)
+		if sendErr != nil {
+			t.Fatalf("cost-tagged flow failed: %v", sendErr)
+		}
+		if got := wire.calls(); got != 1 {
+			t.Fatalf("endpoint received %d requests, want 1", got)
+		}
+		body := wire.lastBody(t)
+		meta, ok := body["metadata"].(map[string]any)
+		if !ok {
+			t.Fatalf("body metadata %v, want the run's cost-tag entry", body["metadata"])
+		}
+		want := map[string]any{"feature": "search", "environment": "prod", "cost_center": "cc-9"}
+		if !reflect.DeepEqual(meta, want) {
+			t.Errorf("body metadata %v, want only the run's cost tags %v; the caller's metadata value must never ride along", meta, want)
 		}
 	})
 }

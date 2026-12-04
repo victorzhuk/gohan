@@ -4,12 +4,29 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
-### Integrations (separate modules)
+### Root module
 
 #### Fixed
 
-- `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities. Missing output usage is marked as estimated.
+- Caller cancellation skips fallback breaker accounting and preserves the endpoint's failure history. It never enters retry or failover, and the supervised model stream reports the caller's cause.
+
+### Integrations (separate modules)
+
+#### Breaking
+
+- `adapter/openai`: `Config.MaxTokensField` selects `max_tokens` (default) or `max_completion_tokens`. Both spellings are reserved and cannot be set through `Extra`.
+
+#### Fixed
+
+- `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities.
+- `adapter/openai`: every chat-completions request sets `stream: true` and `stream_options.include_usage: true`, including requests to gateways.
+- `adapter/openai`: in-stream errors are classified by provider code or type and retain the provider message.
+- `adapter/openai`: refusal deltas report `FinishRefusal` and discard pending tool arguments. No later finish reason overrides a staged refusal.
+- `adapter/openai`: reported usage totals take precedence over estimates. An all-zero report counts as absent and never replaces an earlier report, and an absent cache-write count stays zero.
+- `adapter/openai`: caller cancellation returns the context cause without a model error, including during key resolution and while a response is read.
+- `adapter/openai`: `Extra["metadata"]` cannot override run cost tags.
 - `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
+- `adapter/anthropic`: caller cancellation returns the context cause without a model error, including during key resolution and terminal emission.
 - `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
 - `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.

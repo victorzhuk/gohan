@@ -28,7 +28,11 @@ type Config struct {
 	// PriorityField names the top-level request field that carries
 	// Options.Priority; empty disables priority encoding.
 	PriorityField string
-	Now           func() time.Time
+	// MaxTokensField selects the wire key that carries Options.MaxTokens:
+	// empty means max_tokens, and max_completion_tokens is the only other
+	// accepted name.
+	MaxTokensField string
+	Now            func() time.Time
 }
 
 // Transport performs the provider call; *http.Client satisfies it. Do MUST
@@ -48,6 +52,7 @@ type Provider struct {
 	keys           types.ProviderKeySource
 	affinityHeader string
 	priorityField  string
+	maxTokensField string
 	now            func() time.Time
 }
 
@@ -88,6 +93,13 @@ func New(cfg Config) (*Provider, error) {
 	if now == nil {
 		now = time.Now
 	}
+	maxTokensField := cfg.MaxTokensField
+	if maxTokensField == "" {
+		maxTokensField = "max_tokens"
+	}
+	if maxTokensField != "max_tokens" && maxTokensField != "max_completion_tokens" {
+		return nil, fmt.Errorf("profile %q: unsupported max tokens field %q", p.Name, cfg.MaxTokensField)
+	}
 	return &Provider{
 		profile:        p,
 		endpoint:       endpoint,
@@ -95,6 +107,7 @@ func New(cfg Config) (*Provider, error) {
 		keys:           cfg.Keys,
 		affinityHeader: cfg.AffinityHeader,
 		priorityField:  cfg.PriorityField,
+		maxTokensField: maxTokensField,
 		now:            now,
 	}, nil
 }
@@ -133,6 +146,15 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 				Provider: p.profile.Name,
 				Code:     "gohan.extra_governed_key",
 				Err:      fmt.Errorf("option extra key %q is governed by the request contract", key),
+			})
+			return
+		}
+		if _, ok := req.Options.Extra["metadata"]; ok {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: p.profile.Name,
+				Code:     "gohan.extra_governed_key",
+				Err:      fmt.Errorf("option extra key %q is governed by the request contract", "metadata"),
 			})
 			return
 		}
