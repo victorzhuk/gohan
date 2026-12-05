@@ -23,4 +23,4 @@
 
 ## 5. Spec sync
 
-- [ ] 5.1 Register the new scenario IDs in `openspec/scenarios.json`, run `task spec:types` and `task spec:ledger`, and confirm the M4 gate with `task spec`.
+- [x] 5.1 Register the new scenario IDs in `openspec/scenarios.json`, run `task spec:types` and `task spec:ledger`, and confirm the M4 gate with `task spec`.
