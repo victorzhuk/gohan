@@ -2,11 +2,9 @@ package flow
 
 import (
 	"context"
-	"encoding/json"
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
-	"github.com/victorzhuk/gohan/std/structured"
 )
 
 // Quarantine returns a Flow over document blocks that runs the Extract
@@ -22,22 +20,19 @@ func Quarantine[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.F
 		schema, schemaErr = c.schema, nil
 	}
 	rc, repair, buildErr := bind(s, profile, "flow.quarantine")
+	var check func([]byte) error
 	if buildErr == nil {
 		buildErr = schemaErr
+	}
+	if buildErr == nil {
+		check, buildErr = schemaCheck(schema, rc.Provider)
 	}
 	return gohan.FlowFunc[[]types.Block, types.Quarantined[Out]]("flow.quarantine", func(ctx context.Context, in []types.Block) (types.Quarantined[Out], error) {
 		if buildErr != nil {
 			return types.Quarantined[Out]{}, buildErr
 		}
-		var out Out
-		err := call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (any, error) {
-			if err := json.Unmarshal([]byte(text), &out); err != nil {
-				return nil, err
-			}
-			if err := structured.Validate(out); err != nil {
-				return nil, err
-			}
-			return out, nil
+		out, err := call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (Out, error) {
+			return decodeValidated[Out](text, check)
 		})
 		if err != nil {
 			return types.Quarantined[Out]{}, err

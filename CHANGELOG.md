@@ -6,15 +6,28 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ### Root module
 
+#### Breaking
+
+- Replace `bounds:"min=1,max=10"` with `min:"1" max:"10"`. The same tags now declare schema and local bounds. Remove `bounds:"-"` and omit `min` or `max` to leave a value unbounded.
+- Remove `structured.ReasonFirst` and `structured.NewReasonFirst`. Keep the schema in `ModelOptions.ResponseSchema` for constrained output. Use a separate unconstrained model call if the workflow needs a reasoning phase.
+- Refusal phrases match whole string values after trimming whitespace, folding case and ignoring trailing `.`, `!` and `?`. Longer answers that contain a phrase no longer count as refusals.
+
 #### Fixed
 
 - Caller cancellation skips fallback breaker accounting and preserves the endpoint's failure history. It never enters retry or failover, and the supervised model stream reports the caller's cause.
+- `Extract` and `Quarantine` check the effective schema before typed decode on both response paths. Repairs decode into fresh values and never return failed payloads. `Partial` validates parsed values; `PartialView` remains unvalidated.
+- Numeric enum tags on numeric fields produce JSON numbers in derived schemas. Extraction compares numbers without rounding, so adjacent large integers remain distinct.
+- Extraction and titles honor `FinishRefusal` without decoding or repairing the payload. JSON refusals record one `gohan.model.refusal_as_json` count per invocation.
 
 ### Integrations (separate modules)
 
 #### Breaking
 
 - `adapter/openai`: `Config.MaxTokensField` selects `max_tokens` (default) or `max_completion_tokens`. Both spellings are reserved and cannot be set through `Extra`.
+
+#### Changed
+
+- `adapter/openai`: marked strict function tools carry `strict: true`. Unsupported strict schemas fail before the request is sent.
 
 #### Fixed
 

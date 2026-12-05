@@ -561,6 +561,11 @@
     "origin": "R11",
     "title": "resolved matrix"
   },
+  "build.reason-first-strategy-removed": {
+    "capability": "build",
+    "origin": "repair-structured-extraction",
+    "title": "reason first strategy removed"
+  },
   "stores.append-conflict": {
     "capability": "stores",
     "origin": "R6",
@@ -945,6 +950,36 @@
     "capability": "structured-output",
     "origin": "m3-constrained-output",
     "title": "bounds stay a validation failure"
+  },
+  "structured-output.bounds-single-tag-source": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "bounds single tag source"
+  },
+  "structured-output.tool-args-schema-validated": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "tool args schema validated"
+  },
+  "structured-output.repair-fresh-decode": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "repair fresh decode"
+  },
+  "structured-output.repair-attempts-exhausted": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "repair attempts exhausted"
+  },
+  "structured-output.refusal-exact-match": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "refusal exact match"
+  },
+  "structured-output.finish-refusal-refused": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "finish refusal refused"
   },
   "engines.redelivery-returns-the-same-result": {
     "capability": "engines",
@@ -2585,6 +2620,11 @@
     "capability": "structured-output",
     "origin": "R46",
     "title": "partial never validated"
+  },
+  "structured-output.partial-validates-parsed-value": {
+    "capability": "structured-output",
+    "origin": "repair-structured-extraction",
+    "title": "partial validates parsed value"
   },
   "tools.args-validated-at-completion": {
     "capability": "tools",

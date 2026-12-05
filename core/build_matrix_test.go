@@ -11,6 +11,7 @@ import (
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
 
 func testProfile(name, version string, constrained bool) types.ModelProfile {
@@ -74,6 +75,43 @@ func TestBuildResolvedMatrix(t *testing.T) {
 			if !strings.Contains(lines[0], want) {
 				t.Errorf("record %q lacks %q", lines[0], want)
 			}
+		}
+	})
+
+	t.Run("build.reason-first-strategy-removed", func(t *testing.T) {
+		for strategy, want := range map[StructuredStrategy]string{
+			StructuredAuto:        "none",
+			StructuredConstrained: "constrained",
+			StructuredToolSchema:  "tool_schema",
+		} {
+			if got := entryName(strategy); got != want {
+				t.Errorf("entryName(%v) = %q, want %q", strategy, got, want)
+			}
+		}
+		s, err := testBuild(
+			WithModels(
+				gohantest.NewScriptedModel(profile("capped", true), gohantest.Text("ok")),
+				gohantest.NewScriptedModel(profile("plain", false), gohantest.Text("ok")),
+			),
+			WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "a-plain-flow", Structured: true}, Profile: "plain"}),
+			WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "z-capped-flow", Structured: true}, Profile: "capped"}),
+		)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		entries := nativeMatrixEntries(s.native)
+		if len(entries) != 2 {
+			t.Fatalf("matrix entries = %d, want one per structured flow", len(entries))
+		}
+		resolved := map[string]bool{}
+		for _, e := range entries {
+			if e.Structured != "constrained" && e.Structured != "tool_schema" {
+				t.Errorf("matrix entry %+v names %q, want constrained or tool_schema only", e, e.Structured)
+			}
+			resolved[e.Structured] = true
+		}
+		if !resolved["constrained"] || !resolved["tool_schema"] {
+			t.Fatalf("resolved matrix = %+v, want one constrained and one tool_schema entry", entries)
 		}
 	})
 

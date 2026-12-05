@@ -2083,6 +2083,20 @@
       }
     ]
   },
+  "structured-output.strict-schema": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestSchemaCapability/structured-output.strict-schema",
+        "reason": "OpenAI request wire and unsupported strict shape witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/std/structured",
+        "test": "TestStructuredStrategy/structured-output.strict-schema",
+        "reason": "strict schema derivation witness"
+      }
+    ]
+  },
   "structured-output.unrepresentable-schema": {
     "bindings": [
       {

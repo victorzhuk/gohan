@@ -3,6 +3,7 @@ package notes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -55,6 +56,12 @@ func (c Consolidation) Run(ctx context.Context, ri types.RunInfo) error {
 	}
 	value, err := flow.Extract[json.RawMessage](c.Stack, c.Profile, opts...).Invoke(ctx, blocks)
 	if err != nil {
+		// Only a pinned policy schema makes the structured-output
+		// rejection the invalid write the store would have reported;
+		// without one the plain extraction error stands.
+		if c.Policy.Schema != nil && errors.Is(err, types.ErrStructuredOutput) {
+			return fmt.Errorf("memory consolidation: %w: %w", types.ErrMemoryWriteInvalid, err)
+		}
 		return fmt.Errorf("memory consolidation: %w", err)
 	}
 	key := memoryKey(ri)

@@ -16,7 +16,7 @@ See `docs/overview.md` for how `build` fits the architecture. Out of scope for t
 | Strategy | Implementations |
 |---|---|
 | `Assembler` | `StablePrefix` (default), `AnthropicExplicitCache`, `Passthrough` |
-| `StructuredOutput` | `Constrained`, `ToolSchema`, `ValidateRepair`; option `ReasonFirst` (default on for `Agentic`); all run app-side validation and an optional `Validate func(Out) error` |
+| `StructuredOutput` | `Constrained`, `ToolSchema`, `ValidateRepair`; all run app-side validation and an optional `Validate func(Out) error` |
 | `Router` | `Static`, `ByLatencyClass`, `Decider`, `Cascade` |
 | `AffinityKeyStrategy` | `None`, `SessionHash`, `TenantHash` |
 | `Limiter` | `std/limit` (local), `adapter/redis` (quota pools, admission) |
@@ -95,6 +95,11 @@ ID: `build.opaque-compaction-fallback`
 ID: `build.resolved-matrix`
 - WHEN `Build` succeeds
 - THEN one structured log record lists every flow × profile × strategy resolution
+
+#### Scenario: reason first strategy removed
+ID: `build.reason-first-strategy-removed`
+- WHEN `Build` resolves the `StructuredOutput` strategy set and reports the resolved matrix
+- THEN the declared strategies are `Constrained`, `ToolSchema` and `ValidateRepair`, the `ReasonFirst` option is absent, and `Explain` names only a strategy of those three
 
 
 ### Requirement: Foreign resolution preserves native registrations

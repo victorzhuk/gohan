@@ -24,14 +24,14 @@ import (
 // PDF: the supplier id, the total and the priced lines the booking posts.
 type Invoice struct {
 	ID    string        `json:"invoice_id" desc:"supplier invoice id"`
-	Total float64       `json:"total" min:"0.01" bounds:"min=0.01"`
+	Total float64       `json:"total" min:"0.01"`
 	Lines []InvoiceLine `json:"lines"`
 }
 
 // InvoiceLine is one priced position on an Invoice.
 type InvoiceLine struct {
 	SKU   string  `json:"sku" desc:"stock keeping unit"`
-	Qty   int     `json:"qty" min:"1" bounds:"min=1"`
+	Qty   int     `json:"qty" min:"1"`
 	Price float64 `json:"price" min:"0"`
 }
 

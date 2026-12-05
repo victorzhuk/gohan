@@ -148,6 +148,43 @@ func TestToolSchema(t *testing.T) {
 		}
 	})
 
+	t.Run("numeric-enum-tags", func(t *testing.T) {
+		type priced struct {
+			Tier  int     `json:"tier" enum:"1,2,3"`
+			Code  uint16  `json:"code" enum:"7,8"`
+			Rate  float64 `json:"rate" enum:"0.5,1.5"`
+			Big   int64   `json:"big" enum:"4611686018427387904,4611686018427387905"`
+			Grade string  `json:"grade" enum:"gold,silver"`
+		}
+		raw, err := NewSchemaBuilder().Schema(reflect.TypeFor[priced]())
+		if err != nil {
+			t.Fatalf("Schema: unexpected error: %v", err)
+		}
+		if err := ValidateStrictSchema(raw); err != nil {
+			t.Errorf("ValidateStrictSchema rejected the derived numeric enums: %v", err)
+		}
+		for _, want := range []string{
+			`"enum":[1,2,3]`,
+			`"enum":[7,8]`,
+			`"enum":[0.5,1.5]`,
+			`"enum":[4611686018427387904,4611686018427387905]`,
+			`"enum":["gold","silver"]`,
+		} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("schema bytes %s miss %s", raw, want)
+			}
+		}
+
+		// A tag value that does not parse for the field kind names the
+		// field in the error.
+		type broken struct {
+			N int `json:"n" enum:"1,x"`
+		}
+		if _, err := NewSchemaBuilder().Schema(reflect.TypeOf(broken{})); err == nil || !strings.Contains(err.Error(), `"n"`) {
+			t.Errorf("err = %v, want the field named for a non-numeric enum entry", err)
+		}
+	})
+
 	t.Run("builder-depth-parity", func(t *testing.T) {
 		type leaf struct {
 			Name string `json:"name"`

@@ -228,7 +228,10 @@ func (b *SchemaBuilder) field(f reflect.StructField, name string, depth int) (ma
 		schema["description"] = d
 	}
 	if e := f.Tag.Get("enum"); e != "" {
-		values := strings.Split(e, ",")
+		values, err := enumValues(e, ft, name)
+		if err != nil {
+			return nil, false, err
+		}
 		schema["enum"] = values
 	}
 	schema, err = bounds(f, ft, schema, name)
@@ -245,7 +248,7 @@ func (b *SchemaBuilder) field(f reflect.StructField, name string, depth int) (ma
 }
 
 func bounds(f reflect.StructField, ft reflect.Type, schema map[string]any, name string) (map[string]any, error) {
-	lengthBound := ft.Kind() == reflect.String || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Map
+	suffix := boundSuffix(ft)
 	for _, bound := range [...]struct{ tag, key string }{{"min", "minimum"}, {"max", "maximum"}} {
 		raw := f.Tag.Get(bound.tag)
 		if raw == "" {
@@ -255,13 +258,67 @@ func bounds(f reflect.StructField, ft reflect.Type, schema map[string]any, name 
 		if err != nil {
 			return nil, fmt.Errorf("schema: field %q has invalid %s %q", name, bound.tag, raw)
 		}
-		if lengthBound {
-			schema[bound.tag+"Length"] = int(n)
+		if suffix != "" {
+			schema[bound.tag+suffix] = int(n)
 		} else {
 			schema[bound.key] = n
 		}
 	}
 	return schema, nil
+}
+
+// enumValues renders the enum tag for the field's wire kind: integer
+// fields list exact JSON integers, float fields JSON numbers, and every
+// other kind keeps the tag's string values verbatim. A tag value that does
+// not parse for a numeric field fails naming the field.
+func enumValues(tag string, ft reflect.Type, name string) (any, error) {
+	values := strings.Split(tag, ",")
+	var parse func(string) (any, error)
+	switch ft.Kind() {
+	case reflect.Float32, reflect.Float64:
+		parse = func(v string) (any, error) {
+			n, err := strconv.ParseFloat(v, 64)
+			return n, err
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		parse = func(v string) (any, error) {
+			n, err := strconv.ParseInt(v, 10, 64)
+			return n, err
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		parse = func(v string) (any, error) {
+			n, err := strconv.ParseUint(v, 10, 64)
+			return n, err
+		}
+	default:
+		return values, nil
+	}
+	nums := make([]any, 0, len(values))
+	for _, v := range values {
+		n, err := parse(v)
+		if err != nil {
+			return nil, fmt.Errorf("schema: field %q has invalid enum %q", name, v)
+		}
+		nums = append(nums, n)
+	}
+	return nums, nil
+}
+
+// boundSuffix names the JSON Schema keyword family the min and max tags
+// render for the field type: strings and []byte (a base64 string on the
+// wire) bound length, slices and arrays bound item count, maps bound entry
+// count. An empty suffix selects minimum/maximum.
+func boundSuffix(ft reflect.Type) string {
+	switch {
+	case ft.Kind() == reflect.String || ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Uint8:
+		return "Length"
+	case ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array:
+		return "Items"
+	case ft.Kind() == reflect.Map:
+		return "Properties"
+	default:
+		return ""
+	}
 }
 
 func (b *SchemaBuilder) kind(t reflect.Type, path string, depth int) (map[string]any, error) {

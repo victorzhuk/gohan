@@ -336,6 +336,95 @@ func TestSchemaCapability(t *testing.T) {
 			t.Errorf("transport called %d times before refusal", len(tp.requests))
 		}
 	})
+
+	t.Run("structured-output.strict-schema", func(t *testing.T) {
+		marked := json.RawMessage(`{"strict":true,"type":"object","additionalProperties":false,"required":["q"],"properties":{"q":{"type":"string"}}}`)
+		unmarked := json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"}}}`)
+
+		t.Run("marks a strict tool on a profile without constrained capability", func(t *testing.T) {
+			tp := &captureTransport{}
+			p := proofModel(t, proofCaps(func(c *types.Caps) { c.Constrained = false }), simpleKeys(fixtureKeyID, fixtureToken), tp)
+			req := proofRequest("strict tool without constrained capability")
+			req.Tools = []types.ToolSpec{{Name: "lookup", Description: "find records", Schema: marked}}
+			collect(t, p, req)
+			if len(tp.requests) != 1 {
+				t.Fatalf("transport called %d times, want 1", len(tp.requests))
+			}
+			var body struct {
+				Tools []struct {
+					Function map[string]any `json:"function"`
+				} `json:"tools"`
+			}
+			if err := json.Unmarshal(tp.requests[0].Body, &body); err != nil {
+				t.Fatalf("decode request body: %v", err)
+			}
+			if len(body.Tools) != 1 {
+				t.Fatalf("sent %d tools, want 1", len(body.Tools))
+			}
+			if body.Tools[0].Function["strict"] != true {
+				t.Errorf("function strict %v, want true", body.Tools[0].Function["strict"])
+			}
+			var sent any
+			if err := json.Unmarshal(marked, &sent); err != nil {
+				t.Fatalf("decode caller schema: %v", err)
+			}
+			if !reflect.DeepEqual(body.Tools[0].Function["parameters"], sent) {
+				t.Errorf("parameters %v, want the caller schema %v", body.Tools[0].Function["parameters"], sent)
+			}
+		})
+
+		t.Run("sends unmarked and nil schemas without the strict key", func(t *testing.T) {
+			tp := &captureTransport{}
+			p := proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+			req := proofRequest("unmarked strict schemas")
+			req.Tools = []types.ToolSpec{{Name: "plain", Schema: unmarked}, {Name: "bare"}}
+			collect(t, p, req)
+			if len(tp.requests) != 1 {
+				t.Fatalf("transport called %d times, want 1", len(tp.requests))
+			}
+			var body struct {
+				Tools []struct {
+					Function map[string]any `json:"function"`
+				} `json:"tools"`
+			}
+			if err := json.Unmarshal(tp.requests[0].Body, &body); err != nil {
+				t.Fatalf("decode request body: %v", err)
+			}
+			if len(body.Tools) != 2 {
+				t.Fatalf("sent %d tools, want 2", len(body.Tools))
+			}
+			for i, name := range []string{"plain", "bare"} {
+				if _, ok := body.Tools[i].Function["strict"]; ok {
+					t.Errorf("tool %s carries a strict key", name)
+				}
+			}
+		})
+
+		t.Run("refuses an over-deep marked schema before transport", func(t *testing.T) {
+			tp := &captureTransport{}
+			p := proofModel(t, proofCaps(nil), simpleKeys(fixtureKeyID, fixtureToken), tp)
+			deep := json.RawMessage(`{"strict":true,"type":"object","additionalProperties":false,"required":["l1"],"properties":{"l1":{"type":"object","additionalProperties":false,"required":["l2"],"properties":{"l2":{"type":"object","additionalProperties":false,"required":["l3"],"properties":{"l3":{"type":"object","additionalProperties":false,"required":["l4"],"properties":{"l4":{"type":"object","additionalProperties":false,"required":[]}}}}}}}}}`)
+			req := proofRequest("over-deep strict schema")
+			req.Tools = []types.ToolSpec{{Name: "deep", Schema: deep}}
+			err := drainErr(p, req)
+			if err == nil {
+				t.Fatal("over-deep strict schema streamed")
+			}
+			var modelErr *types.ModelError
+			if !errors.As(err, &modelErr) {
+				t.Fatalf("error is %T, want *ModelError", err)
+			}
+			if modelErr.Class != types.ClassPermanent {
+				t.Errorf("class %d, want permanent", modelErr.Class)
+			}
+			if !strings.Contains(modelErr.Error(), "properties.l1.properties.l2.properties.l3.properties.l4") {
+				t.Errorf("error %q does not name the deep path", modelErr.Error())
+			}
+			if len(tp.requests) != 0 {
+				t.Errorf("transport called %d times before refusal", len(tp.requests))
+			}
+		})
+	})
 }
 
 func TestCacheModes(t *testing.T) {

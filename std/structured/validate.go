@@ -1,10 +1,13 @@
 package structured
 
 import (
+	"encoding/base64"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -21,11 +24,15 @@ func NewValidateRepair(max int) ValidateRepair {
 	return ValidateRepair{Max: max}
 }
 
-// Validate checks the bounds declared with the `bounds` struct tag
-// ("min=1,max=10" on numeric fields) after decoding, because a constrained
-// provider's own schema enforcement cannot be trusted to have applied them.
-// A value outside bounds fails with ErrStructuredOutput and never reaches
-// business code.
+// Validate checks the rules declared with the `min`, `max`, `enum` and
+// `pattern` struct tags after decoding, because a constrained provider's
+// own schema enforcement cannot be trusted to have applied them. `pattern`
+// applies to string values; a []byte field is pattern-checked on its base64
+// wire form by the effective schema before decode. Bounds are
+// inclusive: numbers compare the value, strings compare code points, []byte
+// compares its base64 length, slices and arrays compare element count, maps
+// compare entry count. A value outside a declared rule fails with
+// ErrStructuredOutput and never reaches business code.
 func Validate[Out any](out Out) error {
 	v := reflect.ValueOf(out)
 	if err := validateBounds(value(v), ""); err != nil {
@@ -34,60 +41,65 @@ func Validate[Out any](out Out) error {
 	return nil
 }
 
-// refusalPhrases is the frozen refusal-as-JSON heuristic: a schema-matching
-// string value containing one of these phrases classifies the call
-// ClassContentPolicy.
+// refusalPhrases is the frozen refusal-as-JSON phrase set: a string equal
+// to one of these after trimming, case-folding and dropping one trailing
+// punctuation run classifies the call ClassContentPolicy.
 var refusalPhrases = []string{
-	"cannot assist with that",
-	"can't assist with that",
-	"cannot help with that",
-	"can't help with that",
+	"i cannot assist with that",
+	"i can't assist with that",
+	"i cannot help with that",
+	"i can't help with that",
 }
 
 // Classify reports whether out carries a refusal phrased as schema-valid
-// JSON, and the class it is classified under. The metric
+// JSON: a reachable string exactly equal to a frozen phrase, ignoring
+// surrounding whitespace, letter case and trailing punctuation. A string
+// that merely contains a phrase does not classify. The metric
 // gohan.model.refusal_as_json is recorded by the caller; this package
 // exposes no metric API.
 func Classify(out any) (types.ErrorClass, bool) {
-	var phrase string
-	if findRefusal(reflect.ValueOf(out), &phrase) {
+	if findRefusal(reflect.ValueOf(out)) {
 		return types.ClassContentPolicy, true
 	}
 	return 0, false
 }
 
-func findRefusal(v reflect.Value, phrase *string) bool {
+func findRefusal(v reflect.Value) bool {
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			return false
 		}
-		return findRefusal(v.Elem(), phrase)
+		return findRefusal(v.Elem())
 	case reflect.String:
-		s := strings.ToLower(v.String())
-		for _, p := range refusalPhrases {
-			if strings.Contains(s, p) {
-				*phrase = p
-				return true
-			}
-		}
+		return isRefusalPhrase(v.String())
 	case reflect.Struct:
 		for i := range v.NumField() {
-			if findRefusal(v.Field(i), phrase) {
+			if findRefusal(v.Field(i)) {
 				return true
 			}
 		}
 	case reflect.Map:
 		for _, k := range v.MapKeys() {
-			if findRefusal(v.MapIndex(k), phrase) {
+			if findRefusal(v.MapIndex(k)) {
 				return true
 			}
 		}
 	case reflect.Slice, reflect.Array:
 		for i := range v.Len() {
-			if findRefusal(v.Index(i), phrase) {
+			if findRefusal(v.Index(i)) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func isRefusalPhrase(s string) bool {
+	s = strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), ".!?")
+	for _, p := range refusalPhrases {
+		if s == p {
+			return true
 		}
 	}
 	return false
@@ -112,6 +124,9 @@ func validateBounds(v reflect.Value, path string) error {
 		t := v.Type()
 		for i := range t.NumField() {
 			f := t.Field(i)
+			if !f.IsExported() || f.Tag.Get("json") == "-" {
+				continue
+			}
 			fp := f.Name
 			if path != "" {
 				fp = path + "." + f.Name
@@ -137,51 +152,99 @@ func validateBounds(v reflect.Value, path string) error {
 }
 
 func checkFieldBounds(v reflect.Value, f reflect.StructField, path string) error {
-	tag, ok := f.Tag.Lookup("bounds")
-	if ok && tag == "-" {
-		return nil
-	}
-	if !ok {
-		return validateBounds(v, path)
-	}
 	v = value(v)
-	if !isNumber(v.Kind()) {
-		return fmt.Errorf("field %s: bounds tag on non-numeric field", path)
+	if raw, ok := f.Tag.Lookup("min"); ok {
+		if err := checkBound(v, path, "min", raw, true); err != nil {
+			return err
+		}
 	}
-	var n float64
-	switch kind := v.Kind(); {
-	case kind >= reflect.Int && kind <= reflect.Int64:
-		n = float64(v.Int())
-	case kind >= reflect.Uint && kind <= reflect.Uint64:
-		n = float64(v.Uint())
-	default:
-		n = v.Float()
+	if raw, ok := f.Tag.Lookup("max"); ok {
+		if err := checkBound(v, path, "max", raw, false); err != nil {
+			return err
+		}
 	}
-	for _, part := range strings.Split(tag, ",") {
-		op, bound, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			return fmt.Errorf("field %s: malformed bounds tag %q", path, tag)
+	if raw := f.Tag.Get("enum"); raw != "" {
+		if err := checkEnum(v, path, raw); err != nil {
+			return err
 		}
-		b, err := strconv.ParseFloat(bound, 64)
-		if err != nil {
-			return fmt.Errorf("field %s: malformed bounds tag %q", path, tag)
+	}
+	if raw := f.Tag.Get("pattern"); raw != "" {
+		if err := checkPattern(v, path, raw); err != nil {
+			return err
 		}
-		switch op {
-		case "min":
-			if n < b {
-				return fmt.Errorf("field %s: value %v below minimum %v", path, v.Interface(), b)
-			}
-		case "max":
-			if n > b {
-				return fmt.Errorf("field %s: value %v above maximum %v", path, v.Interface(), b)
-			}
-		default:
-			return fmt.Errorf("field %s: malformed bounds tag %q", path, tag)
-		}
+	}
+	return validateBounds(v, path)
+}
+
+// checkBound compares the quantity the min and max tags bound — the value
+// for numbers, the length for strings and []byte, the element or entry
+// count for collections — with the inclusive limit.
+func checkBound(v reflect.Value, path, tag, raw string, below bool) error {
+	b, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fmt.Errorf("field %s: malformed %s tag %q", path, tag, raw)
+	}
+	n, ok := boundQuantity(v)
+	if !ok {
+		return fmt.Errorf("field %s: %s tag on non-numeric field", path, tag)
+	}
+	if below && n < b {
+		return fmt.Errorf("field %s: value %v below minimum %v", path, n, b)
+	}
+	if !below && n > b {
+		return fmt.Errorf("field %s: value %v above maximum %v", path, n, b)
 	}
 	return nil
 }
 
-func isNumber(k reflect.Kind) bool {
-	return k >= reflect.Int && k <= reflect.Uint64 || k >= reflect.Float32 && k <= reflect.Float64
+// boundQuantity measures the quantity the min and max tags bound: the value
+// itself for numbers, code points for strings, base64 length for []byte
+// (the wire form encoding/json decodes), element count for slices and
+// arrays, entry count for maps.
+func boundQuantity(v reflect.Value) (float64, bool) {
+	switch v.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return float64(v.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return float64(v.Uint()), true
+	case reflect.Float32, reflect.Float64:
+		return v.Float(), true
+	case reflect.String:
+		return float64(utf8.RuneCountInString(v.String())), true
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return float64(base64.StdEncoding.EncodedLen(v.Len())), true
+		}
+		return float64(v.Len()), true
+	case reflect.Array:
+		return float64(v.Len()), true
+	case reflect.Map:
+		return float64(v.Len()), true
+	}
+	return 0, false
+}
+
+func checkEnum(v reflect.Value, path, tag string) error {
+	s := fmt.Sprint(v.Interface())
+	for _, want := range strings.Split(tag, ",") {
+		if s == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("field %s: value %s not in enum %q", path, s, tag)
+}
+
+// checkPattern compiles the tag once and matches string values. A []byte
+// field never matches here: the pattern holds on its base64 wire form,
+// which the effective schema checks before typed decode, and the decoded
+// bytes carry no textual contract.
+func checkPattern(v reflect.Value, path, tag string) error {
+	re, err := regexp.Compile(tag)
+	if err != nil {
+		return fmt.Errorf("field %s: malformed pattern tag %q", path, tag)
+	}
+	if v.Kind() == reflect.String && !re.MatchString(v.String()) {
+		return fmt.Errorf("field %s: value %q does not match pattern %q", path, v.String(), tag)
+	}
+	return nil
 }

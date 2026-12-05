@@ -10,7 +10,7 @@ import (
 )
 
 type judgeScore struct {
-	Score float64 `json:"score" bounds:"min=0,max=1"`
+	Score float64 `json:"score" min:"0" max:"1"`
 }
 
 type judgeDecider[In any] struct {
@@ -37,17 +37,15 @@ func (d judgeDecider[In]) Decide(ctx context.Context, in In) (types.Decision[flo
 	if d.rubric != "" {
 		blocks = append([]types.Block{types.Text{Text: d.rubric}}, rendered...)
 	}
-	var out judgeScore
-	err = call(ctx, d.rc, d.repair, d.schema, blocks, newConfig(nil), d.rc.Constrained,
-		func(s string) (any, error) {
+	out, err := call(ctx, d.rc, d.repair, d.schema, blocks, newConfig(nil), d.rc.Constrained,
+		func(s string) (judgeScore, error) {
 			var v judgeScore
 			if err := json.Unmarshal([]byte(s), &v); err != nil {
-				return nil, err
+				return judgeScore{}, err
 			}
 			if err := structured.Validate(v); err != nil {
-				return nil, err
+				return judgeScore{}, err
 			}
-			out = v
 			return v, nil
 		})
 	if err != nil {

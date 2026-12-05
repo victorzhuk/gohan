@@ -16,6 +16,10 @@ import (
 	"github.com/victorzhuk/gohan/std/structured"
 )
 
+// metricRefusalAsJSON counts refusals the recipes classified from a
+// schema-valid payload.
+const metricRefusalAsJSON = "gohan.model.refusal_as_json"
+
 // gohanRespondDescription is the short description the single fallback tool
 // carries: its arguments are the structured answer.
 const gohanRespondDescription = "Return the structured answer as this tool's JSON arguments."
@@ -47,12 +51,13 @@ func WithRepairs(n int) Option {
 }
 
 // Extract returns a Flow over document blocks that makes one model call
-// with the strict schema derived for Out, validates the decoded value
-// through the structured-output validator, and returns the typed value
-// only after validation passes. The governed model call and the repair
-// instruction come from the Stack and the named profile; construction
-// problems surface at Invoke, before any provider call. No tool is ever
-// offered.
+// with the strict schema derived for Out, rejects the original JSON
+// against the effective schema before any typed decode, validates the
+// decoded value through the structured-output validator, and returns the
+// typed value only after validation passes. The governed model call and
+// the repair instruction come from the Stack and the named profile;
+// construction problems surface at Invoke, before any provider call. No
+// tool is ever offered.
 func Extract[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.Flow[[]types.Block, Out] {
 	c := newConfig(opts)
 	schema, schemaErr := schemaFor[Out]()
@@ -60,30 +65,21 @@ func Extract[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.Flow
 		schema, schemaErr = c.schema, nil
 	}
 	rc, repair, buildErr := bind(s, profile, "flow.extract")
+	var check func([]byte) error
 	if buildErr == nil {
 		buildErr = schemaErr
 	}
 	if buildErr == nil {
-		if err := types.ValidateStrictSchema(schema); err != nil {
-			buildErr = &types.ModelError{Class: types.ClassPermanent, Provider: rc.Provider, Err: err}
-		}
+		check, buildErr = schemaCheck(schema, rc.Provider)
 	}
 	return gohan.FlowFunc[[]types.Block, Out]("flow.extract", func(ctx context.Context, in []types.Block) (Out, error) {
 		if buildErr != nil {
 			var zero Out
 			return zero, buildErr
 		}
-		var out Out
-		err := call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (any, error) {
-			if err := json.Unmarshal([]byte(text), &out); err != nil {
-				return nil, err
-			}
-			if err := structured.Validate(out); err != nil {
-				return nil, err
-			}
-			return out, nil
+		return call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (Out, error) {
+			return decodeValidated[Out](text, check)
 		})
-		return out, err
 	})
 }
 
@@ -111,21 +107,21 @@ func Classify[L ~string](s *gohan.Stack, profile string, labels []L, opts ...Opt
 			var zero L
 			return zero, buildErr
 		}
-		var out L
-		err := call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (any, error) {
+		out, err := call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (L, error) {
 			var choice struct {
 				Label L `json:"label"`
 			}
 			if err := json.Unmarshal([]byte(text), &choice); err != nil {
-				return nil, err
+				var zero L
+				return zero, err
 			}
 			for _, l := range labels {
 				if choice.Label == l {
-					out = choice.Label
-					return out, nil
+					return choice.Label, nil
 				}
 			}
-			return nil, outOfSetError{fmt.Errorf("label %q outside the label set", choice.Label)}
+			var zero L
+			return zero, outOfSetError{fmt.Errorf("label %q outside the label set", choice.Label)}
 		})
 		return out, err
 	})
@@ -160,13 +156,29 @@ type outOfSetError struct{ err error }
 
 func (e outOfSetError) Error() string { return e.err.Error() }
 
+// refusedAsJSON records the refusal metric once for a payload that decoded
+// and validated but carries a refusal phrase, then refuses the attempt
+// with a ContentPolicy model error and no repair turn.
+func refusedAsJSON(ctx context.Context, rc gohan.RecipeCall) *types.ModelError {
+	if tel := types.TelemetryFrom(ctx); tel != nil {
+		tel.Count(ctx, metricRefusalAsJSON, 1, types.String(types.KeyModelProfile, rc.Provider))
+	}
+	return &types.ModelError{Class: types.ClassContentPolicy, Provider: rc.Provider}
+}
+
+// refusalFinish refuses an attempt the provider ended with FinishRefusal:
+// the payload is discarded undecoded and no repair turn runs.
+func refusalFinish(rc gohan.RecipeCall) *types.ModelError {
+	return &types.ModelError{Class: types.ClassContentPolicy, Provider: rc.Provider}
+}
+
 // call drains one governed model call per attempt and classifies the
 // result: a decode or validation failure spends a repair turn, a refusal
-// phrased as schema-valid JSON is returned as its classified model error,
-// and a passing attempt returns the text for the caller to decode. The
-// repair turn speaks only the caller's RepairInstruction; a set without
-// one adds no prompt text.
-func call(ctx context.Context, rc gohan.RecipeCall, repair string, schema json.RawMessage, in []types.Block, c config, constrained bool, decode func(string) (any, error)) error {
+// phrased as schema-valid JSON or a refusal finish is returned as a
+// ContentPolicy model error with no decode and no repair turn, and a
+// passing attempt returns its decoded value. The repair turn speaks only
+// the caller's RepairInstruction; a set without one adds no prompt text.
+func call[Out any](ctx context.Context, rc gohan.RecipeCall, repair string, schema json.RawMessage, in []types.Block, c config, constrained bool, decode func(string) (Out, error)) (Out, error) {
 	opts := types.ModelOptions{}
 	var tools []types.ToolSpec
 	if constrained {
@@ -184,19 +196,23 @@ func call(ctx context.Context, rc gohan.RecipeCall, repair string, schema json.R
 		Tools:    tools,
 		Options:  opts,
 	}
+	var zero Out
 	var lastErr error
 	for range c.attempts() {
-		text, callID, err := drain(ctx, rc.Call, req, constrained)
+		text, callID, finish, err := drain(ctx, rc.Call, req, constrained)
 		if err != nil {
-			return err
+			return zero, err
+		}
+		if finish == types.FinishRefusal {
+			return zero, refusalFinish(rc)
 		}
 		value, err := decode(text)
 		switch {
 		case err == nil:
-			if class, refused := structured.Classify(value); refused {
-				return &types.ModelError{Class: class, Provider: rc.Provider}
+			if _, refused := structured.Classify(value); refused {
+				return zero, refusedAsJSON(ctx, rc)
 			}
-			return nil
+			return value, nil
 		case errors.As(err, new(outOfSetError)):
 			lastErr = &types.ModelError{Class: types.ClassPermanent, Provider: rc.Provider}
 		default:
@@ -230,25 +246,30 @@ func call(ctx context.Context, rc gohan.RecipeCall, repair string, schema json.R
 			)
 		}
 	}
-	return lastErr
+	return zero, lastErr
 }
 
-// drain collects the payload of one governed model call. Constrained mode
-// returns the text deltas. Fallback mode prefers a complete ToolUse.Args
-// chunk, then the accumulated tool-argument deltas, then the text, and
-// captures the tool-call ID for the repair turn.
-func drain(ctx context.Context, next types.ModelFunc, req types.ModelRequest, constrained bool) (string, string, error) {
+// drain collects the payload of one governed model call and reports the
+// last finish reason the stream carried. Constrained mode returns the text
+// deltas. Fallback mode prefers a complete ToolUse.Args chunk, then the
+// accumulated tool-argument deltas, then the text, and captures the
+// tool-call ID for the repair turn.
+func drain(ctx context.Context, next types.ModelFunc, req types.ModelRequest, constrained bool) (string, string, types.FinishReason, error) {
 	var text, args, complete []byte
 	callID := ""
+	var finish types.FinishReason
 	for chunk, err := range next(ctx, req) {
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		switch chunk.Kind {
 		case types.DeltaText:
 			text = append(text, chunk.Delta...)
 		case types.DeltaToolArgs:
 			args = append(args, chunk.Delta...)
+		}
+		if chunk.Finish != "" {
+			finish = chunk.Finish
 		}
 		if chunk.ToolUse != nil {
 			if chunk.ToolUse.ID != "" {
@@ -262,12 +283,12 @@ func drain(ctx context.Context, next types.ModelFunc, req types.ModelRequest, co
 	if !constrained {
 		switch {
 		case len(complete) > 0:
-			return string(complete), callID, nil
+			return string(complete), callID, finish, nil
 		case len(args) > 0:
-			return string(args), callID, nil
+			return string(args), callID, finish, nil
 		}
 	}
-	return string(text), callID, nil
+	return string(text), callID, finish, nil
 }
 
 // schemaFor derives the strict schema through the floor's SchemaBuilder,

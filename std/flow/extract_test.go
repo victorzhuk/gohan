@@ -90,7 +90,7 @@ func recipeStack(t *testing.T, prompts chains.PromptSet, models ...*scriptedMode
 }
 
 type invoice struct {
-	Total int `json:"total" bounds:"min=1"`
+	Total int `json:"total" min:"1"`
 }
 
 func TestFlowRecipes(t *testing.T) {

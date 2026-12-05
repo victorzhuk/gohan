@@ -1,11 +1,17 @@
 package gohan
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
@@ -117,6 +123,75 @@ func TestStructuredOutputHardening(t *testing.T) {
 			if !strings.Contains(err.Error(), part) {
 				t.Errorf("err %q misses %q", err, part)
 			}
+		}
+	})
+
+	t.Run("structured-output.reason-first", func(t *testing.T) {
+		schema := json.RawMessage(`{
+  "type": "object",
+  "properties": {"answer": {"type": "string"}},
+  "required": ["answer"],
+  "additionalProperties": false
+}`)
+		search := &fakeNativeTool{spec: types.ToolSpec{Name: "search", Effect: types.ReadOnly}}
+		// The pinned schema rides in ResponseSchema on every assembled
+		// request; no unconstrained reasoning phase may move it into Extra.
+		carriesSchema := func(req types.ModelRequest) error {
+			if !bytes.Equal(req.Options.ResponseSchema, schema) {
+				return fmt.Errorf("request carries %s, want the pinned response schema", req.Options.ResponseSchema)
+			}
+			if _, ok := req.Options.Extra["reason_first"]; ok {
+				return errors.New("request Extra carries reason_first")
+			}
+			return nil
+		}
+		model := gohantest.NewScriptedModel(profile("capped", true),
+			gohantest.ToolCall("search", map[string]any{"q": "invoice total"}).WithAssert(carriesSchema),
+			gohantest.Text("done").WithAssert(carriesSchema),
+		)
+		spec := nativeSpec("extract", "capped")
+		spec.ModelOptions = types.ModelOptions{ResponseSchema: schema}
+		spec.Tools = []types.Tool{search}
+		spec.Assemble = func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+			return types.ModelRequest{
+				System:   in.System,
+				Tools:    in.Tools,
+				Messages: append(slices.Clone(in.History), in.Input...),
+			}, nil
+		}
+		s, err := testBuild(
+			WithModels(model),
+			WithNativeAgent(spec),
+			WithStores(stores.Stores{SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}),
+		)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		conv, err := NewNativeConversation(s, "extract",
+			WithConversationRuns(stores.NewMemoryRuns(
+				stores.WithMemoryRunClock(time.Now),
+				stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+					p, ok := types.PrincipalFrom(ctx)
+					return types.RunInfo{Principal: p}, ok
+				}),
+			)),
+			WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+		)
+		if err != nil {
+			t.Fatalf("new native conversation: %v", err)
+		}
+		res := collectStream(conv.Send(principalCtx(context.Background()), "sess-reason-first", userMsg("hi")))
+		if res.err != nil {
+			t.Fatalf("send: %v", res.err)
+		}
+		if _, ok := res.evs[len(res.evs)-1].(types.Done); !ok {
+			t.Fatalf("send ended with %T, want Done", res.evs[len(res.evs)-1])
+		}
+		if got := len(model.Requests()); got != 2 {
+			t.Fatalf("model calls = %d, want one per scripted turn", got)
+		}
+		if ex := s.Explain("extract"); ex.Strategies.Structured != "constrained" {
+			t.Errorf("Explain strategy = %q, want constrained", ex.Strategies.Structured)
 		}
 	})
 }

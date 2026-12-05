@@ -12,13 +12,18 @@ import (
 // PartialValue is the deep-partial view: containers closed, values unvalidated.
 type PartialValue map[string]any
 
-// Partial parses the accumulated text into the declared type and validates it.
-// A document that does not parse as Out fails with ErrStructuredOutput; the
-// value never reaches the caller.
+// Partial parses the accumulated text into the declared type and validates
+// it. A document that does not parse as Out, or a value outside the rules
+// the type declares, fails with ErrStructuredOutput; the value never
+// reaches the caller.
 func Partial[Out any](acc string) (Out, error) {
 	var out Out
 	if err := json.Unmarshal([]byte(acc), &out); err != nil {
 		return out, fmt.Errorf("parse structured output: %w: %s", types.ErrStructuredOutput, err)
+	}
+	if err := Validate(out); err != nil {
+		var zero Out
+		return zero, err
 	}
 	return out, nil
 }

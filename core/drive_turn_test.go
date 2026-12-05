@@ -332,10 +332,11 @@ func TestRuntimeTurns(t *testing.T) {
 			{toolCall("c1", "echo"), {Finish: types.FinishMaxTokens}},
 			{turnTextChunk("done")},
 		}}
+		tool := &echoTool{}
 		cfg := turnConfig{
 			model:     m.model(),
 			assemble:  turnAssemble(nil),
-			tools:     turnToolset(&echoTool{}),
+			tools:     turnToolset(tool),
 			maxTurns:  6,
 			maxTokens: 4096,
 			onTruncated: func(tu types.ToolUse, finish types.FinishReason, attempt int) (int, *types.ToolResult, error) {
@@ -365,11 +366,32 @@ func TestRuntimeTurns(t *testing.T) {
 		if got := m.reqs[1].Options.MaxTokens; got != 8192 {
 			t.Fatalf("retry allowance %d, want 8192", got)
 		}
+		if tool.ran != 0 {
+			t.Fatalf("echo tool executed %d times, want no execution on a truncated call", tool.ran)
+		}
 		var sawTruncation bool
 		for _, msg := range m.reqs[1].Messages {
 			for _, b := range msg.Blocks {
-				if res, ok := b.(types.ToolResult); ok && res.ID == "c1" {
-					sawTruncation = true
+				res, ok := b.(types.ToolResult)
+				if !ok || res.ID != "c1" {
+					continue
+				}
+				if sawTruncation {
+					t.Fatal("duplicate tool result for c1 in the retry request")
+				}
+				sawTruncation = true
+				if len(res.Content) != 1 {
+					t.Fatalf("truncation result carries %d blocks, want one", len(res.Content))
+				}
+				text, ok := res.Content[0].(types.Text)
+				if !ok || text.Text != "truncated" {
+					t.Fatalf("truncation content %v, want one text block \"truncated\"", res.Content)
+				}
+				if res.Outcome != types.Failed {
+					t.Fatalf("truncation outcome %v, want failed", res.Outcome)
+				}
+				if res.Error == nil || res.Error.Kind != types.Permanent || res.Error.Message != "truncated" {
+					t.Fatalf("truncation error %+v, want permanent \"truncated\"", res.Error)
 				}
 			}
 		}

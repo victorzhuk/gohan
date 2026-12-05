@@ -2,6 +2,7 @@ package flow
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -60,6 +61,28 @@ func TestQuarantine(t *testing.T) {
 		}
 		if m.calls != 2 {
 			t.Fatalf("model calls = %d, want the bounded attempts", m.calls)
+		}
+	})
+
+	t.Run("schema-error-refused-before-decode", func(t *testing.T) {
+		m := newConstrainedTextModel("cheap", `{"line":{"sku":"X-1","kind":"sale"},"tags":{}}`)
+		f := Quarantine[auditedDoc](recipeStack(t, chains.PromptSet{}, m), "cheap")
+		before := auditedDecodes.Load()
+		got, err := f.Invoke(gohanctx(), []types.Block{types.Text{Text: "invoice"}})
+		if !errors.Is(err, types.ErrStructuredOutput) {
+			t.Fatalf("err = %v, want ErrStructuredOutput", err)
+		}
+		if !strings.Contains(err.Error(), `$.line.sku: value "X-1" does not match pattern`) {
+			t.Errorf("err %q misses the pattern violation at the field path", err)
+		}
+		if got.Value.Line.SKU != "" || got.Value.Tags != nil || len(got.Value.Notes) != 0 {
+			t.Errorf("value = %+v, want the zero value refused", got.Value)
+		}
+		if got := auditedDecodes.Load() - before; got != 0 {
+			t.Errorf("typed decodes = %d, want the schema error to refuse before any decode", got)
+		}
+		if m.calls != 2 {
+			t.Errorf("model calls = %d, want one call plus the repair", m.calls)
 		}
 	})
 }

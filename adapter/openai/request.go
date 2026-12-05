@@ -144,13 +144,28 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, spec := range req.Tools {
+			function := map[string]any{
+				"name":        spec.Name,
+				"description": spec.Description,
+				"parameters":  spec.Schema,
+			}
+			// The strict marker is opt-in and rides inside the schema the
+			// caller wrote: only a marked schema pays the validation and
+			// gets the flag lifted onto function, unmarked schemas keep
+			// today's pass-through.
+			if strictMarked(spec.Schema) {
+				if err := types.ValidateStrictSchema(spec.Schema); err != nil {
+					return nil, &types.ModelError{
+						Class:    types.ClassPermanent,
+						Provider: p.profile.Name,
+						Err:      fmt.Errorf("tool %q strict schema: %w", spec.Name, err),
+					}
+				}
+				function["strict"] = true
+			}
 			tools = append(tools, map[string]any{
-				"type": "function",
-				"function": map[string]any{
-					"name":        spec.Name,
-					"description": spec.Description,
-					"parameters":  spec.Schema,
-				},
+				"type":     "function",
+				"function": function,
 			})
 		}
 		body["tools"] = tools
@@ -219,6 +234,20 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 		body[key] = value
 	}
 	return body, nil
+}
+
+// strictMarked reports whether the caller pinned strict mode on the schema's
+// top level. nil, lax and undecodable schemas stay unmarked: the read is
+// best-effort, and only an explicit marker switches a schema onto the
+// validated strict path.
+func strictMarked(schema json.RawMessage) bool {
+	var top struct {
+		Strict bool `json:"strict"`
+	}
+	if json.Unmarshal(schema, &top) != nil {
+		return false
+	}
+	return top.Strict
 }
 
 func costTagMetadata(tags types.CostTags) map[string]any {

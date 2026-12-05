@@ -137,14 +137,17 @@ func runTitle(ctx context.Context, rc gohan.RecipeCall, instruction string, in [
 	}
 	var lastErr error
 	for range attempts {
-		text, _, err := drain(ctx, rc.Call, req, true)
+		text, _, finish, err := drain(ctx, rc.Call, req, true)
 		if err != nil {
 			return "", err
 		}
+		if finish == types.FinishRefusal {
+			return "", refusalFinish(rc)
+		}
 		title, err := decodeTitle(text)
 		if err == nil {
-			if class, refused := structured.Classify(title); refused {
-				return "", &types.ModelError{Class: class, Provider: rc.Provider}
+			if _, refused := structured.Classify(title); refused {
+				return "", refusedAsJSON(ctx, rc)
 			}
 			return title, nil
 		}

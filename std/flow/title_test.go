@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -89,6 +90,49 @@ func TestTitleUnconstrainedMode(t *testing.T) {
 	}
 	if len(req.Options.ResponseSchema) != 0 {
 		t.Errorf("request schema = %q, want no schema for the plain text request", req.Options.ResponseSchema)
+	}
+}
+
+func TestTitleRefusalAsJSON(t *testing.T) {
+	m := newConstrainedTextModel("cheap", `"  I can't assist with that.  "`)
+	rec := newMetricRecorder()
+	f := Title(recipeStack(t, chains.PromptSet{}, m), "cheap")
+	_, err := f.Invoke(types.WithTelemetry(gohanctx(), rec), []types.Block{
+		types.Text{BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginUser}}, Text: "hello"},
+	})
+	var me *types.ModelError
+	if !errors.As(err, &me) || me.Class != types.ClassContentPolicy {
+		t.Fatalf("err = %v, want a ContentPolicy model error for the classified refusal", err)
+	}
+	if m.calls != 1 {
+		t.Errorf("model calls = %d, want the classified refusal to end the call without a repair", m.calls)
+	}
+	if got := rec.counts[metricRefusalAsJSON]; got != 1 {
+		t.Errorf("%s = %d, want exactly one increment per invocation", metricRefusalAsJSON, got)
+	}
+	attrs := rec.attrs[metricRefusalAsJSON]
+	if len(attrs) != 1 || attrs[0].Key != types.KeyModelProfile || attrs[0].Value != "cheap" {
+		t.Errorf("metric attrs = %v, want the profile named once", attrs)
+	}
+}
+
+func TestTitleFinishRefusal(t *testing.T) {
+	m := &scriptedModel{profile: types.ModelProfile{Name: "cheap"}}
+	m.profile.Caps.Constrained = true
+	m.streams = [][]streamItem{{
+		{chunk: types.ModelChunk{Kind: types.DeltaText, Delta: `"Refund Policy Questions"`}},
+		{chunk: types.ModelChunk{Finish: types.FinishRefusal}},
+	}}
+	f := Title(recipeStack(t, chains.PromptSet{}, m), "cheap")
+	_, err := f.Invoke(gohanctx(), []types.Block{
+		types.Text{BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginUser}}, Text: "hello"},
+	})
+	var me *types.ModelError
+	if !errors.As(err, &me) || me.Class != types.ClassContentPolicy {
+		t.Fatalf("err = %v, want a ContentPolicy model error for the refusal finish", err)
+	}
+	if m.calls != 1 {
+		t.Fatalf("model calls = %d, want the refusal to end the attempt without a repair", m.calls)
 	}
 }
 

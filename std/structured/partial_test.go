@@ -59,6 +59,27 @@ func TestPartial(t *testing.T) {
 		// validated Out exists for this text.
 	})
 
+	t.Run("structured-output.partial-validates-parsed-value", func(t *testing.T) {
+		type bounded struct {
+			Total int `json:"total" min:"1"`
+			Lines int `json:"lines"`
+		}
+		out, err := Partial[bounded](`{"total": 0, "lines": 3}`)
+		if !errors.Is(err, types.ErrStructuredOutput) {
+			t.Fatalf("Partial = %v, want ErrStructuredOutput", err)
+		}
+		if out != (bounded{}) {
+			t.Fatalf("Partial returned %+v, want the zero value", out)
+		}
+		out, err = Partial[bounded](`{"total": 2, "lines": 3}`)
+		if err != nil {
+			t.Fatalf("Partial on valid document: %v", err)
+		}
+		if out.Total != 2 || out.Lines != 3 {
+			t.Fatalf("Partial = %+v, want total 2 lines 3", out)
+		}
+	})
+
 	t.Run("deltas accumulate into one view", func(t *testing.T) {
 		deltas := []types.ResultDelta{
 			{Turn: 1, MessageID: "m1", Delta: `{"total": `},

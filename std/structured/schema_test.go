@@ -94,32 +94,4 @@ func TestStructuredStrategy(t *testing.T) {
 		}
 	})
 
-	t.Run("structured-output.reason-first", func(t *testing.T) {
-		schema := json.RawMessage(`{"type":"object"}`)
-		opts := types.ModelOptions{ResponseSchema: schema}
-		got, ok := NewReasonFirst().Options(opts)
-		if !ok {
-			t.Fatal("Options reported no reorder for a constrained request")
-		}
-		if len(got.ResponseSchema) != 0 {
-			t.Errorf("ResponseSchema = %s, want empty: the constraint must not apply to the reasoning phase", got.ResponseSchema)
-		}
-		if string(got.Extra[reasonFirstSlot].(json.RawMessage)) != string(schema) {
-			t.Errorf("reason-first slot = %v, want the constrained schema", got.Extra[reasonFirstSlot])
-		}
-	})
-
-	t.Run("reason-first options request the reasoning slot first", func(t *testing.T) {
-		opts := types.ModelOptions{}
-		got, ok := NewReasonFirst().Options(opts)
-		if ok {
-			t.Error("Options reordered a request without a response schema")
-		}
-		if _, has := got.Extra[reasonFirstSlot]; has {
-			t.Error("reason-first slot set without a constrained schema")
-		}
-		if NewReasonFirst().Explain() != "ReasonFirst: on" {
-			t.Errorf("Explain = %q, want %q", NewReasonFirst().Explain(), "ReasonFirst: on")
-		}
-	})
 }

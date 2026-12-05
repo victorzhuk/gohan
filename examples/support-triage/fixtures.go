@@ -49,7 +49,7 @@ type ticketLabel string
 
 type ticketEntities struct {
 	OrderID     string `json:"order_id"`
-	AmountCents int    `json:"amount_cents" bounds:"min=0"`
+	AmountCents int    `json:"amount_cents" min:"0"`
 }
 
 type draftedReply struct {

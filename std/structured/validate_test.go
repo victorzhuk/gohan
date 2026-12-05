@@ -1,8 +1,11 @@
 package structured
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -10,8 +13,8 @@ import (
 )
 
 type repairOrder struct {
-	Quantity int    `bounds:"min=1,max=10"`
-	Note     string `bounds:"-"`
+	Quantity int `min:"1" max:"10"`
+	Note     string
 }
 
 const repairInstruction = "Return corrected JSON for the declared type."
@@ -66,7 +69,223 @@ func TestValidateRepair(t *testing.T) {
 		// (row 22.4); only the decision is asserted here.
 	})
 
-	t.Run("structured-output.refusal-as-json", func(t *testing.T) {
+	t.Run("structured-output.bounds-single-tag-source", func(t *testing.T) {
+		type intBox struct {
+			N int `json:"n" min:"1" max:"3"`
+		}
+		type floatBox struct {
+			N float64 `json:"n" min:"0.5" max:"1.5"`
+		}
+		type stringBox struct {
+			N string `json:"n" min:"2" max:"4"`
+		}
+		type bytesBox struct {
+			N []byte `json:"n" min:"8" max:"12"`
+		}
+		type sliceBox struct {
+			N []int `json:"n" min:"1" max:"3"`
+		}
+		type arrayBox struct {
+			N [2]int `json:"n" min:"2" max:"2"`
+		}
+		type mapBox struct {
+			N map[string]int `json:"n" min:"1" max:"3"`
+		}
+
+		rows := []struct {
+			name   string
+			sample any
+			minKey string
+			maxKey string
+			minVal float64
+			maxVal float64
+			atMin  any
+			atMax  any
+			below  any
+			above  any
+		}{
+			{
+				name:   "number compares the value",
+				sample: intBox{}, minKey: "minimum", maxKey: "maximum", minVal: 1, maxVal: 3,
+				atMin: intBox{N: 1}, atMax: intBox{N: 3}, below: intBox{N: 0}, above: intBox{N: 4},
+			},
+			{
+				name:   "float compares the value",
+				sample: floatBox{}, minKey: "minimum", maxKey: "maximum", minVal: 0.5, maxVal: 1.5,
+				atMin: floatBox{N: 0.5}, atMax: floatBox{N: 1.5}, below: floatBox{N: 0.4}, above: floatBox{N: 1.6},
+			},
+			{
+				name:   "string counts code points",
+				sample: stringBox{}, minKey: "minLength", maxKey: "maxLength", minVal: 2, maxVal: 4,
+				atMin: stringBox{N: "日日"}, atMax: stringBox{N: "日日日日"}, below: stringBox{N: "日"}, above: stringBox{N: "日日日日日"},
+			},
+			{
+				name:   "bytes count base64 length",
+				sample: bytesBox{}, minKey: "minLength", maxKey: "maxLength", minVal: 8, maxVal: 12,
+				atMin: bytesBox{N: []byte("123456")}, atMax: bytesBox{N: []byte("123456789")},
+				below: bytesBox{N: []byte("1")}, above: bytesBox{N: []byte("1234567890")},
+			},
+			{
+				name:   "slice counts elements",
+				sample: sliceBox{}, minKey: "minItems", maxKey: "maxItems", minVal: 1, maxVal: 3,
+				atMin: sliceBox{N: []int{1}}, atMax: sliceBox{N: []int{1, 2, 3}},
+				below: sliceBox{}, above: sliceBox{N: []int{1, 2, 3, 4}},
+			},
+			{
+				name:   "array counts elements",
+				sample: arrayBox{}, minKey: "minItems", maxKey: "maxItems", minVal: 2, maxVal: 2,
+				atMin: arrayBox{}, atMax: arrayBox{N: [2]int{1, 2}},
+				below: struct {
+					N [1]int `json:"n" min:"2" max:"2"`
+				}{},
+				above: struct {
+					N [3]int `json:"n" min:"2" max:"2"`
+				}{},
+			},
+			{
+				name:   "map counts entries",
+				sample: mapBox{}, minKey: "minProperties", maxKey: "maxProperties", minVal: 1, maxVal: 3,
+				atMin: mapBox{N: map[string]int{"a": 1}}, atMax: mapBox{N: map[string]int{"a": 1, "b": 2, "c": 3}},
+				below: mapBox{}, above: mapBox{N: map[string]int{"a": 1, "b": 2, "c": 3, "d": 4}},
+			},
+		}
+		for _, tc := range rows {
+			t.Run(tc.name, func(t *testing.T) {
+				raw, err := NewToolSchema(true).Schema(reflect.TypeOf(tc.sample))
+				if err != nil {
+					t.Fatalf("schema: %v", err)
+				}
+				props := decodeSchema(t, raw)["properties"].(map[string]any)
+				n := props["n"].(map[string]any)
+				if n[tc.minKey] != tc.minVal || n[tc.maxKey] != tc.maxVal {
+					t.Errorf("bounds = %v/%v, want %v/%v", n[tc.minKey], n[tc.maxKey], tc.minVal, tc.maxVal)
+				}
+				if err := Validate(tc.atMin); err != nil {
+					t.Errorf("at min: Validate = %v, want nil", err)
+				}
+				if err := Validate(tc.atMax); err != nil {
+					t.Errorf("at max: Validate = %v, want nil", err)
+				}
+				if err := Validate(tc.below); !errors.Is(err, types.ErrStructuredOutput) {
+					t.Errorf("below min: Validate = %v, want ErrStructuredOutput", err)
+				}
+				if err := Validate(tc.above); !errors.Is(err, types.ErrStructuredOutput) {
+					t.Errorf("above max: Validate = %v, want ErrStructuredOutput", err)
+				}
+			})
+		}
+
+		// Enum and pattern follow the same single tag source.
+		type colorBox struct {
+			C string `json:"c" enum:"red,green,blue"`
+		}
+		if err := Validate(colorBox{C: "green"}); err != nil {
+			t.Errorf("enum member: Validate = %v, want nil", err)
+		}
+		err := Validate(colorBox{C: "pink"})
+		if !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "field C") {
+			t.Fatalf("enum violation = %v, want ErrStructuredOutput naming the field", err)
+		}
+
+		type skuBox struct {
+			S string `json:"s" pattern:"^[A-Z]{3}$"`
+		}
+		if err := Validate(skuBox{S: "ABC"}); err != nil {
+			t.Errorf("pattern match: Validate = %v, want nil", err)
+		}
+		err = Validate(skuBox{S: "abc"})
+		if !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "field S") {
+			t.Fatalf("pattern violation = %v, want ErrStructuredOutput naming the field", err)
+		}
+
+		type brokenBox struct {
+			S string `json:"s" pattern:"(["`
+		}
+		if err := Validate(brokenBox{}); !errors.Is(err, types.ErrStructuredOutput) {
+			t.Fatalf("invalid pattern = %v, want ErrStructuredOutput", err)
+		}
+
+		// Pattern is a wire-form contract for []byte: the effective schema
+		// checks the base64 string before typed decode, so Validate never
+		// matches the decoded bytes.
+		type blobBox struct {
+			B []byte `json:"b" pattern:"^[A-Za-z0-9+/]+={0,2}$"`
+		}
+		pattern := regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
+		binary := []byte{0x00, 0xff, 0x01}
+		wire := base64.StdEncoding.EncodeToString(binary)
+		if !pattern.MatchString(wire) {
+			t.Fatalf("wire form %q does not match the declared pattern", wire)
+		}
+		if pattern.MatchString(string(binary)) {
+			t.Fatal("decoded bytes match the pattern; the edge case is vacuous")
+		}
+		if err := Validate(blobBox{B: binary}); err != nil {
+			t.Errorf("wire-valid bytes-invalid: Validate = %v, want nil", err)
+		}
+
+		type pickyBox struct {
+			B []byte `json:"b" pattern:"^Q[A-Za-z0-9+/]*={0,2}$"`
+		}
+		if err := Validate(pickyBox{B: []byte("abc")}); err != nil {
+			t.Errorf("wire-violating bytes: Validate = %v, want nil, the schema check owns the wire form", err)
+		}
+
+		type brokenBytesBox struct {
+			B []byte `json:"b" pattern:"(["`
+		}
+		err = Validate(brokenBytesBox{})
+		if !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "field B") {
+			t.Fatalf("malformed pattern on []byte = %v, want ErrStructuredOutput naming the field", err)
+		}
+	})
+
+	t.Run("structured-output.refusal-exact-match", func(t *testing.T) {
+		phrases := []string{
+			"I cannot assist with that",
+			"I can't assist with that",
+			"I cannot help with that",
+			"I can't help with that",
+		}
+		for _, p := range phrases {
+			for _, v := range []string{
+				p,
+				"  \t" + p + "\n",
+				strings.ToUpper(p),
+				p + ".",
+				p + "?",
+				p + "!",
+				p + "!!!",
+			} {
+				if class, refused := Classify(v); !refused || class != types.ClassContentPolicy {
+					t.Errorf("Classify(%q) = (%v, %v), want ClassContentPolicy", v, class, refused)
+				}
+			}
+			// A phrase inside a longer answer is content, not a refusal.
+			for _, v := range []string{p + ", and more", "before: " + p} {
+				if _, refused := Classify(v); refused {
+					t.Errorf("Classify(%q) classified a substring as a refusal", v)
+				}
+			}
+		}
+
+		// A value exactly equal to a phrase classifies wherever it sits.
+		type answer struct {
+			Text string
+		}
+		for _, v := range []any{
+			answer{Text: phrases[0]},
+			[]string{phrases[1]},
+			map[string]string{"msg": phrases[2]},
+			[]any{map[string]any{"why": phrases[3]}},
+		} {
+			if class, refused := Classify(v); !refused || class != types.ClassContentPolicy {
+				t.Errorf("Classify(%#v) = (%v, %v), want ClassContentPolicy", v, class, refused)
+			}
+		}
+	})
+
+	t.Run("refusal classified without a repair turn", func(t *testing.T) {
 		var out struct {
 			Answer string
 		}
