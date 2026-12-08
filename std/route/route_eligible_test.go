@@ -53,10 +53,10 @@ func TestRouterEligible(t *testing.T) {
 			t.Fatal("Eligible consumed the half-open probe")
 		}
 		if got := r.Candidates(); len(got) != 2 {
-			t.Fatalf("candidates = %d, want both: Candidates consumes the probe", len(got))
+			t.Fatalf("candidates = %d, want both: a half-open endpoint stays a candidate", len(got))
 		}
-		if !br.probing {
-			t.Fatal("Candidates did not consume the half-open probe")
+		if br.probing {
+			t.Fatal("Candidates consumed the half-open probe")
 		}
 	})
 }

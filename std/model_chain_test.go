@@ -2,6 +2,7 @@ package std
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -113,7 +114,7 @@ func TestModelChainHedge(t *testing.T) {
 			t.Fatalf("two custom targets step name = %q, want a live hedge", two[1].Name)
 		}
 	})
-	t.Run("fallback-step-bound-only-with-endpoint-chain", func(t *testing.T) {
+	t.Run("fallback-step-bound-by-default", func(t *testing.T) {
 		r, err := route.NewRouter([]types.Model{chainModel{"a"}, chainModel{"b"}})
 		if err != nil {
 			t.Fatal(err)
@@ -122,15 +123,8 @@ func TestModelChainHedge(t *testing.T) {
 		if err := chains.ValidateModelChain(bare); err != nil {
 			t.Fatal(err)
 		}
-		if bare[2].Use != nil {
-			t.Fatal("fallback step bound without WithEndpointChain")
-		}
-		bound := ModelChain(r, WithEndpointChain(func(m types.Model) types.ModelFunc { return m.Generate }))
-		if err := chains.ValidateModelChain(bound); err != nil {
-			t.Fatal(err)
-		}
-		if bound[2].Use == nil {
-			t.Fatal("WithEndpointChain left the fallback step unbound")
+		if bare[2].Use == nil {
+			t.Fatal("the default chain left the fallback step unbound")
 		}
 	})
 }
@@ -268,9 +262,13 @@ func TestModelChainHedgeLedger(t *testing.T) {
 		}
 
 		// build composes the chain under test: the limit step outermost,
-		// then router, hedge and fallback bound to each endpoint's own
-		// stream, over a terminal that only marks that it was reached.
-		build := func(t *testing.T, a, b *pricedModel) (types.ModelFunc, *bool) {
+		// then router, hedge and the default fallback pipeline, over a
+		// terminal only a pipeline bypass may reach. The run context
+		// carries the dispatching terminal: it records each attempt's
+		// candidate identity and serves the endpoint model. The hedge's
+		// secondary runs the same pipeline through next, so the
+		// identities cover both pumps' attempts.
+		build := func(t *testing.T, a, b *pricedModel) (types.ModelFunc, func(st *chains.LimitsState, runID string, sink *hedge.Sink) context.Context, func() []string) {
 			t.Helper()
 			r, err := route.NewRouter([]types.Model{a, b})
 			if err != nil {
@@ -278,21 +276,38 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			}
 			ch := ModelChain(r,
 				WithHedgePolicy(hedge.HedgePolicy{After: 20 * time.Millisecond, Budget: 1}),
-				WithEndpointChain(func(m types.Model) types.ModelFunc { return m.Generate }),
 			)
 			limits := chains.Step[types.ModelMiddleware]{
 				Name: "limits",
 				Kind: chains.KindLimit,
 				Use:  limit.Limits(types.RunLimits{MaxTurns: 10, MaxWallClock: time.Hour}, types.Pricing{}),
 			}
-			reached := false
+			var mu sync.Mutex
+			var identities []string
 			terminal := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 				return func(yield func(types.ModelChunk, error) bool) {
-					reached = true
+					yield(types.ModelChunk{}, errors.New("the composed terminal ran outside the endpoint pipeline"))
 				}
 			}
+			runCtx := func(st *chains.LimitsState, runID string, sink *hedge.Sink) context.Context {
+				ctx := chains.WithLimitsState(context.Background(), st)
+				ctx = types.WithRunInfo(ctx, types.RunInfo{RunID: runID})
+				if sink != nil {
+					ctx = hedge.WithSink(ctx, sink)
+				}
+				return chains.WithAttemptTerminal(ctx, func(m types.Model) types.ModelFunc {
+					mu.Lock()
+					identities = append(identities, m.Profile().Name)
+					mu.Unlock()
+					return m.Generate
+				})
+			}
 			full := append(chains.ModelChain{limits}, ch...)
-			return composeModelChain(full, terminal), &reached
+			return composeModelChain(full, terminal), runCtx, func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+				return append([]string(nil), identities...)
+			}
 		}
 
 		drain := func(mf types.ModelFunc, ctx context.Context, stopAfterFirst bool) ([]types.ModelChunk, error) {
@@ -311,15 +326,6 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			return chunks, err
 		}
 
-		runCtx := func(st *chains.LimitsState, runID string, sink *hedge.Sink) context.Context {
-			ctx := chains.WithLimitsState(context.Background(), st)
-			ctx = types.WithRunInfo(ctx, types.RunInfo{RunID: runID})
-			if sink != nil {
-				ctx = hedge.WithSink(ctx, sink)
-			}
-			return ctx
-		}
-
 		secondaryScripts := func() map[string]pricedScript {
 			return map[string]pricedScript{
 				"a/1": stall(types.Usage{InputTokens: 40}, 30*time.Minute, &types.Usage{InputTokens: 40, OutputTokens: 5}),
@@ -333,7 +339,7 @@ func TestModelChainHedgeLedger(t *testing.T) {
 					"a/1": answer("a", types.Usage{InputTokens: 100, OutputTokens: 50}),
 				})
 				b := newPricedModel("b", bPricing, nil)
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st := chains.NewLimitsState()
 				sink := &hedge.Sink{}
 				chunks, err := drain(mf, runCtx(st, "r1", sink), false)
@@ -350,8 +356,8 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				if attempts, endpoint := sink.Outcome(); attempts != 1 || endpoint != "a" {
 					t.Fatalf("sink = %d/%q, want 1/a", attempts, endpoint)
 				}
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 1 || got[0] != "a" {
+					t.Fatalf("pipeline attempts = %v, want the primary alone", got)
 				}
 			})
 		})
@@ -360,7 +366,7 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := newPricedModel("a", aPricing, secondaryScripts())
 				b := newPricedModel("b", bPricing, secondaryScripts())
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st := chains.NewLimitsState()
 				sink := &hedge.Sink{}
 				chunks, err := drain(mf, runCtx(st, "r1", sink), false)
@@ -377,8 +383,8 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "b" {
 					t.Fatalf("sink = %d/%q, want 2/b", attempts, endpoint)
 				}
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+					t.Fatalf("pipeline attempts = %v, want the primary's and the hedge secondary's attempts", got)
 				}
 			})
 		})
@@ -387,15 +393,15 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := newPricedModel("a", aPricing, map[string]pricedScript{
 					"a/1": fail(&types.ModelError{Class: types.ClassRateLimited, Provider: "a"}),
+					"a/2": stall(types.Usage{InputTokens: 30}, 0, nil),
 				})
 				b := newPricedModel("b", bPricing, map[string]pricedScript{
 					"b/1": func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
 						time.Sleep(30 * time.Millisecond)
 						answer("b1", types.Usage{InputTokens: 100, OutputTokens: 10})(ctx, yield)
 					},
-					"b/2": stall(types.Usage{InputTokens: 30}, 0, nil),
 				})
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st := chains.NewLimitsState()
 				sink := &hedge.Sink{}
 				chunks, err := drain(mf, runCtx(st, "r1", sink), false)
@@ -405,15 +411,18 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				if len(chunks) == 0 || chunks[0].Delta != "b1" {
 					t.Fatalf("chunks = %v, want the fallback's answer", chunks)
 				}
-				near(t, st.Cost(), 4.3)
-				if b.calls() != 2 {
-					t.Fatalf("b calls = %d, want the fallback's b/1 and the hedge's b/2", b.calls())
+				// The timer fires at 20ms with the fallback already serving
+				// b/1, so the live primary is b and the secondary pins a/2,
+				// which stalls: the primary b/1 wins at 30ms.
+				near(t, st.Cost(), 3.7)
+				if a.calls() != 2 || b.calls() != 1 {
+					t.Fatalf("calls = %d/%d, want a/1 plus the pinned a/2 and b/1 alone", a.calls(), b.calls())
 				}
 				if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "b" {
 					t.Fatalf("sink = %d/%q, want 2/b", attempts, endpoint)
 				}
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "a" {
+					t.Fatalf("pipeline attempts = %v, want the primary pump's a and b plus the secondary's pinned a", got)
 				}
 			})
 		})
@@ -422,30 +431,34 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := newPricedModel("a", aPricing, map[string]pricedScript{
 					"a/1": fail(&types.ModelError{Class: types.ClassRateLimited, Provider: "a"}),
+					"a/2": answer("a2", types.Usage{InputTokens: 200, OutputTokens: 10}),
 				})
 				b := newPricedModel("b", bPricing, map[string]pricedScript{
 					"b/1": stall(types.Usage{InputTokens: 40}, 0, nil),
-					"b/2": answer("b", types.Usage{InputTokens: 200, OutputTokens: 10}),
 				})
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st := chains.NewLimitsState()
 				sink := &hedge.Sink{}
 				chunks, err := drain(mf, runCtx(st, "r1", sink), false)
 				if err != nil {
 					t.Fatalf("err = %v", err)
 				}
-				if len(chunks) == 0 || chunks[0].Delta != "b" {
+				if len(chunks) == 0 || chunks[0].Delta != "a2" {
 					t.Fatalf("chunks = %v, want the secondary's answer", chunks)
 				}
-				near(t, st.Cost(), 7.6)
-				if a.calls() != 1 || b.calls() != 2 {
-					t.Fatalf("calls = %d/%d, want a/1 plus the fallback's and hedge's b calls", a.calls(), b.calls())
+				// The timer fires with the fallback serving the stalled b/1,
+				// so the secondary pins a/2 and wins; the primary loser is
+				// charged at the endpoint the fallback served (b), not the
+				// endpoint the hedge started on (a).
+				near(t, st.Cost(), 3.4)
+				if a.calls() != 2 || b.calls() != 1 {
+					t.Fatalf("calls = %d/%d, want a/1 plus the winning a/2 and b/1 alone", a.calls(), b.calls())
 				}
-				if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "b" {
-					t.Fatalf("sink = %d/%q, want 2/b", attempts, endpoint)
+				if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "a" {
+					t.Fatalf("sink = %d/%q, want 2/a", attempts, endpoint)
 				}
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "a" {
+					t.Fatalf("pipeline attempts = %v, want the primary pump's a and b plus the secondary's pinned a", got)
 				}
 			})
 		})
@@ -459,7 +472,7 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				b := newPricedModel("b", bPricing, map[string]pricedScript{
 					"b/1": answer("b", types.Usage{InputTokens: 200, OutputTokens: 10}),
 				})
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st1, st2 := chains.NewLimitsState(), chains.NewLimitsState()
 				sink1, sink2 := &hedge.Sink{}, &hedge.Sink{}
 				r1done := make(chan error, 1)
@@ -480,8 +493,8 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				}
 				near(t, st1.Cost(), 6.9)
 				near(t, st2.Cost(), 2.0)
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 3 || got[0] != "a" || got[1] != "a" || got[2] != "b" {
+					t.Fatalf("pipeline attempts = %v, want both runs' primary attempts and r1's secondary", got)
 				}
 			})
 		})
@@ -490,7 +503,7 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := newPricedModel("a", aPricing, secondaryScripts())
 				b := newPricedModel("b", bPricing, secondaryScripts())
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				parent := chains.NewLimitsState()
 				branch := parent.Branch()
 				if _, err := drain(mf, runCtx(branch, "r1", nil), false); err != nil {
@@ -501,8 +514,8 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				near(t, branch.TreeCost(), 6.9)
 				near(t, parent.Cost(), 0)
 				near(t, parent.TreeCost(), 6.9)
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+					t.Fatalf("pipeline attempts = %v, want the primary's attempt and the secondary's", got)
 				}
 			})
 		})
@@ -515,20 +528,20 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				b := newPricedModel("b", bPricing, map[string]pricedScript{
 					"b/1": stall(types.Usage{InputTokens: 60}, 0, nil),
 				})
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st := chains.NewLimitsState()
 				ctx, cancel := context.WithCancel(runCtx(st, "r1", nil))
 				time.AfterFunc(30*time.Millisecond, cancel)
 				chunks, err := drain(mf, ctx, false)
-				if err != nil {
-					t.Fatalf("err = %v, want a clean cancellation", err)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("err = %v, want context.Canceled", err)
 				}
 				if len(chunks) != 0 {
 					t.Fatalf("chunks = %v, want none", chunks)
 				}
 				near(t, st.Cost(), 2.2)
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+					t.Fatalf("pipeline attempts = %v, want the primary's attempt and the secondary's", got)
 				}
 			})
 		})
@@ -537,7 +550,7 @@ func TestModelChainHedgeLedger(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := newPricedModel("a", aPricing, secondaryScripts())
 				b := newPricedModel("b", bPricing, secondaryScripts())
-				mf, reached := build(t, a, b)
+				mf, runCtx, ids := build(t, a, b)
 				st := chains.NewLimitsState()
 				sink := &hedge.Sink{}
 				chunks, err := drain(mf, runCtx(st, "r1", sink), true)
@@ -554,8 +567,8 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				if attempts, endpoint := sink.Outcome(); attempts != 2 || endpoint != "b" {
 					t.Fatalf("sink = %d/%q, want 2/b", attempts, endpoint)
 				}
-				if *reached {
-					t.Fatal("the chain terminal was reached")
+				if got := ids(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+					t.Fatalf("pipeline attempts = %v, want the primary's attempt and the secondary's", got)
 				}
 			})
 		})

@@ -140,27 +140,31 @@ func TestRunLimits(t *testing.T) {
 		})
 	})
 
-	t.Run("a retry sleep cut by the wall clock reports MaxWallClock", func(t *testing.T) {
-		start := time.Now()
+	t.Run("a retry wait past the deadline returns the provider error without sleeping", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			st := chains.NewLimitsState()
 			ctx := chains.WithLimitsState(context.Background(), st)
 			mw := Limits(types.RunLimits{MaxWallClock: 100 * time.Millisecond}, testPricing)
 			transient := &types.ModelError{Class: types.ClassTransient, Provider: "test", RetryAfter: 2 * time.Second}
+			calls := 0
 			model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 				return func(yield func(types.ModelChunk, error) bool) {
+					calls++
 					yield(types.ModelChunk{}, transient)
 				}
 			}
+			start := time.Now()
 			err := collect(mw(retry.RetryAfter()(model))(ctx, types.ModelRequest{}))
-			var over *types.LimitExceededError
-			if !errors.As(err, &over) || over.Limit != "MaxWallClock" {
-				t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxWallClock}", err)
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("fake elapsed = %v, want 0 (wait declined before sleeping)", elapsed)
+			}
+			if !errors.Is(err, transient) {
+				t.Fatalf("err = %v, want the original provider error", err)
+			}
+			if calls != 1 {
+				t.Fatalf("provider entries = %d, want 1", calls)
 			}
 		})
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
-			t.Fatalf("test took %v, want under 5s", elapsed)
-		}
 	})
 
 	t.Run("passing MaxTurns records the counter and does not refuse", func(t *testing.T) {

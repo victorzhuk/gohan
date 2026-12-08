@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
-	"github.com/victorzhuk/gohan/std/hedge"
 	"github.com/victorzhuk/gohan/std/retry"
 	"github.com/victorzhuk/gohan/std/telemetry"
 )
@@ -43,17 +42,6 @@ func (m *bulkModel) entries() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.entered
-}
-
-// admittedBulkModel carries an admission-wrapped stream behind the Model
-// interface, the way a hedge target's secondary attempt is served.
-type admittedBulkModel struct {
-	types.Model
-	generate types.ModelFunc
-}
-
-func (m admittedBulkModel) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-	return m.generate(ctx, req)
 }
 
 func chunkOut(yield func(types.ModelChunk, error) bool) bool {
@@ -155,7 +143,7 @@ func TestBulkheadAdmission(t *testing.T) {
 				close(secondEntry)
 				return chunkOut(yield)
 			}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			call := reg.admit(prof, "", m.Generate)
 			ctx := context.Background()
 			req := types.ModelRequest{}
@@ -199,7 +187,7 @@ func TestBulkheadAdmission(t *testing.T) {
 			mB := &bulkModel{profile: profB, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 				return chunkOut(yield)
 			}}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			ctx := context.Background()
 			req := types.ModelRequest{}
 			callA := reg.admit(profA, "", mA.Generate)
@@ -236,7 +224,7 @@ func TestBulkheadAdmission(t *testing.T) {
 				<-release
 				return true
 			}}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			call := reg.admit(prof, "", m.Generate)
 			ctx := context.Background()
 			req := types.ModelRequest{}
@@ -273,7 +261,7 @@ func TestBulkheadAdmission(t *testing.T) {
 				}
 				return chunkOut(yield)
 			}}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			admitted := reg.admit(prof, "", m.Generate)
 			call := retry.Exponential(retry.WithMaxRetries(1), retry.WithBackoff(time.Minute))(admitted)
 
@@ -289,76 +277,12 @@ func TestBulkheadAdmission(t *testing.T) {
 		})
 	})
 
-	t.Run("model.bulkhead-hedge-admission", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			profA := types.ModelProfile{Name: "a", MaxInFlight: 1, Caps: types.Caps{Streaming: true}}
-			profB := types.ModelProfile{Name: "b", MaxInFlight: 1, Caps: types.Caps{Streaming: true}}
-			releaseA := make(chan struct{})
-			releaseB := make(chan struct{})
-			usageChunk := types.ModelChunk{Kind: types.DeltaReasoning, Usage: &types.Usage{}}
-			mA := &bulkModel{profile: profA, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
-				if !yield(usageChunk, nil) {
-					return false
-				}
-				select {
-				case <-releaseA:
-				case <-ctx.Done():
-				}
-				return true
-			}}
-			// The winner holds its stream open after the body chunk until
-			// the consumer releases it; the hedge must forward the
-			// winner's stream without cancelling it.
-			var winnerCancelled atomic.Bool
-			mB := &bulkModel{profile: profB, keyID: "kb", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
-				if !chunkOut(yield) {
-					return false
-				}
-				select {
-				case <-releaseB:
-				case <-ctx.Done():
-					winnerCancelled.Store(true)
-				}
-				if ctx.Err() != nil {
-					winnerCancelled.Store(true)
-				}
-				return true
-			}}
-			reg := newBulkhead()
-			primary := reg.admit(profA, "", mA.Generate)
-			secondary := reg.admit(profB, mB.ProviderKeyID(), mB.Generate)
-			step := hedge.New(hedge.HedgePolicy{
-				After: time.Millisecond,
-				Targets: func() []types.Model {
-					return []types.Model{mA, admittedBulkModel{Model: mB, generate: secondary}}
-				},
-			})
-			call := step(primary)
-
-			if err := <-consumeAttempt(call, context.Background(), types.ModelRequest{}, sync.OnceFunc(func() { close(releaseB) })); err != nil {
-				t.Fatalf("hedged call: %v", err)
-			}
-			if winnerCancelled.Load() {
-				t.Fatal("the winning attempt was cancelled")
-			}
-			// The cancelled loser's release runs on the pump goroutine the
-			// hedge drains; let it finish before reading occupancy.
-			synctest.Wait()
-			if mA.entries() != 1 || mB.entries() != 1 {
-				t.Fatalf("entries a=%d b=%d, want both attempts entered", mA.entries(), mB.entries())
-			}
-			if got := reg.ends[bulkheadKey{profile: "a"}].InFlight() + reg.ends[bulkheadKey{profile: "b", key: "kb"}].InFlight(); got != 0 {
-				t.Fatalf("in-flight total after the hedged call = %d, want 0", got)
-			}
-		})
-	})
-
 	t.Run("telemetry.bulkhead-occupancy", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			prof := types.ModelProfile{Name: "p", MaxInFlight: 2}
 			sink := &bulkSink{}
 			ctx := telemetryContext(t, sink)
-			reg := newBulkhead()
+			reg := NewRegistry()
 			mkCall := func(releaseCh chan struct{}) types.ModelFunc {
 				m := &bulkModel{profile: prof, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 					if !chunkOut(yield) {
@@ -441,7 +365,7 @@ func TestBulkheadAdmission(t *testing.T) {
 			}}
 			sink := &bulkSink{}
 			ctx := telemetryContext(t, sink)
-			reg := newBulkhead()
+			reg := NewRegistry()
 			call := reg.admit(prof, m.ProviderKeyID(), m.Generate)
 			req := types.ModelRequest{}
 
@@ -484,7 +408,7 @@ func TestBulkheadAdmission(t *testing.T) {
 				return chunkOut(yield)
 			}}
 			sink := &bulkSink{}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			call := reg.admit(prof, "", m.Generate)
 			if err := <-consumeAttempt(call, telemetryContext(t, sink), types.ModelRequest{}, nil); err != nil {
 				t.Fatalf("uncapped attempt: %v", err)
@@ -508,7 +432,7 @@ func TestBulkheadAdmission(t *testing.T) {
 		m := &bulkModel{profile: prof3, keyID: "cred-secret-9", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 			return chunkOut(yield)
 		}}
-		reg := newBulkhead()
+		reg := NewRegistry()
 		c3 := reg.admit(prof3, m.ProviderKeyID(), m.Generate)
 		c5 := reg.admit(prof5, m.ProviderKeyID(), m.Generate)
 
@@ -543,7 +467,7 @@ func TestBulkheadAdmission(t *testing.T) {
 				}
 				return chunkOut(yield)
 			}}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			call := reg.admit(prof, "", m.Generate)
 			ctx := context.Background()
 			req := types.ModelRequest{}
@@ -566,7 +490,7 @@ func TestBulkheadAdmission(t *testing.T) {
 		m := &bulkModel{profile: prof, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 			return chunkOut(yield)
 		}}
-		reg := newBulkhead()
+		reg := NewRegistry()
 		call := reg.admit(prof, "", m.Generate)
 		for _, err := range call(context.Background(), types.ModelRequest{}) {
 			if err != nil {
@@ -593,7 +517,7 @@ func TestBulkheadAdmission(t *testing.T) {
 			mB := &bulkModel{profile: prof, keyID: "k2", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 				return chunkOut(yield)
 			}}
-			reg := newBulkhead()
+			reg := NewRegistry()
 			callA := reg.admit(prof, mA.ProviderKeyID(), mA.Generate)
 			callB := reg.admit(prof, mB.ProviderKeyID(), mB.Generate)
 			ctx := context.Background()

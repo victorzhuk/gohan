@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -56,15 +55,8 @@ func TestResolveNative(t *testing.T) {
 		if !reflect.DeepEqual(cfg.request.Tools, []types.ToolSpec{tool.Spec()}) {
 			t.Errorf("request tools = %v, want derived from spec", cfg.request.Tools)
 		}
-		if len(cfg.modelChain) != 1 {
-			t.Fatalf("model chain = %d steps, want 1", len(cfg.modelChain))
-		}
-		step := cfg.modelChain[0]
-		if step.Kind != chains.KindUser || step.Name != "model-middleware-1" {
-			t.Errorf("step = %s/%d, want model-middleware-1/KindUser", step.Name, step.Kind)
-		}
-		if reflect.ValueOf(step.Use).Pointer() != reflect.ValueOf(mw).Pointer() {
-			t.Error("resolved chain step is not the configured middleware")
+		if !reflect.DeepEqual(cfg.modelChain, spec.ModelChain) {
+			t.Fatalf("model chain = %+v, want the spec chain with no appended middleware", cfg.modelChain)
 		}
 		if cfg.limits.MaxTurns <= 0 {
 			t.Errorf("limits = %+v, want resolved preset", cfg.limits)

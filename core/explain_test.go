@@ -106,11 +106,8 @@ func TestExplain(t *testing.T) {
 		if ex.Strategies.Structured != "constrained" {
 			t.Errorf("strategy = %q, want constrained", ex.Strategies.Structured)
 		}
-		if len(ex.Steps) != 1 || ex.Steps[0].Name != "model-middleware-1" || ex.Steps[0].Kind != chains.KindUser {
-			t.Fatalf("model steps = %+v, want one model-middleware-1 KindUser", ex.Steps)
-		}
-		if !reflect.DeepEqual(ex.Steps[0].Applies, []string{"search"}) {
-			t.Errorf("step applies = %v, want [search]", ex.Steps[0].Applies)
+		if len(ex.Steps) != 0 {
+			t.Fatalf("model steps = %+v, want the registered chain steps only", ex.Steps)
 		}
 		if len(ex.ToolSteps) != 0 {
 			t.Errorf("tool steps = %+v, want none", ex.ToolSteps)

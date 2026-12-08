@@ -61,7 +61,7 @@ func TestHedgeWinnerSettledOnce(t *testing.T) {
 		})
 		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
 		st := chains.NewLimitsState()
-		ctx := chains.WithLimitsState(context.Background(), st)
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
 		return mw(hedgeMW(primary.Generate))(ctx, types.ModelRequest{}), st
 	}
 	want := chains.UsageCost(usage, pricing)

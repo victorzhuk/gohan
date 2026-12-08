@@ -20,6 +20,10 @@ type FallbackConfig struct {
 	// the charging point: run charging (RunLimits) reads the usage off this
 	// endpoint's call.
 	Served func(types.Model)
+
+	// selfGated marks the endpoint chain as running its own admission gate
+	// once per provider invocation.
+	selfGated bool
 }
 
 // FallbackOption configures a Fallback.
@@ -29,6 +33,25 @@ type FallbackOption func(*FallbackConfig)
 // call; its usage is the usage to charge.
 func WithServed(fn func(types.Model)) FallbackOption {
 	return func(c *FallbackConfig) { c.Served = fn }
+}
+
+// SelfGatedChain marks the per-endpoint chain as running its own admission
+// gate: it acquires the attempt's slot and the breaker's grant once per
+// provider invocation through the handles the pipeline installs, and
+// resolves the probe outcome through the candidate's ProbeLedger. The
+// Fallback then only orders candidates and records outcomes: it acquires
+// nothing, and a pinned candidate's closed-only breaker admission happens
+// inside the gate, after the slot.
+//
+// Without the option the Fallback gates the chain itself: it acquires one
+// grant per candidate before the chain runs — closed-only for a pinned
+// candidate — and settles or releases it at the candidate's exit. In a
+// hedged call's coordination context it also claims the candidate's
+// endpoint for its branch first, and the claim keeps until the candidate's
+// iterator exits; an endpoint the other branch holds live skips without a
+// recorded failure.
+func SelfGatedChain() FallbackOption {
+	return func(c *FallbackConfig) { c.selfGated = true }
 }
 
 // Fallback fails a model call over to the next endpoint of the router's
@@ -44,14 +67,44 @@ func WithServed(fn func(types.Model)) FallbackOption {
 // Failover happens before the first chunk only: once any endpoint has
 // emitted a chunk, an error surfaces and no further endpoint is tried, at
 // most once per chunk stream.
+//
+// A chain built by SelfGated runs its own admission gate once per provider
+// invocation. Any other chain is gated by the Fallback: it acquires the
+// candidate's breaker grant before the chain runs — closed-only for a
+// pinned candidate — and settles or releases it at the candidate's exit.
+// An admission refusal — the half-open probe held, a limiter denying the
+// attempt's slot, or the pinned endpoint not closed — records no failure
+// and hands the call to the next candidate before the first chunk; after
+// the first chunk every error surfaces. An outcome an owned probe already
+// resolved is recorded no second time, and a refusal arriving after that
+// resolution surfaces the genuine provider failure, never the refusal.
+// A reroute whose successor the gate admitted attributes its outcome and
+// charging to the successor; a successor refused before its provider
+// keeps the candidate's attribution.
+// A call the consumer stops mid-stream charges the endpoint but records
+// no success.
 func Fallback(r *Router, chain ChainFunc, opts ...FallbackOption) types.ModelFunc {
 	var cfg FallbackConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	selfGated := cfg.selfGated
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		return func(yield func(types.ModelChunk, error) bool) {
-			candidates := r.Candidates()
+			var candidates []types.Model
+			if name, pinned := TargetFrom(ctx); pinned {
+				m, ok := r.endpoint(name)
+				if !ok {
+					yield(types.ModelChunk{}, &types.ModelError{
+						Class: types.ClassTransient,
+						Code:  "unknown_target",
+					})
+					return
+				}
+				candidates = []types.Model{m}
+			} else {
+				candidates = r.Candidates()
+			}
 			if len(candidates) == 0 {
 				yield(types.ModelChunk{}, &types.ModelError{
 					Class: types.ClassTransient,
@@ -61,7 +114,7 @@ func Fallback(r *Router, chain ChainFunc, opts ...FallbackOption) types.ModelFun
 			}
 			var lastErr error
 			for _, m := range candidates {
-				done, err := tryEndpoint(ctx, chain(m), req, m, yield, r, &cfg)
+				done, err := tryCandidate(ctx, chain(m), req, m, yield, r, &cfg, selfGated)
 				if done {
 					return
 				}
@@ -72,10 +125,10 @@ func Fallback(r *Router, chain ChainFunc, opts ...FallbackOption) types.ModelFun
 	}
 }
 
-// tryEndpoint streams one endpoint. It reports done=true when the fallback
+// tryCandidate streams one endpoint. It reports done=true when the fallback
 // must stop (the endpoint served, or the error surfaced to the caller), and
 // err=nil when another endpoint should be tried.
-func tryEndpoint(
+func tryCandidate(
 	ctx context.Context,
 	next types.ModelFunc,
 	req types.ModelRequest,
@@ -83,38 +136,146 @@ func tryEndpoint(
 	yield func(types.ModelChunk, error) bool,
 	r *Router,
 	cfg *FallbackConfig,
+	selfGated bool,
 ) (done bool, err error) {
 	if a, ok := chains.AttemptFrom(ctx); ok {
 		a.Serve(m.Profile())
 	}
 	name := m.Profile().Name
+	tryCtx := ctx
+	var (
+		lease *Lease
+		cell  *ProbeLedger
+	)
+	if selfGated {
+		cell = &ProbeLedger{}
+		tryCtx = WithProbeLedger(ctx, cell)
+	} else {
+		release, claimed := ClaimHedgeEndpoint(ctx, name)
+		if !claimed {
+			// The other hedge branch holds this endpoint's live claim:
+			// skip the candidate without recording a failure; the
+			// claimant stays eligible to win.
+			return false, ErrAdmissionDenied
+		}
+		if release != nil {
+			defer release()
+		}
+		b := r.Breaker(name)
+		var ok bool
+		if _, pinned := TargetFrom(ctx); pinned {
+			lease, ok = b.AdmitClosed()
+		} else {
+			lease, ok = b.Admit()
+		}
+		if !ok {
+			return false, ErrAdmissionDenied
+		}
+	}
+	// The probe's outcome is resolved exactly once: the gate settles an
+	// owned probe and reports it through the ledger; a plain chain settles
+	// the fallback's own lease here.
+	settled := false
+	probeOutcome := func() (error, bool) {
+		if cell == nil {
+			return nil, false
+		}
+		return cell.outcome()
+	}
+	syncProbe := func(streamErr error) {
+		if settled {
+			return
+		}
+		if _, ok := probeOutcome(); ok {
+			settled = true
+			return
+		}
+		if lease != nil && lease.Settle(streamErr) {
+			settled = true
+		}
+	}
+	// The outcome lands on the endpoint that entered its provider: a
+	// reroute the successor gate admitted marks the ledger with the
+	// successor model, every other path keeps the candidate.
+	actual := func() types.Model {
+		if cell == nil {
+			return m
+		}
+		if am, ok := cell.ServedModel(); ok {
+			return am
+		}
+		return m
+	}
+
 	chunks := 0
-	for chunk, streamErr := range next(ctx, req) {
+	for chunk, streamErr := range next(tryCtx, req) {
 		if streamErr == nil {
 			chunks++
 			if !yield(chunk, nil) {
-				served(r, cfg, m)
+				if lease != nil {
+					lease.Release()
+				}
+				if cfg.Served != nil {
+					cfg.Served(actual())
+				}
 				return true, nil
 			}
 			continue
 		}
 		if callerCanceled(ctx, streamErr) {
+			if lease != nil {
+				lease.Release()
+			}
 			yield(types.ModelChunk{}, streamErr)
 			return true, streamErr
 		}
-		r.RecordFailure(name, streamErr)
+		if ctx.Err() != nil {
+			// The caller's call is over: the outcome is the caller's, the
+			// breaker keeps its history, and the error still surfaces.
+			if lease != nil {
+				lease.Release()
+			}
+			yield(types.ModelChunk{}, streamErr)
+			return true, streamErr
+		}
+		if chunks == 0 && admissionRefusal(streamErr) {
+			if e, probed := probeOutcome(); probed {
+				// A later refusal in an attempt whose probe already
+				// resolved must not mask the genuine provider failure.
+				streamErr = e
+			} else {
+				if lease != nil {
+					lease.Release()
+				}
+				return false, streamErr
+			}
+		}
+		syncProbe(streamErr)
+		if !settled {
+			r.RecordFailure(actual().Profile().Name, streamErr)
+		}
 		if chunks > 0 || !failoverEligible(streamErr) {
 			yield(types.ModelChunk{}, streamErr)
 			return true, streamErr
 		}
 		return false, streamErr
 	}
-	served(r, cfg, m)
+	syncProbe(nil)
+	served(ctx, r, cfg, actual(), settled)
 	return true, nil
 }
 
-func served(r *Router, cfg *FallbackConfig, m types.Model) {
-	r.RecordSuccess(m.Profile().Name)
+// served reports a completed stream. A healthy end closes the breaker and
+// charges the endpoint. When the caller's context ended mid-stream the
+// consumed usage still charges, but no success is recorded: the breaker
+// keeps its history. A probe the gate already settled is recorded no
+// second time. The endpoint is the model the candidate's ledger marks as
+// serving — a reroute the successor gate admitted — or the candidate
+// itself.
+func served(ctx context.Context, r *Router, cfg *FallbackConfig, m types.Model, probeSettled bool) {
+	if !probeSettled && ctx.Err() == nil {
+		r.RecordSuccess(m.Profile().Name)
+	}
 	if cfg.Served != nil {
 		cfg.Served(m)
 	}
@@ -128,6 +289,24 @@ func served(r *Router, cfg *FallbackConfig, m types.Model) {
 func failoverEligible(err error) bool {
 	e, ok := retry.Eligible(err)
 	return ok && e.Failover
+}
+
+// inFlightLimit is the limit name the local bulkhead denies admission with
+// (std/limit's max_in_flight slot denial). A limit error of any other name
+// is a genuine provider outcome, not a refusal of this attempt.
+const inFlightLimit = "max_in_flight"
+
+// admissionRefusal reports whether streamErr is an admission refusal: the
+// breaker's half-open slot or the local bulkhead's maximum in-flight
+// denied the attempt before the provider was entered. Such a refusal is no
+// endpoint failure: nothing is recorded and, before the first chunk, the
+// call moves to the next candidate.
+func admissionRefusal(err error) bool {
+	if errors.Is(err, ErrAdmissionDenied) {
+		return true
+	}
+	e, ok := errors.AsType[*types.LimitExceededError](err)
+	return ok && e.Limit == inFlightLimit
 }
 
 // callerCanceled reports whether streamErr is the caller's own

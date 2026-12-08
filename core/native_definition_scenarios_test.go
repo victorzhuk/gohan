@@ -47,8 +47,8 @@ func TestNativeDefinitionScenarios(t *testing.T) {
 		if !reflect.DeepEqual(cfg.request.Tools, []types.ToolSpec{search.Spec()}) {
 			t.Errorf("resolved request tools = %v, want derived from spec", cfg.request.Tools)
 		}
-		if len(cfg.modelChain) == 0 {
-			t.Fatal("resolved model chain is empty")
+		if len(cfg.modelChain) != 0 {
+			t.Fatalf("resolved model chain = %d steps, want the registered chain only", len(cfg.modelChain))
 		}
 		if cfg.limits.MaxTurns <= 0 {
 			t.Errorf("resolved limits = %+v, want a preset", cfg.limits)
@@ -81,8 +81,8 @@ func TestNativeDefinitionScenarios(t *testing.T) {
 		if !reflect.DeepEqual(ex.Limits, cfg.limits) {
 			t.Errorf("explain limits = %+v, want resolved %+v", ex.Limits, cfg.limits)
 		}
-		if len(ex.Steps) == 0 {
-			t.Error("explain steps = 0, want the resolved chain")
+		if len(ex.Steps) != 0 {
+			t.Errorf("explain steps = %d, want the registered chain steps only", len(ex.Steps))
 		}
 		if got := model.calls.Load(); got != 0 {
 			t.Errorf("provider calls after explain = %d, want 0", got)

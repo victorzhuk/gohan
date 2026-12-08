@@ -1,7 +1,9 @@
 package gohan
 
 import (
+	"context"
 	"fmt"
+	"iter"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
@@ -28,23 +30,27 @@ func (s *Stack) RecipeModel(profile string) (RecipeCall, error) {
 		return RecipeCall{}, fmt.Errorf("gohan: recipe profile %q not configured", profile)
 	}
 	return RecipeCall{
-		Call:        deprecatedRoute(s.telemetry, m.Profile(), runModelChain(modelChainWithMiddleware(nil, s.middleware), s.admittedAttempt(m)), s.successorModelFunc(m.Profile())),
+		Call:        withAttemptHandles(s, runModelChain(stackSteps(s.middleware), endpointTerminal(s, m))),
 		Provider:    m.Profile().Name,
 		Constrained: m.Profile().Caps.Constrained,
 	}, nil
 }
 
 // admittedAttempt builds one provider attempt: the stack's stream
-// supervision around the model, wrapped with the installed attempt
-// admission. Admission sits outside supervision and inside the flow's
-// model chain, so a queued wait is never classified as a provider timeout
-// and every retry, fallback and hedge attempt re-enters it.
+// supervision around the model, wrapped with the run context's admission
+// hook read at call time. Without a hook the attempt stays supervision
+// only, so a gate that dropped the hook for its terminal never admits
+// twice. Admission sits outside supervision and inside the flow's model
+// chain, so a queued wait is never classified as a provider timeout and
+// every retry, fallback and hedge attempt re-enters it.
 func (s *Stack) admittedAttempt(m types.Model) types.ModelFunc {
 	gen := newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
-	if s.attemptAdmission == nil {
-		return gen
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		if hook, ok := chains.AttemptAdmissionFrom(ctx); ok {
+			return hook(m.Profile(), providerKeyID(m), gen)(ctx, req)
+		}
+		return gen(ctx, req)
 	}
-	return s.attemptAdmission(m.Profile(), providerKeyID(m), gen)
 }
 
 // providerKeyID names the credential identity the model declares for its
@@ -58,18 +64,87 @@ func providerKeyID(m types.Model) string {
 	return pki.ProviderKeyID()
 }
 
-// successorModelFunc resolves the successor profile's model stream when the
+// attemptTerminalBuilder returns the selected continuation builder the
+// run context carries: every endpoint the routing selects serves through
+// the stack's supervision and the context's admission hook, with no slot
+// and no successor of its own. Stack middleware routers that replace
+// their next dispatch candidates through it.
+func (s *Stack) attemptTerminalBuilder() chains.AttemptTerminalBuilder {
+	return func(m types.Model) types.ModelFunc {
+		return s.admittedAttempt(m)
+	}
+}
+
+// endpointTerminal builds the innermost terminal of one composed chain.
+// The registered tail dispatches the selected endpoint through the
+// context: a selected endpoint serves admitted and supervised only,
+// because the gate owns admission and the successor wrapper outside the
+// slot owns rerouting. Without a selection the direct terminal keeps the
+// legacy admission and deprecation reroute.
+func endpointTerminal(s *Stack, def types.Model) types.ModelFunc {
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		m := def
+		if selected, ok := chains.AttemptModelFrom(ctx); ok {
+			return s.admittedAttempt(selected)(ctx, req)
+		}
+		return deprecatedRoute(s.telemetry, m.Profile(), s.admittedAttempt(m), s.successorAttempt(m.Profile()))(ctx, req)
+	}
+}
+
+// successorAttempt resolves the successor profile's model stream when the
 // given profile declares one that is configured; nil otherwise, which keeps
-// the original deprecation error on the call.
-func (s *Stack) successorModelFunc(profile types.ModelProfile) types.ModelFunc {
-	if profile.Successor == "" {
+// the original deprecation error on the call. The successor always
+// acquires its own admission slot, so it applies the installed admission
+// directly instead of reading the context hook.
+func (s *Stack) successorAttempt(profile types.ModelProfile) types.ModelFunc {
+	m, gen := s.successorReroute(profile)
+	if gen == nil {
 		return nil
+	}
+	if s.attemptAdmission == nil {
+		return gen
+	}
+	hook := s.attemptAdmission
+	succProfile := m.Profile()
+	keyID := providerKeyID(m)
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		return hook(succProfile, keyID, gen)(ctx, req)
+	}
+}
+
+// successorReroute resolves the configured successor's model and its
+// supervised stream without admission: the routing decorator's gate
+// acquires the admission — the stack hook or the registry, never both —
+// once around the provider. nil, nil when the profile declares no
+// configured successor.
+func (s *Stack) successorReroute(profile types.ModelProfile) (types.Model, types.ModelFunc) {
+	if profile.Successor == "" {
+		return nil, nil
 	}
 	m, ok := modelForProfile(s.models, profile.Successor)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return s.admittedAttempt(m)
+	return m, newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
+}
+
+// attemptSuccessorWrapper returns the context successor handle. Routing
+// applies it outside its gate, so rerouting against the selected
+// endpoint's profile starts only after the primary slot released. The
+// decorator wraps the resolved successor and its supervised stream with
+// the routing gate; without one the reroute keeps the direct admission.
+func (s *Stack) attemptSuccessorWrapper() chains.AttemptSuccessor {
+	return func(m types.Model, next types.ModelFunc, decorate chains.AttemptSuccessorDecorator) types.ModelFunc {
+		var succ types.ModelFunc
+		if decorate != nil {
+			if sm, ss := s.successorReroute(m.Profile()); ss != nil {
+				succ = decorate(sm, ss)
+			}
+		} else {
+			succ = s.successorAttempt(m.Profile())
+		}
+		return deprecatedRoute(s.telemetry, m.Profile(), next, succ)
+	}
 }
 
 // RequirePrompts refuses a declared prompt consumer when one of its

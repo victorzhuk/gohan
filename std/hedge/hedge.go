@@ -5,6 +5,7 @@
 package hedge
 
 import (
+	"container/list"
 	"context"
 	"iter"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/route"
 )
 
 const (
@@ -47,6 +49,9 @@ type HedgePolicy struct {
 	// BudgetByTag resolves the refill rate from the run's cost tags. When
 	// nil, Budget applies. A zero rate never hedges.
 	BudgetByTag func(types.CostTags) float64
+	// Disabled turns the step off: every call forwards to the next
+	// middleware, no token is spent and no extra attempt starts.
+	Disabled bool
 }
 
 // Option configures the hedge step's wiring.
@@ -80,18 +85,27 @@ func sinkFrom(ctx context.Context) *Sink {
 type bucket struct {
 	tokens float64
 	last   time.Time
+	// elem is this bucket's node in the step's recency list.
+	elem *list.Element
 }
 
-// bucketTTL retires per-run buckets idle longer than this at the next
-// spend, so finished runs never accumulate in the map.
+// bucketTTL retires a per-run bucket idle longer than this, one LRU tail
+// entry per spend, so finished runs never accumulate in the map.
 const bucketTTL = time.Hour
+
+// maxBuckets bounds the per-run bucket bookkeeping; the least recently
+// spent buckets evict first.
+const maxBuckets = 1024
 
 type step struct {
 	policy  HedgePolicy
 	latency func(endpoint string) time.Duration
 	tel     types.Telemetry
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// lru orders run IDs by their last spend, most recent at the front;
+	// one expired or over-capacity tail entry retires per spend.
+	lru     list.List
 	buckets map[string]*bucket
 	now     func() time.Time
 }
@@ -99,7 +113,7 @@ type step struct {
 // New returns the hedge step as model middleware. The step is inert when
 // the target supplier offers no endpoint other than the one in flight.
 func New(p HedgePolicy, opts ...Option) types.ModelMiddleware {
-	if p.Budget <= 0 && p.BudgetByTag == nil {
+	if p.Budget <= 0 {
 		p.Budget = DefaultBudget
 	}
 	s := &step{policy: p, buckets: make(map[string]*bucket), now: time.Now}
@@ -112,6 +126,14 @@ func New(p HedgePolicy, opts ...Option) types.ModelMiddleware {
 func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		return func(yield func(types.ModelChunk, error) bool) {
+			if s.policy.Disabled {
+				forward(next(ctx, req), yield)
+				return
+			}
+			if info, ok := types.RunInfoFrom(ctx); !ok || info.RunID == "" {
+				forward(next(ctx, req), yield)
+				return
+			}
 			if sink := sinkFrom(ctx); sink != nil {
 				sink.Record(1, "")
 			}
@@ -177,12 +199,10 @@ func (s *step) targets(candidates []types.Model, inflight string) []types.Model 
 }
 
 // spend takes one token from the run's bucket, refilling by the resolved
-// rate and capping at one.
+// rate and capping at one. The middleware forwards calls without a run ID
+// before reaching spend, so info always carries the bucket key.
 func (s *step) spend(ctx context.Context) bool {
-	info, ok := types.RunInfoFrom(ctx)
-	if !ok || info.RunID == "" {
-		return true
-	}
+	info, _ := types.RunInfoFrom(ctx)
 	rate := s.policy.Budget
 	if s.policy.BudgetByTag != nil {
 		rate = s.policy.BudgetByTag(info.CostTags)
@@ -190,17 +210,27 @@ func (s *step) spend(ctx context.Context) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for id, b := range s.buckets {
-		if now.Sub(b.last) > bucketTTL {
-			delete(s.buckets, id)
-		}
-	}
 	b := s.buckets[info.RunID]
 	if b == nil {
 		b = &bucket{tokens: 1, last: now}
+		b.elem = s.lru.PushFront(info.RunID)
 		s.buckets[info.RunID] = b
+	} else {
+		s.lru.MoveToFront(b.elem)
+		if now.Sub(b.last) > bucketTTL {
+			b.tokens = 1
+		}
 	}
 	b.last = now
+	// One LRU tail entry retires per spend: the expired tail, or the
+	// least recently spent entry when this spend's insert passed the cap.
+	if e := s.lru.Back(); e != nil {
+		id := e.Value.(string)
+		if len(s.buckets) > maxBuckets || now.Sub(s.buckets[id].last) > bucketTTL {
+			delete(s.buckets, id)
+			s.lru.Remove(e)
+		}
+	}
 	if rate <= 0 {
 		return false
 	}
@@ -299,7 +329,8 @@ func (s *step) run(
 	outer, _ := chains.AttemptFrom(ctx)
 	inner := chains.NewAttempt()
 	inner.Serve(primary.Profile())
-	pctx, pcancel := context.WithCancel(ctx)
+	primaryCtx, secondaryCtx := route.HedgeBranches(ctx)
+	pctx, pcancel := context.WithCancel(primaryCtx)
 	pctx = chains.WithAttempt(pctx, inner)
 	p := &attempt{
 		profile: primary.Profile(),
@@ -310,8 +341,9 @@ func (s *step) run(
 
 	timer := s.arm(extra)
 	var (
-		sec    *attempt
-		winner *attempt
+		sec      *attempt
+		secInner *chains.Attempt
+		winner   *attempt
 	)
 	defer func() {
 		timer.Stop()
@@ -331,7 +363,11 @@ func (s *step) run(
 			s.charge(ctx, p.usage, price)
 		}
 		if sec != nil && sec != winner {
-			s.charge(ctx, sec.usage, sec.profile.Pricing)
+			price := sec.profile.Pricing
+			if prof, ok := secInner.Served(); ok {
+				price = prof.Pricing
+			}
+			s.charge(ctx, sec.usage, price)
 		}
 		if sink != nil {
 			n := 1
@@ -346,17 +382,24 @@ func (s *step) run(
 		}
 	}()
 
-	// decide makes w the winner: the winner's served endpoint reaches the
-	// outer record, the loser is cancelled and joined, the held pre-body
-	// items are forwarded, then the body item and the rest of the
-	// winner's stream — until it ends, an error arrives, or the consumer
-	// stops.
+	// decide makes w the winner: the winner's actually served endpoint —
+	// for either branch, the endpoint its attempt last served — reaches
+	// the outer record, the loser is cancelled and joined, the held
+	// pre-body items are forwarded, then the body item and the rest of
+	// the winner's stream — until it ends, an error arrives, or the
+	// consumer stops. The caller's cancellation takes precedence over every held
+	// or buffered item: between the held items, before the winner's body,
+	// and on each later item — such a call yields the caller's cause as
+	// its only terminal result, and a consumer stop forwards nothing and
+	// yields no error.
 	decide := func(w *attempt, first item) {
 		winner = w
 		if w == p {
 			if prof, ok := inner.Served(); ok {
 				p.profile = prof
 			}
+		} else if prof, ok := secInner.Served(); ok {
+			w.profile = prof
 		}
 		if outer != nil {
 			outer.Serve(w.profile)
@@ -370,18 +413,33 @@ func (s *step) run(
 			p.cancel()
 			p.startDrain()
 		}
-		if len(w.pending) > 0 {
-			w.forwarded = true
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
+			return
 		}
-		if !flush(w.pending, yield) {
+		for _, it := range w.pending {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
+			w.forwarded = true
+			if !yield(it.chunk, it.err) {
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
 			return
 		}
 		w.forwarded = true
 		if !yield(first.chunk, first.err) {
 			return
 		}
-		w.forwarded = true
 		for it := range w.ch {
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			if it.err != nil {
 				yield(types.ModelChunk{}, it.err)
 				return
@@ -390,6 +448,9 @@ func (s *step) run(
 				return
 			}
 		}
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
+		}
 	}
 
 	pc := p.ch
@@ -397,12 +458,15 @@ func (s *step) run(
 	timerC := timer.C
 	for {
 		// Both attempts ended without a body chunk: nothing won, so the
-		// held items surface and a clean secondary error follows. A
-		// cancelled call stops before flushing — the deferred cleanup
-		// still drains and charges both attempts — and a consumer stop
-		// ends the forwarding before any secondary error.
+		// held items surface and a clean secondary error follows. A call
+		// cancelled before or between the held items yields the caller's
+		// cause instead of the remaining items and any secondary error —
+		// the deferred cleanup still drains and charges both attempts —
+		// and a consumer stop ends the forwarding before any secondary
+		// error.
 		if pc == nil && (sec == nil || sc == nil) {
 			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
 				return
 			}
 			if len(p.pending) > 0 {
@@ -413,19 +477,32 @@ func (s *step) run(
 					}
 				}
 			}
-			if !flush(p.pending, yield) {
-				return
+			for _, it := range p.pending {
+				if ctx.Err() != nil {
+					yield(types.ModelChunk{}, context.Cause(ctx))
+					return
+				}
+				if !yield(it.chunk, it.err) {
+					return
+				}
 			}
 			if sec != nil && len(sec.pending) > 0 {
 				if last := sec.pending[len(sec.pending)-1]; last.err != nil &&
 					(len(p.pending) == 0 || p.pending[len(p.pending)-1].err == nil) {
-					yield(types.ModelChunk{}, last.err)
+					if ctx.Err() == nil {
+						yield(types.ModelChunk{}, last.err)
+						return
+					}
 				}
+			}
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
 			}
 			return
 		}
 		select {
 		case <-ctx.Done():
+			yield(types.ModelChunk{}, context.Cause(ctx))
 			return
 		case it, ok := <-pc:
 			if !ok {
@@ -451,19 +528,35 @@ func (s *step) run(
 			sec.pending = append(sec.pending, it)
 		case <-timerC:
 			if sec == nil {
-				sctx, scancel := context.WithCancel(ctx)
-				secInner := chains.NewAttempt()
-				secInner.Serve(extra[0].Profile())
-				sctx = chains.WithAttempt(sctx, secInner)
-				sec = &attempt{
-					profile: extra[0].Profile(),
-					cancel:  scancel,
-					ch:      make(chan item, 8),
+				// The live target read re-checks the router's view at fire
+				// time: the endpoint the fallback retargeted the primary
+				// to is never hedged again, and a target whose breaker
+				// left the closed state drops out.
+				var live []types.Model
+				if s.policy.Targets != nil {
+					live = s.policy.Targets()
 				}
-				go stream(extra[0].Generate(sctx, req), sec.ch)
-				sc = sec.ch
-				if sink != nil {
-					sink.Record(2, "")
+				liveName := primary.Profile().Name
+				if prof, ok := inner.Served(); ok {
+					liveName = prof.Name
+				}
+				fire := s.targets(live, liveName)
+				if len(fire) > 0 {
+					sctx, scancel := context.WithCancel(secondaryCtx)
+					secInner = chains.NewAttempt()
+					secInner.Serve(fire[0].Profile())
+					sctx = chains.WithAttempt(sctx, secInner)
+					sctx = route.WithTarget(sctx, fire[0].Profile().Name)
+					sec = &attempt{
+						profile: fire[0].Profile(),
+						cancel:  scancel,
+						ch:      make(chan item, 8),
+					}
+					go stream(next(sctx, req), sec.ch)
+					sc = sec.ch
+					if sink != nil {
+						sink.Record(2, "")
+					}
 				}
 			}
 			timerC = nil
@@ -475,21 +568,6 @@ func (s *step) run(
 // a zero-duration policy with no latency source takes the floor.
 func (s *step) arm(extra []types.Model) *time.Timer {
 	return time.NewTimer(s.resolveAfter(extra))
-}
-
-func flush(items []item, yield func(types.ModelChunk, error) bool) bool {
-	for _, it := range items {
-		if it.err != nil {
-			if !yield(types.ModelChunk{}, it.err) {
-				return false
-			}
-			continue
-		}
-		if !yield(it.chunk, nil) {
-			return false
-		}
-	}
-	return true
 }
 
 func stream(seq iter.Seq2[types.ModelChunk, error], out chan<- item) {

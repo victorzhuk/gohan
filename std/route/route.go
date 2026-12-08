@@ -79,16 +79,28 @@ func NewRouter(models []types.Model, opts ...RouterOption) (*Router, error) {
 }
 
 // Candidates returns the endpoints in strategy order, skipping the ones
-// whose breaker is open. When every breaker is open it returns nil: the call
-// fails fast instead of hammering an endpoint the breaker has condemned.
+// whose breaker is open. Reading it consumes nothing: a half-open endpoint
+// stays a candidate and its probe is acquired only when an attempt enters
+// the provider. When every breaker is open it returns nil: the call fails
+// fast instead of hammering an endpoint the breaker has condemned.
 func (r *Router) Candidates() []types.Model {
 	var out []types.Model
 	for _, m := range r.models {
-		if r.breakers[m.Profile().Name].Allow() {
+		if r.breakers[m.Profile().Name].State() != Open {
 			out = append(out, m)
 		}
 	}
 	return out
+}
+
+// endpoint returns the router's endpoint with the given profile name.
+func (r *Router) endpoint(name string) (types.Model, bool) {
+	for _, m := range r.models {
+		if m.Profile().Name == name {
+			return m, true
+		}
+	}
+	return nil, false
 }
 
 // Eligible returns the endpoints, in strategy order, whose breaker is

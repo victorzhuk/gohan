@@ -100,8 +100,8 @@ func TestExplainHandler(t *testing.T) {
 		if ex.Profile != "interactive" {
 			t.Fatalf("Profile = %q, want interactive", ex.Profile)
 		}
-		if len(ex.Steps) == 0 {
-			t.Fatal("the explanation carries no chain steps")
+		if len(ex.Steps) != 0 {
+			t.Fatalf("explanation steps = %+v, want the registered chain steps only", ex.Steps)
 		}
 		if ex.Limits == (types.RunLimits{}) {
 			t.Fatal("the explanation carries no limits")

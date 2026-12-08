@@ -50,6 +50,12 @@ Before `v1` a port may still change, but every growth is expressed as an optiona
 
 `Client`, `WithProxy` and `Option` keep their exact signatures. Both `http` and `https` proxy schemes remain supported. A supported proxy route now connects to the destination address the client policy validated; proxies that reject IP-destination request targets fail explicitly, and `ErrEgressProxyUnsupported` remains the error for an unsupported proxy mode. Rolling back to the previous proxy-side-DNS source reopens the proxy-DNS and CGNAT destination vulnerabilities; it is not a security-preserving fallback (ADR-0170, `docs/adr/0170-governed-call-authority-and-runtime-repair-baseline.md`).
 
+### Standard model chain default correction
+
+The standard model chain binds fallback without `WithEndpointChain`. Each candidate runs through the canonical endpoint pipeline. Stack model middleware wraps the flow chain, and an endpoint chain supplied with `WithEndpointChain` wraps the selected candidate's terminal. A stack admission hook supplies the same per-attempt admission for routed calls and direct recipe calls.
+
+This restores the documented standard chain rather than adding an opt-in policy. It changes no port or option signature. See [ADR-0238](../adr/0238-repair-routing-breaker-hedge.md).
+
 ## Approval and journal fingerprint transition
 
 An ordinary approval receipt authorizes only its recorded session, run, argument generation, call ID, tool and complete arguments. It is not a reusable session grant. A scoped approval uses a subject-keyed, time-bounded grant instead. Resume checks eligibility and current policy, including scopes, exclusions, separation and each recorded quorum vote; an ineligible decision leaves the token pending.

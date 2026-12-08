@@ -24,10 +24,11 @@ import (
 // wiring supplies both.
 func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 	toolset := nativeToolset(cfg.tools)
+	chain := append(stackSteps(s.middleware), cfg.modelChain...)
 	tc := turnConfig{
 		// Supervision wraps only the provider, so the chain steps and
 		// the middleware above it keep running on the caller's goroutine.
-		model:              recordRunCost(runModelChain(cfg.modelChain, deprecatedRoute(s.telemetry, cfg.profile, s.admittedAttempt(cfg.model), s.successorModelFunc(cfg.profile)))),
+		model:              recordRunCost(withAttemptHandles(s, runModelChain(chain, endpointTerminal(s, cfg.model)))),
 		assemble:           collapseBeforeProjections(cfg.profile, withProjections(cfg.contextPolicy, cfg.profile, nativeAssemble(cfg.flow, s.prompts, cfg.assemble, cfg.redactor, cfg.redactionPolicy, s.stores.RedactionMaps, newBlobAssembly(cfg.profile.Name, cfg.model, s.stores)))),
 		providerGate:       providerDeclarationGate(cfg),
 		compactionFallback: cfg.compactionFallback,
@@ -246,11 +247,15 @@ func recordRunCost(next types.ModelFunc) types.ModelFunc {
 }
 
 // runModelChain composes the chain around the model: step 0 outermost, the
-// model innermost. A step panic becomes a StepError, matching the tool side.
+// model innermost. A step panic becomes a StepError, matching the tool
+// side. At a fallback step the tail after it becomes the context's
+// terminal builder, so the candidates the fallback selects re-enter the
+// registered steps with the selected endpoint recorded.
 func runModelChain(ch chains.ModelChain, next types.ModelFunc) types.ModelFunc {
 	for i := len(ch) - 1; i >= 0; i-- {
 		step := ch[i]
 		use := step.Use
+		fallback := step.Kind == chains.KindFallback
 		inner := next
 		next = func(ctx context.Context, req types.ModelRequest) (out iter.Seq2[types.ModelChunk, error]) {
 			defer func() {
@@ -271,10 +276,53 @@ func runModelChain(ch chains.ModelChain, next types.ModelFunc) types.ModelFunc {
 			if use == nil {
 				return inner(ctx, req)
 			}
-			return use(inner)(ctx, req)
+			callCtx := ctx
+			if fallback {
+				callCtx = chains.WithAttemptTerminal(ctx, func(m types.Model) types.ModelFunc {
+					return func(c context.Context, r types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+						return inner(chains.WithAttemptModel(c, m), r)
+					}
+				})
+			}
+			return use(inner)(callCtx, req)
 		}
 	}
 	return next
+}
+
+// withAttemptHandles installs the run's endpoint handles — the terminal
+// builder, the admission hook and the successor wrapper — in the call
+// context outside the stack middleware, so the outer middleware and every
+// routing step share the same handles.
+func withAttemptHandles(s *Stack, next types.ModelFunc) types.ModelFunc {
+	build := s.attemptTerminalBuilder()
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		runCtx := chains.WithAttemptTerminal(ctx, build)
+		if s.attemptAdmission != nil {
+			runCtx = chains.WithAttemptAdmission(runCtx, chains.AttemptAdmission(s.attemptAdmission))
+		}
+		runCtx = chains.WithAttemptSuccessor(runCtx, s.attemptSuccessorWrapper())
+		return next(runCtx, req)
+	}
+}
+
+// stackSteps lifts the stack middleware into outermost KindUser steps
+// named model-middleware-N, with N the middleware's own index. Wiring
+// only: the synthetic steps exist at composition time, never in a
+// resolved chain or in Explain output. A nil entry is skipped.
+func stackSteps(mw []types.ModelMiddleware) chains.ModelChain {
+	steps := make(chains.ModelChain, 0, len(mw))
+	for i, m := range mw {
+		if m == nil {
+			continue
+		}
+		steps = append(steps, chains.Step[types.ModelMiddleware]{
+			Name: fmt.Sprintf("model-middleware-%d", i),
+			Kind: chains.KindUser,
+			Use:  m,
+		})
+	}
+	return steps
 }
 
 // governedToolExec runs one call through the resolved tool chain with the

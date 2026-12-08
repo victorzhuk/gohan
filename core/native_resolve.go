@@ -236,7 +236,7 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 				s.logger.Warn("gohan: run cost limit is unbounded", "flow", name)
 			}
 		}
-		modelChain := modelChainWithMiddleware(spec.ModelChain, s.middleware)
+		modelChain := spec.ModelChain
 		exfil, privateRead, untrusted := trifectaLegs(req.Tools)
 		if s.telemetry != nil {
 			state := int64(0)
@@ -398,25 +398,6 @@ func mergeStaticOptions(dst *types.ModelOptions, src types.ModelOptions) {
 			dst.Extra[k] = v
 		}
 	}
-}
-
-// modelChainWithMiddleware appends the stack middleware as named KindUser
-// steps after the registered chain, in option order, so the first entry
-// stays the outermost of the middleware.
-func modelChainWithMiddleware(ch chains.ModelChain, mw []types.ModelMiddleware) chains.ModelChain {
-	if len(mw) == 0 {
-		return ch
-	}
-	out := make(chains.ModelChain, 0, len(ch)+len(mw))
-	out = append(out, ch...)
-	for i, m := range mw {
-		out = append(out, chains.Step[types.ModelMiddleware]{
-			Name: fmt.Sprintf("model-middleware-%d", i+1),
-			Kind: chains.KindUser,
-			Use:  m,
-		})
-	}
-	return out
 }
 
 func modelForProfile(models []types.Model, profile string) (types.Model, bool) {

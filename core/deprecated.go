@@ -79,9 +79,12 @@ func checkSuccessorOptions(flow string, opts types.ModelOptions, p types.ModelPr
 }
 
 // deprecatedRoute wraps one model call so a ClassDeprecated provider error
-// is never silent: the call reroutes to the profile's declared successor,
-// and without one the original ClassDeprecated error surfaces with no
-// fallback assistant message.
+// is never silent: a call that fails before its first chunk reroutes to the
+// profile's declared successor once the failed provider stream closed, and
+// without one the original ClassDeprecated error surfaces with no fallback
+// assistant message. A deprecation arriving after chunks surfaced never
+// reroutes: the original error surfaces instead of stitching two partial
+// streams.
 func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types.ModelFunc, successor types.ModelFunc) types.ModelFunc {
 	count := func(ctx context.Context, name string, attrs ...types.Attr) {
 		if tel != nil {
@@ -90,24 +93,32 @@ func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types
 	}
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		return func(yield func(types.ModelChunk, error) bool) {
+			var depErr *types.ModelError
+			served := false
 			next(ctx, req)(func(c types.ModelChunk, err error) bool {
 				if err == nil {
+					served = true
 					return yield(c, nil)
 				}
 				me, ok := err.(*types.ModelError)
 				if !ok || me.Class != types.ClassDeprecated {
 					return yield(c, err)
 				}
-				count(ctx, metricDeprecatedCalls, types.String(types.KeyModelProfile, profile.Name))
-				if successor == nil {
-					return yield(c, err)
-				}
-				count(ctx, metricDeprecatedRoute,
-					types.String(types.KeyModelProfile, profile.Name),
-					types.String("successor", profile.Successor))
-				successor(ctx, req)(yield)
+				depErr = me
 				return false
 			})
+			if depErr == nil {
+				return
+			}
+			count(ctx, metricDeprecatedCalls, types.String(types.KeyModelProfile, profile.Name))
+			if served || successor == nil {
+				yield(types.ModelChunk{}, depErr)
+				return
+			}
+			count(ctx, metricDeprecatedRoute,
+				types.String(types.KeyModelProfile, profile.Name),
+				types.String("successor", profile.Successor))
+			successor(ctx, req)(yield)
 		}
 	}
 }

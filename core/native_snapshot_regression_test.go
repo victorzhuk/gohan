@@ -124,9 +124,6 @@ func TestResolveNativeOwnsDefinitionSlices(t *testing.T) {
 				t.Errorf("resolved tool chain = %+v, want tstep", cfg.toolChain)
 			}
 			wantModelSteps := 1
-			if tc.mw != nil {
-				wantModelSteps = 2
-			}
 			if len(cfg.modelChain) != wantModelSteps {
 				t.Fatalf("resolved model chain = %d steps, want %d", len(cfg.modelChain), wantModelSteps)
 			}

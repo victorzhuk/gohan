@@ -15,6 +15,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 #### Fixed
 
 - Caller cancellation skips fallback breaker accounting and preserves the endpoint's failure history. It never enters retry or failover, and the supervised model stream reports the caller's cause.
+- The standard model chain selects the actual fallback endpoint and shares stack admission with direct recipe calls. Retries release their slots during backoff and honor capped `Retry-After` delays. Hedge branches cannot overlap on one endpoint, and the secondary cannot take a half-open probe.
 - `Extract` and `Quarantine` check the effective schema before typed decode on both response paths. Repairs decode into fresh values and never return failed payloads. `Partial` validates parsed values; `PartialView` remains unvalidated.
 - Numeric enum tags on numeric fields produce JSON numbers in derived schemas. Extraction compares numbers without rounding, so adjacent large integers remain distinct.
 - Extraction and titles honor `FinishRefusal` without decoding or repairing the payload. JSON refusals record one `gohan.model.refusal_as_json` count per invocation.

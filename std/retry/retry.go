@@ -20,9 +20,10 @@ const (
 )
 
 type policy struct {
-	maxRetries int
-	backoff    time.Duration
-	maxBackoff time.Duration
+	maxRetries    int
+	backoff       time.Duration
+	maxBackoff    time.Duration
+	providerDelay bool
 }
 
 type Option func(*policy)
@@ -37,18 +38,29 @@ func WithBackoff(d time.Duration) Option {
 	return func(p *policy) { p.backoff = d }
 }
 
-// WithMaxBackoff caps the exponential backoff delay.
+// WithMaxBackoff caps the exponential backoff delay and any honoured
+// Retry-After wait. A nonpositive value restores the default cap.
 func WithMaxBackoff(d time.Duration) Option {
 	return func(p *policy) { p.maxBackoff = d }
 }
 
-// Exponential retries transient failures with exponential backoff.
+// WithProviderDelay makes Exponential honour a positive Retry-After the
+// provider supplied on the error, capped like RetryAfter. Without the
+// option the exponential schedule ignores error metadata.
+func WithProviderDelay() Option {
+	return func(p *policy) { p.providerDelay = true }
+}
+
+// Exponential retries transient failures with exponential backoff. With
+// WithProviderDelay, a positive Retry-After on the error replaces one
+// exponential wait, capped like RetryAfter.
 func Exponential(opts ...Option) types.ModelMiddleware {
 	return newMiddleware(exponentialDelay, opts)
 }
 
 // RetryAfter retries transient failures after the delay the provider
-// supplied on the error; without one it waits the base backoff.
+// supplied on the error, capped at the maximum backoff; without one it
+// waits the base backoff.
 func RetryAfter(opts ...Option) types.ModelMiddleware {
 	return newMiddleware(retryAfterDelay, opts)
 }
@@ -81,6 +93,9 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 	p := policy{maxRetries: DefaultMaxRetries, backoff: DefaultBackoff, maxBackoff: DefaultMaxBackoff}
 	for _, opt := range opts {
 		opt(&p)
+	}
+	if p.maxBackoff <= 0 {
+		p.maxBackoff = DefaultMaxBackoff
 	}
 	return func(next types.ModelFunc) types.ModelFunc {
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
@@ -117,7 +132,24 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					if !ok {
 						me = &types.ModelError{}
 					}
-					if !sleep(ctx, delay(me, attempt, p)) {
+					wait := delay(me, attempt, p)
+					if ctx.Err() != nil {
+						yield(types.ModelChunk{}, context.Cause(ctx))
+						return
+					}
+					// A wait reaching the deadline ends in cancellation
+					// anyway, so the attempt error is the verdict. The
+					// post-wait check keeps a timer that fires as the
+					// context ends from restarting the call.
+					if dl, ok := ctx.Deadline(); ok && !time.Now().Add(wait).Before(dl) {
+						yield(types.ModelChunk{}, attemptErr)
+						return
+					}
+					if !sleep(ctx, wait) {
+						yield(types.ModelChunk{}, context.Cause(ctx))
+						return
+					}
+					if ctx.Err() != nil {
 						yield(types.ModelChunk{}, context.Cause(ctx))
 						return
 					}
@@ -150,7 +182,12 @@ func retryableBeforeFirstChunk(err error, chunks int) bool {
 	return ok && e.Retry
 }
 
-func exponentialDelay(_ *types.ModelError, attempt int, p policy) time.Duration {
+func exponentialDelay(me *types.ModelError, attempt int, p policy) time.Duration {
+	if p.providerDelay {
+		if d, ok := cappedRetryAfter(me, p); ok {
+			return d
+		}
+	}
 	d := p.backoff << attempt
 	if d > p.maxBackoff || d <= 0 {
 		return p.maxBackoff
@@ -158,13 +195,26 @@ func exponentialDelay(_ *types.ModelError, attempt int, p policy) time.Duration 
 	return d
 }
 
-func retryAfterDelay(me *types.ModelError, _ int, p policy) time.Duration {
+// cappedRetryAfter reports the provider's Retry-After capped at the
+// policy maximum; ok is false when the error carries no positive delay.
+func cappedRetryAfter(me *types.ModelError, p policy) (time.Duration, bool) {
 	if me.RetryAfter > 0 {
-		return me.RetryAfter
+		return min(me.RetryAfter, p.maxBackoff), true
+	}
+	return 0, false
+}
+
+func retryAfterDelay(me *types.ModelError, _ int, p policy) time.Duration {
+	if d, ok := cappedRetryAfter(me, p); ok {
+		return d
 	}
 	return p.backoff
 }
 
+// sleep waits d or the context's end, whichever comes first. It reports
+// false only when the context ended; callers still confirm ctx.Err before
+// starting new work, since a timer can fire at the instant the context
+// ends.
 func sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		select {

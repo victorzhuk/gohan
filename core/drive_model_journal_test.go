@@ -3,13 +3,16 @@ package gohan
 import (
 	"context"
 	"iter"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/hedge"
+	"github.com/victorzhuk/gohan/std/route"
 )
 
 type journalSlowModel struct {
@@ -89,16 +92,31 @@ func TestModelStepJournal(t *testing.T) {
 				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
 			},
 		}
+		router, rerr := route.NewRouter([]types.Model{slow, fast})
+		if rerr != nil {
+			t.Fatalf("router: %v", rerr)
+		}
+		fallback := route.Fallback(router, func(m types.Model) types.ModelFunc {
+			return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				build, ok := chains.AttemptTerminalFrom(ctx)
+				if !ok {
+					return m.Generate(ctx, req)
+				}
+				return build(m)(ctx, req)
+			}
+		})
+		fallbackMW := func(next types.ModelFunc) types.ModelFunc {
+			_ = next
+			return fallback
+		}
 		opts := []Option{
 			AllowAnonymous(),
 			WithModels(slow, fast),
 			WithNativeAgent(spec),
-			WithModelMiddleware(hedge.New(hedge.HedgePolicy{
-				After: 20 * time.Millisecond,
-				Targets: func() []types.Model {
-					return []types.Model{slow, fast}
-				},
-			})),
+			WithModelMiddleware(
+				hedge.New(hedge.HedgePolicy{After: 20 * time.Millisecond, Targets: router.Eligible}),
+				fallbackMW,
+			),
 			WithStores(stores.Stores{
 				SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 				Runs:        stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom)),
@@ -166,4 +184,178 @@ func TestModelStepJournal(t *testing.T) {
 			t.Fatalf("fast calls after replay = %d, want still 1", got)
 		}
 	})
+}
+
+func TestRecipeAttemptHandles(t *testing.T) {
+	t.Run("chains-recipe-handles-visible-from-outer-middleware", func(t *testing.T) {
+		fast := &journalFastModel{profile: streamingProfile("fast")}
+		var (
+			term   bool
+			hooked bool
+			wrap   bool
+		)
+		outer := func(next types.ModelFunc) types.ModelFunc {
+			return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				_, term = chains.AttemptTerminalFrom(ctx)
+				_, hooked = chains.AttemptAdmissionFrom(ctx)
+				_, wrap = chains.AttemptSuccessorFrom(ctx)
+				return next(ctx, req)
+			}
+		}
+		hook := func(_ types.ModelProfile, _ string, next types.ModelFunc) types.ModelFunc {
+			return next
+		}
+		s, err := testBuild(WithModels(fast), WithModelMiddleware(outer), WithAttemptAdmission(hook))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		rc, err := s.RecipeModel("fast")
+		if err != nil {
+			t.Fatalf("RecipeModel: %v", err)
+		}
+		for _, err := range rc.Call(context.Background(), types.ModelRequest{}) {
+			if err != nil {
+				t.Fatalf("recipe call: %v", err)
+			}
+		}
+		if !term || !hooked || !wrap {
+			t.Fatalf("handles = terminal %v admission %v successor %v, want all visible from the outer middleware", term, hooked, wrap)
+		}
+	})
+}
+
+func TestRoutedSuccessorSlotRelease(t *testing.T) {
+	t.Run("chains-routed-successor-dispatch", func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			event []string
+		)
+		note := func(line string) {
+			mu.Lock()
+			defer mu.Unlock()
+			event = append(event, line)
+		}
+		deprecatedErr := &types.ModelError{Class: types.ClassDeprecated, Provider: "a"}
+		old := &supervisionModel{
+			profile: types.ModelProfile{Name: "a", Successor: "s"},
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+				note("enter a")
+				return yield(types.ModelChunk{}, deprecatedErr)
+			},
+		}
+		succ := &supervisionModel{
+			profile: types.ModelProfile{Name: "s"},
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+				note("enter s")
+				return yield(types.ModelChunk{Kind: types.DeltaText, Delta: "s-answer"}, nil)
+			},
+		}
+		spare := &supervisionModel{
+			profile: types.ModelProfile{Name: "b"},
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+				note("enter b")
+				return yield(types.ModelChunk{Kind: types.DeltaText, Delta: "b-answer"}, nil)
+			},
+		}
+		router, rerr := route.NewRouter([]types.Model{old, spare})
+		if rerr != nil {
+			t.Fatalf("router: %v", rerr)
+		}
+		fallbackStep := chains.Step[types.ModelMiddleware]{
+			Name: "route",
+			Kind: chains.KindFallback,
+			Use: func(next types.ModelFunc) types.ModelFunc {
+				_ = next
+				return route.Fallback(router, gateAttempt(t, note))
+			},
+		}
+		sink := &sunsetSink{}
+		hook := func(profile types.ModelProfile, _ string, next types.ModelFunc) types.ModelFunc {
+			note("admit " + profile.Name)
+			return next
+		}
+		spec := nativeSpec("agent", "a")
+		spec.ModelChain = chains.ModelChain{fallbackStep}
+		s, err := testBuild(WithModels(old, succ, spare), WithTelemetry(sink), WithAttemptAdmission(hook), WithNativeAgent(spec))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		cfg, ok := s.resolvedNative("agent")
+		if !ok {
+			t.Fatal("flow not resolved")
+		}
+		tc := s.nativeTurnConfig(cfg)
+		var chunks []types.ModelChunk
+		for c, err := range tc.model(context.Background(), types.ModelRequest{}) {
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			chunks = append(chunks, c)
+		}
+		if len(chunks) != 1 || chunks[0].Delta != "s-answer" {
+			t.Fatalf("chunks = %v, want the successor's answer", chunks)
+		}
+		if got := old.entries(); got != 1 {
+			t.Fatalf("primary entries = %d, want 1", got)
+		}
+		if got := succ.entries(); got != 1 {
+			t.Fatalf("successor entries = %d, want 1", got)
+		}
+		if got := spare.entries(); got != 0 {
+			t.Fatalf("spare entries = %d, want 0", got)
+		}
+		want := []string{"slot a", "admit a", "enter a", "release a", "admit s", "enter s"}
+		mu.Lock()
+		got := append([]string(nil), event...)
+		mu.Unlock()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("events = %v, want %v", got, want)
+		}
+		counts := deprecationCounts(sink)
+		routed, ok := counts[metricDeprecatedRoute]
+		if !ok || len(routed) != 1 ||
+			!profileHasAttr(routed[0], types.KeyModelProfile, "a") ||
+			!profileHasAttr(routed[0], "successor", "s") {
+			t.Fatalf("deprecated_routed = %+v, want one emission for a->s", routed)
+		}
+	})
+}
+
+// gateAttempt emulates the per-endpoint gate: it applies the context
+// successor wrapper outside the slot, acquires one admission through the
+// context hook and drops the hook for the terminal inside the slot.
+func gateAttempt(t *testing.T, note func(string)) func(types.Model) types.ModelFunc {
+	t.Helper()
+	return func(m types.Model) types.ModelFunc {
+		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			build, ok := chains.AttemptTerminalFrom(ctx)
+			if !ok {
+				t.Error("run context carries no attempt terminal builder")
+				return m.Generate(ctx, req)
+			}
+			hook, hasHook := chains.AttemptAdmissionFrom(ctx)
+			gate := func(c context.Context, r types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(yield func(types.ModelChunk, error) bool) {
+					note("slot " + m.Profile().Name)
+					defer note("release " + m.Profile().Name)
+					run := build(m)
+					if hasHook {
+						run = hook(m.Profile(), providerKeyID(m), func(sc context.Context, sr types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+							return build(m)(chains.WithAttemptAdmission(sc, nil), sr)
+						})
+					}
+					for c, err := range run(c, r) {
+						if !yield(c, err) {
+							return
+						}
+					}
+				}
+			}
+			attempt := gate
+			if wrap, ok := chains.AttemptSuccessorFrom(ctx); ok {
+				attempt = wrap(m, gate, nil)
+			}
+			return attempt(ctx, req)
+		}
+	}
 }

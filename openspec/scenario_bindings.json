@@ -59,6 +59,20 @@
       }
     ]
   },
+  "chains.standard-chain-canonical-order": {
+    "bindings": [
+      {
+        "package": "github.com/victorzhuk/gohan/std",
+        "test": "TestStandardChainCanonicalOrder/chains.standard-chain-canonical-order",
+        "reason": "standard policy and endpoint pipeline witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/core",
+        "test": "TestNativeModelPipeline/chains.standard-chain-canonical-order",
+        "reason": "native stack composition witness"
+      }
+    ]
+  },
   "chains.prompt-strings-accounted-for": {
     "bindings": [
       {

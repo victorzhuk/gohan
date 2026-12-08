@@ -109,7 +109,7 @@ func TestRetryPolicy(t *testing.T) {
 			var attempts int
 			rec := recording{attempt: func() { attempts++ }}
 			start := time.Now()
-			next := RetryAfter(WithMaxRetries(1))(rec.model([]error{transientErr(5 * time.Second), nil}, 0))
+			next := RetryAfter(WithMaxRetries(1), WithMaxBackoff(10*time.Second))(rec.model([]error{transientErr(5 * time.Second), nil}, 0))
 			if _, err := consume(next); err != nil {
 				t.Fatalf("consume: %v", err)
 			}
@@ -132,6 +132,98 @@ func TestRetryPolicy(t *testing.T) {
 			}
 			if waited := time.Since(start); waited != DefaultBackoff {
 				t.Fatalf("waited %v, want default backoff %v", waited, DefaultBackoff)
+			}
+		})
+	})
+
+	t.Run("exponential-provider-delay-capped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			rec := recording{attempt: func() { attempts++ }}
+			start := time.Now()
+			next := Exponential(
+				WithProviderDelay(),
+				WithMaxRetries(1),
+				WithMaxBackoff(500*time.Millisecond),
+			)(rec.model([]error{transientErr(5 * time.Second), nil}, 0))
+			if _, err := consume(next); err != nil {
+				t.Fatalf("consume: %v", err)
+			}
+			if waited := time.Since(start); waited != 500*time.Millisecond {
+				t.Fatalf("waited %v, want the 500ms cap, not the 5s provider delay", waited)
+			}
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts)
+			}
+		})
+	})
+
+	t.Run("exponential-provider-delay-below-cap", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			rec := recording{attempt: func() { attempts++ }}
+			start := time.Now()
+			next := Exponential(
+				WithProviderDelay(),
+				WithMaxRetries(1),
+				WithMaxBackoff(10*time.Second),
+				WithBackoff(10*time.Millisecond),
+			)(rec.model([]error{transientErr(3 * time.Second), nil}, 0))
+			if _, err := consume(next); err != nil {
+				t.Fatalf("consume: %v", err)
+			}
+			if waited := time.Since(start); waited != 3*time.Second {
+				t.Fatalf("waited %v, want the 3s provider delay instead of the exponential wait", waited)
+			}
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts)
+			}
+		})
+	})
+
+	t.Run("exponential-provider-delay-absent-keeps-schedule", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			start := time.Now()
+			var marks []time.Duration
+			rec := recording{attempt: func() {
+				attempts++
+				marks = append(marks, time.Since(start))
+			}}
+			next := Exponential(
+				WithProviderDelay(),
+				WithMaxRetries(2),
+				WithBackoff(10*time.Millisecond),
+			)(rec.model([]error{transientErr(0), transientErr(0), nil}, 0))
+			if _, err := consume(next); err != nil {
+				t.Fatalf("consume: %v", err)
+			}
+			if attempts != 3 {
+				t.Fatalf("attempts = %d, want 3", attempts)
+			}
+			if len(marks) != 3 || marks[1]-marks[0] != 10*time.Millisecond || marks[2]-marks[1] != 20*time.Millisecond {
+				t.Fatalf("attempt marks %v, want the exponential 10ms then 20ms waits", marks)
+			}
+		})
+	})
+
+	t.Run("exponential-default-ignores-provider-delay", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			rec := recording{attempt: func() { attempts++ }}
+			start := time.Now()
+			next := Exponential(
+				WithMaxRetries(1),
+				WithBackoff(10*time.Millisecond),
+			)(rec.model([]error{transientErr(5 * time.Second), nil}, 0))
+			if _, err := consume(next); err != nil {
+				t.Fatalf("consume: %v", err)
+			}
+			if waited := time.Since(start); waited != 10*time.Millisecond {
+				t.Fatalf("waited %v, want the 10ms exponential wait, ignoring the 5s provider delay", waited)
+			}
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts)
 			}
 		})
 	})
@@ -200,6 +292,198 @@ func TestRetryPolicy(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("err = %v, want context.Canceled", err)
 			}
+		})
+	})
+
+	t.Run("model.retry-after-capped", func(t *testing.T) {
+		t.Run("provider delay above cap", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				start := time.Now()
+				next := RetryAfter(
+					WithMaxRetries(1),
+					WithMaxBackoff(500*time.Millisecond),
+				)(rec.model([]error{transientErr(5 * time.Second), nil}, 0))
+				if _, err := consume(next); err != nil {
+					t.Fatalf("consume: %v", err)
+				}
+				if waited := time.Since(start); waited != 500*time.Millisecond {
+					t.Fatalf("waited %v, want the 500ms cap, not the 5s provider delay", waited)
+				}
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2", attempts)
+				}
+			})
+		})
+
+		t.Run("provider delay below cap", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				start := time.Now()
+				next := RetryAfter(
+					WithMaxRetries(1),
+					WithMaxBackoff(10*time.Second),
+				)(rec.model([]error{transientErr(3 * time.Second), nil}, 0))
+				if _, err := consume(next); err != nil {
+					t.Fatalf("consume: %v", err)
+				}
+				if waited := time.Since(start); waited != 3*time.Second {
+					t.Fatalf("waited %v, want the provider delay below the cap", waited)
+				}
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2", attempts)
+				}
+			})
+		})
+
+		t.Run("deadline equals capped wait", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				first := transientErr(5 * time.Second)
+				next := RetryAfter(
+					WithMaxRetries(3),
+					WithMaxBackoff(time.Second),
+				)(rec.model([]error{first}, 0))
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				start := time.Now()
+				_, err := consumeCtx(ctx, next)
+				if attempts != 1 {
+					t.Fatalf("attempts = %d, want 1 (capped wait reaches the deadline)", attempts)
+				}
+				if err != first {
+					t.Fatalf("err = %v, want the attempt error surfaced unchanged", err)
+				}
+				if waited := time.Since(start); waited != 0 {
+					t.Fatalf("waited %v, want no fake time advance past the deadline check", waited)
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("ctx.Err() = %v, want the deadline untouched", ctx.Err())
+				}
+			})
+		})
+
+		t.Run("deadline below capped wait", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				first := transientErr(5 * time.Second)
+				next := RetryAfter(
+					WithMaxRetries(3),
+					WithMaxBackoff(time.Second),
+				)(rec.model([]error{first}, 0))
+				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				defer cancel()
+				start := time.Now()
+				_, err := consumeCtx(ctx, next)
+				if attempts != 1 {
+					t.Fatalf("attempts = %d, want 1 (capped wait exceeds the deadline)", attempts)
+				}
+				if err != first {
+					t.Fatalf("err = %v, want the attempt error surfaced unchanged", err)
+				}
+				if waited := time.Since(start); waited != 0 {
+					t.Fatalf("waited %v, want no fake time advance past the deadline check", waited)
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("ctx.Err() = %v, want the deadline untouched", ctx.Err())
+				}
+			})
+		})
+
+		t.Run("zero max normalizes to default", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				start := time.Now()
+				next := RetryAfter(
+					WithMaxRetries(1),
+					WithMaxBackoff(0),
+				)(rec.model([]error{transientErr(10 * time.Second), nil}, 0))
+				if _, err := consume(next); err != nil {
+					t.Fatalf("consume: %v", err)
+				}
+				if waited := time.Since(start); waited != DefaultMaxBackoff {
+					t.Fatalf("waited %v, want the documented default %v", waited, DefaultMaxBackoff)
+				}
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2", attempts)
+				}
+			})
+		})
+
+		t.Run("negative max normalizes to default", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				start := time.Now()
+				next := RetryAfter(
+					WithMaxRetries(1),
+					WithMaxBackoff(-time.Second),
+				)(rec.model([]error{transientErr(10 * time.Second), nil}, 0))
+				if _, err := consume(next); err != nil {
+					t.Fatalf("consume: %v", err)
+				}
+				if waited := time.Since(start); waited != DefaultMaxBackoff {
+					t.Fatalf("waited %v, want the documented default %v", waited, DefaultMaxBackoff)
+				}
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2", attempts)
+				}
+			})
+		})
+
+		t.Run("expiry during attempt does not restart", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts int
+				rec := recording{attempt: func() {
+					attempts++
+					if attempts == 2 {
+						time.Sleep(time.Second)
+					}
+				}}
+				expired := transientErr(0)
+				next := RetryAfter(WithMaxRetries(2))(
+					rec.model([]error{transientErr(0), expired}, 0),
+				)
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				_, err := consumeCtx(ctx, next)
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2 (an expired ctx must not start a third)", attempts)
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("err = %v, want the deadline cause, not the provider error", err)
+				}
+			})
+		})
+
+		t.Run("cancel during attempt does not restart", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var attempts int
+				rec := recording{attempt: func() {
+					attempts++
+					if attempts == 2 {
+						cancel()
+					}
+				}}
+				expired := transientErr(0)
+				next := RetryAfter(WithMaxRetries(2))(
+					rec.model([]error{transientErr(0), expired}, 0),
+				)
+				_, err := consumeCtx(ctx, next)
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2 (a cancelled ctx must not start a third attempt)", attempts)
+				}
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("err = %v, want the cancellation cause, not the provider error", err)
+				}
+			})
 		})
 	})
 }
