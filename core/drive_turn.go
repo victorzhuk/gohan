@@ -441,9 +441,11 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		if journalling {
 			entry, created, rerr := c.journal.Reserve(ctx, k, "model", modelFingerprint(env.turn), nil)
 			if rerr != nil {
+				endChat(types.String(types.KeySuspendReason, "error"))
 				return st, nil, runtime.Continue, fmt.Errorf("reserve model step %s: %w", k.CallID, rerr)
 			}
 			if !created && entry.State == stores.Completed {
+				endChat()
 				return replayModelStep(ctx, st, env, entry)
 			}
 		}
@@ -452,6 +454,7 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		// publications the loaded history carries, whatever the flow's policy;
 		// a validation or sink failure refuses the provider call.
 		if err := reconcileCompactionPublications(ctx, c, env.msgs); err != nil {
+			endChat(types.String(types.KeySuspendReason, "error"))
 			return st, nil, runtime.Continue, err
 		}
 

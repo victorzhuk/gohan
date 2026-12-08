@@ -124,6 +124,12 @@ func (t runIdentityTelemetry) Record(ctx context.Context, name string, v float64
 	t.inner.Record(ctx, name, v, t.attrs(attrs)...)
 }
 
+func (t runIdentityTelemetry) Gauge(ctx context.Context, name string, v float64, attrs ...types.Attr) {
+	if g, ok := t.inner.(types.GaugeTelemetry); ok && g != nil {
+		g.Gauge(ctx, name, v, t.attrs(attrs)...)
+	}
+}
+
 // ConsultGuard runs one guard consultation inside a gohan.guard span, at
 // the boundary every Guard implementation passes through. A nil port opens
 // no span.

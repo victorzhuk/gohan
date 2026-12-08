@@ -19,6 +19,9 @@ type spanRec struct {
 	parent string
 	attrs  []types.Attr
 	ended  bool
+	ends   int
+	opened int
+	closed int
 }
 
 type countRec struct {
@@ -30,16 +33,24 @@ type countRec struct {
 type fakeTelemetry struct {
 	spans  []*spanRec
 	counts []countRec
+	seq    int
+}
+
+func (f *fakeTelemetry) tick() int {
+	f.seq++
+	return f.seq
 }
 
 func (f *fakeTelemetry) StartSpan(ctx context.Context, name string, attrs ...types.Attr) (context.Context, func(...types.Attr)) {
-	rec := &spanRec{name: name, attrs: attrs}
+	rec := &spanRec{name: name, attrs: attrs, opened: f.tick()}
 	if p, ok := ctx.Value(telCtxKey{}).(*spanRec); ok {
 		rec.parent = p.name
 	}
 	f.spans = append(f.spans, rec)
 	return context.WithValue(ctx, telCtxKey{}, rec), func(final ...types.Attr) {
 		rec.ended = true
+		rec.ends++
+		rec.closed = f.tick()
 		rec.attrs = append(rec.attrs, final...)
 	}
 }

@@ -14,6 +14,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 #### Fixed
 
+- The chat span ends once on every model-call exit and the run identity forwards gauges. `Online.Shutdown` returns within its context and reports unacknowledged records as unresolved. Judge parsing ignores list numbering and returns an unscored result when no score exists.
 - Caller cancellation skips fallback breaker accounting and preserves the endpoint's failure history. It never enters retry or failover, and the supervised model stream reports the caller's cause.
 - The standard model chain selects the actual fallback endpoint and shares stack admission with direct recipe calls. Retries release their slots during backoff and honor capped `Retry-After` delays. Hedge branches cannot overlap on one endpoint, and the secondary cannot take a half-open probe.
 - `Extract` and `Quarantine` check the effective schema before typed decode on both response paths. Repairs decode into fresh values and never return failed payloads. `Partial` validates parsed values; `PartialView` remains unvalidated.

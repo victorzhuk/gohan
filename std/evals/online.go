@@ -73,6 +73,21 @@ var (
 	ErrRedactorRequired       = errors.New("gohan/evals: model-backed judges require a redactor bound with WithRedactor")
 )
 
+// ErrRecordsUnresolved reports record exports the sink did not
+// acknowledge before the shutdown context ended. They are not retried.
+var ErrRecordsUnresolved = errors.New("gohan/evals: eval records unresolved at shutdown")
+
+// UnresolvedRecordsError is the shutdown error for unacknowledged records.
+type UnresolvedRecordsError struct {
+	Records int
+}
+
+func (e *UnresolvedRecordsError) Error() string {
+	return fmt.Sprintf("%v: %d record(s)", ErrRecordsUnresolved, e.Records)
+}
+
+func (e *UnresolvedRecordsError) Unwrap() error { return ErrRecordsUnresolved }
+
 const (
 	stateIdle = iota
 	stateRunning
@@ -111,6 +126,8 @@ type Online struct {
 	live        int
 	cancel      context.CancelFunc
 	runCtx      context.Context
+	shutdownCtx context.Context
+	unresolved  int
 	wg          sync.WaitGroup
 	limits      OnlineLimits
 	window      time.Duration
@@ -262,7 +279,9 @@ func (o *Online) start(enforce bool) error {
 // Shutdown closes admission, settles owned jobs per ClosurePolicy within
 // ctx and stops the workers. Idempotent. Workers settle in-flight and
 // queued jobs to their deadlines; if ctx expires first, remaining work
-// is cancelled and settles unscored.
+// is cancelled and settles unscored. It returns *UnresolvedRecordsError
+// when the sink did not acknowledge every record before ctx ended; those
+// records are not retried.
 func (o *Online) Shutdown(ctx context.Context) error {
 	o.mu.Lock()
 	switch o.state {
@@ -275,6 +294,7 @@ func (o *Online) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	o.state = stateClosed
+	o.shutdownCtx = ctx
 	o.mu.Unlock()
 
 	done := make(chan struct{})
@@ -293,13 +313,20 @@ func (o *Online) Shutdown(ctx context.Context) error {
 		}
 		<-done
 	}
-	o.drainPending()
+	o.drainPending(ctx)
+	o.mu.Lock()
+	n := o.unresolved
+	o.mu.Unlock()
+	if n > 0 {
+		o.logger.Warn("gohan/evals: eval records unresolved at shutdown", "records", n)
+		return &UnresolvedRecordsError{Records: n}
+	}
 	return nil
 }
 
 // drainPending settles jobs left undiscovered in the pending queue after
 // the workers exited, so admitted jobs never strand.
-func (o *Online) drainPending() {
+func (o *Online) drainPending(ctx context.Context) {
 	for {
 		select {
 		case job := <-o.pending:
@@ -307,11 +334,19 @@ func (o *Online) drainPending() {
 				o.settleUnfinished(job)
 				continue
 			}
-			o.settle(job, o.unscoredAll(job, types.EvalErrTimeout, "shutdown before judging finished"))
+			o.settle(ctx, job, o.unscoredAll(job, types.EvalErrTimeout, "shutdown before judging finished"))
 		default:
 			return
 		}
 	}
+}
+
+// shutdownContext returns the context Shutdown stored, or nil before
+// shutdown started.
+func (o *Online) shutdownContext() context.Context {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.shutdownCtx
 }
 
 // evalJob is one admitted evaluation.
@@ -514,7 +549,7 @@ func (o *Online) run(parent context.Context, job *evalJob) {
 		o.settleUnfinished(job)
 		return
 	}
-	o.settle(job, results)
+	o.settle(jobCtx, job, results)
 }
 
 func (o *Online) jobDeadline() time.Duration {
@@ -597,7 +632,10 @@ func (o *Online) scoreJudge(ctx context.Context, j Judge, ev Evidence, job *eval
 			}
 			return unscored(j.Dimension, types.EvalErrJudgeFailed, "judge call failed after retries")
 		}
-		s := parseScore(text)
+		s, ok := parseScore(text)
+		if !ok {
+			return unscored(j.Dimension, types.EvalErrJudgeFailed, "judge output states no score on the 0..1 scale")
+		}
 		scores = append(scores, s)
 		judgements = append(judgements, types.EvalJudgement{Judge: j.Dimension, Version: j.Version, Score: s})
 	}
@@ -705,16 +743,74 @@ func usageDelta(u, committed types.Usage) types.Usage {
 	return delta
 }
 
-// parseScore reads the first 0..1 score token in the judge output; a
-// bare or empty output scores 0.
-func parseScore(text string) float64 {
-	for _, f := range strings.Fields(text) {
-		f = strings.Trim(f, ",.;:()[]")
-		if v, err := strconv.ParseFloat(f, 64); err == nil && v >= 0 && v <= 1 {
-			return v
+// parseScore reads the judge's score on the 0..1 scale. A token labelled
+// score, scores or rating wins over a later bare value; list numbering
+// such as "1." or "1)" never counts as a score. ok is false when no
+// admissible score token exists.
+func parseScore(text string) (score float64, ok bool) {
+	var labelled, unlabelled float64
+	haveLabelled, haveUnlabelled := false, false
+	fields := strings.Fields(text)
+	for i, f := range fields {
+		stem := strings.TrimSuffix(strings.Trim(f, ",;:()[]"), ".")
+		labelledToken := false
+		if i > 0 {
+			prev := strings.ToLower(strings.TrimSuffix(strings.Trim(fields[i-1], ",;:()[]"), "."))
+			labelledToken = prev == "score" || prev == "scores" || prev == "rating"
+		}
+		if !labelledToken && (strings.HasSuffix(f, ".") || strings.HasSuffix(f, ")")) && isDigits(stem) {
+			continue
+		}
+		if !isDecimal(stem) {
+			continue
+		}
+		v, err := strconv.ParseFloat(stem, 64)
+		if err != nil || v < 0 || v > 1 {
+			continue
+		}
+		if labelledToken {
+			labelled, haveLabelled = v, true
+			continue
+		}
+		unlabelled, haveUnlabelled = v, true
+	}
+	if haveLabelled {
+		return labelled, true
+	}
+	if haveUnlabelled {
+		return unlabelled, true
+	}
+	return 0, false
+}
+
+// isDigits reports whether s is one or more ASCII digits.
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
 		}
 	}
-	return 0
+	return true
+}
+
+// isDecimal reports whether s is a decimal number: digits with at most
+// one dot and at least one digit.
+func isDecimal(s string) bool {
+	digits, dots := 0, 0
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '.':
+			dots++
+		default:
+			return false
+		}
+	}
+	return digits > 0 && dots <= 1
 }
 
 func medianSpread(scores []float64) (median, spread float64) {
@@ -731,7 +827,7 @@ func medianSpread(scores []float64) (median, spread float64) {
 
 // settle records the accounting for one finished job and hands its
 // export record to the sink once.
-func (o *Online) settle(job *evalJob, results []types.EvalDimensionResult) {
+func (o *Online) settle(ctx context.Context, job *evalJob, results []types.EvalDimensionResult) {
 	completed := time.Now()
 	scored := false
 	for _, r := range results {
@@ -750,9 +846,42 @@ func (o *Online) settle(job *evalJob, results []types.EvalDimensionResult) {
 	o.mu.Unlock()
 	o.emitMetrics(results, job.info.Flow)
 	if o.sink != nil {
-		if err := o.sink.Ingest(context.Background(), o.dest, []types.ExportRecord{rec}); err != nil {
-			o.logger.Warn("gohan/evals: eval record ingest failed", "evaluation_id", job.evalID, "err", err)
+		o.export(ctx, job, rec)
+	}
+}
+
+// export hands one settled record to the sink. It gives up when the
+// export context ends before the sink acknowledges: the record stays
+// unacknowledged, counts as unresolved at shutdown and is never retried.
+func (o *Online) export(ctx context.Context, job *evalJob, rec types.ExportRecord) {
+	if shut := o.shutdownContext(); shut != nil {
+		ctx = shut
+	}
+	entered := make(chan struct{})
+	acked := make(chan error, 1)
+	go func() {
+		close(entered)
+		acked <- o.sink.Ingest(ctx, o.dest, []types.ExportRecord{rec})
+	}()
+	var err error
+	select {
+	case err = <-acked:
+	case <-ctx.Done():
+		// The attempt must reach the sink before this export gives up:
+		// an abandoned record is then an observable attempt, and a sink
+		// that acknowledges at once is still counted as delivered.
+		<-entered
+		select {
+		case err = <-acked:
+		default:
+			o.mu.Lock()
+			o.unresolved++
+			o.mu.Unlock()
+			return
 		}
+	}
+	if err != nil {
+		o.logger.Warn("gohan/evals: eval record ingest failed", "evaluation_id", job.evalID, "err", err)
 	}
 }
 

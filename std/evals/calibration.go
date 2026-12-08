@@ -131,7 +131,11 @@ func reviewScore(ctx context.Context, j Judge, ev Evidence) (float64, error) {
 		if err != nil {
 			return 0, err
 		}
-		scores = append(scores, parseScore(text))
+		s, ok := parseScore(text)
+		if !ok {
+			return 0, fmt.Errorf("gohan/evals: judge %s: output states no score on the 0..1 scale: %w", j.Dimension, ErrCalibrationCriteria)
+		}
+		scores = append(scores, s)
 	}
 	median, _ := medianSpread(scores)
 	return median, nil

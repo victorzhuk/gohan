@@ -79,7 +79,12 @@ func (m *gateModel) Generate(ctx context.Context, req types.ModelRequest) iter.S
 			return
 		case <-m.gate:
 		}
-		yield(types.ModelChunk{}, nil)
+		yield(types.ModelChunk{
+			Kind:   types.DeltaText,
+			Delta:  "0.8",
+			Usage:  &types.Usage{InputTokens: 10, OutputTokens: 20},
+			Finish: types.FinishStop,
+		}, nil)
 	}
 }
 

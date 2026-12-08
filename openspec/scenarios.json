@@ -4805,5 +4805,15 @@
   "chains.hedge-cancel-surfaces-error": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "cancelled hedge surfaces the context error"},
   "chains.hedge-cancel-after-selection": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "cancellation after winner selection"},
   "model.retry-after-capped": {"capability": "model", "origin": "repair-routing-breaker-hedge", "title": "honoured retry-after is capped"},
-  "model.extra-metadata-collision": {"capability": "model", "origin": "ADR-0237", "title": "extra cannot override cost-tag metadata"}
+  "model.extra-metadata-collision": {"capability": "model", "origin": "ADR-0237", "title": "extra cannot override cost-tag metadata"},
+  "telemetry.chat-span-closes-on-error": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "chat span closes on every exit path"},
+  "telemetry.chat-span-closes-on-every-outcome": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "chat span closes on every outcome"},
+  "telemetry.gauge-forwarding-through-nested-wrappers": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "gauge forwarding crosses nested wrappers"},
+  "telemetry.gauge-dropped-without-support": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "gauge dropped without sink support"},
+  "telemetry.identity-wrapper-forwards-gauge": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "identity wrapper forwards the gauge"},
+  "release.online-shutdown-bounded": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "shutdown is bounded by its context"},
+  "release.online-shutdown-closure-dispositions": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "closure policy disposes unfinished and unacknowledged work"},
+  "release.judge-score-ignores-list-numbering": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "list numbering is not a score"},
+  "release.judge-score-zero-is-valid": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "zero score is valid"},
+  "release.judge-score-missing-is-unscored": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "missing score is unscored"}
 }
