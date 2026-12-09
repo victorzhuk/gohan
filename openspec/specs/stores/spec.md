@@ -58,6 +58,9 @@ func WithBackendMaintain(maintain func(context.Context) error) Option
 
 type SessionRetentionLister interface {
 	RetentionSessions(ctx context.Context, tenant string) ([]SessionMeta, error)
+}
+
+type SessionRetentionReader interface {
 	RetentionSession(ctx context.Context, sessionID string) (SessionMeta, error)
 }
 
@@ -841,7 +844,7 @@ ID: `stores.maintain-partition-upkeep-tenant-safe`
 
 ### Requirement: Finished run and event eviction
 
-Eviction MUST skip both stores when the runs store lacks the eviction surface or the event log lacks `EventEraser`. Supporting stores MUST evict eligible terminal runs and their aliases under the tenant's Conversation cutoff and recheck eligibility at mutation. When event cleanup is separate from run deletion, the run IDs MUST remain recoverable until cleanup succeeds. Evicted runs lose their pending notices and all run-owned event state.
+Eviction MUST skip both stores when the runs store lacks the eviction surface, the event log lacks `EventEraser` or the session log lacks `SessionRetentionReader`. Supporting stores MUST evict eligible terminal runs and their aliases under the tenant's Conversation cutoff and recheck eligibility at mutation. When event cleanup is separate from run deletion, the run IDs MUST remain recoverable until cleanup succeeds. Evicted runs lose their pending notices and all run-owned event state.
 
 #### Scenario: finished runs evicted
 ID: `stores.maintain-evicts-finished-runs`
@@ -865,6 +868,12 @@ ID: `stores.eviction-requires-event-cleanup`
 - THEN the pair is skipped whole and the runs stay in place
 - WHEN event cleanup fails after the run records are removed
 - THEN the evicted ids stay recoverable, a later `Maintain` completes the cleanup, and no event of the evicted runs survives the retry
+
+#### Scenario: eviction requires the session read
+ID: `stores.eviction-requires-session-read`
+- WHEN the runs store supports eviction, the event log offers `EventEraser` and the session log lists retention sessions without `SessionRetentionReader`
+- THEN `Maintain` evicts nothing and the finished runs stay in place with their records
+- AND the sweep still expires eligible events and purges an aging session that has no runs
 
 #### Scenario: eviction bounds notices and aliases under churn
 ID: `stores.eviction-bounds-notices-and-aliases`

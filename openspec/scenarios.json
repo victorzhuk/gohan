@@ -1,4 +1,5 @@
 {
+  "stores.eviction-requires-session-read": {"capability": "stores", "origin": "ADR-0249", "title": "eviction requires the session read"},
   "stores.maintain-covers-runs-and-events": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "maintain covers runs and events"},
   "stores.maintain-isolates-retention": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "maintenance respects tenant cutoffs and holds"},
   "stores.maintain-evicts-finished-runs": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "finished runs evicted"},

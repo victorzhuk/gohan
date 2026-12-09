@@ -90,6 +90,48 @@ func (f *maintainSessions) has(sessionID string) bool {
 	return err == nil
 }
 
+// maintainSessionsNoReader exposes the memory session log through the
+// frozen v0.4.5 retention port: the ordinary log surface, tenant listing
+// and purging, with no single read. The compile assertion pins the port a
+// consumer implementer satisfies: eviction without the reader skips whole,
+// while purges and expiry still run.
+type maintainSessionsNoReader struct {
+	stores.SessionLog
+	stores.SessionRetentionPurger
+
+	log *stores.MemorySessionLog
+
+	mu    sync.Mutex
+	purge []string
+}
+
+var _ stores.SessionRetentionLister = (*maintainSessionsNoReader)(nil)
+
+func newMaintainSessionsNoReader(log *stores.MemorySessionLog) *maintainSessionsNoReader {
+	return &maintainSessionsNoReader{
+		SessionLog:             log,
+		SessionRetentionPurger: log,
+		log:                    log,
+	}
+}
+
+func (f *maintainSessionsNoReader) RetentionSessions(ctx context.Context, tenant string) ([]stores.SessionMeta, error) {
+	return f.log.RetentionSessions(ctx, tenant)
+}
+
+func (f *maintainSessionsNoReader) PurgeSession(ctx context.Context, tenant, sessionID string) (int, error) {
+	n, err := f.SessionRetentionPurger.PurgeSession(ctx, tenant, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.purge = append(f.purge, sessionID)
+	}
+	return n, nil
+}
+
 // maintainRuns wraps the memory runs store so the tests record which ids
 // eviction removed and which cleanups completed; the eviction contract is
 // the store's own.
@@ -488,6 +530,77 @@ func TestMaintain(t *testing.T) {
 		}
 		if records[1].Tenant != "t2" || records[1].Decision != string(t2Detail) {
 			t.Fatalf("t2 purge detail = %s/%s, want t2/%s", records[1].Tenant, records[1].Decision, t2Detail)
+		}
+	})
+
+	t.Run("stores.eviction-requires-session-read", func(t *testing.T) {
+		clock := time.Now()
+		now := func() time.Time { return clock }
+
+		memLog := stores.NewMemorySessionLog(
+			stores.WithMemorySessionClock(now),
+			stores.WithSessionPrincipals(maintainPrincipal),
+		)
+		sessions := newMaintainSessionsNoReader(memLog)
+		seed := &maintainSessions{MemorySessionLog: memLog}
+		maintainSeedSession(t, seed, &clock, "s-run", "t1", clock.Add(-120*24*time.Hour), nil)
+		maintainSeedSession(t, seed, &clock, "s-young", "t1", clock.Add(-10*24*time.Hour), nil)
+		maintainSeedSession(t, seed, &clock, "s-empty", "t1", clock.Add(-120*24*time.Hour), nil)
+		runs := newMaintainRuns(now)
+		maintainSeedRun(t, ctx, runs, "s-run", "r-run", stores.Finished)
+		maintainSeedRun(t, ctx, runs, "s-young", "r-young", stores.Finished)
+		events := newMaintainEvents(now)
+		events.seedEvents(t, "r-young", clock.Add(-100*24*time.Hour))
+
+		stack, err := testBuild(
+			WithTenant(types.Tenant{ID: "t1"}),
+			WithStores(stores.Stores{
+				SessionLog:  sessions,
+				Runs:        runs,
+				Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(now)),
+				EventLog:    events,
+				Audit:       stores.NewMemoryAuditLog(),
+			}),
+			WithRetentionClock(now),
+		)
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+
+		report, err := stack.Maintain(ctx)
+		if err != nil {
+			t.Fatalf("maintain: %v", err)
+		}
+
+		if len(runs.evicted) != 0 {
+			t.Fatalf("evicted = %v, want none while the session read is missing", runs.evicted)
+		}
+		list, err := runs.SessionRuns(ctx, "s-run")
+		if err != nil {
+			t.Fatalf("list s-run runs: %v", err)
+		}
+		if len(list) != 1 || list[0].RunID != "r-run" {
+			t.Fatalf("s-run runs = %+v, want [r-run] in place", list)
+		}
+		if !seed.has("s-run") {
+			t.Fatal("aging session purged although eviction is unwired")
+		}
+		young, err := runs.SessionRuns(ctx, "s-young")
+		if err != nil {
+			t.Fatalf("list s-young runs: %v", err)
+		}
+		if len(young) != 1 || young[0].RunID != "r-young" {
+			t.Fatalf("s-young runs = %+v, want [r-young] in place", young)
+		}
+		if report.Purged["events"] != 1 {
+			t.Fatalf("report.Purged[events] = %d, want the pre-cutoff event expired", report.Purged["events"])
+		}
+		assertIDs(t, "purged sessions", sessions.purge, []string{"s-empty"})
+		if seed.has("s-empty") {
+			t.Fatal("old empty session survived its purge")
+		}
+		if report.Purged["runs"] != 0 {
+			t.Fatalf("report.Purged[runs] = %d, want 0", report.Purged["runs"])
 		}
 	})
 

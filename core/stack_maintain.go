@@ -53,7 +53,9 @@ func (s *Stack) Maintain(ctx context.Context) (stores.MaintainReport, error) {
 	if runLister != nil {
 		if evictor, ok := s.stores.Runs.(stores.RunEvictor); ok {
 			if eraser, ok := s.stores.EventLog.(stores.EventEraser); ok {
-				deps.Evict = s.sessionEvict(evictor, eraser, runLister, sessions, aging, now)
+				if reader, ok := s.stores.SessionLog.(stores.SessionRetentionReader); ok {
+					deps.Evict = s.sessionEvict(evictor, eraser, runLister, reader, aging, now)
+				}
 			}
 		}
 		if expirer, ok := s.stores.EventLog.(stores.RunEventExpirer); ok {
@@ -108,7 +110,7 @@ func (s *Stack) sessionEvict(
 	evictor stores.RunEvictor,
 	eraser stores.EventEraser,
 	runLister stores.SessionRunLister,
-	sessions stores.SessionRetentionLister,
+	reader stores.SessionRetentionReader,
 	aging stores.RetentionAging,
 	now time.Time,
 ) func(ctx context.Context, m stores.SessionMeta, cutoff time.Time) (int, error) {
@@ -128,7 +130,7 @@ func (s *Stack) sessionEvict(
 		for _, r := range live {
 			ids = append(ids, r.RunID)
 		}
-		removed, err := evictor.EvictRuns(ctx, ids, s.evictionEligible(sessions, aging, cutoff, now))
+		removed, err := evictor.EvictRuns(ctx, ids, s.evictionEligible(reader, aging, cutoff, now))
 		if err != nil {
 			return 0, fmt.Errorf("gohan: maintain evict runs session %s: %w", m.ID, err)
 		}
@@ -170,7 +172,7 @@ func (s *Stack) confirmEviction(
 // session that still ages and is neither held, pinned, archived nor kept by
 // a live run or checkpoint. A session the log lost is fair game.
 func (s *Stack) evictionEligible(
-	sessions stores.SessionRetentionLister,
+	reader stores.SessionRetentionReader,
 	aging stores.RetentionAging,
 	cutoff time.Time,
 	now time.Time,
@@ -196,7 +198,7 @@ func (s *Stack) evictionEligible(
 		default:
 			return false, nil
 		}
-		meta, err := sessions.RetentionSession(ctx, run.SessionID)
+		meta, err := reader.RetentionSession(ctx, run.SessionID)
 		if errors.Is(err, stores.ErrSessionNotFound) {
 			return true, nil
 		}

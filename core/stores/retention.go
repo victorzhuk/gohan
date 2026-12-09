@@ -61,8 +61,14 @@ type MaintainReport struct {
 // retention judges on. Consumer-owned: the session log adapter implements it.
 type SessionRetentionLister interface {
 	RetentionSessions(ctx context.Context, tenant string) ([]SessionMeta, error)
-	// RetentionSession returns one session's metadata for retention
-	// decisions and reports ErrSessionNotFound when the log lost it.
+}
+
+// SessionRetentionReader is the optional single-read surface on a SessionLog:
+// RetentionSession returns one session's metadata for retention decisions
+// and reports ErrSessionNotFound when the log lost it. Run eviction reads it
+// for the mutation-time recheck; a log without the reader skips eviction
+// whole, and session purges, event expiry and backend maintenance still run.
+type SessionRetentionReader interface {
 	RetentionSession(ctx context.Context, sessionID string) (SessionMeta, error)
 }
 

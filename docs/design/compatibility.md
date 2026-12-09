@@ -29,6 +29,8 @@ Every exported interface is one of three kinds, recorded in `docs/design/types.m
 
 `stores.CheckpointRuns` is the newest optional `Runs` surface: `SuspensionToken` reads the current suspension token, and `ResumingCheckpoint` fences lease acquisition by that token. The `Runs` method set remains unchanged.
 
+`stores.SessionRetentionReader` is an optional `SessionLog` surface: `RetentionSession` reads one session's metadata for the eviction recheck. `SessionRetentionLister` keeps `RetentionSessions` alone (ADR-0249). A session log without the reader is skipped for run eviction whole, with no error; session purges, event expiry and backend maintenance still run.
+
 `gohan.SessionRunFinder` (package `github.com/victorzhuk/gohan/core`) and `stores.SessionLeaseProbe` are optional `Runs` surfaces reached by type assertion. Finder precedence: when `RunForSession` is present its liveness decision is authoritative, and `ActiveRun` accepts a locally held candidate only when the returned run ID matches; a store without the finder falls back to the local run index and `RunActive`. Probe precedence: where lease inspection controls progress (`Cancel`, `TakeOver`, session delete, fork, erasure and the workspace-cleanup claim), `SessionLease` is authoritative; a probe error propagates and the operation refuses without falling back to the bool-only `SessionLeaseActive` path. A store without the probe keeps the bool-only behavior, and neither surface adds a method to `Runs`.
 
 `stores.SessionErasureDependent` on a `SessionDependent` and `stores.RunErasureCompleter` on `Runs` are optional surfaces reached by type assertion. A dependent without the first follows the ordinary cascade during erasure. A run store without the second keeps no run record.

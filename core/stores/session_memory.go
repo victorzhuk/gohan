@@ -785,7 +785,7 @@ func (s *MemorySessionLog) RetentionSessions(_ context.Context, tenant string) (
 	return metas, nil
 }
 
-// RetentionSession implements SessionRetentionLister's single read: the
+// RetentionSession implements SessionRetentionReader: the
 // session's meta for retention decisions, ErrSessionNotFound when the log
 // lost it.
 func (s *MemorySessionLog) RetentionSession(_ context.Context, sessionID string) (SessionMeta, error) {
@@ -1124,6 +1124,10 @@ func (s *MemorySessionLog) SetGeneratedTitle(ctx context.Context, sessionID, tit
 var _ SessionTitleSetter = (*MemorySessionLog)(nil)
 
 var _ SessionMetaReader = (*MemorySessionLog)(nil)
+
+var _ SessionRetentionLister = (*MemorySessionLog)(nil)
+
+var _ SessionRetentionReader = (*MemorySessionLog)(nil)
 
 // Meta reads one row of the session index for an authorized principal.
 func (s *MemorySessionLog) Meta(ctx context.Context, sessionID string) (SessionMeta, error) {

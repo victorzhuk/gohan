@@ -1257,6 +1257,8 @@ var _ stores.SessionRetentionLister = (*SessionLog)(nil)
 
 var _ stores.SessionRetentionPurger = (*SessionLog)(nil)
 
+var _ stores.SessionRetentionReader = (*SessionLog)(nil)
+
 // RetentionSessions lists the tenant's sessions in id order. No caller
 // principal is checked: retention runs on the stack's own behalf.
 func (s *SessionLog) RetentionSessions(ctx context.Context, tenant string) ([]stores.SessionMeta, error) {
