@@ -78,6 +78,19 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 	if budget, ok := types.RunBudgetFrom(ctx); ok {
 		env.Budget = (*envelopeBudget)(&budget)
 	}
+	var spendRec stores.RunSpendRecorder
+	if lc.ledger != nil {
+		// The seed records only under the recorder guarantee: envelope
+		// and run row carry one captured total, or the envelope carries
+		// none and the row fallback rules the resume. One capture pins
+		// the total: a concurrent branch keeps moving the shared tree.
+		if rec, ok := lc.runs.(stores.RunSpendRecorder); ok {
+			spendRec = rec
+			t := lc.ledger.RowTokens()
+			env.RowTokens = &t
+		}
+		env.TokenWarnings = tokenLimitWarnings(lc.ledger.Warnings())
+	}
 	if reason == types.HumanApproval && (sig == nil || sig.Token == "") {
 		if sig != nil && sig.Step != nil {
 			ctx = types.WithStepApproval(ctx, *sig.Step)
@@ -142,6 +155,13 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 	})
 	if err != nil {
 		return nil, err
+	}
+	// The spend write precedes the suspension transition: the transition
+	// releases the lease the recorder needs.
+	if spendRec != nil {
+		if err := spendRec.RecordSpend(ctx, lc.lease, lc.ledger.Cost(), *env.RowTokens); err != nil {
+			return nil, err
+		}
 	}
 	if lc.runs != nil {
 		if rec, ok := lc.noticeRecorder(); ok {

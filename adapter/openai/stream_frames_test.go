@@ -1,10 +1,14 @@
 package openai_test
 
 import (
+	"context"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 )
 
 // frameErrorChunk builds one SSE data frame carrying an in-stream error
@@ -84,8 +88,8 @@ func TestStreamFrames(t *testing.T) {
 			p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
 			log := drain(t, p, compositionRequest("full usage details"))
 			u := assertSingleUsage(t, log, false)
-			if u.InputTokens != 40 || u.OutputTokens != 10 {
-				t.Errorf("reported totals (%d,%d), want the wire totals (40,10)", u.InputTokens, u.OutputTokens)
+			if u.InputTokens != 33 || u.OutputTokens != 10 {
+				t.Errorf("disjoint totals (in %d, out %d), want (33,10); the input total excludes the cached detail inside the prompt total", u.InputTokens, u.OutputTokens)
 			}
 			if u.CachedInputTokens != 4 || u.CacheWriteTokens != 3 {
 				t.Errorf("cache details (read %d, write %d), want the reported (4,3)", u.CachedInputTokens, u.CacheWriteTokens)
@@ -256,5 +260,121 @@ func TestStreamFrames(t *testing.T) {
 		t.Run("refusal_then_unknown_reason", func(t *testing.T) {
 			refusalSurvivesReason(t, "quantum_flap", "refusal then unknown reason")
 		})
+	})
+}
+
+func TestUsageNormalization(t *testing.T) {
+	t.Run("limits.token-budget-overlap", func(t *testing.T) {
+		const overlapUsage = `{"prompt_tokens":105,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":100}}`
+		raw := sse(textFrame("ok"), finishFrame("stop", overlapUsage), sseDone)
+		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+		req := chains.Mark(compositionRequest("cached overlap usage"), chains.Outcome{Hit: true, Tokens: 100})
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+		u := assertSingleUsage(t, drain(t, p, req), false)
+		if u.InputTokens != 5 || u.OutputTokens != 10 {
+			t.Errorf("disjoint totals (in %d, out %d), want (5,10); cached tokens must not count twice inside the input total", u.InputTokens, u.OutputTokens)
+		}
+		if u.CachedInputTokens != 100 || u.CacheWriteTokens != 0 {
+			t.Errorf("cache details (read %d, write %d), want (100,0); the provider reported no cache writes", u.CachedInputTokens, u.CacheWriteTokens)
+		}
+		if sum := u.InputTokens + u.CachedInputTokens + u.CacheWriteTokens + u.OutputTokens; sum != 115 {
+			t.Errorf("token sum %d, want the wire prompt plus completion 115", sum)
+		}
+		use := chains.ApplyCacheUsage(*u, req)
+		if use.CachedInputTokens != 100 || use.CacheWriteTokens != 0 {
+			t.Errorf("folded cache details (read %d, write %d), want the reported (100,0); a matching store hit never duplicates the provider report", use.CachedInputTokens, use.CacheWriteTokens)
+		}
+		pricing := types.Pricing{Input: 1, CachedInput: 0.5, CacheWrite: 2, Output: 3}
+		ledger := chains.NewLimitsState()
+		ledger.Charge(use, pricing)
+		if ledger.Cost() != 85 {
+			t.Errorf("ledger cost %v, want the priced disjoint usage 85", ledger.Cost())
+		}
+		if got := ledger.Tokens(); got != 115 {
+			t.Errorf("ledger tokens %d, want the wire total 115", got)
+		}
+	})
+
+	t.Run("prompt_total_below_cached_clamps_to_zero", func(t *testing.T) {
+		const invertedUsage = `{"prompt_tokens":50,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":100}}`
+		raw := sse(textFrame("ok"), finishFrame("stop", invertedUsage), sseDone)
+		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+		req := compositionRequest("inverted cache usage")
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+		u := assertSingleUsage(t, drain(t, p, req), false)
+		if u.InputTokens != 0 {
+			t.Errorf("InputTokens %d, want 0; a prompt total below the cached detail clamps the uncounted input to zero", u.InputTokens)
+		}
+		if u.CachedInputTokens != 100 || u.OutputTokens != 10 {
+			t.Errorf("cache and output (read %d, out %d), want the reported (100,10)", u.CachedInputTokens, u.OutputTokens)
+		}
+	})
+
+	t.Run("mark_on_total_missing_detail", func(t *testing.T) {
+		const opaqueUsage = `{"prompt_tokens":105,"completion_tokens":10}`
+		raw := sse(textFrame("ok"), finishFrame("stop", opaqueUsage), sseDone)
+		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+		req := chains.Mark(compositionRequest("cache hit without provider detail"), chains.Outcome{Hit: true, Tokens: 100})
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+		// The provider total includes the prefix the mark names and
+		// reports no cache category: the adapter reclassifies that share
+		// out of the input count before the fold sees it.
+		pricing := types.Pricing{Input: 1, CachedInput: 0.5, CacheWrite: 2, Output: 3}
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		usageReports := 0
+		for c, err := range mw(p.Generate)(ctx, req) {
+			if err != nil {
+				t.Fatalf("governed stream err = %v", err)
+			}
+			if c.Usage != nil {
+				usageReports++
+			}
+		}
+		if usageReports != 1 {
+			t.Errorf("usage reports = %d, want exactly one", usageReports)
+		}
+		if got := st.Tokens(); got != 115 {
+			t.Errorf("settled tokens = %d, want the reclassified total 115, not the doubled 215", got)
+		}
+		if got := st.Cost(); got != 85 {
+			t.Errorf("settled cost = %v, want the priced disjoint usage 85", got)
+		}
+	})
+
+	t.Run("nonmatching_mark_on_reported_category", func(t *testing.T) {
+		const detailedUsage = `{"prompt_tokens":105,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":100}}`
+		raw := sse(textFrame("ok"), finishFrame("stop", detailedUsage), sseDone)
+		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+		// The store missed, so the mark names a cache write, but the
+		// provider already reported the prefix as cached input and its
+		// total excludes it. The provider's categories are authoritative:
+		// the mark adds nothing and no token counts twice.
+		req := chains.Mark(compositionRequest("write mark on a reported cache read"), chains.Outcome{Hit: false, Tokens: 100})
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+		use := assertSingleUsage(t, drain(t, p, req), false)
+		if use.InputTokens != 5 || use.CachedInputTokens != 100 || use.CacheWriteTokens != 0 {
+			t.Errorf("provider usage (in %d, read %d, write %d), want (5,100,0)", use.InputTokens, use.CachedInputTokens, use.CacheWriteTokens)
+		}
+		folded := chains.ApplyCacheUsage(*use, req)
+		if folded.CachedInputTokens != 100 || folded.CacheWriteTokens != 0 {
+			t.Errorf("folded cache details (read %d, write %d), want the reported (100,0)", folded.CachedInputTokens, folded.CacheWriteTokens)
+		}
+		pricing := types.Pricing{Input: 1, CachedInput: 0.5, CacheWrite: 2, Output: 3}
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		for _, err := range mw(p.Generate)(ctx, req) {
+			if err != nil {
+				t.Fatalf("governed stream err = %v", err)
+			}
+		}
+		if got := st.Tokens(); got != 115 {
+			t.Errorf("settled tokens = %d, want the wire total 115 with no doubled write", got)
+		}
+		if got := st.Cost(); got != 85 {
+			t.Errorf("settled cost = %v, want 85; a mark write on the reported read must not stack", got)
+		}
 	})
 }

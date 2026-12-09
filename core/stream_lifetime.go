@@ -220,7 +220,7 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 			c.failRun(ctx, lease, 0, yield, err)
 		}
 		if c.foreignRun != nil {
-			rctx, frt, fag, ledger, err := c.foreignRun(ctx, sessionID, stores.History{}, 0, input)
+			rctx, frt, fag, ledger, err := c.foreignRun(ctx, sessionID, stores.History{}, 0, 0, input)
 			if err != nil {
 				fail(err)
 				return

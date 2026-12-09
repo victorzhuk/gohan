@@ -10,6 +10,7 @@ import (
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/tokenbound"
 )
 
 // NewNativeConversation builds the streaming conversation for a registered
@@ -84,14 +85,27 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 	c.evaluator = stack.evaluator
 	c.newRun = func(ctx context.Context, sessionID string, lease stores.Lease, input []Message) (context.Context, runtime.AgentRun, error) {
 		ledger, inherited := chains.LimitsStateFrom(ctx)
-		if !inherited || adoptedFrom(ctx) == nil {
+		adopted := adoptedFrom(ctx)
+		if !inherited || adopted == nil {
 			// The adopted child keeps the boundary's ledger branch, so its
 			// metered spend charges the parent's tree; every other run
 			// allocates its own ledger.
 			ledger = chains.NewLimitsState(chains.WithCostTelemetry(c.telemetry))
 		}
 		ctx = chains.WithLimitsState(ctx, ledger)
-		ctx = chains.WithRunLimits(ctx, cfg.limits)
+		limits := cfg.limits
+		if adopted != nil {
+			// An adopted child shares the parent's tree total, so the
+			// parent's token bound governs the child as well, a zero
+			// bound included.
+			if parent, ok := chains.RunLimitsFrom(ctx); ok {
+				limits.MaxTotalTokens = parent.MaxTotalTokens
+			}
+			if bound, ok := tokenbound.Bound(ctx); ok {
+				limits.MaxTotalTokens = bound
+			}
+		}
+		ctx = chains.WithRunLimits(ctx, limits)
 
 		hist, err := c.load(ctx, sessionID)
 		if err != nil {
@@ -106,10 +120,30 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 		ag.Input = input
 		return ctx, ag, nil
 	}
-	c.newResumeRun = func(ctx context.Context, sessionID string, hist stores.History, seed float64) (context.Context, runtime.Runtime, runtime.AgentRun, *chains.LimitsState, error) {
-		ledger := chains.NewLimitsStateSeeded(seed, chains.WithCostTelemetry(c.telemetry))
+	c.newResumeRun = func(ctx context.Context, sessionID string, hist stores.History, seed float64, tokens int64) (context.Context, runtime.Runtime, runtime.AgentRun, *chains.LimitsState, error) {
+		ledger := chains.NewLimitsStateSeeded(seed, chains.WithCostTelemetry(c.telemetry), chains.WithSeedTokens(tokens))
+		if parent, ok := chains.LimitsStateFrom(ctx); ok && parent != nil {
+			// A rebuild of the same run's drive keeps the ledger the drive
+			// already carries. A resumed child charges the tree its caller
+			// is already settling against: admission and settlement see
+			// the upstream total and the child's spend reaches it once.
+			// The child row's own spend seeds the branch's attribution,
+			// never the tree.
+			if resumeLedgerReused(ctx) {
+				ledger = parent
+			} else {
+				ledger = parent.ResumeBranch(seed, tokens)
+			}
+		}
+		limits := cfg.limits
+		if parent, ok := chains.RunLimitsFrom(ctx); ok {
+			limits.MaxTotalTokens = parent.MaxTotalTokens
+		}
+		if bound, ok := tokenbound.Bound(ctx); ok {
+			limits.MaxTotalTokens = bound
+		}
 		ctx = chains.WithLimitsState(ctx, ledger)
-		ctx = chains.WithRunLimits(ctx, cfg.limits)
+		ctx = chains.WithRunLimits(ctx, limits)
 		ctx = c.loadSessionState(ctx, sessionID)
 
 		ctx, ag, err := c.prepareNativeRun(ctx, cfg, sessionID, hist, ledger)

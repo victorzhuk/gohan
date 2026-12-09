@@ -945,6 +945,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `RunEventExpirer` | `-` | - | `ExpireRuns` | not declared |
 | `RunEvictionCompleter` | `-` | - | `CompleteRunEviction` | not declared |
 | `RunEvictor` | `-` | - | `EvictRuns` | not declared |
+| `RunSpendRecorder` | `-` | - | `RecordSpend` | not declared |
 | `RunStore` | `-` | - | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | not declared |
 | `Runs` | `stores` | `Start`, `Heartbeat`, `Suspend`, `Resuming`, `Finish`, `ByOperation`, `Stale`, `Reclaim`, `Signal`, `Drain`, `Notices`, `AckNotice` | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | match |
 | `Runtime` | `-` | - | `Granularity`, `Name` | not declared |

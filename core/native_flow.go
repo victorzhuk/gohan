@@ -87,7 +87,8 @@ func endpointTerminal(s *Stack, def types.Model) types.ModelFunc {
 		if selected, ok := chains.AttemptModelFrom(ctx); ok {
 			return s.admittedAttempt(selected)(ctx, req)
 		}
-		return deprecatedRoute(s.telemetry, m.Profile(), s.admittedAttempt(m), s.successorAttempt(m.Profile()))(ctx, req)
+		succ, succProfile := s.successorAttempt(m.Profile())
+		return deprecatedRoute(s.telemetry, m.Profile(), s.admittedAttempt(m), succ, succProfile)(ctx, req)
 	}
 }
 
@@ -96,20 +97,20 @@ func endpointTerminal(s *Stack, def types.Model) types.ModelFunc {
 // the original deprecation error on the call. The successor always
 // acquires its own admission slot, so it applies the installed admission
 // directly instead of reading the context hook.
-func (s *Stack) successorAttempt(profile types.ModelProfile) types.ModelFunc {
+func (s *Stack) successorAttempt(profile types.ModelProfile) (types.ModelFunc, types.ModelProfile) {
 	m, gen := s.successorReroute(profile)
 	if gen == nil {
-		return nil
+		return nil, types.ModelProfile{}
 	}
+	succProfile := m.Profile()
 	if s.attemptAdmission == nil {
-		return gen
+		return gen, succProfile
 	}
 	hook := s.attemptAdmission
-	succProfile := m.Profile()
 	keyID := providerKeyID(m)
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		return hook(succProfile, keyID, gen)(ctx, req)
-	}
+	}, succProfile
 }
 
 // successorReroute resolves the configured successor's model and its
@@ -135,15 +136,19 @@ func (s *Stack) successorReroute(profile types.ModelProfile) (types.Model, types
 // the routing gate; without one the reroute keeps the direct admission.
 func (s *Stack) attemptSuccessorWrapper() chains.AttemptSuccessor {
 	return func(m types.Model, next types.ModelFunc, decorate chains.AttemptSuccessorDecorator) types.ModelFunc {
-		var succ types.ModelFunc
+		var (
+			succ        types.ModelFunc
+			succProfile types.ModelProfile
+		)
 		if decorate != nil {
 			if sm, ss := s.successorReroute(m.Profile()); ss != nil {
 				succ = decorate(sm, ss)
+				succProfile = sm.Profile()
 			}
 		} else {
-			succ = s.successorAttempt(m.Profile())
+			succ, succProfile = s.successorAttempt(m.Profile())
 		}
-		return deprecatedRoute(s.telemetry, m.Profile(), next, succ)
+		return deprecatedRoute(s.telemetry, m.Profile(), next, succ, succProfile)
 	}
 }
 

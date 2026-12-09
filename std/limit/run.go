@@ -13,6 +13,7 @@ import (
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/internal/attemptkey"
+	"github.com/victorzhuk/gohan/internal/tokenbound"
 )
 
 // Limits returns the model-chain limit step over the run's ledger. It
@@ -40,6 +41,11 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 					// The run's resolved limits govern; the captured value
 					// only serves standalone use without a run context.
 					limits = resolved
+				}
+				if bound, ok := tokenbound.Bound(ctx); ok {
+					// The tree token bound crosses subflow boundaries
+					// alone; no other field of the calling limits moves.
+					limits.MaxTotalTokens = bound
 				}
 				st, ok := chains.LimitsStateFrom(ctx)
 				if !ok {
@@ -82,6 +88,9 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
 						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						// The settled charge still warns at the threshold; the
+						// attempt's own outcome stays the return value.
+						_ = st.AfterChargeWithContext(ctx, limits)
 						if callCtx.Err() != nil && ctx.Err() == nil {
 							yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 							return
@@ -94,21 +103,24 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 					}
 					if !yield(chunk, nil) {
 						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						_ = st.AfterChargeWithContext(ctx, limits)
 						return
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
 						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						_ = st.AfterChargeWithContext(ctx, limits)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
 					settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+					_ = st.AfterChargeWithContext(ctx, limits)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
 				settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
-				if err := st.AfterCharge(limits); err != nil {
+				if err := st.AfterChargeWithContext(ctx, limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
 			}
@@ -201,6 +213,11 @@ func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 				// only serves standalone use without a run context.
 				limits = resolved
 			}
+			if bound, ok := tokenbound.Bound(ctx); ok {
+				// The tree token bound crosses subflow boundaries
+				// alone; no other field of the calling limits moves.
+				limits.MaxTotalTokens = bound
+			}
 			st, ok := chains.LimitsStateFrom(ctx)
 			if !ok {
 				return next(ctx, call)
@@ -208,6 +225,11 @@ func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 			if limits.MaxCost > 0 {
 				if cost := st.TreeCost(); cost > limits.MaxCost {
 					return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxCost", Value: cost}
+				}
+			}
+			if limits.MaxTotalTokens > 0 {
+				if total := st.TreeTokens(); total > int64(limits.MaxTotalTokens) {
+					return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxTotalTokens", Value: float64(total)}
 				}
 			}
 			var remaining time.Duration

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/runtime"
@@ -236,4 +237,50 @@ func TestCheckpointEnvelopeDecode(t *testing.T) {
 			t.Fatalf("err = %v, want ErrCheckpointIncompatible", err)
 		}
 	})
+}
+
+// The row seed records presence, not just value: a captured zero stays a
+// pinned seed across the envelope, and a legacy envelope without the key
+// decodes nil.
+func TestCheckpointEnvelopeRowSeedPresence(t *testing.T) {
+	zero := int64(0)
+	env := checkpointEnvelope{
+		Run:        types.RunInfo{SessionID: "s-1", RunID: "run-1", Flow: "flow-a"},
+		Generation: 1,
+		State:      runtime.State{Turn: 1, HistoryVersion: 2},
+		RowTokens:  &zero,
+	}
+	data, err := encodeCheckpoint(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"row_tokens":0`) {
+		t.Fatalf("encoded envelope %s: want the captured zero seed", data)
+	}
+	cp := stores.Checkpoint{RunID: "run-1", SessionID: "s-1", Flow: "flow-a", Backend: "stub", Data: data}
+	got, _, err := decodeCheckpoint(cp, stubRuntime{}, "flow-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RowTokens == nil || *got.RowTokens != 0 {
+		t.Fatalf("decoded row seed = %v, want a captured zero", got.RowTokens)
+	}
+
+	legacy := env
+	legacy.RowTokens = nil
+	data, err = encodeCheckpoint(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "row_tokens") {
+		t.Fatalf("encoded envelope %s: want no seed key on a legacy envelope", data)
+	}
+	cp.Data = data
+	got, _, err = decodeCheckpoint(cp, stubRuntime{}, "flow-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RowTokens != nil {
+		t.Fatalf("decoded row seed = %v, want nil on a legacy envelope", got.RowTokens)
+	}
 }

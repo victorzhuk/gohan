@@ -63,6 +63,54 @@ func TestChainLimits(t *testing.T) {
 		// equal this sum once the tree accounting lands.
 	})
 
+	t.Run("limits.token-budget-warning-scope", func(t *testing.T) {
+		bounded := limits(10)
+		bounded.MaxTotalTokens = 1000
+		prices := types.Pricing{Input: 0.01}
+		st := NewLimitsState()
+		if _, err := st.ChargeModelCall(bounded, time.Now()); err != nil {
+			t.Fatalf("call within budget: %v", err)
+		}
+		st.Charge(types.Usage{InputTokens: 800}, prices)
+		if err := st.AfterCharge(bounded); err != nil {
+			t.Fatalf("AfterCharge at the soft ratios = %v, want the spend to pass", err)
+		}
+		st.Charge(types.Usage{InputTokens: 100}, prices)
+		if err := st.AfterCharge(bounded); err != nil {
+			t.Fatalf("AfterCharge past the ratios = %v, want the spend under both bounds to pass", err)
+		}
+		warns := st.Warnings()
+		if len(warns) != 2 || warns[0].Limit != "MaxCost" || warns[1].Limit != "MaxTotalTokens" {
+			t.Fatalf("warnings = %+v, want one MaxCost then one MaxTotalTokens warning", warns)
+		}
+		if warns[0].Ratio != 0.8 || warns[1].Ratio != 0.8 {
+			t.Fatalf("ratios = %v and %v, want 0.8 on both limits", warns[0].Ratio, warns[1].Ratio)
+		}
+		sib := st.Branch()
+		sib.Charge(types.Usage{InputTokens: 150}, prices)
+		err := sib.AfterCharge(bounded)
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxCost" {
+			t.Fatalf("sibling AfterCharge = %v, want the MaxCost abort to keep priority", err)
+		}
+		sibWarns := sib.Warnings()
+		if len(sibWarns) != 2 || sibWarns[0].Limit != "MaxCost" || sibWarns[1].Limit != "MaxTotalTokens" {
+			t.Fatalf("sibling warnings = %+v, want its own MaxCost then MaxTotalTokens warning", sibWarns)
+		}
+		if sibWarns[0].Ratio != 1.05 || sibWarns[1].Ratio != 1.05 {
+			t.Fatalf("sibling ratios = %v and %v, want 1.05 on both limits", sibWarns[0].Ratio, sibWarns[1].Ratio)
+		}
+		if got := st.SubtreeTokens(); got != 1050 {
+			t.Fatalf("parent subtree tokens = %d, want 1050 with the pre-branch spend", got)
+		}
+		if got := sib.SubtreeTokens(); got != 150 {
+			t.Fatalf("sibling subtree tokens = %d, want only its own 150", got)
+		}
+		if got := st.Warnings(); len(got) != 2 {
+			t.Fatalf("parent warnings = %+v, want the first two only", got)
+		}
+	})
+
 	t.Run("context carries one ledger per run", func(t *testing.T) {
 		if _, ok := LimitsStateFrom(context.Background()); ok {
 			t.Fatal("LimitsStateFrom reports ok on a bare context")
@@ -97,10 +145,60 @@ func TestChainLimits(t *testing.T) {
 		if len(st.Snapshot().Warnings) != 0 {
 			t.Fatal("mutating a snapshot's warnings reached the ledger")
 		}
+		sib := st.Branch()
+		sib.Charge(types.Usage{InputTokens: 1}, pending)
+		snap := st.Snapshot()
+		if snap.Cost != 0.08 || snap.Tokens != 2 {
+			t.Fatalf("snapshot own counters = %v/%d, want 0.08/2", snap.Cost, snap.Tokens)
+		}
+		if snap.TreeCost != 0.12 || snap.TreeTokens != 3 {
+			t.Fatalf("snapshot tree pair = %v/%d, want 0.12/3", snap.TreeCost, snap.TreeTokens)
+		}
+	})
+
+	t.Run("resumed branch rows keep the seed once", func(t *testing.T) {
+		prices := types.Pricing{Input: 0.01}
+		root := NewLimitsStateSeeded(9, WithSeedTokens(900))
+		mid := root.ResumeBranch(6, 600)
+		leaf := mid.ResumeBranch(3, 350)
+		grand := mid.Branch()
+		grand.Charge(types.Usage{InputTokens: 100}, prices)
+		leaf.Charge(types.Usage{InputTokens: 50}, prices)
+
+		if got := leaf.RowTokens(); got != 400 {
+			t.Fatalf("leaf row tokens = %d, want its seed plus the new charge 400", got)
+		}
+		if got := mid.RowTokens(); got != 750 {
+			t.Fatalf("mid row tokens = %d, want its seed plus new descendant spend 750, not the doubled history", got)
+		}
+		if got := mid.SubtreeTokens(); got != 750 {
+			t.Fatalf("mid subtree tokens = %d, want 750", got)
+		}
+		if got := root.RowTokens(); got != 1050 {
+			t.Fatalf("root row tokens = %d, want the shared tree 1050", got)
+		}
+		if got := root.SubtreeTokens(); got != 1050 {
+			t.Fatalf("root subtree tokens = %d, want the tree total 1050", got)
+		}
+		if got := leaf.Cost(); got != 3.5 {
+			t.Fatalf("leaf cost = %v, want its recorded spend plus the new charge 3.5", got)
+		}
+		if got := mid.SubtreeCost(); got != 10.5 {
+			t.Fatalf("mid subtree cost = %v, want the plain lineage sum 10.5 with every seed kept", got)
+		}
+		if got := root.SubtreeCost(); got != 19.5 {
+			t.Fatalf("root subtree cost = %v, want the plain lineage sum 19.5", got)
+		}
+		for name, st := range map[string]*LimitsState{"leaf": leaf, "mid": mid, "grand": grand} {
+			if got, want := st.Snapshot().TreeTokens, st.TreeTokens(); got != want || want != 1050 {
+				t.Fatalf("%s snapshot %d vs enforcement %d, want the shared tree 1050", name, got, want)
+			}
+		}
 	})
 
 	t.Run("branches started concurrently share one tree spend", func(t *testing.T) {
 		hub := NewLimitsState()
+		hub.Charge(types.Usage{InputTokens: 1}, pending)
 		const n = 8
 		branches := make([]*LimitsState, n)
 		var wg sync.WaitGroup
@@ -116,9 +214,18 @@ func TestChainLimits(t *testing.T) {
 			b.charge(types.Usage{InputTokens: 1}, pending)
 		}
 		for i, b := range branches {
-			if got := b.TreeCost(); got != float64(n)*pending.Input {
-				t.Fatalf("branch %d tree cost = %v, want %v", i, got, float64(n)*pending.Input)
+			if got := b.TreeCost(); got != float64(n+1)*pending.Input {
+				t.Fatalf("branch %d tree cost = %v, want %v", i, got, float64(n+1)*pending.Input)
 			}
+		}
+		if got := hub.SubtreeCost(); got != float64(n+1)*pending.Input {
+			t.Fatalf("hub subtree cost = %v, want %v with the pre-branch spend", got, float64(n+1)*pending.Input)
+		}
+		if got := hub.SubtreeTokens(); got != int64(n+1) {
+			t.Fatalf("hub subtree tokens = %d, want %d", got, n+1)
+		}
+		if got := branches[0].SubtreeCost(); got != pending.Input {
+			t.Fatalf("branch subtree cost = %v, want only its own %v", got, pending.Input)
 		}
 	})
 

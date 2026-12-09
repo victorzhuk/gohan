@@ -278,6 +278,65 @@ func approverRecorded(ap checkpointApproval, p types.Principal) bool {
 	return false
 }
 
+// errResumeRowReadRequired marks a recorder-backed runs store whose spend
+// a legacy checkpoint must seed from but whose by-id read the store does
+// not carry: the resume refuses instead of silently seeding zero.
+var errResumeRowReadRequired = errors.New("recorder-backed runs store cannot answer the run row")
+
+// resumeSeed resolves the spend seed a resumed drive restores onto its
+// fresh ledger: the token total the checkpoint pinned at suspend when it
+// carries one, the run row's recorded spend otherwise. Cost always seeds
+// from the row. A legacy envelope refuses when its row source fails or a
+// recorder-backed store cannot answer the row at all: a silent zero would
+// reset the tally a budget enforces against. A seeded checkpoint proceeds
+// on its pinned total, its zero seed included.
+func (c *conversation) resumeSeed(ctx context.Context, runID string, env checkpointEnvelope) (float64, int64, error) {
+	rf, ok := c.runs.(runFinder)
+	if !ok {
+		if env.RowTokens != nil {
+			return 0, *env.RowTokens, nil
+		}
+		if _, rec := c.runs.(stores.RunSpendRecorder); rec {
+			return 0, 0, errResumeRowReadRequired
+		}
+		return 0, 0, nil
+	}
+	run, err := rf.ByID(ctx, runID)
+	if err != nil {
+		if env.RowTokens != nil {
+			return 0, *env.RowTokens, nil
+		}
+		return 0, 0, err
+	}
+	if env.RowTokens != nil {
+		return run.Cost, *env.RowTokens, nil
+	}
+	return run.Cost, run.Tokens, nil
+}
+
+// restoreTokenWarnings re-marks the token warnings the checkpoint records
+// on the resumed ledger, so the same run never re-emits them and the
+// record keeps them.
+// resumeLedgerReuseKey marks a builder call that rebuilds the same run's
+// drive: the builders keep the ledger the drive already carries instead
+// of branching a fresh one off it.
+type resumeLedgerReuseKey struct{}
+
+func withResumeLedgerReuse(ctx context.Context) context.Context {
+	return context.WithValue(ctx, resumeLedgerReuseKey{}, true)
+}
+
+func resumeLedgerReused(ctx context.Context) bool {
+	v, _ := ctx.Value(resumeLedgerReuseKey{}).(bool)
+	return v
+}
+
+func restoreTokenWarnings(ledger *chains.LimitsState, env checkpointEnvelope) {
+	if ledger != nil {
+		ledger.RestoreWarnings(env.TokenWarnings)
+	}
+}
+
 // Resume consumes the single-use token, restores the originator's identity
 // and credential, appends the decision to the session history and re-drives
 // the checkpointed state (suspension.approve-on-another-pod). Every refusal
@@ -456,6 +515,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			return
 		}
 
+		// The spend seed resolves before anything consumes the token: a
+		// failed row read refuses here and leaves the token pending.
+		seed, seedTokens, serr := c.resumeSeed(ctx, cp.RunID, env)
+		if serr != nil {
+			yield(nil, fmt.Errorf("resume: read run spend: %w", serr))
+			return
+		}
 		pre := NewPreemptor()
 		if err := c.admitRun(cp.RunID, pre); err != nil {
 			yield(nil, err)
@@ -572,12 +638,6 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				prepFail(derr)
 				return
 			}
-			var seed float64
-			if rf, ok := c.runs.(runFinder); ok {
-				if run, ferr := rf.ByID(ctx, consumed.RunID); ferr == nil {
-					seed = run.Cost
-				}
-			}
 			// The cumulative admission accounting the checkpoint carries
 			// seeds the resumed drive: recorded identities replay on
 			// prepaid slots, and the total restores once per fresh ledger.
@@ -594,12 +654,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				ri.DefinitionVersion = env.Run.DefinitionVersion
 				credCtx = types.WithRunInfo(credCtx, ri)
 			}
-			rctx, nrt, nag, nled, berr := c.foreignRun(credCtx, cp.SessionID, hDrive, seed, nil)
+			rctx, nrt, nag, nled, berr := c.foreignRun(credCtx, cp.SessionID, hDrive, seed, seedTokens, nil)
 			if berr != nil {
 				prepFail(berr)
 				return
 			}
 			runCtx, rt, ag, ledger = rctx, nrt, nag, nled
+			restoreTokenWarnings(ledger, env)
 		case c.newResumeRun != nil:
 			// The drive's working history is reloaded after the decision:
 			// it must carry the results the decision appended, or the
@@ -609,18 +670,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				prepFail(derr)
 				return
 			}
-			var seed float64
-			if rf, ok := c.runs.(runFinder); ok {
-				if run, ferr := rf.ByID(ctx, consumed.RunID); ferr == nil {
-					seed = run.Cost
-				}
-			}
-			rctx, nrt, nag, nled, berr := c.newResumeRun(credCtx, cp.SessionID, hDrive, seed)
+			rctx, nrt, nag, nled, berr := c.newResumeRun(credCtx, cp.SessionID, hDrive, seed, seedTokens)
 			if berr != nil {
 				prepFail(berr)
 				return
 			}
 			runCtx, rt, ag, ledger = rctx, nrt, nag, nled
+			restoreTokenWarnings(ledger, env)
 		}
 		// A resumed level runs under the budget recorded at suspension,
 		// never under a re-derivation.
@@ -628,10 +684,10 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			runCtx = types.WithRunBudget(runCtx, types.RunBudget(*env.Budget))
 			// The ledger must enforce the recorded wall clock too: a
 			// fresh one would re-derive from the configured limit and
-			// over-grant past the inherited budget.
+			// over-grant past the inherited budget. The cap applies in
+			// place: the drive keeps its seeded tally.
 			if env.Budget.WallClock > 0 && ledger != nil {
-				ledger = ledger.BranchInherited(env.Budget.WallClock, time.Now())
-				runCtx = chains.WithLimitsState(runCtx, ledger)
+				ledger.InheritWall(env.Budget.WallClock, time.Now())
 			}
 		}
 		if chainResume {
@@ -680,26 +736,22 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 					prepFail(derr)
 					return
 				}
-				var seed float64
-				if rf, ok := c.runs.(runFinder); ok {
-					if run, ferr := rf.ByID(ctx, consumed.RunID); ferr == nil {
-						seed = run.Cost
-					}
-				}
 				if c.foreignRun != nil {
-					rctx, nrt, nag, nled, berr := c.foreignRun(credCtx, cp.SessionID, hDrive, seed, nil)
+					rctx, nrt, nag, nled, berr := c.foreignRun(withResumeLedgerReuse(runCtx), cp.SessionID, hDrive, seed, seedTokens, nil)
 					if berr != nil {
 						prepFail(berr)
 						return
 					}
 					runCtx, rt, ag, ledger = rctx, nrt, nag, nled
+					restoreTokenWarnings(ledger, env)
 				} else if c.newResumeRun != nil {
-					rctx, nrt, nag, nled, berr := c.newResumeRun(credCtx, cp.SessionID, hDrive, seed)
+					rctx, nrt, nag, nled, berr := c.newResumeRun(withResumeLedgerReuse(runCtx), cp.SessionID, hDrive, seed, seedTokens)
 					if berr != nil {
 						prepFail(berr)
 						return
 					}
 					runCtx, rt, ag, ledger = rctx, nrt, nag, nled
+					restoreTokenWarnings(ledger, env)
 				}
 			}
 		}

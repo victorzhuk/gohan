@@ -108,6 +108,7 @@ type Stack struct {
 	limitOverrides     map[string]types.RunLimits
 	limitBaseline      types.RunLimits
 	hasLimitBaseline   bool
+	tokenBoundary      bool
 	stores             stores.Stores
 	tenant             types.Tenant
 	native             map[string]*resolvedNativeConfig
@@ -241,6 +242,7 @@ func Build(opts ...Option) (*Stack, error) {
 		latencyTimeouts: defaultTimeouts,
 		retention:       stores.DefaultRetentionPolicy,
 		retentionNow:    time.Now,
+		tokenBoundary:   true,
 	}
 	for _, opt := range opts {
 		if err := opt(&cfg); err != nil {
@@ -326,6 +328,7 @@ func Build(opts ...Option) (*Stack, error) {
 		limitOverrides:     cfg.limits,
 		limitBaseline:      cfg.baseline,
 		hasLimitBaseline:   cfg.hasBaseline,
+		tokenBoundary:      cfg.tokenBoundary,
 		recovery:           cfg.recovery,
 		stores:             cfg.stores,
 		tenant:             cfg.tenant,

@@ -168,6 +168,7 @@ type config struct {
 	limits             map[string]types.RunLimits
 	baseline           types.RunLimits
 	hasBaseline        bool
+	tokenBoundary      bool
 	recovery           map[string]runtime.Runtime
 	stores             stores.Stores
 	redactor           types.Redactor
@@ -485,6 +486,17 @@ func WithPinnedManifest(m types.PinnedManifest) Option {
 func SequentialTools() Option {
 	return func(c *config) error {
 		c.sequentialTools = true
+		return nil
+	}
+}
+
+// WithTokenBoundary installs or drops the automatic token boundary checks
+// a sub-flow call boundary performs against the tree token total. It is
+// on unless a preset opts out; a caller who re-composes limit middleware
+// keeps its enforcement either way.
+func WithTokenBoundary(enabled bool) Option {
+	return func(c *config) error {
+		c.tokenBoundary = enabled
 		return nil
 	}
 }

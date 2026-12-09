@@ -16,6 +16,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 - `Stack.Maintain` sweeps session retention by tenant, expires eligible events and evicts finished runs. Stores can opt in to retention listing, purging, eviction and event expiry. Hosts own scheduling and backend upkeep.
 - `Stack.Close` releases stack process state after a successful `Shutdown`. Closed stacks still refuse new runs.
+- `RunLimits.MaxTotalTokens` caps measured usage across a run tree without relying on prices. The limit steps warn at the soft threshold and abort above the cap. `MemoryRuns` preserves the spend across suspension and resume.
 
 #### Fixed
 
@@ -29,6 +30,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `Extract` and `Quarantine` check the effective schema before typed decode on both response paths. Repairs decode into fresh values and never return failed payloads. `Partial` validates parsed values; `PartialView` remains unvalidated.
 - Numeric enum tags on numeric fields produce JSON numbers in derived schemas. Extraction compares numbers without rounding, so adjacent large integers remain distinct.
 - Extraction and titles honor `FinishRefusal` without decoding or repairing the payload. JSON refusals record one `gohan.model.refusal_as_json` count per invocation.
+- OpenAI cached input and cache writes count once in usage-based budgets.
 
 ### Integrations (separate modules)
 

@@ -141,6 +141,34 @@ func TestLimits(t *testing.T) {
 			}
 		})
 
+		t.Run("token budget abort", func(t *testing.T) {
+			st := chains.NewLimitsState()
+			turn := gohantest.ToolCall("echo", map[string]string{"in": "1"}).WithUsage(types.Usage{InputTokens: 300, OutputTokens: 100})
+			spend := gohantest.NewScriptedModel(profile, turn, turn, turn)
+			m := &mwModel{inner: spend, ledger: st, mw: limit.Limits(
+				types.RunLimits{MaxTurns: 10, MaxToolCalls: 10, MaxCost: 1e9, MaxWallClock: time.Minute, SoftRatio: 0.8, MaxTotalTokens: 1000},
+				types.Pricing{Input: 1, Output: 1},
+			)}
+			tool := &waitTool{wait: waitFor(0)}
+			evs, err := limitsRun(t, m, []types.Tool{tool})
+			var over *types.LimitExceededError
+			if !errors.As(err, &over) || over.Limit != "MaxTotalTokens" {
+				t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxTotalTokens}, events %v", err, evs)
+			}
+			if over.Value != 1200 {
+				t.Fatalf("abort value = %v, want the tree total 1200", over.Value)
+			}
+			if m.calls != 3 {
+				t.Fatalf("provider calls = %d, want 3", m.calls)
+			}
+			if calls := tool.calls.Load(); calls != 2 {
+				t.Fatalf("tool calls = %d, want the abort to stop the third tool call", calls)
+			}
+			if got := st.Tokens(); got != 1200 {
+				t.Fatalf("tokens = %d, want 1200", got)
+			}
+		})
+
 		t.Run("wall clock", func(t *testing.T) {
 			st := chains.NewLimitsState()
 			tool := &mwTool{inner: &waitTool{wait: waitFor(50 * time.Millisecond)}, ledger: st, mw: limit.ToolLimits(

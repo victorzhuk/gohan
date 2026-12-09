@@ -299,7 +299,23 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 	// and a child re-suspension re-suspends the parent with the child's
 	// new token. Any other failure abandons the run closed.
 	var chainSig *types.SuspendError
+	var chainLedger *chains.LimitsState
 	if cp != nil && cp.Child != "" {
+		// A chained decision resumes the child attached to the parent's
+		// tally: the child branches this ledger, sees the upstream total
+		// at its admission and settlement, and its spend reaches this
+		// tree once.
+		if cfg, ok := s.resolvedNative(run.Flow); ok {
+			chainLedger = chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry), chains.WithSeedTokens(run.Tokens))
+			if env != nil && env.Budget != nil {
+				childCtx = types.WithRunBudget(childCtx, types.RunBudget(*env.Budget))
+				if env.Budget.WallClock > 0 {
+					chainLedger.InheritWall(env.Budget.WallClock, time.Now())
+				}
+			}
+			childCtx = chains.WithLimitsState(childCtx, chainLedger)
+			childCtx = chains.WithRunLimits(childCtx, cfg.limits)
+		}
 		sig, cerr := s.recoverChainedDecision(ctx, childCtx, run, &st, cp, in)
 		if cerr != nil {
 			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, cerr))
@@ -397,7 +413,7 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		if st.Foreign != nil {
 			ctx = withForeignProgress(ctx, st.Foreign)
 		}
-		fctx, frt, fag, fled, ferr := s.foreignAgentRun(ctx, run.SessionID, run.Flow, hist, run.Cost, nil)
+		fctx, frt, fag, fled, ferr := s.foreignAgentRun(ctx, run.SessionID, run.Flow, hist, run.Cost, run.Tokens, nil)
 		if ferr != nil {
 			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, ferr))
 		}
@@ -405,6 +421,9 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		fag.Save = s.stores.Checkpoints.Put
 		ag, rt = fag, frt
 		opts = append(opts, WithLifecycleLedger(fled))
+		if env != nil {
+			fled.RestoreWarnings(env.TokenWarnings)
+		}
 		lc = NewLifecycle(opts...)
 	} else if cfg, ok := s.resolvedNative(run.Flow); ok {
 		// A registered native flow re-drives through the governed path built
@@ -412,19 +431,25 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		// and reservation seam, and a ledger seeded from what the run record
 		// reports as spent. The re-drive can suspend again through the same
 		// effects a live run uses.
-		ledger := chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry))
+		ledger := chainLedger
+		if ledger == nil {
+			ledger = chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry), chains.WithSeedTokens(run.Tokens))
+		}
 		if env != nil && env.Budget != nil {
 			// The checkpointed budget survives recovery: the re-drive
 			// continues under the wall clock its parent still granted,
-			// the way Resume re-issues it, and the lifecycle receives
-			// the branched ledger.
+			// the way Resume re-issues it, and the ledger carries the cap
+			// in place so the tally the chain charged survives.
 			ctx = types.WithRunBudget(ctx, types.RunBudget(*env.Budget))
 			if env.Budget.WallClock > 0 {
-				ledger = ledger.BranchInherited(env.Budget.WallClock, time.Now())
+				ledger.InheritWall(env.Budget.WallClock, time.Now())
 			}
 		}
 		ctx = chains.WithLimitsState(ctx, ledger)
 		ctx = chains.WithRunLimits(ctx, cfg.limits)
+		if env != nil {
+			ledger.RestoreWarnings(env.TokenWarnings)
+		}
 		var hist stores.History
 		if s.stores.SessionLog != nil {
 			if h, err := s.stores.SessionLog.Load(ctx, run.SessionID); err == nil {

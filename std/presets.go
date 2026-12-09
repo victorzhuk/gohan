@@ -45,6 +45,11 @@ type Preset struct {
 	// without one, a hand-built literal, admits through a registry each
 	// Options call creates.
 	bulkhead func(profile types.ModelProfile, credentialID string, next types.ModelFunc) types.ModelFunc
+
+	// noLimits marks a WithoutLimits copy: Options drops the automatic
+	// token boundary checks with the limit step, while a caller's
+	// re-composed limit middleware stays in force.
+	noLimits bool
 }
 
 // Interactive bundles the low-latency class.
@@ -99,6 +104,7 @@ func (p Preset) WithoutLimits() Preset {
 		ch = append(ch, s)
 	}
 	p.ToolChain = ch
+	p.noLimits = true
 	return p
 }
 
@@ -155,6 +161,9 @@ func Defaults() []gohan.Option {
 // composes it.
 func (p Preset) Options() []gohan.Option {
 	opts := append(Defaults(), gohan.WithPrompts(p.Prompts))
+	if p.noLimits {
+		opts = append(opts, gohan.WithTokenBoundary(false))
+	}
 	if mw, ok := p.LimitsMiddleware(); ok {
 		admit := p.bulkhead
 		if admit == nil {

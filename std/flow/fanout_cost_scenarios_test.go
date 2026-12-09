@@ -26,16 +26,31 @@ type costEntry struct {
 	cost  float64
 }
 
-var _ stores.RunCostRecorder = (*costRecorder)(nil)
+var (
+	_ stores.RunCostRecorder  = (*costRecorder)(nil)
+	_ stores.RunSpendRecorder = (*costRecorder)(nil)
+)
 
 func (c *costRecorder) RecordCost(ctx context.Context, l stores.Lease, cost float64) error {
 	if err := c.MemoryRuns.RecordCost(ctx, l, cost); err != nil {
 		return err
 	}
+	c.record(l.RunID, cost)
+	return nil
+}
+
+func (c *costRecorder) RecordSpend(ctx context.Context, l stores.Lease, cost float64, tokens int64) error {
+	if err := c.MemoryRuns.RecordSpend(ctx, l, cost, tokens); err != nil {
+		return err
+	}
+	c.record(l.RunID, cost)
+	return nil
+}
+
+func (c *costRecorder) record(runID string, cost float64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries = append(c.entries, costEntry{runID: l.RunID, cost: cost})
-	return nil
+	c.entries = append(c.entries, costEntry{runID: runID, cost: cost})
 }
 
 func hasCost(costs map[float64]bool, want float64) bool {

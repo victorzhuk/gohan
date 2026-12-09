@@ -4465,6 +4465,91 @@
     "origin": "repair-native-run-limits",
     "title": "tool scheduler respects resolved cap"
   },
+  "limits.token-budget-negative-rejected": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "negative token bound rejected"
+  },
+  "limits.token-budget-unset": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "unset token bound stays unbounded"
+  },
+  "limits.token-budget-baseline-zero": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "named zero never inherits a positive token baseline"
+  },
+  "limits.token-budget-abort": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "token budget aborts the run"
+  },
+  "limits.token-budget-counts-cache": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "cache tokens count toward the budget"
+  },
+  "limits.token-budget-tree": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "token budget spans the run tree"
+  },
+  "limits.token-budget-overlap": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "provider and cache-mark overlap counts once"
+  },
+  "limits.token-budget-warning-scope": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "warning scope and threshold equality"
+  },
+  "limits.token-budget-warning-relay": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "child token warning reaches the parent stream"
+  },
+  "limits.token-budget-equality": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "exact cap allows the next call"
+  },
+  "limits.token-budget-precheck": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "both prechecks refuse an over-budget tree"
+  },
+  "limits.token-budget-recipe-settlement": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "recipe repair settles once"
+  },
+  "limits.token-budget-failed-attempt": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "failed attempt settles its reported usage"
+  },
+  "limits.token-budget-redirect-pricing": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "native redirect prices at the successor"
+  },
+  "limits.token-budget-hedge-loser": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "hedge loser counts once"
+  },
+  "limits.token-budget-recovery-seed": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "recovery seeds spent tokens"
+  },
+  "limits.token-budget-optout": {
+    "capability": "limits",
+    "origin": "add-run-token-budget",
+    "title": "opt-out leaves the token bound unenforced"
+  },
   "subflows.overlapping-wave-tree-cap": {
     "capability": "subflows",
     "origin": "repair-native-run-limits",

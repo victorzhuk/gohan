@@ -7,8 +7,9 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-// Defaults for the fields a preset may leave zero. MaxCost, MaxSandboxSeconds
-// and ConsumerStall have no default: zero stays unbounded.
+// Defaults for the fields a preset may leave zero. MaxCost,
+// MaxSandboxSeconds, ConsumerStall and MaxTotalTokens have no default:
+// zero stays unbounded.
 const (
 	defaultMaxTurns     = 20
 	defaultMaxToolCalls = 50
@@ -20,9 +21,10 @@ const (
 // WithLimits installs the run limits for one flow. The last entry for the
 // same flow wins, and a named entry overrides the installed baseline
 // regardless of option order. A zero field in the entry inherits the
-// baseline, except MaxCost, MaxSandboxSeconds and ConsumerStall, where zero
-// stays unbounded. A registered flow with no entry and no baseline fails
-// Build, because unbounded runs are never implicit.
+// baseline, except MaxCost, MaxSandboxSeconds, ConsumerStall and
+// MaxTotalTokens, where zero stays unbounded. A registered flow with no
+// entry and no baseline fails Build, because unbounded runs are never
+// implicit.
 func WithLimits(flow string, limits types.RunLimits) Option {
 	return func(c *config) error {
 		if c.limits == nil {
@@ -51,8 +53,8 @@ func WithLimitBaseline(baseline types.RunLimits) Option {
 // MaxTurns, MaxToolCalls, MaxWallClock, SoftRatio, MaxDepth,
 // MaxParallelChildren, MaxParallelTools or MaxBlobBytes inherits the
 // baseline, and a still-zero value takes the documented default; zero
-// MaxCost, MaxSandboxSeconds and ConsumerStall stays unbounded and never
-// inherits. Without an override the baseline stands under the same
+// MaxCost, MaxSandboxSeconds, ConsumerStall and MaxTotalTokens stays
+// unbounded and never inherits. Without an override the baseline stands under the same
 // defaults. A flow with neither, or an all-zero named set without a
 // baseline, fails before defaulting. Negatives and a SoftRatio outside
 // [0, 1] always fail naming the flow.
@@ -143,6 +145,8 @@ func rejectInvalidLimits(flow string, l types.RunLimits) error {
 		return fmt.Errorf("gohan: flow %q: MaxSandboxSeconds %g: value must not be negative", flow, l.MaxSandboxSeconds)
 	case l.MaxBlobBytes < 0:
 		return fmt.Errorf("gohan: flow %q: MaxBlobBytes %d: value must not be negative", flow, l.MaxBlobBytes)
+	case l.MaxTotalTokens < 0:
+		return fmt.Errorf("gohan: flow %q: MaxTotalTokens %d: value must not be negative", flow, l.MaxTotalTokens)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -236,6 +237,77 @@ func fullLimits(turns int, cost float64) types.RunLimits {
 	}
 }
 
+// tokenToolTurn answers every call with one tool call carrying usage, so a
+// run only ends at a limit.
+func tokenToolTurn(usage types.Usage) types.ModelFunc {
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		return func(yield func(types.ModelChunk, error) bool) {
+			yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &types.ToolUse{
+				ID: "c1", Name: "echo", Args: jsontext.Value(`{}`),
+			}}, nil)
+			yield(types.ModelChunk{Finish: types.FinishToolUse, Usage: &usage}, nil)
+		}
+	}
+}
+
+type tokenCountingTool struct{ calls atomic.Int64 }
+
+func (t *tokenCountingTool) Spec() types.ToolSpec {
+	return types.ToolSpec{Name: "echo", Effect: types.ReadOnly}
+}
+
+func (t *tokenCountingTool) Call(context.Context, jsontext.Value) (types.ToolResult, error) {
+	t.calls.Add(1)
+	return types.ToolResult{Content: []types.Block{types.Text{Text: "echoed"}}, Outcome: types.Succeeded}, nil
+}
+
+// tokenWarningProbe records the ledger warnings visible at each provider
+// boundary before the call runs.
+type tokenWarningProbe struct {
+	fn      types.ModelFunc
+	calls   atomic.Int64
+	mu      sync.Mutex
+	atEntry [][]types.LimitWarning
+}
+
+func (m *tokenWarningProbe) Profile() types.ModelProfile {
+	return types.ModelProfile{
+		Name: "scenario",
+		Caps: types.Caps{Tools: true, ParallelTools: true, Streaming: true},
+	}
+}
+
+func (m *tokenWarningProbe) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	m.calls.Add(1)
+	var seen []types.LimitWarning
+	if st, ok := chains.LimitsStateFrom(ctx); ok {
+		seen = st.Warnings()
+	}
+	m.mu.Lock()
+	m.atEntry = append(m.atEntry, seen)
+	m.mu.Unlock()
+	return m.fn(ctx, req)
+}
+
+func (m *tokenWarningProbe) warningsAtEntry() [][]types.LimitWarning {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([][]types.LimitWarning(nil), m.atEntry...)
+}
+
+// tokenPricedPreset carries the limit step the token bound enforces through,
+// priced so a charged call is observable in cost.
+func tokenPricedPreset() std.Preset {
+	l := fullLimits(8, 0)
+	return std.Preset{
+		Name:      "token-priced",
+		Prompts:   std.DefaultPrompts,
+		ToolChain: chains.ToolChain{{Name: "limits", Kind: chains.KindLimit, Use: limit.ToolLimits(l)}},
+		Limits:    l,
+		Pricing:   types.Pricing{Input: 1, Output: 1},
+	}
+}
+
 func TestLimitResolutionScenarios(t *testing.T) {
 	t.Run("limits.override-option-order", func(t *testing.T) {
 		override := fullLimits(3, 0)
@@ -396,6 +468,240 @@ func TestLimitResolutionScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("limits.token-budget-negative-rejected", func(t *testing.T) {
+		badNamed := fullLimits(3, 0)
+		badNamed.MaxTotalTokens = -1
+		model := &scenarioModel{fn: toolLoopTurn(nil)}
+		opts := []gohan.Option{
+			scenarioStores(),
+			gohan.WithModels(model),
+			gohan.WithNativeAgent(scenarioNative("chat", noopScenarioTool{})),
+		}
+		opts = append(opts, std.Agentic().Options()...)
+		opts = append(opts, gohan.WithLimits("chat", badNamed))
+		if _, err := gohan.Build(opts...); err == nil ||
+			!strings.Contains(err.Error(), "chat") || !strings.Contains(err.Error(), "MaxTotalTokens") {
+			t.Fatalf("named negative bound error = %v, want the flow and field named", err)
+		}
+		if calls := model.calls.Load(); calls != 0 {
+			t.Fatalf("provider calls = %d, want 0 before any run", calls)
+		}
+
+		badBaseline := fullLimits(3, 0)
+		badBaseline.MaxTotalTokens = -1
+		model = &scenarioModel{fn: toolLoopTurn(nil)}
+		opts = []gohan.Option{
+			scenarioStores(),
+			gohan.WithModels(model),
+			gohan.WithNativeAgent(scenarioNative("chat", noopScenarioTool{})),
+		}
+		opts = append(opts, std.Agentic().Options()...)
+		opts = append(opts, gohan.WithLimitBaseline(badBaseline))
+		if _, err := gohan.Build(opts...); err == nil ||
+			!strings.Contains(err.Error(), "chat") || !strings.Contains(err.Error(), "MaxTotalTokens") {
+			t.Fatalf("baseline negative bound error = %v, want the flow and field named", err)
+		}
+		if calls := model.calls.Load(); calls != 0 {
+			t.Fatalf("provider calls = %d, want 0 before any run", calls)
+		}
+	})
+
+	t.Run("limits.token-budget-unset", func(t *testing.T) {
+		usage := types.Usage{InputTokens: 5_000_000, OutputTokens: 5_000_000}
+		model := &scenarioModel{fn: func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "done"}, nil)
+				yield(types.ModelChunk{Finish: types.FinishStop, Usage: &usage}, nil)
+			}
+		}}
+		var settled atomic.Int64
+		probe := func(next types.ModelFunc) types.ModelFunc {
+			return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(yield func(types.ModelChunk, error) bool) {
+					for chunk, err := range next(ctx, req) {
+						if !yield(chunk, err) {
+							return
+						}
+					}
+					if st, ok := chains.LimitsStateFrom(ctx); ok {
+						settled.Store(st.TreeTokens())
+					}
+				}
+			}
+		}
+		var logBuf bytes.Buffer
+		opts := []gohan.Option{
+			scenarioStores(),
+			gohan.WithModels(model),
+			gohan.WithModelMiddleware(probe),
+			gohan.WithLogger(slog.New(slog.NewTextHandler(&logBuf, nil))),
+			gohan.WithNativeAgent(scenarioNative("chat", noopScenarioTool{})),
+		}
+		// No named entry: the preset baseline is the only source of the
+		// token bound, so a positive baseline cannot hide behind a zero.
+		opts = append(opts, std.Agentic().Options()...)
+		stack := scenarioBuild(t, opts...)
+		if ex := stack.Explain("chat"); ex.Limits.MaxTotalTokens != 0 {
+			t.Fatalf("unset token bound resolved to %d, want 0", ex.Limits.MaxTotalTokens)
+		}
+		res := scenarioCollect(scenarioConversation(t, stack, "chat").Send(scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go")))
+		if res.err != nil {
+			t.Fatalf("send: %v", res.err)
+		}
+		done, ok := scenarioDone(res.evs)
+		if !ok || done.Reason != types.StopCompleted {
+			t.Fatalf("run ended done=%v ok=%v, want normal completion", done, ok)
+		}
+		if calls := model.calls.Load(); calls != 1 {
+			t.Fatalf("provider calls = %d, want the single settling turn", calls)
+		}
+		if got := settled.Load(); got != 10_000_000 {
+			t.Fatalf("settled tokens = %d, want the full response 10000000", got)
+		}
+		for _, ev := range res.evs {
+			if w, ok := ev.(types.LimitWarning); ok {
+				t.Fatalf("unbounded run warned on %+v", w)
+			}
+		}
+		var warns []string
+		for _, line := range strings.Split(strings.TrimRight(logBuf.String(), "\n"), "\n") {
+			if strings.Contains(line, "level=WARN") {
+				warns = append(warns, line)
+			}
+		}
+		if len(warns) != 1 {
+			t.Fatalf("build log warned %d times, want one unbounded-cost warn: %q", len(warns), logBuf.String())
+		}
+		if !strings.Contains(warns[0], "run cost limit is unbounded") {
+			t.Fatalf("warn %q does not name the unbounded cost limit", warns[0])
+		}
+	})
+
+	t.Run("limits.token-budget-baseline-zero", func(t *testing.T) {
+		baseline := fullLimits(8, 0)
+		baseline.MaxTotalTokens = 1000
+		named := fullLimits(2, 0)
+		presetOpts := std.Interactive().Options()
+		baseOpt := gohan.WithLimitBaseline(baseline)
+		namedOpt := gohan.WithLimits("chat", named)
+
+		first := append(append([]gohan.Option{}, presetOpts...), baseOpt)
+		first = append(first, namedOpt)
+		second := append([]gohan.Option{namedOpt}, presetOpts...)
+		second = append(second, baseOpt)
+		for i, opts := range [][]gohan.Option{first, second} {
+			model := &scenarioModel{fn: tokenToolTurn(types.Usage{InputTokens: 2000})}
+			all := []gohan.Option{
+				scenarioStores(),
+				gohan.WithModels(model),
+				gohan.WithNativeAgent(scenarioNative("chat", noopScenarioTool{})),
+				gohan.WithNativeAgent(scenarioNative("other", noopScenarioTool{})),
+			}
+			all = append(all, opts...)
+			stack := scenarioBuild(t, all...)
+			if ex := stack.Explain("chat"); ex.Limits.MaxTotalTokens != 0 {
+				t.Fatalf("order %d: explain token bound = %d, want the named zero", i, ex.Limits.MaxTotalTokens)
+			}
+			if ex := stack.Explain("other"); ex.Limits.MaxTotalTokens != 1000 {
+				t.Fatalf("order %d: unnamed flow token bound = %d, want the baseline 1000", i, ex.Limits.MaxTotalTokens)
+			}
+			res := scenarioCollect(scenarioConversation(t, stack, "chat").Send(scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go")))
+			if res.err != nil {
+				t.Fatalf("order %d: send: %v", i, res.err)
+			}
+			done, ok := scenarioDone(res.evs)
+			if !ok || done.Reason != types.StopLimit {
+				t.Fatalf("order %d: run ended done=%v ok=%v, want the MaxTurns StopLimit", i, done, ok)
+			}
+			if calls := model.calls.Load(); calls != 2 {
+				t.Fatalf("order %d: provider calls = %d, want 2 at MaxTurns", i, calls)
+			}
+		}
+	})
+
+	t.Run("limits.token-budget-optout", func(t *testing.T) {
+		named := fullLimits(4, 0)
+		named.MaxTotalTokens = 1000
+		opted := std.Interactive().WithoutLimits()
+		model := &scenarioModel{fn: toolLoopTurn(&types.Usage{InputTokens: 2000})}
+		var settledTokens atomic.Int64
+		var sawLedger atomic.Bool
+		observe := func(next types.ModelFunc) types.ModelFunc {
+			return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(yield func(types.ModelChunk, error) bool) {
+					st, hasLedger := chains.LimitsStateFrom(ctx)
+					for chunk, err := range next(ctx, req) {
+						if !yield(chunk, err) {
+							return
+						}
+					}
+					if hasLedger {
+						sawLedger.Store(true)
+						settledTokens.Store(st.TreeTokens())
+					}
+				}
+			}
+		}
+		opts := []gohan.Option{
+			scenarioStores(),
+			gohan.WithModels(model),
+			gohan.WithNativeAgent(scenarioNative("chat", noopScenarioTool{})),
+			gohan.WithModelMiddleware(observe),
+		}
+		opts = append(opts, opted.Options()...)
+		opts = append(opts, gohan.WithLimits("chat", named))
+		stack := scenarioBuild(t, opts...)
+		ex := stack.Explain("chat")
+		if ex.Limits.MaxTotalTokens != 1000 {
+			t.Fatalf("explain token bound = %d, want the resolved 1000", ex.Limits.MaxTotalTokens)
+		}
+		for _, s := range append(append([]chains.StepInfo{}, ex.Steps...), ex.ToolSteps...) {
+			if s.Kind == chains.KindLimit {
+				t.Fatalf("step %q kept a limit step after WithoutLimits", s.Name)
+			}
+		}
+		res := scenarioCollect(scenarioConversation(t, stack, "chat").Send(scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go")))
+		if res.err != nil {
+			t.Fatalf("send: %v", res.err)
+		}
+		done, ok := scenarioDone(res.evs)
+		if !ok || done.Reason == types.StopLimit {
+			t.Fatalf("run ended done=%v ok=%v, want a non-limit Done", done, ok)
+		}
+		if done.Cost != 0 {
+			t.Fatalf("done cost = %g, want no settlement without a limit step", done.Cost)
+		}
+		if !sawLedger.Load() {
+			t.Fatal("the run carried no ledger, the zero-spend check read nothing")
+		}
+		if spent := settledTokens.Load(); spent != 0 {
+			t.Fatalf("settled tokens = %d, want zero spend without a limit step", spent)
+		}
+		for _, ev := range res.evs {
+			if w, ok := ev.(types.LimitWarning); ok {
+				t.Fatalf("opted-out run warned on %+v", w)
+			}
+		}
+		boundary := gohan.FlowFunc[boundaryIn, boundaryOut]("boundary", func(ctx context.Context, _ boundaryIn) (boundaryOut, error) {
+			return boundaryOut{}, nil
+		}, gohan.AllowAnonymousFlow())
+		boundaryTool, err := stack.FlowAsTool("boundary", boundary, gohan.WithDescription("boundary"), gohan.WithChildEffect(types.ReadOnly))
+		if err != nil {
+			t.Fatalf("boundary as tool: %v", err)
+		}
+		ledger := chains.NewLimitsState()
+		ledger.Charge(types.Usage{InputTokens: 1200}, types.Pricing{})
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{
+			RunID:     "run-chat",
+			RootRunID: "run-chat",
+			SessionID: "s1",
+			Flow:      "chat",
+		}), ledger)
+		if _, err := boundaryTool.Call(ctx, nil); err != nil {
+			t.Fatalf("boundary call: %v", err)
+		}
+	})
+
 	t.Run("limits.parallel-tools-resolved", func(t *testing.T) {
 		barrier := newBarrierTool(2)
 		model := &scenarioModel{fn: sixToolTurn()}
@@ -421,6 +727,77 @@ func TestLimitResolutionScenarios(t *testing.T) {
 		}
 		if peak := barrier.peak.Load(); peak != 2 {
 			t.Fatalf("peak concurrent tools = %d, want the resolved cap 2", peak)
+		}
+	})
+}
+
+type boundaryIn struct{}
+
+type boundaryOut struct{}
+
+func TestTokenBudgetScenarios(t *testing.T) {
+	t.Run("limits.token-budget-abort", func(t *testing.T) {
+		model := &tokenWarningProbe{fn: tokenToolTurn(types.Usage{InputTokens: 300, OutputTokens: 100})}
+		tool := &tokenCountingTool{}
+		named := fullLimits(8, 0)
+		named.MaxTotalTokens = 1000
+		preset := tokenPricedPreset()
+		opts := []gohan.Option{
+			scenarioStores(),
+			gohan.WithModels(model),
+			gohan.WithNativeAgent(scenarioNative("chat", tool)),
+		}
+		opts = append(opts, preset.Options()...)
+		opts = append(opts, gohan.WithLimits("chat", named))
+		stack := scenarioBuild(t, opts...)
+
+		var (
+			events  []types.Event
+			sendErr error
+		)
+		for ev, err := range scenarioConversation(t, stack, "chat").Send(
+			scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go"),
+		) {
+			if err != nil {
+				sendErr = err
+				break
+			}
+			events = append(events, ev)
+		}
+		var over *types.LimitExceededError
+		if !errors.As(sendErr, &over) || over.Limit != "MaxTotalTokens" {
+			t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxTotalTokens}", sendErr)
+		}
+		if over.Value != 1200 {
+			t.Fatalf("abort value = %g, want the tree total 1200", over.Value)
+		}
+		if calls := model.calls.Load(); calls != 3 {
+			t.Fatalf("provider calls = %d, want the abort after the third call", calls)
+		}
+		if calls := tool.calls.Load(); calls != 2 {
+			t.Fatalf("tool calls = %d, want the two calls before the abort", calls)
+		}
+		var public []types.LimitWarning
+		for _, ev := range events {
+			if w, ok := ev.(types.LimitWarning); ok {
+				public = append(public, w)
+			}
+		}
+		if len(public) != 1 || public[0].Limit != "MaxTotalTokens" || math.Abs(public[0].Ratio-0.8) > 1e-9 {
+			t.Fatalf("public warnings = %+v, want exactly one {MaxTotalTokens 0.8}", public)
+		}
+		entries := model.warningsAtEntry()
+		if len(entries) != 3 {
+			t.Fatalf("recorded %d provider boundaries, want 3", len(entries))
+		}
+		for i, warnings := range entries[:2] {
+			if len(warnings) != 0 {
+				t.Fatalf("warnings before call %d = %+v, want none", i+1, warnings)
+			}
+		}
+		warnings := entries[2]
+		if len(warnings) != 1 || warnings[0].Limit != "MaxTotalTokens" || math.Abs(warnings[0].Ratio-0.8) > 1e-9 {
+			t.Fatalf("warnings before the third call = %+v, want one {MaxTotalTokens 0.8}", warnings)
 		}
 	})
 }

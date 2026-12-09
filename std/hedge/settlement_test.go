@@ -3,6 +3,7 @@ package hedge_test
 import (
 	"context"
 	"iter"
+	"math"
 	"testing"
 	"time"
 
@@ -10,7 +11,23 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/hedge"
 	"github.com/victorzhuk/gohan/std/limit"
+	"github.com/victorzhuk/gohan/std/route"
 )
+
+// dispatchTarget routes a pinned hedge attempt to its named endpoint and
+// every other call to the primary.
+func dispatchTarget(primary types.ModelFunc, models ...types.Model) types.ModelFunc {
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		if name, ok := route.TargetFrom(ctx); ok {
+			for _, m := range models {
+				if m.Profile().Name == name {
+					return m.Generate(ctx, req)
+				}
+			}
+		}
+		return primary(ctx, req)
+	}
+}
 
 type stubModel struct {
 	prof types.ModelProfile
@@ -40,6 +57,96 @@ func collectSettled(seq iter.Seq2[types.ModelChunk, error]) ([]types.ModelChunk,
 		out = append(out, c)
 	}
 	return out, err
+}
+
+// A discarded hedge attempt charges once with its tokens counted, and the
+// serving attempt settles once at its own usage.
+func TestHedgeLoserTokens(t *testing.T) {
+	t.Run("limits.token-budget-hedge-loser", func(t *testing.T) {
+		pricing := types.Pricing{Input: 0.01, Output: 0.02}
+		loserUsage := types.Usage{InputTokens: 10, OutputTokens: 5}
+		winnerUsage := types.Usage{InputTokens: 20, OutputTokens: 5}
+		primary := &stubModel{
+			prof: streaming("a", pricing),
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &loserUsage}, nil) {
+					return
+				}
+				<-ctx.Done()
+			},
+		}
+		standby := &stubModel{
+			prof: streaming("b", pricing),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "ok", Usage: &winnerUsage}, nil)
+			},
+		}
+		hedgeMW := hedge.New(hedge.HedgePolicy{
+			Targets: func() []types.Model { return []types.Model{primary, standby} },
+			After:   20 * time.Millisecond,
+		})
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
+		chunks, err := collectSettled(mw(hedgeMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, types.ModelRequest{}))
+		if err != nil {
+			t.Fatalf("err = %v, want a clean stream", err)
+		}
+		if len(chunks) != 1 || chunks[0].Delta != "ok" {
+			t.Fatalf("chunks = %v, want the standby's chunk", chunks)
+		}
+		want := chains.UsageCost(loserUsage, pricing) + chains.UsageCost(winnerUsage, pricing)
+		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("cost = %v, want %v", got, want)
+		}
+		if got := st.Tokens(); got != 40 {
+			t.Fatalf("tokens = %d, want 40", got)
+		}
+	})
+
+	t.Run("loser_mark_folds_additively", func(t *testing.T) {
+		pricing := types.Pricing{Input: 0.01, CachedInput: 0.005, Output: 0.02}
+		// Both attempts serve the same marked request, so each settlement
+		// folds the same mark once.
+		usage := types.Usage{InputTokens: 5, OutputTokens: 10}
+		primary := &stubModel{
+			prof: streaming("a", pricing),
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &usage}, nil) {
+					return
+				}
+				<-ctx.Done()
+			},
+		}
+		standby := &stubModel{
+			prof: streaming("b", pricing),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "ok", Usage: &usage}, nil)
+			},
+		}
+		hedgeMW := hedge.New(hedge.HedgePolicy{
+			Targets: func() []types.Model { return []types.Model{primary, standby} },
+			After:   20 * time.Millisecond,
+		})
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		st := chains.NewLimitsState()
+		req := chains.Mark(types.ModelRequest{}, chains.Outcome{Hit: true, Tokens: 100})
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
+		if _, err := collectSettled(mw(hedgeMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, req)); err != nil {
+			t.Fatalf("err = %v, want a clean stream", err)
+		}
+		// The raw usage is disjoint from the prefix the mark names: the
+		// fold adds the cached category on top of the reported counts,
+		// and the mark never moves tokens out of the input count.
+		folded := types.Usage{InputTokens: 5, CachedInputTokens: 100, OutputTokens: 10}
+		want := 2 * chains.UsageCost(folded, pricing)
+		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("cost = %v, want the folded loser plus the settled winner %v", got, want)
+		}
+		if got := st.Tokens(); got != 230 {
+			t.Fatalf("tokens = %d, want two folded 115 settlements", got)
+		}
+	})
 }
 
 // The documented composition settles the winner once: the limit step

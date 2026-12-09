@@ -28,9 +28,12 @@ func TestChildRelayablePayloads(t *testing.T) {
 		want bool
 	}{
 		{"max cost ratio", types.LimitWarning{Limit: "MaxCost", Ratio: 0.5}, true},
-		{"another limit", types.LimitWarning{Limit: "MaxTurns", Ratio: 0.5}, false},
+		{"another limit", types.LimitWarning{Limit: "MaxTurns", Ratio: 0.5}, true},
+		{"token budget ratio", types.LimitWarning{Limit: "MaxTotalTokens", Ratio: 0.8}, true},
 		{"nan ratio", types.LimitWarning{Limit: "MaxCost", Ratio: math.NaN()}, false},
 		{"infinite ratio", types.LimitWarning{Limit: "MaxCost", Ratio: math.Inf(1)}, false},
+		{"nan ratio on another limit", types.LimitWarning{Limit: "MaxTotalTokens", Ratio: math.NaN()}, false},
+		{"infinite ratio on another limit", types.LimitWarning{Limit: "MaxTotalTokens", Ratio: math.Inf(1)}, false},
 		{"child text", types.TextDelta{Delta: "child args secret"}, false},
 		{"child done", types.Done{}, false},
 	}

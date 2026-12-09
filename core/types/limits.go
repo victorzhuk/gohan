@@ -3,8 +3,8 @@ package types
 import "time"
 
 // RunLimits bounds one flow's runs. A zero field takes its value from the
-// installed preset, except ConsumerStall, MaxCost and MaxSandboxSeconds,
-// where zero means unbounded.
+// installed preset, except ConsumerStall, MaxCost, MaxSandboxSeconds and
+// MaxTotalTokens, where zero means unbounded.
 type RunLimits struct {
 	MaxTurns     int
 	MaxToolCalls int
@@ -18,12 +18,18 @@ type RunLimits struct {
 	ConsumerStall       time.Duration
 	MaxSandboxSeconds   float64
 	MaxBlobBytes        int64
+
+	// MaxTotalTokens bounds the tokens the whole run tree charges, input,
+	// cached input, cache writes and output added up. It stands beside
+	// MaxCost because a cost bound depends on the profile's Pricing while
+	// the token total does not.
+	MaxTotalTokens int
 }
 
 // The run-limit presets. Every preset sets its own MaxTurns and
 // MaxToolCalls; fields they leave zero fall back to the defaults a
 // preset may leave zero (MaxBlobBytes) or stay unbounded (MaxCost,
-// MaxSandboxSeconds; ConsumerStall for Batch).
+// MaxSandboxSeconds, MaxTotalTokens; ConsumerStall for Batch).
 var (
 	InteractiveLimits = RunLimits{
 		ConsumerStall:       30 * time.Second,

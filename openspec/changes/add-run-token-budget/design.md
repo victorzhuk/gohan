@@ -1,0 +1,32 @@
+# Design
+
+## Context
+
+`LimitsState` charges each model call's `Usage` at message end through `UsageCost`, adds the spend to the run and the tree ledger, then `afterCharge` emits the soft warning and returns `*LimitExceededError{Limit: "MaxCost"}`. `ChargeModelCall` refuses the next call when the tree is already over, and `std/limit.ToolLimits` refuses a tool call on the same condition. Both live in limit steps: `WithoutLimits()` drops the model limit step and the tool-chain limits step, so no settlement happens at all. `MaxSandboxSeconds` follows the same per-tree pattern with its own tree ledger. ADR-0207 fixes the zero rules: `MaxCost`, `MaxSandboxSeconds` and `ConsumerStall` stay unbounded at zero and never inherit.
+
+Three properties of today's accounting bound the token work:
+
+- The limit step settles once per model call. Retries, fallbacks and the deprecated redirect run inside it, so a chunk is charged once however many endpoints served it. The hedge step charges a discarded attempt only when the inner chain did not meter it (`std/hedge/hedge.go`).
+- Settlement prices at the served profile: `Attempt.Serve` records it, and `settleUsage` swaps the pricing before charging. The redirect helper `deprecatedRoute` is shared by the native driver and `Stack.RecipeModel`, so successor pricing is one rule for both.
+- Usage categories are not disjoint at the adapter edge. OpenAI reports cached input inside `prompt_tokens`, and the adapter fills both `InputTokens` and `CachedInputTokens` from the total; under `CacheExplicit` it can also copy the cached count into `CacheWriteTokens`. Anthropic reports `input_tokens` without cache reads or creations. `ApplyCacheUsage` only fills an unreported category from the assembly cache mark.
+
+Recovery restores cost only: `NewLimitsStateSeeded` seeds `cost` from the run record's `Cost`, and `AccountingSnapshot` stores cost, not tokens.
+
+## Decisions
+
+- One field, `MaxTotalTokens int`. Separate input and output caps can be added later as new fields without changing this one. The name avoids `ModelOptions.MaxTokens`, which bounds one call's output.
+- Disjoint usage. `Usage.InputTokens` MUST exclude cached input and cache writes. Adapters normalize provider totals before filling it; the OpenAI mapping subtracts the cached detail, and under `CacheExplicit` also the cache-write count, from `prompt_tokens`. `ApplyCacheUsage` fills only a category the provider left at zero. Cost and tokens then read the same normalized record. An OpenAI cached call prices the cached prefix once, at the cached rate, instead of at both the input and cached rates. That correction is deliberate and listed in the release notes, not silent.
+- Counted tokens per call: `InputTokens + CachedInputTokens + CacheWriteTokens + OutputTokens`. Evaluation is after the cache fold, so the mark contributes the same tokens to cost and to the token total. Usage marked `Estimated` counts as reported.
+- Per tree, like `MaxCost` and `MaxSandboxSeconds`. Children spend against the tree total through a token tree ledger beside the cost ledger. `ChildLimits` and `RunBudget` do not change, so children have no fixed token share.
+- Settlement ownership. Tokens move inside `(*LimitsState).charge`, beside cost, in the same locked update of the run, tree and subtree ledgers. `settleUsage` in the `KindLimit` step is the only model-usage settlement. The recipe consumer and the usage recorder never charge. Normalization lives beside the arithmetic in `charge`, so the hedge loser charge counts and prices the same way as the step.
+- Enforcement mirrors `MaxCost` at the same three points: after the charge (`afterCharge`), before the next model call (`ChargeModelCall`), and before a tool call (`ToolLimits`). The value in the error is the tree total. A failed attempt that ends the step returns its own error; the overrun refuses the next model or tool call. A hard abort after a successful settlement replaces the payload.
+- Warning scope. The soft warning is tracked per limit name, once per run. A sibling run observes the shared tree ledger and emits its own warning at its own crossing. `childRelayable` grows from `MaxCost` to any finite `LimitWarning`, so a child's token warning reaches the parent stream with the limit name and ratio only.
+- Equality is allowed. The prechecks refuse only `>` the bound; reaching the bound exactly permits the next call, whose settlement may then abort.
+- Resolution follows ADR-0207: zero is unbounded and never inherits, including over a positive baseline installed by a preset or `WithLimitBaseline`; negative fails `Build` naming flow and field. `Build` keeps its single `MaxCost` warning and adds none for tokens. Presets leave the field zero.
+- Resume. The root run record stores the token tree total before suspension releases the lease. Resume and recovery restore it once. Every resumed descendant checks and charges the same token tree, without changing how cost is restored. The checkpoint preserves whether that run emitted a token warning.
+- Opt-out. `WithoutLimits()` removes the preset limit steps and the automatic `FlowAsTool` token check. A named limit stays visible in `Explain`. Explicitly composed steps still enforce it. Existing subflow cost checks stay unchanged.
+- Observation. `Done.Usage` stays per run. The tree total is observable in `LimitExceededError.Value`, the warning ratio, and the ledger's tree accessor; no new per-run field is added. The foreign path maps the same abort through the chain, so `limits.limits-under-foreign-backend` covers the new limit by reference, and the adk-go leg is tracked by `engines.adkgo-limits-foreign`.
+
+## Verification
+
+Each new scenario binds to a subtest named by its ID in `core` or `std/limit`, driven through `Stack` with a scripted model returning fixed `Usage`. The overlap scenario drives the OpenAI usage mapping and a cache-mark request through settlement. Continuation checks cover root resume, nested resume, recovery, and a repeated suspension after a token warning. The foreign backends run both legs: the eino flow under `limits.limits-under-foreign-backend` and the adk-go flow under `engines.adkgo-limits-foreign`. Run `task lint`, `task spec`, `task test` and `task api:check`. Review the exported-surface diff separately.

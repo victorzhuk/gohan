@@ -360,14 +360,14 @@ func (s *step) run(
 			if prof, ok := inner.Served(); ok {
 				price = prof.Pricing
 			}
-			s.charge(ctx, p.usage, price)
+			s.charge(ctx, req, p.usage, price)
 		}
 		if sec != nil && sec != winner {
 			price := sec.profile.Pricing
 			if prof, ok := secInner.Served(); ok {
 				price = prof.Pricing
 			}
-			s.charge(ctx, sec.usage, price)
+			s.charge(ctx, req, sec.usage, price)
 		}
 		if sink != nil {
 			n := 1
@@ -600,14 +600,15 @@ func (s *step) resolveAfter(extra []types.Model) time.Duration {
 }
 
 // charge prices one loser's last reported usage at its served endpoint's
-// pricing and records the run cost; without a ledger in the call context
-// or without reported usage it does nothing.
-func (s *step) charge(ctx context.Context, usage *types.Usage, p types.Pricing) {
+// pricing under the same request-aware cache folding the limit step
+// settles with, and records the run cost; without a ledger in the call
+// context or without reported usage it does nothing.
+func (s *step) charge(ctx context.Context, req types.ModelRequest, usage *types.Usage, p types.Pricing) {
 	st, ok := chains.LimitsStateFrom(ctx)
 	if !ok || usage == nil {
 		return
 	}
-	st.Charge(*usage, p)
+	st.Charge(chains.ApplyCacheUsage(*usage, req), p)
 	st.RecordCost(ctx)
 	if s.tel != nil {
 		_, done := s.tel.StartSpan(ctx, "model.hedge.loser", types.Attr{Key: MetricLoserUsage, Value: true})

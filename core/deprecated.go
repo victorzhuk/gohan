@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -84,8 +85,9 @@ func checkSuccessorOptions(flow string, opts types.ModelOptions, p types.ModelPr
 // without one the original ClassDeprecated error surfaces with no fallback
 // assistant message. A deprecation arriving after chunks surfaced never
 // reroutes: the original error surfaces instead of stitching two partial
-// streams.
-func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types.ModelFunc, successor types.ModelFunc) types.ModelFunc {
+// streams. The successor is recorded as the served profile before the call
+// settles, so the charge prices at its pricing.
+func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types.ModelFunc, successor types.ModelFunc, successorProfile types.ModelProfile) types.ModelFunc {
 	count := func(ctx context.Context, name string, attrs ...types.Attr) {
 		if tel != nil {
 			tel.Count(ctx, name, 1, attrs...)
@@ -118,6 +120,9 @@ func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types
 			count(ctx, metricDeprecatedRoute,
 				types.String(types.KeyModelProfile, profile.Name),
 				types.String("successor", profile.Successor))
+			if a, ok := chains.AttemptFrom(ctx); ok {
+				a.Serve(successorProfile)
+			}
 			successor(ctx, req)(yield)
 		}
 	}

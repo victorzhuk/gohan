@@ -74,6 +74,7 @@ type Run struct {
 	Seq            int64
 	Pending        []types.ToolUse
 	Cost           float64
+	Tokens         int64 // spent token total, cumulative across suspensions
 	ResultRef      string
 	StartedAt      time.Time
 	Heartbeat      time.Time

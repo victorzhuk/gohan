@@ -31,6 +31,7 @@ type chainModel struct {
 	profile string
 	steps   []types.ToolUse
 	final   string
+	usage   types.Usage
 }
 
 func (m *chainModel) Profile() types.ModelProfile {
@@ -49,12 +50,12 @@ func (m *chainModel) Generate(_ context.Context, req types.ModelRequest) iter.Se
 		}
 		if answered >= len(m.steps) {
 			yield(types.ModelChunk{Kind: types.DeltaText, Delta: m.final}, nil)
-			yield(types.ModelChunk{Finish: types.FinishStop}, nil)
+			yield(types.ModelChunk{Finish: types.FinishStop, Usage: &m.usage}, nil)
 			return
 		}
 		call := m.steps[answered]
 		yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &call}, nil)
-		yield(types.ModelChunk{Finish: types.FinishToolUse}, nil)
+		yield(types.ModelChunk{Finish: types.FinishToolUse, Usage: &m.usage}, nil)
 	}
 }
 
@@ -100,6 +101,7 @@ func (l *chainLeafTool) ran() []string {
 type chainFlow struct {
 	stack  *Stack
 	spec   string
+	adopt  bool
 	sessID atomic.Int64
 }
 
@@ -121,6 +123,9 @@ func (f *chainFlow) nextSession() string {
 // restarting its script per call.
 func (f *chainFlow) runSession(ctx context.Context) string {
 	if info, ok := types.RunInfoFrom(ctx); ok && info.SessionID != "" {
+		if f.adopt {
+			return info.SessionID
+		}
 		return info.SessionID + "-" + f.spec
 	}
 	return f.nextSession()
@@ -196,9 +201,15 @@ type chainHarness struct {
 // chainHarnessOpts tunes one fixture build: the root level's limits, the
 // budget bounds the leaf sub-flow call declares, and extra options for the
 // outer stack build (recovery runtime registrations and their peers).
+// adopt builds one stack per level, the stack whose call boundary starts
+// the child run, so a child conversation borrows that boundary row instead
+// of rooting its own tree.
 type chainHarnessOpts struct {
 	rootLimits  func(*types.RunLimits)
 	childLimits *types.ChildLimits
+	usage       types.Usage
+	adopt       bool
+	singleAsk   bool
 	outerOpts   []Option
 }
 
@@ -239,29 +250,17 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		WithLimits("mid", limits),
 		WithLimits("leaf", limits),
 	}
-	inner, err := testBuild(base...)
-	if err != nil {
-		t.Fatalf("build inner stack: %v", err)
-	}
 	// The flows bind their conversation stack after Build: the sub-flow
 	// tools exist before the native definitions resolve.
-	h.leafFlow = &chainFlow{spec: "leaf"}
-	h.midFlow = &chainFlow{spec: "mid"}
+	h.leafFlow = &chainFlow{spec: "leaf", adopt: o.adopt}
+	h.midFlow = &chainFlow{spec: "mid", adopt: o.adopt}
 	leafOpts := []SubflowOption{WithDescription("leaf flow"), WithChildEffect(types.ReadOnly)}
 	if o.childLimits != nil {
 		leafOpts = append(leafOpts, WithChildLimits(*o.childLimits))
 	}
-	leafTool, err := inner.FlowAsTool("leaf", h.leafFlow, leafOpts...)
-	if err != nil {
-		t.Fatalf("leaf flow as tool: %v", err)
-	}
-	midTool, err := inner.FlowAsTool("middle", h.midFlow, WithDescription("middle flow"), WithChildEffect(types.ReadOnly))
-	if err != nil {
-		t.Fatalf("middle flow as tool: %v", err)
-	}
 
 	leafAsks := []string{"book"}
-	if depth > 1 {
+	if depth > 1 && !o.singleAsk {
 		leafAsks = append(leafAsks, "confirm")
 	}
 	leafSteps := make([]types.ToolUse, 0, len(leafAsks))
@@ -279,35 +278,101 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		Name: "leaf",
 		Args: jsontext.Value(`{"ask":"` + leafAsks[0] + `"}`),
 	}}
-	leafModel := &chainModel{profile: "leaf-m", steps: leafSteps, final: "leaf done"}
-	midModel := &chainModel{profile: "mid-m", steps: midSteps, final: "mid done"}
-	buildOpts := append(append([]Option{}, base...), WithModels(leafModel, midModel),
-		WithNativeAgent(NativeSpec{
-			Request:  FlowRequest{Name: "leaf"},
-			Profile:  "leaf-m",
-			Tools:    []types.Tool{h.leaf},
-			Assemble: chainAssemble,
-		}),
-		WithNativeAgent(NativeSpec{
+	leafModel := &chainModel{profile: "leaf-m", steps: leafSteps, final: "leaf done", usage: o.usage}
+	midModel := &chainModel{profile: "mid-m", steps: midSteps, final: "mid done", usage: o.usage}
+	leafSpec := NativeSpec{
+		Request:  FlowRequest{Name: "leaf"},
+		Profile:  "leaf-m",
+		Tools:    []types.Tool{h.leaf},
+		Assemble: chainAssemble,
+	}
+	midSpec := func(leafTool types.Tool) NativeSpec {
+		return NativeSpec{
 			Request:  FlowRequest{Name: "mid"},
 			Profile:  "mid-m",
 			Tools:    []types.Tool{leafTool},
 			Assemble: chainAssemble,
-		}),
-	)
+		}
+	}
+	var rootModel *chainModel
+	var rootSpec func(midTool types.Tool) NativeSpec
 	if depth > 1 {
-		rootModel := &chainModel{
+		rootModel = &chainModel{
 			profile: "root-m",
 			steps:   []types.ToolUse{{ID: "r1", Name: "middle", Args: jsontext.Value(`{"ask":"go"}`)}},
 			final:   "root done",
+			usage:   o.usage,
 		}
-		buildOpts = append(buildOpts, WithModels(rootModel), WithNativeAgent(NativeSpec{
-			Request:  FlowRequest{Name: "root"},
-			Profile:  "root-m",
-			Tools:    []types.Tool{midTool},
-			Assemble: chainAssemble,
-		}))
-		h.rootFlow = &chainFlow{spec: "root"}
+		rootSpec = func(midTool types.Tool) NativeSpec {
+			return NativeSpec{
+				Request:  FlowRequest{Name: "root"},
+				Profile:  "root-m",
+				Tools:    []types.Tool{midTool},
+				Assemble: chainAssemble,
+			}
+		}
+		h.rootFlow = &chainFlow{spec: "root", adopt: o.adopt}
+	}
+
+	if o.adopt {
+		// Run adoption is scoped to the stack whose call boundary starts
+		// the run, so each level converses on the stack that builds its
+		// child's tool. The shared store set keeps every row in one tree.
+		leafBuild := append([]Option{}, base...)
+		leafBuild = append(leafBuild, WithModels(leafModel), WithNativeAgent(leafSpec))
+		leafBuild = append(leafBuild, o.outerOpts...)
+		leafStack, err := testBuild(leafBuild...)
+		if err != nil {
+			t.Fatalf("build leaf stack: %v", err)
+		}
+		h.leafFlow.stack = leafStack
+		leafTool, err := leafStack.FlowAsTool("leaf", h.leafFlow, leafOpts...)
+		if err != nil {
+			t.Fatalf("leaf flow as tool: %v", err)
+		}
+		midBuild := append([]Option{}, base...)
+		midBuild = append(midBuild, WithModels(midModel), WithNativeAgent(midSpec(leafTool)))
+		midBuild = append(midBuild, o.outerOpts...)
+		midStack, err := testBuild(midBuild...)
+		if err != nil {
+			t.Fatalf("build mid stack: %v", err)
+		}
+		h.midFlow.stack = midStack
+		if h.rootFlow != nil {
+			midTool, err := midStack.FlowAsTool("middle", h.midFlow, WithDescription("middle flow"), WithChildEffect(types.ReadOnly))
+			if err != nil {
+				t.Fatalf("middle flow as tool: %v", err)
+			}
+			rootBuild := append([]Option{}, base...)
+			rootBuild = append(rootBuild, WithModels(rootModel), WithNativeAgent(rootSpec(midTool)))
+			rootBuild = append(rootBuild, o.outerOpts...)
+			rootStack, err := testBuild(rootBuild...)
+			if err != nil {
+				t.Fatalf("build root stack: %v", err)
+			}
+			h.rootFlow.stack = rootStack
+		}
+		return h
+	}
+
+	inner, err := testBuild(base...)
+	if err != nil {
+		t.Fatalf("build inner stack: %v", err)
+	}
+	leafTool, err := inner.FlowAsTool("leaf", h.leafFlow, leafOpts...)
+	if err != nil {
+		t.Fatalf("leaf flow as tool: %v", err)
+	}
+	midTool, err := inner.FlowAsTool("middle", h.midFlow, WithDescription("middle flow"), WithChildEffect(types.ReadOnly))
+	if err != nil {
+		t.Fatalf("middle flow as tool: %v", err)
+	}
+	buildOpts := append(append([]Option{}, base...), WithModels(leafModel, midModel),
+		WithNativeAgent(leafSpec),
+		WithNativeAgent(midSpec(leafTool)),
+	)
+	if h.rootFlow != nil {
+		buildOpts = append(buildOpts, WithModels(rootModel), WithNativeAgent(rootSpec(midTool)))
 	}
 	buildOpts = append(buildOpts, o.outerOpts...)
 	outer, err := testBuild(buildOpts...)
@@ -349,6 +414,32 @@ func (h *chainHarness) peek(t *testing.T, tok ResumeToken) stores.Checkpoint {
 		t.Fatalf("peek checkpoint: %v", err)
 	}
 	return cp
+}
+
+func (h *chainHarness) runRow(t *testing.T, runID string) stores.Run {
+	t.Helper()
+	finder, ok := h.stores.Runs.(interface {
+		ByID(ctx context.Context, runID string) (stores.Run, error)
+	})
+	if !ok {
+		t.Fatal("runs store carries no ByID finder")
+	}
+	row, err := finder.ByID(nrrCtx(), runID)
+	if err != nil {
+		t.Fatalf("read run row %s: %v", runID, err)
+	}
+	return row
+}
+
+func (h *chainHarness) resumeOnce(t *testing.T, spec string, tok ResumeToken) error {
+	t.Helper()
+	var resumeErr error
+	for _, err := range h.conv(t, spec).Resume(nrrCtx(), tok, Approve()) {
+		if err != nil {
+			resumeErr = err
+		}
+	}
+	return resumeErr
 }
 
 func chainStream(t *testing.T, seq iter.Seq2[Event, error]) (out string, susp *types.SuspendError, done bool) {

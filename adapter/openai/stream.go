@@ -12,6 +12,7 @@ import (
 
 	"github.com/victorzhuk/gohan/adapter/internal/sse"
 	gohan "github.com/victorzhuk/gohan/core"
+	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/tokens"
 )
@@ -485,6 +486,7 @@ func (r *streamRun) terminal(finish types.FinishReason) bool {
 		use = r.provider.estimatedUsage(r.req, r.keyID, version, r.streamed)
 	}
 	if use != nil {
+		reclassifyMark(use, r.req)
 		gohan.CountProviderCalls(r.req.Tools, r.completed, use)
 	}
 	return r.yield(types.ModelChunk{Finish: finish, Usage: use}, nil)
@@ -500,8 +502,11 @@ func (r *streamRun) fail(class types.ErrorClass, err error) {
 	})
 }
 
-// usageFrom fills the usage the provider reported. A provider that reports
-// no usage leaves the report to the estimate rule: a zero report never
+// usageFrom fills the usage the provider reported. InputTokens excludes the
+// cached input and cache-write detail the provider counts inside its prompt
+// total; the request mark reclassifies the same share when the provider
+// reports no detail, so no token is priced twice. A provider that reports no
+// usage leaves the report to the estimate rule: a zero report never
 // reaches the accounting.
 func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usage {
 	if wire == nil || (wire.PromptTokens == 0 && wire.CompletionTokens == 0) {
@@ -525,7 +530,28 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usag
 		}
 	default:
 	}
+	use.InputTokens = max(use.InputTokens-use.CachedInputTokens-use.CacheWriteTokens, 0)
 	return use
+}
+
+// reclassifyMark moves the prefix an inclusive prompt total still counts
+// into its cache category: a hit reports it as CachedInputTokens, a
+// repopulating miss as CacheWriteTokens. A total that already carries a
+// cache category is authoritative and stays alone.
+func reclassifyMark(use *types.Usage, req types.ModelRequest) {
+	if use.CachedInputTokens > 0 || use.CacheWriteTokens > 0 {
+		return
+	}
+	o, ok := chains.OutcomeOf(req)
+	if !ok || o.Tokens <= 0 {
+		return
+	}
+	use.InputTokens = max(use.InputTokens-o.Tokens, 0)
+	if o.Hit {
+		use.CachedInputTokens = o.Tokens
+		return
+	}
+	use.CacheWriteTokens = o.Tokens
 }
 
 func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version string, streamed textTally) *types.Usage {

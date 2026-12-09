@@ -17,13 +17,18 @@ import (
 const checkpointEnvelopeVersion = 2
 
 type checkpointEnvelope struct {
-	Version    int                  `json:"version"`
-	Run        types.RunInfo        `json:"run"`
-	Generation uint64               `json:"generation"`
-	State      runtime.State        `json:"state"`
-	Approvals  []checkpointApproval `json:"approvals,omitempty"`
-	Input      *types.InputRequest  `json:"input,omitempty"`
-	Budget     *envelopeBudget      `json:"budget,omitempty"`
+	Version       int                  `json:"version"`
+	Run           types.RunInfo        `json:"run"`
+	Generation    uint64               `json:"generation"`
+	State         runtime.State        `json:"state"`
+	Approvals     []checkpointApproval `json:"approvals,omitempty"`
+	Input         *types.InputRequest  `json:"input,omitempty"`
+	Budget        *envelopeBudget      `json:"budget,omitempty"`
+	TokenWarnings []types.LimitWarning `json:"token_warnings,omitempty"`
+	// RowTokens pins the token total the run row recorded at suspend.
+	// Presence separates a captured seed, a captured zero included, from
+	// a legacy envelope whose resume falls back to the run row.
+	RowTokens *int64 `json:"row_tokens,omitempty"`
 }
 
 // envelopeBudget carries a types.RunBudget across the checkpoint: jsonv2
@@ -68,13 +73,27 @@ type checkpointApproval struct {
 }
 
 var envelopeKeys = map[string]bool{
-	"version":    true,
-	"run":        true,
-	"generation": true,
-	"state":      true,
-	"approvals":  true,
-	"input":      true,
-	"budget":     true,
+	"version":        true,
+	"run":            true,
+	"generation":     true,
+	"state":          true,
+	"approvals":      true,
+	"input":          true,
+	"budget":         true,
+	"token_warnings": true,
+	"row_tokens":     true,
+}
+
+// tokenLimitWarnings filters the warnings a checkpoint persists to the
+// token budget's; cost warnings stay a live-drive concern.
+func tokenLimitWarnings(ws []types.LimitWarning) []types.LimitWarning {
+	var out []types.LimitWarning
+	for _, w := range ws {
+		if w.Limit == "MaxTotalTokens" {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func encodeCheckpoint(env checkpointEnvelope) ([]byte, error) {

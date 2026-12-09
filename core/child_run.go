@@ -147,21 +147,35 @@ func (cr *childRun) branchSpend() float64 {
 }
 
 // recordBranchSpend writes the child's metered spend on its row before a
-// terminal transition, the same cost-first order the boundary keeps. One
-// borrowed run records its spend once.
+// terminal transition, the same cost-first order the boundary keeps. The
+// spend recorder sets both totals absolutely; a store with only the cost
+// recorder keeps the row's cost. One borrowed run records its spend once.
 func (cr *childRun) recordBranchSpend(ctx context.Context) error {
 	cr.mu.Lock()
 	if cr.costed {
 		cr.mu.Unlock()
 		return nil
 	}
-	spent := cr.branchSpend()
+	var spent float64
+	var tokens int64
+	if cr.branch != nil {
+		spent, tokens = cr.branch.SubtreeCost(), cr.branch.SubtreeTokens()
+	}
 	cr.mu.Unlock()
-	if spent <= 0 {
+	if spent <= 0 && tokens <= 0 {
+		return nil
+	}
+	if rec, ok := cr.runs.(stores.RunSpendRecorder); ok {
+		if err := rec.RecordSpend(ctx, cr.cell.get(), spent, tokens); err != nil {
+			return fmt.Errorf("record adopted child spend: %w", err)
+		}
+		cr.mu.Lock()
+		cr.costed = true
+		cr.mu.Unlock()
 		return nil
 	}
 	rec, ok := cr.runs.(stores.RunCostRecorder)
-	if !ok {
+	if !ok || spent <= 0 {
 		return nil
 	}
 	if err := rec.RecordCost(ctx, cr.cell.get(), spent); err != nil {
@@ -212,11 +226,11 @@ func (cr *childRun) relay(ctx context.Context, ev types.Event) {
 }
 
 // childRelayable names the one payload a parent may carry from a child: a
-// cost warning, which holds no child content. A NaN or infinite ratio
+// limit warning, which holds no child content. A NaN or infinite ratio
 // would fail a JSON client on the parent surface.
 func childRelayable(ev types.Event) bool {
 	w, ok := ev.(types.LimitWarning)
-	return ok && w.Limit == "MaxCost" && !math.IsNaN(w.Ratio) && !math.IsInf(w.Ratio, 0)
+	return ok && !math.IsNaN(w.Ratio) && !math.IsInf(w.Ratio, 0)
 }
 
 // comparableValue reports whether v compares with == without a panic: an
@@ -391,7 +405,7 @@ func (l lentRuns) AckNotice(ctx context.Context, id string) error {
 }
 
 // dropSink is the sink an adopted child runs under: its component events
-// stay on its own partition, and only a recorded cost warning crosses to
+// stay on its own partition, and only a recorded limit warning crosses to
 // the parent through childRun.relay.
 type dropSink struct{}
 

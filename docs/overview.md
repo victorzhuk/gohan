@@ -74,7 +74,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `interop` | Interop: MCP client and server | 23 |
 | `languages` | Embedded languages and definitions | 10 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
-| `limits` | Run limits and uncertainty | 13 |
+| `limits` | Run limits and uncertainty | 30 |
 | `messages` | Messages and blocks | 18 |
 | `model` | Model and profiles | 77 |
 | `performance` | Harness performance budgets | 9 |
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
 
 <!-- scenario-exceptions:begin -->
-Total: 1029 scenarios in `openspec/scenarios.json`.
+Total: 1046 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

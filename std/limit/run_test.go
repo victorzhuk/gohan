@@ -40,6 +40,23 @@ var okTool types.ToolFunc = func(ctx context.Context, call types.ToolUse) (types
 	return types.ToolResult{}, nil
 }
 
+type warnSink struct {
+	mu     sync.Mutex
+	events []types.Event
+}
+
+func (s *warnSink) Emit(_ context.Context, e types.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, e)
+}
+
+func (s *warnSink) snapshot() []types.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]types.Event(nil), s.events...)
+}
+
 func TestRunLimits(t *testing.T) {
 	t.Run("two independent runs each spend the full budget", func(t *testing.T) {
 		mw := Limits(types.RunLimits{MaxCost: 0.03, MaxWallClock: time.Minute}, testPricing)
@@ -209,6 +226,199 @@ func TestRunLimits(t *testing.T) {
 		}
 		if st.Cost() != 0.02 {
 			t.Fatalf("cost = %v, want 0.02", st.Cost())
+		}
+	})
+
+	t.Run("limits.token-budget-precheck", func(t *testing.T) {
+		l := types.RunLimits{MaxTotalTokens: 1000, MaxWallClock: time.Minute}
+		st := chains.NewLimitsStateSeeded(0, chains.WithSeedTokens(1200))
+		ctx := chains.WithLimitsState(context.Background(), st)
+		var modelEntries, toolEntries int
+		model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			modelEntries++
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 10}}, nil)
+			}
+		}
+		err := collect(Limits(l, testPricing)(model)(ctx, types.ModelRequest{}))
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1200 {
+			t.Fatalf("model call err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1200}", err)
+		}
+		tool := func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			toolEntries++
+			return types.ToolResult{}, nil
+		}
+		_, err = ToolLimits(l)(tool)(ctx, types.ToolUse{})
+		over, ok = errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1200 {
+			t.Fatalf("tool call err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1200}", err)
+		}
+		if modelEntries != 0 || toolEntries != 0 {
+			t.Fatalf("entries = %d model, %d tool, want both refused before entry", modelEntries, toolEntries)
+		}
+	})
+
+	t.Run("limits.token-budget-counts-cache", func(t *testing.T) {
+		l := types.RunLimits{MaxTotalTokens: 1000, MaxWallClock: time.Minute}
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 100, CachedInputTokens: 600, CacheWriteTokens: 200, OutputTokens: 150}}, nil)
+			}
+		}
+		err := collect(Limits(l, testPricing)(model)(ctx, types.ModelRequest{}))
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1050 {
+			t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1050}", err)
+		}
+		if got := st.Tokens(); got != 1050 {
+			t.Fatalf("tokens = %d, want 1050", got)
+		}
+	})
+
+	t.Run("a branch under the cap on its own spend refuses at the tree total", func(t *testing.T) {
+		parent := chains.NewLimitsState()
+		parent.Charge(types.Usage{InputTokens: 900}, types.Pricing{})
+		child := parent.Branch()
+		child.Charge(types.Usage{InputTokens: 200}, types.Pricing{})
+		if got := child.Tokens(); got != 200 {
+			t.Fatalf("branch tokens = %d, want the local 200 below the cap", got)
+		}
+		if got := child.TreeTokens(); got != 1100 {
+			t.Fatalf("branch tree tokens = %d, want the shared 1100 above the cap", got)
+		}
+		l := types.RunLimits{MaxTotalTokens: 1000, MaxWallClock: time.Minute}
+		ctx := chains.WithLimitsState(context.Background(), child)
+		var modelEntries, toolEntries int
+		model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			modelEntries++
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 10}}, nil)
+			}
+		}
+		err := collect(Limits(l, testPricing)(model)(ctx, types.ModelRequest{}))
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1100 {
+			t.Fatalf("model call err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1100}", err)
+		}
+		tool := func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			toolEntries++
+			return types.ToolResult{}, nil
+		}
+		_, err = ToolLimits(l)(tool)(ctx, types.ToolUse{})
+		over, ok = errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1100 {
+			t.Fatalf("tool call err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1100}", err)
+		}
+		if modelEntries != 0 || toolEntries != 0 {
+			t.Fatalf("entries = %d model, %d tool, want both refused before entry", modelEntries, toolEntries)
+		}
+	})
+
+	t.Run("limits.token-budget-equality", func(t *testing.T) {
+		l := types.RunLimits{MaxTotalTokens: 1000, MaxWallClock: time.Minute}
+		st := chains.NewLimitsStateSeeded(0, chains.WithSeedTokens(1000))
+		ctx := chains.WithLimitsState(context.Background(), st)
+		var toolEntries int
+		tool := func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			toolEntries++
+			return types.ToolResult{}, nil
+		}
+		if _, err := ToolLimits(l)(tool)(ctx, types.ToolUse{}); err != nil {
+			t.Fatalf("tool call at the bound: %v", err)
+		}
+		if toolEntries != 1 {
+			t.Fatalf("tool entries = %d, want the call at the bound to start", toolEntries)
+		}
+		model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 10}}, nil)
+			}
+		}
+		err := collect(Limits(l, testPricing)(model)(ctx, types.ModelRequest{}))
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1010 {
+			t.Fatalf("settlement err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1010}", err)
+		}
+	})
+
+	t.Run("limits.token-budget-failed-attempt", func(t *testing.T) {
+		l := types.RunLimits{MaxTotalTokens: 1000, SoftRatio: 0.8, MaxWallClock: time.Minute}
+		st := chains.NewLimitsState()
+		sink := &warnSink{}
+		ctx := types.WithSink(chains.WithLimitsState(context.Background(), st), sink)
+		modelErr := &types.ModelError{Class: types.ClassPermanent, Provider: "test"}
+		var entries int
+		model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			entries++
+			return func(yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 1100}}, nil) {
+					return
+				}
+				yield(types.ModelChunk{}, modelErr)
+			}
+		}
+		mw := Limits(l, testPricing)
+		err := collect(mw(model)(ctx, types.ModelRequest{}))
+		if !errors.Is(err, modelErr) {
+			t.Fatalf("err = %v, want the model's own error", err)
+		}
+		if over, ok := errors.AsType[*types.LimitExceededError](err); ok {
+			t.Fatalf("err = %v, want no limit error on the failing attempt", over)
+		}
+		events := sink.snapshot()
+		if len(events) != 1 {
+			t.Fatalf("sink events = %v, want one warning from the settled failed charge", events)
+		}
+		if w, ok := events[0].(types.LimitWarning); !ok || w.Limit != "MaxTotalTokens" || w.Ratio != 1.1 {
+			t.Fatalf("sink event = %#v, want LimitWarning{MaxTotalTokens, 1.1}", events[0])
+		}
+		if got := st.Tokens(); got != 1100 {
+			t.Fatalf("tokens = %d, want the failing attempt's 1100 charged once", got)
+		}
+		if got := st.Cost(); got != 11 {
+			t.Fatalf("cost = %v, want the failed attempt's exact 11 at the fixture pricing", got)
+		}
+		err = collect(mw(model)(ctx, types.ModelRequest{}))
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxTotalTokens" || over.Value != 1100 {
+			t.Fatalf("next call err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 1100}", err)
+		}
+		if entries != 1 {
+			t.Fatalf("model entries = %d, want the refusal to precede the next charge", entries)
+		}
+	})
+
+	t.Run("a token warning reaches the run sink once", func(t *testing.T) {
+		l := types.RunLimits{MaxTotalTokens: 1000, SoftRatio: 0.8, MaxWallClock: time.Minute}
+		st := chains.NewLimitsState()
+		sink := &warnSink{}
+		ctx := types.WithSink(chains.WithLimitsState(context.Background(), st), sink)
+		mw := Limits(l, testPricing)
+		model := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 800}}, nil)
+			}
+		}
+		for range 2 {
+			if err := collect(mw(model)(ctx, types.ModelRequest{})); err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			model = func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(yield func(types.ModelChunk, error) bool) {
+					yield(types.ModelChunk{Usage: &types.Usage{InputTokens: 1}}, nil)
+				}
+			}
+		}
+		events := sink.snapshot()
+		if len(events) != 1 {
+			t.Fatalf("sink events = %v, want one warning", events)
+		}
+		w, ok := events[0].(types.LimitWarning)
+		if !ok || w.Limit != "MaxTotalTokens" || w.Ratio != 0.8 {
+			t.Fatalf("sink event = %#v, want LimitWarning{MaxTotalTokens, 0.8}", events[0])
 		}
 	})
 

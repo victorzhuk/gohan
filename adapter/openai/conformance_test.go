@@ -159,9 +159,26 @@ func (t *captureTransport) Do(r *http.Request) (*http.Response, error) {
 	}, nil
 }
 
+// localFixtures copies the shared set with the openai usage expectation:
+// the recorded body counts the cached detail inside prompt_tokens, so the
+// adapter reports the prompt total minus the cached detail.
+func localFixtures() conformance.Fixtures {
+	fx := conformance.DefaultFixtures()
+	for i := range fx {
+		if fx[i].Name != "usage reported" {
+			continue
+		}
+		u := *fx[i].Usage
+		u.InputTokens = 65
+		fx[i].Usage = &u
+	}
+	return fx
+}
+
 func TestModelConformance(t *testing.T) {
-	conformance.ModelScenarios(t, newModel, conformance.DefaultFixtures())
+	fixtures := localFixtures()
+	conformance.ModelScenarios(t, newModel, fixtures)
 	t.Run("legacy conformance suite", func(t *testing.T) {
-		conformance.Model(t, newModel, conformance.DefaultFixtures())
+		conformance.Model(t, newModel, fixtures)
 	})
 }

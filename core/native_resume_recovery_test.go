@@ -17,6 +17,8 @@ import (
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
+	"github.com/victorzhuk/gohan/testkit/gohantest"
 )
 
 var (
@@ -879,4 +881,382 @@ func TestSuspendedBatchEncodeError(t *testing.T) {
 			}
 		})
 	})
+}
+
+// rowFailRuns fails the by-id read a resume seeds from while every other
+// surface stays live: the store records spend and fences leases, and the
+// outage clears on demand.
+type rowFailRuns struct {
+	*stores.MemoryRuns
+	mu   sync.Mutex
+	fail bool
+}
+
+func (s *rowFailRuns) ByID(ctx context.Context, runID string) (stores.Run, error) {
+	s.mu.Lock()
+	fail := s.fail
+	s.mu.Unlock()
+	if fail {
+		return stores.Run{}, errors.New("row store down")
+	}
+	return s.MemoryRuns.ByID(ctx, runID)
+}
+
+func (s *rowFailRuns) setFail(fail bool) {
+	s.mu.Lock()
+	s.fail = fail
+	s.mu.Unlock()
+}
+
+func rowFailRunsStore() *rowFailRuns {
+	return &rowFailRuns{MemoryRuns: stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(time.Now),
+		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+			p, ok := types.PrincipalFrom(ctx)
+			return types.RunInfo{Principal: p}, ok
+		}),
+	)}
+}
+
+// recorderOnlyRuns records spend and fences resume leases but carries no
+// by-id read: the run row takes writes, never a resume seed read.
+type recorderOnlyRuns struct {
+	stores.Runs
+	mem *stores.MemoryRuns
+}
+
+func newRecorderOnlyRuns() recorderOnlyRuns {
+	mem := stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(time.Now),
+		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+			p, ok := types.PrincipalFrom(ctx)
+			return types.RunInfo{Principal: p}, ok
+		}),
+	)
+	return recorderOnlyRuns{Runs: mem, mem: mem}
+}
+
+func (r recorderOnlyRuns) RecordSpend(ctx context.Context, l stores.Lease, cost float64, tokens int64) error {
+	return r.mem.RecordSpend(ctx, l, cost, tokens)
+}
+
+func (r recorderOnlyRuns) SuspensionToken(ctx context.Context, runID string) (types.ResumeToken, error) {
+	return r.mem.SuspensionToken(ctx, runID)
+}
+
+func (r recorderOnlyRuns) ResumingCheckpoint(ctx context.Context, runID string, t types.ResumeToken, ttl time.Duration) (stores.Lease, error) {
+	return r.mem.ResumingCheckpoint(ctx, runID, t, ttl)
+}
+
+// fenceOnlyRuns fences resume leases but carries neither the spend
+// recorder nor the by-id read: the store never records spend and never
+// answers a seed read.
+type fenceOnlyRuns struct {
+	stores.Runs
+	mem *stores.MemoryRuns
+}
+
+func newFenceOnlyRuns() fenceOnlyRuns {
+	mem := stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(time.Now),
+		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+			p, ok := types.PrincipalFrom(ctx)
+			return types.RunInfo{Principal: p}, ok
+		}),
+	)
+	return fenceOnlyRuns{Runs: mem, mem: mem}
+}
+
+func (r fenceOnlyRuns) SuspensionToken(ctx context.Context, runID string) (types.ResumeToken, error) {
+	return r.mem.SuspensionToken(ctx, runID)
+}
+
+func (r fenceOnlyRuns) ResumingCheckpoint(ctx context.Context, runID string, t types.ResumeToken, ttl time.Duration) (stores.Lease, error) {
+	return r.mem.ResumingCheckpoint(ctx, runID, t, ttl)
+}
+
+func seedTallyOpts() []Option {
+	return []Option{
+		WithModelMiddleware(limit.Limits(types.RunLimits{}, types.Pricing{})),
+		WithLimits("chat", tokenBudgetLimits(1000)),
+	}
+}
+
+func newSeedTallyStores(runs stores.Runs) (stores.Stores, *stores.MemoryEventLog) {
+	cpOpts := []stores.MemoryCheckpointOption{
+		stores.WithMemoryCheckpointClock(time.Now),
+		stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom),
+	}
+	if cr, ok := runs.(stores.CheckpointRuns); ok {
+		cpOpts = append(cpOpts, stores.WithMemoryCheckpointRuns(cr))
+	}
+	st := stores.Stores{
+		SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
+		Runs:        runs,
+		Checkpoints: stores.NewMemoryCheckpoints(cpOpts...),
+	}
+	events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
+	return st, events
+}
+
+func peekRowSeed(t *testing.T, stack *Stack, token ResumeToken) *int64 {
+	t.Helper()
+	cp, err := stack.stores.Checkpoints.(stores.CheckpointResumer).Peek(t.Context(), token)
+	if err != nil {
+		t.Fatalf("Peek: %v", err)
+	}
+	env, _, err := decodeCheckpointBindings(cp, "chat")
+	if err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	return env.RowTokens
+}
+
+func stripRowSeed(t *testing.T, stack *Stack, token ResumeToken) {
+	t.Helper()
+	resumer := stack.stores.Checkpoints.(stores.CheckpointResumer)
+	cp, err := resumer.Peek(t.Context(), token)
+	if err != nil {
+		t.Fatalf("Peek: %v", err)
+	}
+	env, _, err := decodeCheckpointBindings(cp, "chat")
+	if err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.RowTokens == nil {
+		t.Fatal("decode envelope: no pinned seed to strip")
+	}
+	env.RowTokens = nil
+	data, err := encodeCheckpoint(env)
+	if err != nil {
+		t.Fatalf("encode legacy envelope: %v", err)
+	}
+	next := cp
+	next.Data = data
+	if err := resumer.UpdatePending(t.Context(), token, cp, next); err != nil {
+		t.Fatalf("strip seed: %v", err)
+	}
+}
+
+func resumeAbortValue(t *testing.T, conv Conversation, token ResumeToken) float64 {
+	t.Helper()
+	var resumeErr error
+	for _, err := range conv.Resume(nrrCtx(), token, Approve()) {
+		if err != nil {
+			resumeErr = err
+		}
+	}
+	var over *types.LimitExceededError
+	if !errors.As(resumeErr, &over) || over.Limit != "MaxTotalTokens" {
+		t.Fatalf("resume err = %v, want *LimitExceededError{Limit: MaxTotalTokens}", resumeErr)
+	}
+	return over.Value
+}
+
+// A transient row read outage must not reset the tally: a checkpoint with
+// a captured seed, a captured zero included, resumes across the failing
+// read and the replay completes.
+func TestNativeResumeCapturedZeroSeedOutlivesRowReadFailure(t *testing.T) {
+	runs := rowFailRunsStore()
+	model := &nrrModel{}
+	book := &bookTool{}
+	note := &nrrNoteTool{}
+	stack, conv := nrrStack(t, model, book, note, nil, runs)
+	model.reset(nrrBook("c1"))
+
+	token := suspendToken(t, conv)
+	runs.setFail(true)
+
+	if seed := peekRowSeed(t, stack, token); seed == nil || *seed != 0 {
+		t.Fatalf("envelope row seed = %v, want a captured zero", seed)
+	}
+
+	var done bool
+	for ev, err := range conv.Resume(nrrCtx(), token, Approve()) {
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if _, ok := ev.(types.Done); ok {
+			done = true
+		}
+	}
+	if !done {
+		t.Fatal("Resume: no Done event")
+	}
+	if ran := book.ran(); len(ran) != 1 || ran[0] != "c1" {
+		t.Fatalf("book executions: %v, want [c1] once", ran)
+	}
+}
+
+// A legacy envelope reads the run row for its seed: a transient read
+// failure refuses the resume before the token is consumed, and the same
+// token completes once the store answers again.
+func TestNativeResumeLegacySeedRefusesFailingRowRead(t *testing.T) {
+	runs := rowFailRunsStore()
+	model := &nrrModel{}
+	book := &bookTool{}
+	note := &nrrNoteTool{}
+	stack, conv := nrrStack(t, model, book, note, nil, runs)
+	model.reset(nrrBook("c1"))
+
+	token := suspendToken(t, conv)
+	stripRowSeed(t, stack, token)
+
+	runs.setFail(true)
+	refused := false
+	for _, err := range conv.Resume(nrrCtx(), token, Approve()) {
+		if err != nil {
+			refused = true
+			if !strings.Contains(err.Error(), "read run spend") {
+				t.Fatalf("Resume refusal = %v, want the failed row read", err)
+			}
+		}
+	}
+	if !refused {
+		t.Fatal("Resume: no refusal on the failed row read")
+	}
+	if ran := book.ran(); len(ran) != 0 {
+		t.Fatalf("book executions after refusal: %v, want none", ran)
+	}
+	if _, err := stack.stores.Checkpoints.(stores.CheckpointResumer).Peek(t.Context(), token); err != nil {
+		t.Fatalf("Peek after refusal: %v, want the token still pending", err)
+	}
+
+	runs.setFail(false)
+	var done bool
+	for ev, err := range conv.Resume(nrrCtx(), token, Approve()) {
+		if err != nil {
+			t.Fatalf("second Resume: %v", err)
+		}
+		if _, ok := ev.(types.Done); ok {
+			done = true
+		}
+	}
+	if !done {
+		t.Fatal("second Resume: no Done event")
+	}
+	if ran := book.ran(); len(ran) != 1 || ran[0] != "c1" {
+		t.Fatalf("book executions: %v, want [c1] once", ran)
+	}
+}
+
+// A recorder-only resume keeps the pinned tally: the store records spend
+// but carries no by-id read, so the pinned 900 seeds the resumed drive
+// and the budget aborts at 1100 on the restored tally.
+func TestNativeResumeRecorderOnlyStoreRestoresSeedTally(t *testing.T) {
+	runs := newRecorderOnlyRuns()
+	st, events := newSeedTallyStores(runs)
+	first := gohantest.NewScriptedModel(
+		types.ModelProfile{Name: "native", Caps: types.Caps{Tools: true}},
+		gohantest.ToolCall("book", map[string]string{"id": "c1"}).WithUsage(types.Usage{InputTokens: 900}),
+	)
+	stack, conv := tokenBudgetStack(t, first, st, events, seedTallyOpts()...)
+	token := suspendToken(t, conv)
+	if seed := peekRowSeed(t, stack, token); seed == nil || *seed != 900 {
+		t.Fatalf("envelope row seed = %v, want the settled 900", seed)
+	}
+
+	resumed := gohantest.NewScriptedModel(
+		types.ModelProfile{Name: "native", Caps: types.Caps{Tools: true}},
+		gohantest.Text("done").WithUsage(types.Usage{InputTokens: 200}),
+	)
+	_, conv2 := tokenBudgetStack(t, resumed, st, events, seedTallyOpts()...)
+	if got := resumeAbortValue(t, conv2, token); got != 1100 {
+		t.Fatalf("resume abort value = %g, want the restored 900 plus 200", got)
+	}
+}
+
+// A legacy envelope falls back to the run row: the row's settled tally
+// seeds the resumed drive and the budget aborts at 1100 on it.
+func TestNativeResumeLegacySeedFallsBackToRow(t *testing.T) {
+	runs := rowFailRunsStore()
+	st, events := newSeedTallyStores(runs)
+	first := gohantest.NewScriptedModel(
+		types.ModelProfile{Name: "native", Caps: types.Caps{Tools: true}},
+		gohantest.ToolCall("book", map[string]string{"id": "c1"}).WithUsage(types.Usage{InputTokens: 900}),
+	)
+	stack, conv := tokenBudgetStack(t, first, st, events, seedTallyOpts()...)
+	token := suspendToken(t, conv)
+	if seed := peekRowSeed(t, stack, token); seed == nil || *seed != 900 {
+		t.Fatalf("envelope row seed = %v, want the settled 900", seed)
+	}
+	stripRowSeed(t, stack, token)
+
+	resumed := gohantest.NewScriptedModel(
+		types.ModelProfile{Name: "native", Caps: types.Caps{Tools: true}},
+		gohantest.Text("done").WithUsage(types.Usage{InputTokens: 200}),
+	)
+	_, conv2 := tokenBudgetStack(t, resumed, st, events, seedTallyOpts()...)
+	if got := resumeAbortValue(t, conv2, token); got != 1100 {
+		t.Fatalf("resume abort value = %g, want the row's 900 plus 200", got)
+	}
+}
+
+// A legacy checkpoint over a recorder-backed store without a by-id read
+// refuses before the token is consumed instead of silently seeding zero.
+func TestNativeResumeLegacySeedRefusesRecorderOnlyStore(t *testing.T) {
+	runs := newRecorderOnlyRuns()
+	model := &nrrModel{}
+	book := &bookTool{}
+	note := &nrrNoteTool{}
+	stack, conv := nrrStack(t, model, book, note, nil, runs)
+	model.reset(nrrBook("c1"))
+
+	token := suspendToken(t, conv)
+	if seed := peekRowSeed(t, stack, token); seed == nil || *seed != 0 {
+		t.Fatalf("envelope row seed = %v, want a captured zero", seed)
+	}
+	stripRowSeed(t, stack, token)
+
+	refused := false
+	for _, err := range conv.Resume(nrrCtx(), token, Approve()) {
+		if err != nil {
+			refused = true
+			if !strings.Contains(err.Error(), "read run spend") {
+				t.Fatalf("Resume refusal = %v, want the missing row read", err)
+			}
+		}
+	}
+	if !refused {
+		t.Fatal("Resume: no refusal on the missing row read")
+	}
+	if ran := book.ran(); len(ran) != 0 {
+		t.Fatalf("book executions after refusal: %v, want none", ran)
+	}
+	if _, err := stack.stores.Checkpoints.(stores.CheckpointResumer).Peek(t.Context(), token); err != nil {
+		t.Fatalf("Peek after refusal: %v, want the token still pending", err)
+	}
+}
+
+// A store with neither the spend recorder nor the by-id read keeps the
+// legacy behavior: no seed is pinned, and the resumed drive starts from
+// zero without a refusal.
+func TestNativeResumeNoRecorderLegacyStartsEmpty(t *testing.T) {
+	runs := newFenceOnlyRuns()
+	model := &nrrModel{}
+	book := &bookTool{}
+	note := &nrrNoteTool{}
+	stack, conv := nrrStack(t, model, book, note, nil, runs)
+	model.reset(nrrBook("c1"))
+
+	token := suspendToken(t, conv)
+	if seed := peekRowSeed(t, stack, token); seed != nil {
+		t.Fatalf("envelope row seed = %v, want none without a recorder", seed)
+	}
+
+	var done bool
+	for ev, err := range conv.Resume(nrrCtx(), token, Approve()) {
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if _, ok := ev.(types.Done); ok {
+			done = true
+		}
+	}
+	if !done {
+		t.Fatal("Resume: no Done event")
+	}
+	if ran := book.ran(); len(ran) != 1 || ran[0] != "c1" {
+		t.Fatalf("book executions: %v, want [c1] once", ran)
+	}
 }

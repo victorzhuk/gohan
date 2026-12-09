@@ -12,6 +12,7 @@ import (
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/internal/tokenbound"
 )
 
 // effectName renders an effect for error messages.
@@ -221,6 +222,22 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 	if !ok || ledger == nil {
 		return zero, errors.New("gohan: subflow call outside a run: no ledger in context")
 	}
+	bound := parent.MaxTotalTokens
+	if ambient, ok := chains.RunLimitsFrom(ctx); ok {
+		// The root's tree bound governs every depth: a bound the calling
+		// flow's config names never raises it, and a zero stays zero.
+		bound = ambient.MaxTotalTokens
+	}
+	if ambient, ok := tokenbound.Bound(ctx); ok {
+		// A boundary that crossed only the bound still governs the depth
+		// below: its context carries no other limits to read.
+		bound = ambient
+	}
+	if bound > 0 && s.tokenBoundary {
+		if total := ledger.TreeTokens(); total > int64(bound) {
+			return zero, &types.LimitExceededError{Limit: "MaxTotalTokens", Value: float64(total)}
+		}
+	}
 	if info.Depth+1 > parent.MaxDepth {
 		return zero, &types.LimitExceededError{Limit: "MaxDepth", Value: float64(info.Depth + 1)}
 	}
@@ -256,6 +273,12 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 		types.WithRunInfo(types.WithoutRunIdentity(ctx), childInfo),
 		childLedger,
 	)
+	// The root token cap travels to every depth and governs the whole
+	// tree: the ambient bound wins over any bound the calling flow's
+	// config names, and a zero stays zero. Only the bound crosses the
+	// boundary: the child's own limits keep governing every other field,
+	// and a call without a bound leaves the child's context alone.
+	childCtx = tokenbound.With(childCtx, bound)
 	childCtx = types.WithRunBudget(childCtx, types.RunBudget{
 		WallClock: wall,
 		Cost:      cost,
@@ -304,7 +327,12 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 			// above keeps the fallback from re-recording either write.
 			cur := cell.get()
 			if !costed {
-				if rec, ok := s.stores.Runs.(stores.RunCostRecorder); ok && spent > 0 {
+				tokens := childLedger.SubtreeTokens()
+				if rec, ok := s.stores.Runs.(stores.RunSpendRecorder); ok && (spent > 0 || tokens > 0) {
+					if recErr := rec.RecordSpend(ctx, cur, spent, tokens); recErr != nil {
+						storeErr = errors.Join(storeErr, fmt.Errorf("record subflow spend: %w", recErr))
+					}
+				} else if rec, ok := s.stores.Runs.(stores.RunCostRecorder); ok && spent > 0 {
 					if recErr := rec.RecordCost(ctx, cur, spent); recErr != nil {
 						storeErr = errors.Join(storeErr, fmt.Errorf("record subflow cost: %w", recErr))
 					}
@@ -333,6 +361,11 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 	}
 	if parent.MaxCost > 0 && spent > cost {
 		return zero, &types.LimitExceededError{Limit: "MaxCost", Value: spent}
+	}
+	if bound > 0 && s.tokenBoundary {
+		if total := ledger.TreeTokens(); total > int64(bound) {
+			return zero, &types.LimitExceededError{Limit: "MaxTotalTokens", Value: float64(total)}
+		}
 	}
 	if elapsed := time.Since(start); wall > 0 && elapsed > wall {
 		return zero, &types.LimitExceededError{Limit: "MaxWallClock", Value: elapsed.Seconds()}
