@@ -1,6 +1,6 @@
 # ADR-0247: Eino v0.9.23 pin and the foreign model bridge
 
-Status: proposed
+Status: accepted
 
 ## Decision
 
