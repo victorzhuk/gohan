@@ -42,6 +42,12 @@ type wireError struct {
 // the delay. The response body is the only content read and never carries
 // the credential.
 func (p *Provider) mapResponseError(resp *http.Response) *types.ModelError {
+	return classifyResponseError(p.profile.Name, p.now, resp)
+}
+
+// classifyResponseError is the classifier body the chat and embeddings
+// paths share.
+func classifyResponseError(provider string, now func() time.Time, resp *http.Response) *types.ModelError {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var wire wireError
 	var code, message string
@@ -52,13 +58,13 @@ func (p *Provider) mapResponseError(resp *http.Response) *types.ModelError {
 			code = wire.Error.Type
 		}
 	}
-	retry, ok := retryAfter(resp.Header, p.now())
+	retry, ok := retryAfter(resp.Header, now())
 	if !ok {
 		retry = 0
 	}
 	return &types.ModelError{
 		Class:      classifyProviderError(resp.StatusCode, code),
-		Provider:   p.profile.Name,
+		Provider:   provider,
 		Status:     resp.StatusCode,
 		Code:       code,
 		RetryAfter: retry,

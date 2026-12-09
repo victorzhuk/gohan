@@ -21,6 +21,8 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `Stack.RecipeModelFor` and `RecipeCall.Invocation` run a recipe under a selected flow's chain, instruction, ceiling and limits, inheriting the run's ledger or seeding a fresh one.
 - `flow.WithFlow` selects that policy for `Extract`, `Classify` and `Quarantine`.
 - `chains.UsageRecorder` receives one record per ledger charge, reported or not, without a credential identity.
+- `types.Embedder` embeds a batch of texts into ordered vectors, each recording the serving model version and dimension count. `Caps.Embed.Dimensions` declares the supported sizes; failures carry the model error classes with parsed `RetryAfter`, and absent provider usage is estimated, never zero.
+- `std.EmbedTelemetry`, `std.EmbedCost` and `std.EmbedRetry` compose an embed call: one `embeddings` span per call, run-ledger charging priced from `Pricing.Input`, and retry that never replays a partially billed batch. `chains.AccountingSnapshot` exposes accumulated input tokens.
 
 #### Fixed
 
@@ -46,6 +48,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 #### Added
 
 - `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
+- `adapter/openai`: `NewEmbedder` serves `/v1/embeddings` with order-preserving batch splitting, declared per-request item and token limits, dimensions selection, per-vector provenance from the served model, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
 
 #### Changed
 

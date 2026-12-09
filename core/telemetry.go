@@ -18,6 +18,8 @@ const (
 	SpanTool  = "execute_tool"
 	SpanGuard = "gohan.guard"
 	SpanPlan  = "gohan.decide"
+
+	SpanEmbeddings = "embeddings"
 )
 
 // Metric names core counts from the governed sites.

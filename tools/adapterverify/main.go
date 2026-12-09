@@ -95,7 +95,7 @@ var requiredConformance = map[string][]string{
 	"adkgo":     {"TestConformance"},
 	"docker":    {"TestSandboxConformance"},
 	"eino":      {"TestConformance"},
-	"openai":    {"TestModelConformance"},
+	"openai":    {"TestModelConformance", "TestEmbedderConformance"},
 	"otel":      {"TestOTelExporter"},
 	"postgres": {
 		"TestSessionLog",

@@ -78,17 +78,7 @@ func New(cfg Config) (*Provider, error) {
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
-	transport := cfg.Transport
-	if transport == nil {
-		transport = roundTripperTransport{rt: http.DefaultTransport}
-	}
-	if client, ok := transport.(*http.Client); ok && client.CheckRedirect == nil {
-		// The caller's client is copied, never mutated, so its redirect
-		// policy stays the caller's.
-		c := *client
-		c.CheckRedirect = noRedirects
-		transport = &c
-	}
+	transport := refusingTransport(cfg.Transport)
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -131,6 +121,25 @@ func (t roundTripperTransport) Do(r *http.Request) (*http.Response, error) {
 // travels in the request header and following a redirect would replay it to
 // a target the configuration never chose.
 func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// refusingTransport normalizes the caller's transport shape for every
+// provider seam: a nil transport becomes the default round tripper, and a
+// client without its own redirect policy is copied with the refusing one.
+// A client with its own policy and every other implementation stay the
+// caller's.
+func refusingTransport(transport Transport) Transport {
+	if transport == nil {
+		return roundTripperTransport{rt: http.DefaultTransport}
+	}
+	if client, ok := transport.(*http.Client); ok && client.CheckRedirect == nil {
+		// The caller's client is copied, never mutated, so its redirect
+		// policy stays the caller's.
+		c := *client
+		c.CheckRedirect = noRedirects
+		return &c
+	}
+	return transport
+}
 
 // Generate streams one model call. Every per-call decision — governed Extra
 // keys, schema support, the credential — resolves before the transport runs.

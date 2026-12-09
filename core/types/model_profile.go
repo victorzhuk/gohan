@@ -63,6 +63,13 @@ type Caps struct {
 	ProviderTools    map[string]ProviderToolCap
 	Blobs            BlobCaps
 	StreamsToolArgs  bool
+	Embed            EmbedCaps
+}
+
+// EmbedCaps lists the vector widths the profile's embeddings endpoint
+// serves; an empty list means the provider default only.
+type EmbedCaps struct {
+	Dimensions []int
 }
 
 // BlobCaps is the profile's blob policy: the hard per-block cap, the

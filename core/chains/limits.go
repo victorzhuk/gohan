@@ -15,15 +15,16 @@ const metricCostPerRun = "gohan.cost.per_run"
 // run keeps one state across every call its chains make; the tree
 // accounting projects the root's Done.Cost from it.
 type LimitsState struct {
-	mu       sync.Mutex
-	cost     float64
-	tokens   int64
-	start    time.Time
-	turns    int
-	toolUses int
-	warned   map[string]bool
-	warnings []types.LimitWarning
-	tree     *treeSpend
+	mu          sync.Mutex
+	cost        float64
+	tokens      int64
+	inputTokens int64
+	start       time.Time
+	turns       int
+	toolUses    int
+	warned      map[string]bool
+	warnings    []types.LimitWarning
+	tree        *treeSpend
 	// tokenHub carries the token total a resumed branch shares with its
 	// caller's tree; the branch's cost stays its own.
 	tokenHub *treeSpend
@@ -389,6 +390,13 @@ func (s *LimitsState) Tokens() int64 {
 	return s.tokens
 }
 
+// InputTokens reports the input tokens charged so far.
+func (s *LimitsState) InputTokens() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inputTokens
+}
+
 // Warnings reports the LimitWarning values the limit steps emitted.
 func (s *LimitsState) Warnings() []types.LimitWarning {
 	s.mu.Lock()
@@ -420,14 +428,15 @@ func (s *LimitsState) RestoreWarnings(ws []types.LimitWarning) {
 // AccountingSnapshot is a copy of one ledger's counters, free of its lock
 // and of the tree pointer: exactly what resume stores.
 type AccountingSnapshot struct {
-	Cost       float64
-	Tokens     int64
-	Start      time.Time
-	Turns      int
-	ToolUses   int
-	Warnings   []types.LimitWarning
-	TreeCost   float64
-	TreeTokens int64
+	Cost        float64
+	Tokens      int64
+	InputTokens int64
+	Start       time.Time
+	Turns       int
+	ToolUses    int
+	Warnings    []types.LimitWarning
+	TreeCost    float64
+	TreeTokens  int64
 }
 
 // Snapshot reports the ledger's counters without mutating them.
@@ -435,12 +444,13 @@ func (s *LimitsState) Snapshot() AccountingSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap := AccountingSnapshot{
-		Cost:     s.cost,
-		Tokens:   s.tokens,
-		Start:    s.start,
-		Turns:    s.turns,
-		ToolUses: s.toolUses,
-		Warnings: append([]types.LimitWarning(nil), s.warnings...),
+		Cost:        s.cost,
+		Tokens:      s.tokens,
+		InputTokens: s.inputTokens,
+		Start:       s.start,
+		Turns:       s.turns,
+		ToolUses:    s.toolUses,
+		Warnings:    append([]types.LimitWarning(nil), s.warnings...),
 	}
 	snap.TreeCost, snap.TreeTokens = s.cost, s.tokens
 	if s.tree != nil {
@@ -491,6 +501,7 @@ func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
 	defer s.mu.Unlock()
 	s.cost += spent
 	s.tokens += tokens
+	s.inputTokens += int64(u.InputTokens)
 	if s.tree != nil {
 		s.tree.addBoth(spent, tokens)
 	}
