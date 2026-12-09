@@ -70,24 +70,20 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				// call settles under it. Without one, a fresh record is
 				// materialized only when a step below first looks it up, so
 				// a chain that never asks pays nothing for it. The call's
-				// final usage reports through the loop; a call that never
-				// reported usage settles nothing.
-				var (
-					state    *callState
-					attempt  *chains.Attempt
-					usage    *types.Usage
-					reported types.Usage
-				)
+				// final usage reports through the loop and rides in the
+				// call state, so a call that never reported usage settles
+				// nothing.
+				state := &callState{Context: callCtx}
+				var attempt *chains.Attempt
 				if inherited, ok := chains.AttemptFrom(ctx); ok {
 					inherited.Meter()
 					attempt = inherited
 				} else {
-					state = &callState{Context: callCtx}
 					callCtx = state
 				}
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
-						settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
+						settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)
 						// The settled charge still warns at the threshold; the
 						// attempt's own outcome stays the return value.
 						_ = st.AfterChargeWithContext(ctx, limits)
@@ -99,28 +95,28 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 						return
 					}
 					if chunk.Usage != nil {
-						reported = *chunk.Usage
-						usage = &reported
+						state.usage = *chunk.Usage
+						state.haveUsage = true
 					}
 					if !yield(chunk, nil) {
-						settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
+						settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)
 						_ = st.AfterChargeWithContext(ctx, limits)
 						return
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
-						settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
+						settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)
 						_ = st.AfterChargeWithContext(ctx, limits)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
-					settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
+					settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)
 					_ = st.AfterChargeWithContext(ctx, limits)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
-				settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
+				settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)
 				if err := st.AfterChargeWithContext(ctx, limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
@@ -140,10 +136,13 @@ type config struct {
 // callState is one model call's fused context: it answers the attempt key
 // through Context.Value, so wrappers above it keep the record visible and
 // the step costs no separate context value for the record. The usage the
-// call consumed rides in the same allocation.
+// call consumed rides in the same allocation, its presence held apart
+// from its value so a reported zero still settles.
 type callState struct {
 	context.Context
-	record atomic.Pointer[chains.Attempt]
+	record    atomic.Pointer[chains.Attempt]
+	usage     types.Usage
+	haveUsage bool
 }
 
 // answer returns the call's attempt record, materializing it already
@@ -171,23 +170,25 @@ func (c *callState) Value(key any) any {
 }
 
 // settleUsage charges the usage one model invocation consumed and records
-// the run cost. A nil usage settles nothing: no cache mark invents spend
-// for a call that reported no usage. The cache mark folds in first, so a
+// the run cost. A call that reported no usage settles nothing: no cache
+// mark invents spend for it. Presence is the flag, not the value, so a
+// reported zero usage still settles. The cache mark folds in first, so a
 // served prefix prices at the cached rate; RecordCost dedupes, so
 // composing paths can call it again without duplicating the metric.
 func settleUsage(
 	st *chains.LimitsState,
 	ctx context.Context,
-	u *types.Usage,
+	u types.Usage,
+	reported bool,
 	req types.ModelRequest,
 	p types.Pricing,
 	state *callState,
 	a *chains.Attempt,
 ) {
-	if u == nil {
+	if !reported {
 		return
 	}
-	if a == nil && state != nil {
+	if a == nil {
 		a = state.record.Load()
 	}
 	if a != nil {
@@ -195,7 +196,7 @@ func settleUsage(
 			p = prof.Pricing
 		}
 	}
-	st.Charge(chains.ApplyCacheUsage(*u, req), p)
+	st.Charge(chains.ApplyCacheUsage(u, req), p)
 	st.RecordCost(ctx)
 }
 
