@@ -17,6 +17,9 @@ See `docs/overview.md` for how `chains` fits the architecture. Out of scope for 
 type ModelFunc func(ctx context.Context, req ModelRequest) iter.Seq2[ModelChunk, error]
 type ModelMiddleware func(next ModelFunc) ModelFunc
 
+type EmbedFunc func(ctx context.Context, req EmbedRequest) (EmbedResponse, error)
+type EmbedMiddleware func(next EmbedFunc) EmbedFunc
+
 type ToolFunc func(ctx context.Context, call ToolUse) (ToolResult, error)
 type ToolMiddleware func(next ToolFunc) ToolFunc
 
