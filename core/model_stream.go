@@ -101,8 +101,10 @@ type pulled struct {
 // yield drains, so a slow consumer never paces the provider and the idle
 // clock measures provider reads only. A first-chunk expiry yields a
 // ClassTransient ModelError; an idle expiry after the first chunk yields
-// ClassPermanent. Cancellation yields the context error. Breaking out of
-// the range releases the provider stream before Generate returns.
+// ClassPermanent. Cancellation yields the context error. A terminal
+// provider failure yields the provider's final chunk together with its
+// error. Breaking out of the range releases the provider stream before
+// Generate returns.
 func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	return func(yield func(types.ModelChunk, error) bool) {
 		profile := s.model.Profile()
@@ -148,7 +150,9 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 		// read and never while blocked on a full buffer, so consumer
 		// pacing can neither hold the clock down nor trip it.
 		expired := make(chan error, 1)
-		failed := make(chan error, 1)
+		// failed carries the full terminal read so the provider's last
+		// chunk travels with its error.
+		failed := make(chan pulled, 1)
 		go func() {
 			defer close(readerDone)
 			defer buf.close()
@@ -206,11 +210,12 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 						}
 					}
 					// A terminal provider read outranks the queued
-					// advisory chunks: it is reported without waiting
-					// behind them.
+					// advisory chunks: the full read, its chunk
+					// included, is reported without waiting behind
+					// them.
 					if p.err != nil {
 						select {
-						case failed <- p.err:
+						case failed <- p:
 						case <-done:
 						}
 						return
@@ -241,8 +246,8 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 					// reports its verdict: provider failure, expiry,
 					// cancellation, and only then exhaustion.
 					select {
-					case err := <-failed:
-						yield(types.ModelChunk{}, err)
+					case p := <-failed:
+						yield(p.chunk, p.err)
 						return
 					default:
 					}
@@ -262,8 +267,8 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 				// jumps the chunks still buffered ahead of it.
 				if delivered {
 					select {
-					case err := <-failed:
-						yield(types.ModelChunk{}, err)
+					case p := <-failed:
+						yield(p.chunk, p.err)
 						return
 					case err := <-expired:
 						yield(types.ModelChunk{}, err)

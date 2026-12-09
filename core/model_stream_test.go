@@ -211,6 +211,30 @@ func TestModelStream(t *testing.T) {
 			t.Fatalf("got class %d, want ClassRateLimited", me.Class)
 		}
 	})
+
+	t.Run("terminal read delivers chunk and error", func(t *testing.T) {
+		want := &types.ModelError{Class: types.ClassRateLimited, Provider: "fake", Err: errors.New("boom")}
+		tail := types.ModelChunk{Kind: types.DeltaText, Delta: "tail", Usage: &types.Usage{InputTokens: 4, OutputTokens: 2}}
+		p := newFakeProvider(types.ModelTimeout{FirstChunk: time.Minute, Idle: time.Minute},
+			textChunk("a"), streamEvent{chunk: tail, err: want})
+		s := newModelStream(p, WithChunkBuffer(streamBuffer))
+		var got []streamEvent
+		for c, err := range s.Generate(context.Background(), req) {
+			got = append(got, streamEvent{chunk: c, err: err})
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d tuples, want 2", len(got))
+		}
+		if got[0].chunk.Delta != "a" || got[0].err != nil {
+			t.Errorf("first tuple = %+v/%v, want the advisory chunk", got[0].chunk, got[0].err)
+		}
+		if !errors.Is(got[1].err, want) {
+			t.Fatalf("err = %v, want the provider error", got[1].err)
+		}
+		if got[1].chunk != tail {
+			t.Errorf("chunk = %+v, want the provider's terminal chunk", got[1].chunk)
+		}
+	})
 }
 
 func TestModelStreamClosedBufferPreservesTerminalError(t *testing.T) {

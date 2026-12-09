@@ -82,11 +82,13 @@ func checkSuccessorOptions(flow string, opts types.ModelOptions, p types.ModelPr
 // deprecatedRoute wraps one model call so a ClassDeprecated provider error
 // is never silent: a call that fails before its first chunk reroutes to the
 // profile's declared successor once the failed provider stream closed, and
-// without one the original ClassDeprecated error surfaces with no fallback
-// assistant message. A deprecation arriving after chunks surfaced never
-// reroutes: the original error surfaces instead of stitching two partial
-// streams. The successor is recorded as the served profile before the call
-// settles, so the charge prices at its pricing.
+// without one the original ClassDeprecated error surfaces with its terminal
+// chunk and no fallback assistant message. A deprecation arriving after
+// chunks surfaced never reroutes: the terminal chunk and the original error
+// surface instead of stitching two partial streams. A reroute drops the
+// failed primary's terminal chunk, so its usage never rides into the
+// successor's output. The successor is recorded as the served profile before
+// the call settles, so the charge prices at its pricing.
 func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types.ModelFunc, successor types.ModelFunc, successorProfile types.ModelProfile) types.ModelFunc {
 	count := func(ctx context.Context, name string, attrs ...types.Attr) {
 		if tel != nil {
@@ -96,6 +98,7 @@ func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		return func(yield func(types.ModelChunk, error) bool) {
 			var depErr *types.ModelError
+			var depChunk types.ModelChunk
 			served := false
 			next(ctx, req)(func(c types.ModelChunk, err error) bool {
 				if err == nil {
@@ -107,6 +110,7 @@ func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types
 					return yield(c, err)
 				}
 				depErr = me
+				depChunk = c
 				return false
 			})
 			if depErr == nil {
@@ -114,7 +118,7 @@ func deprecatedRoute(tel types.Telemetry, profile types.ModelProfile, next types
 			}
 			count(ctx, metricDeprecatedCalls, types.String(types.KeyModelProfile, profile.Name))
 			if served || successor == nil {
-				yield(types.ModelChunk{}, depErr)
+				yield(depChunk, depErr)
 				return
 			}
 			count(ctx, metricDeprecatedRoute,

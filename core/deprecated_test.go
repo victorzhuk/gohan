@@ -11,9 +11,10 @@ import (
 )
 
 type deprecationModel struct {
-	profile types.ModelProfile
-	err     error
-	chunks  []types.ModelChunk
+	profile  types.ModelProfile
+	err      error
+	chunks   []types.ModelChunk
+	terminal types.ModelChunk
 }
 
 func (m *deprecationModel) Profile() types.ModelProfile { return m.profile }
@@ -26,7 +27,7 @@ func (m *deprecationModel) Generate(ctx context.Context, req types.ModelRequest)
 			}
 		}
 		if m.err != nil {
-			yield(types.ModelChunk{}, m.err)
+			yield(m.terminal, m.err)
 		}
 	}
 }
@@ -51,6 +52,8 @@ func profileHasAttr(count sunsetCount, key, want string) bool {
 func TestDeprecatedNeverSilent(t *testing.T) {
 	t.Run("deprecatedRoutesToSuccessor", deprecatedRoutesToSuccessor)
 	t.Run("deprecatedReturnsClassNoFallback", deprecatedReturnsClassNoFallback)
+	t.Run("deprecatedKeepsTerminalChunkNoFallback", deprecatedKeepsTerminalChunkNoFallback)
+	t.Run("deprecatedKeepsTerminalChunkAfterOutput", deprecatedKeepsTerminalChunkAfterOutput)
 }
 
 func deprecatedRoutesToSuccessor(t *testing.T) {
@@ -138,6 +141,100 @@ func deprecatedReturnsClassNoFallback(t *testing.T) {
 	}
 	if _, ok := counts[metricDeprecatedRoute]; ok {
 		t.Errorf("deprecated_routed emitted without a declared successor")
+	}
+}
+
+func deprecatedKeepsTerminalChunkNoFallback(t *testing.T) {
+	t.Helper()
+	deprecatedErr := &types.ModelError{Class: types.ClassDeprecated, Provider: "old", Err: errors.New("model_deprecated")}
+	terminal := types.ModelChunk{Kind: types.DeltaText, Delta: "tail", Usage: &types.Usage{InputTokens: 3}}
+	req := types.ModelRequest{}
+
+	sink := &sunsetSink{}
+	s, err := testBuild(
+		WithModels(&deprecationModel{profile: types.ModelProfile{Name: "old"}, err: deprecatedErr, terminal: terminal}),
+		WithTelemetry(sink),
+	)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	rc, err := s.RecipeModel("old")
+	if err != nil {
+		t.Fatalf("RecipeModel: %v", err)
+	}
+	type yielded struct {
+		chunk types.ModelChunk
+		err   error
+	}
+	var got []yielded
+	for c, err := range rc.Call(context.Background(), req) {
+		got = append(got, yielded{c, err})
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d yields, want only the terminal pair", len(got))
+	}
+	if !errors.Is(got[0].err, deprecatedErr) {
+		t.Fatalf("err = %v, want the original deprecation error", got[0].err)
+	}
+	if got[0].chunk != terminal {
+		t.Errorf("chunk = %+v, want the failed stream's terminal chunk", got[0].chunk)
+	}
+	counts := deprecationCounts(sink)
+	calls, ok := counts[metricDeprecatedCalls]
+	if !ok || len(calls) != 1 {
+		t.Errorf("deprecated_calls = %+v, want one emission", calls)
+	}
+	if _, ok := counts[metricDeprecatedRoute]; ok {
+		t.Errorf("deprecated_routed emitted without a declared successor")
+	}
+}
+
+func deprecatedKeepsTerminalChunkAfterOutput(t *testing.T) {
+	t.Helper()
+	deprecatedErr := &types.ModelError{Class: types.ClassDeprecated, Provider: "old", Err: errors.New("model_deprecated")}
+	oldProfile := types.ModelProfile{Name: "old", Successor: "new"}
+	newProfile := types.ModelProfile{Name: "new"}
+	terminal := types.ModelChunk{Kind: types.DeltaText, Delta: "tail", Usage: &types.Usage{OutputTokens: 2}}
+	req := types.ModelRequest{}
+
+	sink := &sunsetSink{}
+	s, err := testBuild(
+		WithModels(
+			&deprecationModel{profile: oldProfile, chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "head"}}, err: deprecatedErr, terminal: terminal},
+			&deprecationModel{profile: newProfile, chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "hello"}}},
+		),
+		WithTelemetry(sink),
+	)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	rc, err := s.RecipeModel("old")
+	if err != nil {
+		t.Fatalf("RecipeModel: %v", err)
+	}
+	type yielded struct {
+		chunk types.ModelChunk
+		err   error
+	}
+	var got []yielded
+	for c, err := range rc.Call(context.Background(), req) {
+		got = append(got, yielded{c, err})
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d yields, want head then the terminal pair", len(got))
+	}
+	if got[0].chunk.Delta != "head" || got[0].err != nil {
+		t.Errorf("first yield = %+v/%v, want the served head chunk", got[0].chunk, got[0].err)
+	}
+	if !errors.Is(got[1].err, deprecatedErr) {
+		t.Fatalf("err = %v, want the original deprecation error", got[1].err)
+	}
+	if got[1].chunk != terminal {
+		t.Errorf("chunk = %+v, want the failed stream's terminal chunk", got[1].chunk)
+	}
+	counts := deprecationCounts(sink)
+	if _, ok := counts[metricDeprecatedRoute]; ok {
+		t.Errorf("deprecated_routed emitted after chunks surfaced")
 	}
 }
 
