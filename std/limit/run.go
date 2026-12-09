@@ -167,11 +167,11 @@ func (c *callState) Value(key any) any {
 }
 
 // settleUsage charges the usage one model invocation consumed and records
-// the run cost. A call that reported no usage settles nothing: no cache
-// mark invents spend for it. Presence is the flag, not the value, so a
-// reported zero usage still settles. The cache mark folds in first, so a
-// served prefix prices at the cached rate; RecordCost dedupes, so
-// composing paths can call it again without duplicating the metric.
+// the run cost, and reports the settlement to the context's usage
+// recorder, also for a call that reported no usage. A call that reported
+// no usage settles nothing: no cache mark invents spend for it. Presence
+// is the flag, not the value, so a reported zero usage still settles. The
+// cache mark folds in first, so a served prefix prices at the cached rate.
 func settleUsage(
 	st *chains.LimitsState,
 	ctx context.Context,
@@ -182,19 +182,19 @@ func settleUsage(
 	state *callState,
 	a *chains.Attempt,
 ) {
-	if !reported {
-		return
-	}
 	if a == nil {
 		a = state.record.Load()
 	}
+	profile := ""
 	if a != nil {
 		if prof, ok := a.Served(); ok {
-			p = prof.Pricing
+			profile, p = prof.Name, prof.Pricing
 		}
 	}
-	st.Charge(chains.ApplyCacheUsage(u, req), p)
-	st.RecordCost(ctx)
+	if reported {
+		u = chains.ApplyCacheUsage(u, req)
+	}
+	st.SettleUsage(ctx, profile, u, p, reported)
 }
 
 // ToolLimits returns the tool-chain limit step over the run's ledger. It

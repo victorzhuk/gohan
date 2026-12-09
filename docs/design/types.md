@@ -1015,6 +1015,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `TokenEstimator` | `model` | `Estimate` | `Estimate` | match |
 | `Tool` | `-` | - | `Call`, `Spec` | not declared |
 | `ToolSet` | `-` | - | `Tool` | not declared |
+| `UsageRecorder` | `-` | - | `RecordUsage` | not declared |
 | `Value` | `-` | - | - | not declared |
 | `Verifier` | `-` | - | `Reconcile` | not declared |
 | `Waker` | `suspension` | `Schedule` | `Schedule` | match |

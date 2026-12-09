@@ -17,6 +17,9 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `Stack.Maintain` sweeps session retention by tenant, expires eligible events and evicts finished runs. Stores can opt in to retention listing, purging, eviction and event expiry. Hosts own scheduling and backend upkeep.
 - `Stack.Close` releases stack process state after a successful `Shutdown`. Closed stacks still refuse new runs.
 - `RunLimits.MaxTotalTokens` caps measured usage across a run tree without relying on prices. The limit steps warn at the soft threshold and abort above the cap. `MemoryRuns` preserves the spend across suspension and resume.
+- `Stack.RecipeModelFor` and `RecipeCall.Invocation` run a recipe under a selected flow's chain, instruction, ceiling and limits, inheriting the run's ledger or seeding a fresh one.
+- `flow.WithFlow` selects that policy for `Extract`, `Classify` and `Quarantine`.
+- `chains.UsageRecorder` receives one record per ledger charge, reported or not, without a credential identity.
 
 #### Fixed
 
@@ -31,6 +34,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Numeric enum tags on numeric fields produce JSON numbers in derived schemas. Extraction compares numbers without rounding, so adjacent large integers remain distinct.
 - Extraction and titles honor `FinishRefusal` without decoding or repairing the payload. JSON refusals record one `gohan.model.refusal_as_json` count per invocation.
 - OpenAI cached input and cache writes count once in usage-based budgets.
+- A redirect refuses a successor that cannot serve the request's temperature, tool choice or response schema.
 
 ### Integrations (separate modules)
 

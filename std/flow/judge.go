@@ -60,7 +60,7 @@ func (d judgeDecider[In]) Decide(ctx context.Context, in In) (types.Decision[flo
 func Judge[In any](s *gohan.Stack, profile string, rubric string) types.Decider[In, float64] {
 	var d judgeDecider[In]
 	d.rubric = rubric
-	rc, repair, err := bind(s, profile, "flow.judge")
+	rc, repair, err := bind(s, profile, "flow.judge", config{})
 	if err != nil {
 		d.buildErr = err
 		return d

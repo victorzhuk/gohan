@@ -49,7 +49,7 @@ const (
 // validation stays the recipe's own.
 func Title(s *gohan.Stack, profile string, opts ...Option) gohan.Flow[[]types.Block, string] {
 	c := newConfig(opts)
-	rc, repair, buildErr := bind(s, profile, "flow.title")
+	rc, repair, buildErr := bind(s, profile, "flow.title", config{})
 	mode := modeText
 	instruction := DefaultTitleInstruction
 	if buildErr == nil {

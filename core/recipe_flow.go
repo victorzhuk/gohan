@@ -1,0 +1,219 @@
+package gohan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+
+	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/types"
+)
+
+// RecipeModelFor resolves the model of one flow's policy and wraps it in
+// that flow's model chain and the stack middleware, the composition the
+// native path runs. An unknown flow, or a flow bound to another profile,
+// refuses at construction, before any provider call.
+func (s *Stack) RecipeModelFor(profile, flow string) (RecipeCall, error) {
+	cfg, ok := s.resolvedNative(flow)
+	if !ok {
+		return RecipeCall{}, fmt.Errorf("gohan: recipe flow %q not configured", flow)
+	}
+	if cfg.profile.Name != profile {
+		return RecipeCall{}, fmt.Errorf("gohan: recipe flow %q runs profile %q, not %q", flow, cfg.profile.Name, profile)
+	}
+	chain := append(stackSteps(s.middleware), cfg.modelChain...)
+	next := withAttemptHandles(s, runModelChain(chain, servedAttempt(cfg.profile, endpointTerminal(s, cfg.model))))
+	return RecipeCall{
+		Call:        s.recipeCall(cfg, next),
+		Provider:    cfg.profile.Name,
+		Constrained: cfg.profile.Caps.Constrained,
+		invocation:  s.recipeInvocation(cfg),
+	}, nil
+}
+
+// Invocation returns the context one recipe invocation runs under. A
+// ledger and resolved bounds the context carries stay untouched; a missing
+// one is created from the selected flow's resolved limits, so the initial
+// call, every repair and every redirect settle against one ledger. A
+// profile-only call returns ctx unchanged.
+func (r RecipeCall) Invocation(ctx context.Context) context.Context {
+	if r.invocation == nil {
+		return ctx
+	}
+	return r.invocation(ctx)
+}
+
+// recipeCall runs one call under the invocation context with the flow's
+// request settings on it.
+func (s *Stack) recipeCall(cfg *resolvedNativeConfig, next types.ModelFunc) types.ModelFunc {
+	enter := s.recipeInvocation(cfg)
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		ctx = enter(ctx)
+		pctx, err := s.applyRecipeSettings(ctx, cfg, &req)
+		if err != nil {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{}, err)
+			}
+		}
+		return next(pctx, req)
+	}
+}
+
+// recipeInvocation seeds one invocation. An inherited ledger and resolved
+// bounds stay; a missing half comes from the flow. The span opener rides
+// the context, so every provider attempt below opens one chat span; the
+// native run context carries none.
+func (s *Stack) recipeInvocation(cfg *resolvedNativeConfig) func(context.Context) context.Context {
+	return func(ctx context.Context) context.Context {
+		tel := types.TelemetryFrom(ctx)
+		if tel == nil {
+			tel = s.telemetry
+		}
+		if _, ok := chains.LimitsStateFrom(ctx); !ok {
+			ctx = chains.WithLimitsState(ctx, chains.NewLimitsState(chains.WithCostTelemetry(tel)))
+		}
+		if _, ok := chains.RunLimitsFrom(ctx); !ok {
+			ctx = chains.WithRunLimits(ctx, cfg.limits)
+		}
+		return withAttemptSpans(ctx, tel)
+	}
+}
+
+// applyRecipeSettings puts the flow's system instruction and output
+// ceiling on the request. A prompt reference resolves per call and
+// replaces the instruction, as in the native path.
+func (s *Stack) applyRecipeSettings(ctx context.Context, cfg *resolvedNativeConfig, req *types.ModelRequest) (context.Context, error) {
+	req.System = cfg.instruction
+	if cfg.promptRef != nil {
+		pctx, blocks, err := s.resolvePrompt(ctx, cfg, "")
+		if err != nil {
+			return ctx, err
+		}
+		ctx, req.System = pctx, blocks
+	}
+	if cfg.options.MaxTokens > 0 {
+		req.Options.MaxTokens = cfg.options.MaxTokens
+	}
+	return ctx, nil
+}
+
+// servedAttempt records the flow's profile as serving the call, so
+// settlement and usage records name it and price at its pricing; a
+// redirect records the successor instead.
+func servedAttempt(profile types.ModelProfile, next types.ModelFunc) types.ModelFunc {
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		if a, ok := chains.AttemptFrom(ctx); ok {
+			a.Serve(profile)
+		}
+		return next(ctx, req)
+	}
+}
+
+// supervised returns the model's supervised stream, wrapped with the
+// per-attempt span when the call context carries the opener.
+func (s *Stack) supervised(m types.Model) types.ModelFunc {
+	gen := newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		if tel, ok := attemptSpansFrom(ctx); ok {
+			return attemptSpan(tel, m.Profile().Name, gen)(ctx, req)
+		}
+		return gen(ctx, req)
+	}
+}
+
+type attemptSpansKey struct{}
+
+func withAttemptSpans(ctx context.Context, tel types.Telemetry) context.Context {
+	if tel == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, attemptSpansKey{}, tel)
+}
+
+func attemptSpansFrom(ctx context.Context) (types.Telemetry, bool) {
+	tel, ok := ctx.Value(attemptSpansKey{}).(types.Telemetry)
+	return tel, ok && tel != nil
+}
+
+// attemptSpan opens one chat span around a provider attempt and closes it
+// exactly once, on success, error, consumer stop or panic.
+func attemptSpan(tel types.Telemetry, profile string, next types.ModelFunc) types.ModelFunc {
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		return func(yield func(types.ModelChunk, error) bool) {
+			sctx, end := startSpan(ctx, tel, SpanChat, types.String(types.KeyModelProfile, profile))
+			var (
+				usage    types.Usage
+				reported bool
+				failure  error
+				stopped  bool
+				ended    bool
+			)
+			finish := func() {
+				if ended {
+					return
+				}
+				ended = true
+				var attrs []types.Attr
+				switch {
+				case failure != nil:
+					attrs = append(attrs, types.String(types.KeySuspendReason, attemptFailureReason(ctx, failure)))
+				case stopped || ctx.Err() != nil:
+					attrs = append(attrs, types.String(types.KeySuspendReason, "cancelled"))
+				}
+				if reported {
+					attrs = append(attrs,
+						types.Int(types.KeyUsageInput, int64(usage.InputTokens)),
+						types.Int(types.KeyUsageCachedInput, int64(usage.CachedInputTokens)),
+						types.Int(types.KeyUsageCacheWrite, int64(usage.CacheWriteTokens)),
+						types.Int(types.KeyUsageOutput, int64(usage.OutputTokens)),
+					)
+				}
+				end(attrs...)
+			}
+			defer finish()
+			for c, err := range next(sctx, req) {
+				if c.Usage != nil {
+					usage, reported = *c.Usage, true
+				}
+				if err != nil {
+					failure = err
+					finish()
+					yield(c, err)
+					return
+				}
+				if !yield(c, nil) {
+					stopped = true
+					return
+				}
+			}
+		}
+	}
+}
+
+func attemptFailureReason(ctx context.Context, err error) string {
+	if ctx.Err() != nil {
+		return "cancelled"
+	}
+	if me, ok := errors.AsType[*types.ModelError](err); ok {
+		switch me.Class {
+		case types.ClassRateLimited:
+			return "rate_limited"
+		case types.ClassTransient:
+			return "transient"
+		case types.ClassContextOverflow:
+			return "context_overflow"
+		case types.ClassContentPolicy:
+			return "content_policy"
+		case types.ClassDeprecated:
+			return "deprecated"
+		case types.ClassAuth:
+			return "auth"
+		case types.ClassPermanent:
+			return "permanent"
+		case types.ClassVersionDrift:
+			return "version_drift"
+		}
+	}
+	return "error"
+}

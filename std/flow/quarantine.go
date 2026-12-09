@@ -19,7 +19,7 @@ func Quarantine[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.F
 	if c.schema != nil {
 		schema, schemaErr = c.schema, nil
 	}
-	rc, repair, buildErr := bind(s, profile, "flow.quarantine")
+	rc, repair, buildErr := bind(s, profile, "flow.quarantine", c)
 	var check func([]byte) error
 	if buildErr == nil {
 		buildErr = schemaErr

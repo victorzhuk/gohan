@@ -1,0 +1,15 @@
+## 1. Recipe behavior
+
+- [x] 1.1 Implement `WithFlow` and `RecipeModelFor`. Verify `flow.recipe-policy-selection` and `flow.recipe-profile-only` with scripted providers: explicit selection validated at construction, no implicit profile-to-flow match, and unchanged profile-only composition without options.
+- [x] 1.2 Implement the chain order, middleware-once composition and request settings. Verify `flow.recipe-policy-path` and `flow.recipe-request-settings`: exact provider and credential identity per attempt, both attempts applying the policy, and system instruction and ceiling on redirected and repair requests.
+- [x] 1.3 Implement the redirect sequence and successor compatibility check. Verify `flow.recipe-redirect-sequence` and `flow.recipe-successor-compat` with the full attempt sequence, no third attempt after a second deprecation, and a refusal before the successor provider call.
+- [x] 1.4 Implement ledger inheritance and fresh-ledger entry. Verify `flow.recipe-shared-limits` and `flow.recipe-standalone-ledger` with exact error and ledger delta, including exact equality permitting another attempt.
+- [x] 1.5 Implement single-settlement accounting and the usage recorder port, carriers and records. Verify `flow.recipe-settlement-once`, `flow.recipe-usage-scope` and `flow.recipe-recorder-record`, including two concurrent callers on one handle, absent usage versus zero, estimates, and no credential identity.
+- [x] 1.6 Implement per-attempt chat spans. Verify `flow.recipe-span-lifetime` with one span per attempt on success, error, cancellation and redirect, and no prompt content or credentials in span attributes.
+- [x] 1.7 Implement the caller scope. Verify `flow.recipe-scope`, and keep `flow.extract-recipe`, `flow.classify-recipe` and `flow.quarantine-origins` green with Quarantine still tool-free and origin-preserving.
+
+## 2. Integration
+
+- [x] 2.1 Register `flow.recipe-policy-path`, `flow.recipe-policy-selection`, `flow.recipe-request-settings`, `flow.recipe-redirect-sequence`, `flow.recipe-successor-compat`, `flow.recipe-settlement-once`, `flow.recipe-shared-limits`, `flow.recipe-standalone-ledger`, `flow.recipe-usage-scope`, `flow.recipe-recorder-record`, `flow.recipe-span-lifetime`, `flow.recipe-scope` and `flow.recipe-profile-only` in `openspec/scenarios.json` with `origin: "govern-recipe-calls"`.
+- [x] 2.2 ADR-0240 is already staged in `docs/adr/0240-govern-recipe-calls.md`. This row references that file and checks it at sync; it does not record a second ADR. At sync, apply the delta to `openspec/specs/flow/spec.md`. Run `task spec:types`, `task lint`, `task spec`, `task test` and `task api:check`, plus an exported-surface diff proving only additive entry points and options.
+- [x] 2.3 Record the additive options and entry point in `CHANGELOG.md` under `[Unreleased]`.

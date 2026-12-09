@@ -4918,5 +4918,18 @@
   "release.online-shutdown-closure-dispositions": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "closure policy disposes unfinished and unacknowledged work"},
   "release.judge-score-ignores-list-numbering": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "list numbering is not a score"},
   "release.judge-score-zero-is-valid": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "zero score is valid"},
-  "release.judge-score-missing-is-unscored": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "missing score is unscored"}
+  "release.judge-score-missing-is-unscored": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "missing score is unscored"},
+  "flow.recipe-policy-path": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe policy path"},
+  "flow.recipe-policy-selection": {"capability": "flow", "origin": "govern-recipe-calls", "title": "invalid policy selection"},
+  "flow.recipe-request-settings": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe request settings"},
+  "flow.recipe-redirect-sequence": {"capability": "flow", "origin": "govern-recipe-calls", "title": "redirect sequence across a repair"},
+  "flow.recipe-successor-compat": {"capability": "flow", "origin": "govern-recipe-calls", "title": "successor cannot serve the request"},
+  "flow.recipe-settlement-once": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe repair settles once"},
+  "flow.recipe-shared-limits": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe shared limits"},
+  "flow.recipe-standalone-ledger": {"capability": "flow", "origin": "govern-recipe-calls", "title": "standalone recipe gets a fresh ledger"},
+  "flow.recipe-usage-scope": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe usage scope"},
+  "flow.recipe-recorder-record": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recorder reports absence and estimates"},
+  "flow.recipe-span-lifetime": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe span lifetime"},
+  "flow.recipe-scope": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe scope"},
+  "flow.recipe-profile-only": {"capability": "flow", "origin": "govern-recipe-calls", "title": "profile-only construction unchanged"}
 }

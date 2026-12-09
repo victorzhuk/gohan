@@ -28,8 +28,10 @@ const gohanRespondDescription = "Return the structured answer as this tool's JSO
 type Option func(*config)
 
 type config struct {
-	repairs int
-	schema  json.RawMessage
+	repairs  int
+	schema   json.RawMessage
+	flow     string
+	governed bool
 }
 
 func (c config) attempts() int { return 1 + c.repairs }
@@ -50,6 +52,15 @@ func WithRepairs(n int) Option {
 	}
 }
 
+// WithFlow names the flow whose policy governs the recipe: its model
+// chain, system instruction, output ceiling and limits apply to every
+// call, repair and redirect. An unknown flow, or a flow bound to another
+// profile, fails at construction. Judge, Title and declarative callers
+// keep profile-only construction.
+func WithFlow(flow string) Option {
+	return func(c *config) { c.flow, c.governed = flow, true }
+}
+
 // Extract returns a Flow over document blocks that makes one model call
 // with the strict schema derived for Out, rejects the original JSON
 // against the effective schema before any typed decode, validates the
@@ -64,7 +75,7 @@ func Extract[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.Flow
 	if c.schema != nil {
 		schema, schemaErr = c.schema, nil
 	}
-	rc, repair, buildErr := bind(s, profile, "flow.extract")
+	rc, repair, buildErr := bind(s, profile, "flow.extract", c)
 	var check func([]byte) error
 	if buildErr == nil {
 		buildErr = schemaErr
@@ -93,7 +104,7 @@ func Extract[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.Flow
 func Classify[L ~string](s *gohan.Stack, profile string, labels []L, opts ...Option) gohan.Flow[[]types.Block, L] {
 	c := newConfig(opts)
 	schema, schemaErr := labelSchema(labels)
-	rc, repair, buildErr := bind(s, profile, "flow.classify")
+	rc, repair, buildErr := bind(s, profile, "flow.classify", c)
 	if buildErr == nil {
 		buildErr = schemaErr
 	}
@@ -127,14 +138,18 @@ func Classify[L ~string](s *gohan.Stack, profile string, labels []L, opts ...Opt
 	})
 }
 
-// bind resolves the recipe's governed model call and the caller's repair
-// instruction from the Stack. A nil stack or an unknown profile becomes
-// the constructor error the flow returns before its first provider call.
-func bind(s *gohan.Stack, profile, consumer string) (gohan.RecipeCall, string, error) {
+// bind resolves the recipe's governed model call, the caller's repair
+// instruction, and the flow policy the caller selected from the Stack. A
+// nil stack or an unknown profile becomes the constructor error the flow
+// returns before its first provider call.
+func bind(s *gohan.Stack, profile, consumer string, c config) (gohan.RecipeCall, string, error) {
 	if s == nil {
 		return gohan.RecipeCall{}, "", fmt.Errorf("%s: nil stack", consumer)
 	}
 	rc, err := s.RecipeModel(profile)
+	if c.governed {
+		rc, err = s.RecipeModelFor(profile, c.flow)
+	}
 	if err != nil {
 		return gohan.RecipeCall{}, "", fmt.Errorf("%s: %w", consumer, err)
 	}
@@ -179,6 +194,7 @@ func refusalFinish(rc gohan.RecipeCall) *types.ModelError {
 // passing attempt returns its decoded value. The repair turn speaks only
 // the caller's RepairInstruction; a set without one adds no prompt text.
 func call[Out any](ctx context.Context, rc gohan.RecipeCall, repair string, schema json.RawMessage, in []types.Block, c config, constrained bool, decode func(string) (Out, error)) (Out, error) {
+	ctx = rc.Invocation(ctx)
 	opts := types.ModelOptions{}
 	var tools []types.ToolSpec
 	if constrained {

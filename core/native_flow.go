@@ -19,6 +19,10 @@ type RecipeCall struct {
 	// Constrained reports whether the profile declares Caps.Constrained,
 	// so a recipe can pick the constrained or the tool-schema path.
 	Constrained bool
+
+	// invocation seeds a governed call's invocation context; nil keeps a
+	// profile-only call on the caller's context.
+	invocation func(context.Context) context.Context
 }
 
 // RecipeModel resolves one profile's model and wraps it in the same
@@ -44,7 +48,7 @@ func (s *Stack) RecipeModel(profile string) (RecipeCall, error) {
 // chain, so a queued wait is never classified as a provider timeout and
 // every retry, fallback and hedge attempt re-enters it.
 func (s *Stack) admittedAttempt(m types.Model) types.ModelFunc {
-	gen := newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
+	gen := s.supervised(m)
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		if hook, ok := chains.AttemptAdmissionFrom(ctx); ok {
 			return hook(m.Profile(), providerKeyID(m), gen)(ctx, req)
@@ -126,7 +130,7 @@ func (s *Stack) successorReroute(profile types.ModelProfile) (types.Model, types
 	if !ok {
 		return nil, nil
 	}
-	return m, newModelStream(m, WithStreamTimeouts(s.latencyTimeouts), WithChunkBuffer(s.streamBuffer)).Generate
+	return m, s.supervised(m)
 }
 
 // attemptSuccessorWrapper returns the context successor handle. Routing

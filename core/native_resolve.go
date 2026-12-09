@@ -24,6 +24,7 @@ type resolvedNativeConfig struct {
 	profile         types.ModelProfile
 	plan            StrategyPlan
 	request         FlowRequest
+	options         types.ModelOptions
 	instruction     []types.Block
 	promptRef       *PromptRef
 	tools           []types.Tool
@@ -278,6 +279,7 @@ func (s *Stack) resolveNative(defs []NativeSpec, profiles map[string]types.Model
 			profile:            profiles[spec.Profile],
 			plan:               plan,
 			request:            req,
+			options:            static,
 			instruction:        cloneBlocks(spec.Instruction),
 			promptRef:          clonePromptRef(spec.PromptRef),
 			tools:              cloneTools(spec.Tools),
