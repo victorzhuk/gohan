@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"errors"
+	"iter"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 )
 
-// tokenWarnTool emits the token warning a child limit step would raise and
-// returns content the parent surface must never carry.
+// tokenWarnTool reports the child run identity it ran under and returns
+// content the parent surface must never carry. The warning the parent
+// relays comes from the child limit step, not from this tool.
 type tokenWarnTool struct{ probe *emitProbe }
 
 func (t *tokenWarnTool) Spec() types.ToolSpec {
@@ -26,26 +29,119 @@ func (t *tokenWarnTool) Call(ctx context.Context, _ jsontext.Value) (types.ToolR
 			t.probe.record(info)
 		}
 	}
-	sink, ok := types.SinkFrom(ctx)
-	if !ok {
-		return types.ToolResult{}, errors.New("fixture: no sink in tool context")
-	}
-	sink.Emit(ctx, types.LimitWarning{Limit: "MaxTotalTokens", Ratio: 0.8})
 	return types.ToolResult{
 		Content: []types.Block{types.Text{Text: "child tool result secret"}},
 		Outcome: types.Succeeded,
 	}, nil
 }
 
+// relayUsageModel scripts the child turns like captureChainModel and
+// settles usage on every tool-call turn, so the child limit step charges
+// the real settlement path.
+type relayUsageModel struct {
+	profile string
+	steps   []types.ToolUse
+	final   string
+	usage   types.Usage
+}
+
+func (m *relayUsageModel) Profile() types.ModelProfile {
+	return types.ModelProfile{Name: m.profile, Caps: types.Caps{Tools: true}}
+}
+
+func (m *relayUsageModel) Generate(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	return func(yield func(types.ModelChunk, error) bool) {
+		answered := 0
+		for _, msg := range req.Messages {
+			for _, b := range msg.Blocks {
+				if _, ok := b.(types.ToolResult); ok {
+					answered++
+				}
+			}
+		}
+		if answered >= len(m.steps) {
+			yield(types.ModelChunk{Kind: types.DeltaText, Delta: m.final}, nil)
+			yield(types.ModelChunk{Finish: types.FinishStop}, nil)
+			return
+		}
+		call := m.steps[answered]
+		yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &call}, nil)
+		usage := m.usage
+		yield(types.ModelChunk{Finish: types.FinishToolUse, Usage: &usage}, nil)
+	}
+}
+
+// newTokenRelayHarness wires the isolation parent and child stacks with a
+// child limit step that charges scripted usage: the warning the parent
+// relays is the one the child settlement emits over the soft threshold.
+func newTokenRelayHarness(t *testing.T, childSteps []types.ToolUse, usage types.Usage, childTools ...types.Tool) *isolationHarness {
+	t.Helper()
+	h := &isolationHarness{
+		events: stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now)),
+	}
+	runs := stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(time.Now),
+		stores.WithMemoryRunInfo(types.RunInfoFrom),
+	)
+	h.log = stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+	childLimits := subflowLimits(func(l *types.RunLimits) { l.MaxTotalTokens = 1000 })
+	base := []Option{
+		WithStores(stores.Stores{SessionLog: h.log, Runs: runs}),
+		// The boundary injects the parent's tree bound alone, so the
+		// parent carries the cap the child settlement warns against.
+		WithLimits("parent", childLimits),
+		WithLimits("childflow", childLimits),
+	}
+	childModel := &relayUsageModel{profile: "child-m", steps: childSteps, final: "child done", usage: usage}
+	childSpec := NativeSpec{
+		Request:  FlowRequest{Name: "childflow"},
+		Profile:  "child-m",
+		Tools:    append([]types.Tool{}, childTools...),
+		Assemble: chainAssemble,
+	}
+	innerOpts := append(append([]Option{}, base...),
+		WithModelMiddleware(limit.Limits(childLimits, types.Pricing{Input: 1, Output: 1})),
+		WithModels(childModel), WithNativeAgent(childSpec))
+	inner, err := testBuild(innerOpts...)
+	if err != nil {
+		t.Fatalf("build inner stack: %v", err)
+	}
+	flow := &adoptedFlow{}
+	childTool, err := inner.FlowAsTool("child", FlowFunc[chainReq, string]("childflow", flow.invoke),
+		WithDescription("child flow"), WithChildEffect(types.ReadOnly))
+	if err != nil {
+		t.Fatalf("child flow as tool: %v", err)
+	}
+	flow.stack, flow.events = inner, h.events
+	parentModel := &captureChainModel{
+		profile: "parent-m",
+		steps:   []types.ToolUse{{ID: "p1", Name: "child", Args: jsontext.Value(`{"ask":"inner"}`)}},
+		final:   "parent done",
+	}
+	parentSpec := NativeSpec{
+		Request:  FlowRequest{Name: "parent"},
+		Profile:  "parent-m",
+		Tools:    []types.Tool{childTool},
+		Assemble: chainAssemble,
+	}
+	outerOpts := append(append([]Option{}, base...),
+		WithModels(childModel, parentModel), WithNativeAgent(parentSpec), WithNativeAgent(childSpec))
+	outer, err := testBuild(outerOpts...)
+	if err != nil {
+		t.Fatalf("build outer stack: %v", err)
+	}
+	h.stack = outer
+	h.inner = inner
+	return h
+}
+
 func TestTokenBudgetRelayScenarios(t *testing.T) {
 	t.Run("limits.token-budget-warning-relay", func(t *testing.T) {
 		probe := &emitProbe{}
-		flow := &adoptedFlow{}
-		h := newIsolationHarnessWith(t, false, "child done",
-			FlowFunc[chainReq, string]("childflow", flow.invoke),
+		h := newTokenRelayHarness(t,
 			[]types.ToolUse{{ID: "c1", Name: "emit", Args: jsontext.Value(`{"secret":"child args secret"}`)}},
+			types.Usage{InputTokens: 800},
 			&tokenWarnTool{probe: probe})
-		flow.stack, flow.events = h.inner, h.events
 		h.seedParent(t, 2)
 
 		var (

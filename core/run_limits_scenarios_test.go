@@ -157,16 +157,28 @@ func scenarioNative(name string, tools ...types.Tool) gohan.NativeSpec {
 
 func scenarioConversation(t *testing.T, stack *gohan.Stack, name string) gohan.Conversation {
 	t.Helper()
-	conv, err := gohan.NewNativeConversation(stack, name,
-		gohan.WithConversationRuns(stores.NewMemoryRuns(
-			stores.WithMemoryRunClock(time.Now),
-			stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
-				p, ok := types.PrincipalFrom(ctx)
-				return types.RunInfo{Principal: p}, ok
-			}),
-		)),
-		gohan.WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+	return scenarioConversationRuns(t, stack, name, scenarioRuns())
+}
+
+func scenarioRuns() *stores.MemoryRuns {
+	return stores.NewMemoryRuns(
+		stores.WithMemoryRunClock(time.Now),
+		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
+			p, ok := types.PrincipalFrom(ctx)
+			return types.RunInfo{Principal: p}, ok
+		}),
 	)
+}
+
+// scenarioConversationRuns builds the scenario conversation over a caller
+// held runs store, so a test can read the durable run rows afterwards.
+func scenarioConversationRuns(t *testing.T, stack *gohan.Stack, name string, runs *stores.MemoryRuns, extra ...gohan.ConversationOption) gohan.Conversation {
+	t.Helper()
+	opts := append([]gohan.ConversationOption{
+		gohan.WithConversationRuns(runs),
+		gohan.WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+	}, extra...)
+	conv, err := gohan.NewNativeConversation(stack, name, opts...)
 	if err != nil {
 		t.Fatalf("new native conversation: %v", err)
 	}
@@ -622,6 +634,30 @@ func TestLimitResolutionScenarios(t *testing.T) {
 	t.Run("limits.token-budget-optout", func(t *testing.T) {
 		named := fullLimits(4, 0)
 		named.MaxTotalTokens = 1000
+		// Control: the same priced run with the preset limit step kept
+		// aborts on the typed error, so the opt-out assertions below
+		// prove the opt-out rather than an inert fixture.
+		control := &scenarioModel{fn: toolLoopTurn(&types.Usage{InputTokens: 2000})}
+		controlOpts := []gohan.Option{
+			scenarioStores(),
+			gohan.WithModels(control),
+			gohan.WithNativeAgent(scenarioNative("chat", noopScenarioTool{})),
+		}
+		controlOpts = append(controlOpts, tokenPricedPreset().Options()...)
+		controlOpts = append(controlOpts, gohan.WithLimits("chat", named))
+		controlRes := scenarioCollect(scenarioConversation(t, scenarioBuild(t, controlOpts...), "chat").Send(
+			scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go"),
+		))
+		var controlAbort *types.LimitExceededError
+		if !errors.As(controlRes.err, &controlAbort) || controlAbort.Limit != "MaxTotalTokens" {
+			t.Fatalf("control err = %v, want *LimitExceededError{Limit: MaxTotalTokens}", controlRes.err)
+		}
+		if controlAbort.Value != 2000 {
+			t.Fatalf("control abort value = %g, want the settled 2000", controlAbort.Value)
+		}
+		if calls := control.calls.Load(); calls != 1 {
+			t.Fatalf("control provider calls = %d, want the abort on the first settlement", calls)
+		}
 		opted := std.Interactive().WithoutLimits()
 		model := &scenarioModel{fn: toolLoopTurn(&types.Usage{InputTokens: 2000})}
 		var settledTokens atomic.Int64
@@ -751,11 +787,18 @@ func TestTokenBudgetScenarios(t *testing.T) {
 		opts = append(opts, gohan.WithLimits("chat", named))
 		stack := scenarioBuild(t, opts...)
 
+		runs := scenarioRuns()
+		cps := stores.NewMemoryCheckpoints(
+			stores.WithMemoryCheckpointClock(time.Now),
+			stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom),
+		)
+		conv := scenarioConversationRuns(t, stack, "chat", runs, gohan.WithConversationCheckpoints(cps))
+
 		var (
 			events  []types.Event
 			sendErr error
 		)
-		for ev, err := range scenarioConversation(t, stack, "chat").Send(
+		for ev, err := range conv.Send(
 			scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go"),
 		) {
 			if err != nil {
@@ -798,6 +841,22 @@ func TestTokenBudgetScenarios(t *testing.T) {
 		warnings := entries[2]
 		if len(warnings) != 1 || warnings[0].Limit != "MaxTotalTokens" || math.Abs(warnings[0].Ratio-0.8) > 1e-9 {
 			t.Fatalf("warnings before the third call = %+v, want one {MaxTotalTokens 0.8}", warnings)
+		}
+		rows, err := runs.SessionRuns(context.Background(), "s1")
+		if err != nil {
+			t.Fatalf("session runs: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("session holds %d runs, want the one aborted run", len(rows))
+		}
+		if rows[0].State != stores.Failed {
+			t.Fatalf("run state = %v, want the terminal Failed state", rows[0].State)
+		}
+		if _, err := runs.RunForSession(context.Background(), "s1"); !errors.Is(err, stores.ErrRunNotFound) {
+			t.Fatalf("session still drives a run: %v, want ErrRunNotFound after the abort", err)
+		}
+		if _, _, err := cps.PendingInput(context.Background(), rows[0].RunID); !errors.Is(err, stores.ErrCheckpointNotFound) {
+			t.Fatalf("checkpoint lookup = %v, want no resumable checkpoint after the abort", err)
 		}
 	})
 }
