@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/adk"
+	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/runtime"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/limit"
 	"github.com/victorzhuk/gohan/testkit/gohantest"
@@ -166,6 +168,74 @@ func TestLimits(t *testing.T) {
 			}
 			if got := st.Tokens(); got != 1200 {
 				t.Fatalf("tokens = %d, want 1200", got)
+			}
+		})
+
+		// The stack-built foreign flow resolves the bound through WithLimits
+		// and the foreign conversation. No ledger or middleware is injected.
+		t.Run("token budget abort via stack", func(t *testing.T) {
+			turn := gohantest.ToolCall("echo", map[string]string{"in": "1"}).WithUsage(types.Usage{InputTokens: 300, OutputTokens: 100})
+			spend := gohantest.NewScriptedModel(profile, turn, turn, turn)
+			tool := &waitTool{wait: waitFor(0)}
+			runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
+			stack, err := gohan.Build(
+				gohan.WithModels(spend),
+				gohan.WithModelMiddleware(limit.Limits(types.RunLimits{}, types.Pricing{Input: 1, Output: 1})),
+				gohan.WithStores(stores.Stores{
+					SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
+					Runs:        runs,
+					Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(time.Now), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom)),
+				}),
+				gohan.WithLimits("chat", types.RunLimits{
+					MaxTurns: 10, MaxToolCalls: 10, MaxCost: 1e9, MaxWallClock: time.Minute,
+					SoftRatio: 0.8, MaxDepth: 4, MaxParallelChildren: 2, MaxParallelTools: 2,
+					MaxTotalTokens: 1000,
+				}),
+				gohan.WithForeignAgent(gohan.ForeignSpec{
+					Request:  gohan.FlowRequest{Name: "chat"},
+					Profile:  conformanceProfile.Name,
+					Assemble: passAssemble,
+					Tools:    []types.Tool{tool},
+					NewRuntime: func() runtime.Runtime {
+						rt, err := New(context.Background(), &adk.ChatModelAgent{})
+						if err != nil {
+							t.Fatalf("new eino runtime: %v", err)
+						}
+						return rt
+					},
+				}),
+			)
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			conv, err := gohan.NewForeignConversation(stack, "chat",
+				gohan.WithConversationRuns(runs),
+				gohan.WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+			)
+			if err != nil {
+				t.Fatalf("foreign conversation: %v", err)
+			}
+			var sendErr error
+			for _, err := range conv.Send(preemptPrincipal(context.Background()), "s1", types.Message{
+				Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "go"}},
+			}) {
+				if err != nil {
+					sendErr = err
+					break
+				}
+			}
+			var over *types.LimitExceededError
+			if !errors.As(sendErr, &over) || over.Limit != "MaxTotalTokens" {
+				t.Fatalf("err = %v, want *LimitExceededError{Limit: MaxTotalTokens} from the stack-resolved bound", sendErr)
+			}
+			if over.Value != 1200 {
+				t.Fatalf("abort value = %v, want the tree total 1200", over.Value)
+			}
+			if calls := len(spend.Requests()); calls != 3 {
+				t.Fatalf("provider calls = %d, want 3", calls)
+			}
+			if calls := tool.calls.Load(); calls != 2 {
+				t.Fatalf("tool calls = %d, want the abort to stop the third tool call", calls)
 			}
 		})
 
