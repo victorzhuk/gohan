@@ -90,15 +90,27 @@ Adapters: `adapter/cel` (default `ExprLang`; non-Turing-complete, linear evaluat
 
 ## Requirements
 
-### Requirement: Definitions and languages
+### Requirement: Definition model
 
-`Build` MUST parse definitions with the declared front-end, validate and compile them, and refuse unadmitted languages. The definition model MUST be `core/flowdef` and MUST stay behavior-free and language-agnostic: it carries the `call`, `do`, `for`, `fork`, `switch`, `try`, `wait`, `listen`, `set` and `raise` verbs, and every step carries `input`/`output` expressions over the run-scoped `Data` object.
+`Build` MUST parse definitions with the declared front-end, validate and compile them, and refuse unadmitted languages. The definition model MUST be `core/flowdef` and MUST stay behavior-free and language-agnostic: it carries the `call`, `do`, `for`, `fork`, `switch`, `try`, `wait`, `listen`, `set` and `raise` verbs, and every step carries `input`/`output` expressions over the run-scoped `Data` object. A `for` step without a mandatory positive `max` MUST be rejected.
 
-`Build` MUST resolve every `call` by name against the shipped definition registry: the definitions registered before `Build` through `WithDefinitions`, the tools the registered native and foreign flows declare, and the configured model profiles, all resolved by name. No `stack.RegisterFlow` surface exists, and no definition shape refers to one. A `call` name that resolves to nothing MUST fail, naming the step and the missing name. A `call` whose `Out` schema does not match the next step's declared `In` schema MUST fail, naming both steps. A `for` step without a mandatory positive `max` MUST be rejected.
+#### Scenario: unbounded loop rejected
+ID: `languages.unbounded-loop-rejected`
+- WHEN a `for` step has no `max`
+- THEN `Build` rejects the definition
 
-`Build` MUST compile every expression with the configured `ExprLang` and MUST reject an expression that references a function outside the `ExprEnv` or that reaches a host call. `Build` MUST refuse an `ExprLang` whose declared capability set lacks `Deterministic + StepLimit`, and it MUST refuse the script role in v1. Both refusals MUST fail with `ErrLangNotAdmitted`. `std/flow.Compile` MUST produce a `gohan.Flow[flowdef.Data, flowdef.Data]` from a definition by mapping every step onto the `std/flow` recipes and the agent flow.
+### Requirement: Call resolution
 
-A `call` step that declares `approval: required` MUST force the gate to ask regardless of the tool's `Effect`, and the `ApprovalRequest` MUST name the definition and the step.
+`Build` MUST resolve every `call` by name against the shipped definition registry: the definitions registered before `Build` through `WithDefinitions`, the tools the registered native and foreign flows declare, and the configured model profiles, all resolved by name. No `stack.RegisterFlow` surface exists, and no definition shape refers to one. A `call` name that resolves to nothing MUST fail, naming the step and the missing name.
+
+#### Scenario: unknown call rejected
+ID: `languages.unknown-call-rejected`
+- WHEN a definition calls flow `pricing.v2` that is not registered
+- THEN `Build` fails naming the step and the missing name
+
+### Requirement: Language admission
+
+`Build` MUST compile every expression with the configured `ExprLang` and MUST reject an expression that references a function outside the `ExprEnv` or that reaches a host call. `Build` MUST refuse an `ExprLang` whose declared capability set lacks `Deterministic + StepLimit`, and it MUST refuse the script role in v1. Both refusals MUST fail with `ErrLangNotAdmitted`.
 
 ```go
 // ErrLangNotAdmitted reports a Lang that Build refuses as an expression
@@ -107,25 +119,23 @@ A `call` step that declares `approval: required` MUST force the gate to ask rega
 var ErrLangNotAdmitted = errors.New("gohan: language not admitted as an expression language")
 ```
 
-#### Scenario: unknown call rejected
-ID: `languages.unknown-call-rejected`
-- WHEN a definition calls flow `pricing.v2` that is not registered
-- THEN `Build` fails naming the step and the missing name
+#### Scenario: language admission
+ID: `languages.language-admission`
+- WHEN a `Lang` without `StepLimit` is configured as `ExprLang`
+- THEN `Build` fails with `ErrLangNotAdmitted`
+
+### Requirement: Definition compilation
+
+A `call` whose `Out` schema does not match the next step's declared `In` schema MUST fail, naming both steps. `std/flow.Compile` MUST produce a `gohan.Flow[flowdef.Data, flowdef.Data]` from a definition by mapping every step onto the `std/flow` recipes and the agent flow.
 
 #### Scenario: schema mismatch rejected
 ID: `languages.schema-mismatch-rejected`
 - WHEN a `call` output does not match the next step's declared input schema
 - THEN `Build` fails naming both steps
 
-#### Scenario: language admission
-ID: `languages.language-admission`
-- WHEN a `Lang` without `StepLimit` is configured as `ExprLang`
-- THEN `Build` fails with `ErrLangNotAdmitted`
+### Requirement: Approval on a definition step
 
-#### Scenario: unbounded loop rejected
-ID: `languages.unbounded-loop-rejected`
-- WHEN a `for` step has no `max`
-- THEN `Build` rejects the definition
+A `call` step that declares `approval: required` MUST force the gate to ask regardless of the tool's `Effect`, and the `ApprovalRequest` MUST name the definition and the step.
 
 #### Scenario: approval on a definition step
 ID: `languages.approval-on-a-definition-step`
@@ -134,7 +144,25 @@ ID: `languages.approval-on-a-definition-step`
 
 ### Requirement: CEL expression language
 
-`adapter/cel` MUST implement the `ExprLang` port over `github.com/cel-expr/cel-go v0.33.2` and declare exactly `Deterministic|StepLimit|TypeCheck`. `Compile` MUST reject any reference outside the declared `ExprEnv`. `Cost()` MUST derive a `CostEstimate` from the compiled program's AST. `Build` MUST reject an expression whose `Cost()` exceeds the flow's `ExprBudget`. `Program.Eval` MUST enforce `ExprBudget` through the expression language's own cost limit and deadline.
+`adapter/cel` MUST implement the `ExprLang` port over `github.com/cel-expr/cel-go v0.33.2` and declare exactly `Deterministic|StepLimit|TypeCheck`. `Compile` MUST reject any reference outside the declared `ExprEnv`.
+
+#### Scenario: expression cannot escape
+ID: `languages.expression-cannot-escape`
+- WHEN an expression references a function not in the `ExprEnv`, or attempts to call a tool, a model or `suspend`
+- THEN compilation fails at `Build`, naming the offending identifier
+
+### Requirement: CEL cost estimation and budget enforcement
+
+`Cost()` MUST derive a `CostEstimate` from the compiled program's AST. `Build` MUST reject an expression whose `Cost()` exceeds the flow's `ExprBudget`. `Program.Eval` MUST enforce `ExprBudget` through the expression language's own cost limit and deadline.
+
+#### Scenario: expression budget
+ID: `languages.expression-budget`
+- WHEN an expression's `Cost()` — `Steps` from the compiled AST node count, `Bytes` from its constant footprint — exceeds the flow's `ExprBudget`
+- THEN `Build` rejects it, and a `Bytes` budget is compared at `Build` because the adapter declares no `MemoryAccounting`
+- WHEN runtime evaluation exceeds `ExprBudget.Steps` or `ExprBudget.Duration`
+- THEN the step fails `Permanent`, not as a retryable error
+
+### Requirement: CEL budget validation and deadline classification
 
 `Program.Eval` MUST refuse negative `Steps`, `Bytes` or `Duration` with `ErrInvalidBudget`. A zero field remains unbounded. A deadline set by the budget MUST report a budget overrun even when the caller cancels simultaneously. Only a caller deadline that has passed reports cancellation.
 
@@ -147,18 +175,6 @@ ID: `languages.negative-budget-refused`
 ID: `languages.budget-overrun-classified`
 - WHEN a budget deadline expires as the caller cancels without an expired caller deadline
 - THEN evaluation reports a budget overrun
-
-#### Scenario: expression cannot escape
-ID: `languages.expression-cannot-escape`
-- WHEN an expression references a function not in the `ExprEnv`, or attempts to call a tool, a model or `suspend`
-- THEN compilation fails at `Build`, naming the offending identifier
-
-#### Scenario: expression budget
-ID: `languages.expression-budget`
-- WHEN an expression's `Cost()` — `Steps` from the compiled AST node count, `Bytes` from its constant footprint — exceeds the flow's `ExprBudget`
-- THEN `Build` rejects it, and a `Bytes` budget is compared at `Build` because the adapter declares no `MemoryAccounting`
-- WHEN runtime evaluation exceeds `ExprBudget.Steps` or `ExprBudget.Duration`
-- THEN the step fails `Permanent`, not as a retryable error
 
 ### Requirement: Lispico definition front-end and restricted expressions
 

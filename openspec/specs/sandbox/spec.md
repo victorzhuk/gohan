@@ -140,9 +140,30 @@ At the end of a non-detached run the harness MUST publish the durable session re
 
 ## Requirements
 
-### Requirement: Policy and effect
+### Requirement: Effect derivation
 
-The tool set MUST derive each tool's effect from the policy: `PerCall` with empty `Egress.Allow` is `ReadOnly`, `PerSession` with empty `Egress.Allow` is `Idempotent`, and any `Egress.Allow` entry is `SideEffect`. `WithEffect` MAY only tighten and a loosening option MUST be refused. `Egress` MUST be the `EgressPolicy` of `tools`, enforced by the adapter at the network layer with the same private-range and hop rules. Empty `Egress` MUST mean deny-all, including DNS.
+The tool set MUST derive each tool's effect from the policy: `PerCall` with empty `Egress.Allow` is `ReadOnly`, `PerSession` with empty `Egress.Allow` is `Idempotent`, and any `Egress.Allow` entry is `SideEffect`. `WithEffect` MAY only tighten and a loosening option MUST be refused.
+
+#### Scenario: effect derived
+ID: `sandbox.effect-derived`
+- WHEN a tool set is built with `PerSession` and empty `Egress`
+- THEN `run_code` is `Idempotent`; adding one egress host makes it `SideEffect`
+
+### Requirement: Egress enforcement
+
+`Egress` MUST be the `EgressPolicy` of `tools`, enforced by the adapter at the network layer with the same private-range and hop rules. Empty `Egress` MUST mean deny-all, including DNS.
+
+#### Scenario: deny-all egress
+ID: `sandbox.egress-denied`
+- WHEN code inside a workspace with empty `Egress` opens a TCP connection or resolves a name
+- THEN the call fails inside the sandbox and `gohan.sandbox.egress_denied` increments
+
+#### Scenario: allowlisted egress
+ID: `sandbox.egress-allowlisted`
+- WHEN `Egress` lists `api.example.com` and code connects to it and to another host
+- THEN the first succeeds and the second is denied
+
+### Requirement: Private-range policy enforcement
 
 An adapter MUST enforce deny-all for an empty `Egress.Allow` under every `PrivateRanges` value. An adapter MUST strip an allow entry whose range covers any address `types.DeniedAddress` refuses, including IPv4-mapped IPv6 ranges.
 
@@ -155,21 +176,6 @@ ID: `sandbox.empty-allow-denies-under-allow-private`
 ID: `sandbox.mapped-range-entry-stripped`
 - WHEN an allow entry covers a denied IPv4 address through IPv4-mapped IPv6 space
 - THEN the adapter strips that entry
-
-#### Scenario: effect derived
-ID: `sandbox.effect-derived`
-- WHEN a tool set is built with `PerSession` and empty `Egress`
-- THEN `run_code` is `Idempotent`; adding one egress host makes it `SideEffect`
-
-#### Scenario: deny-all egress
-ID: `sandbox.egress-denied`
-- WHEN code inside a workspace with empty `Egress` opens a TCP connection or resolves a name
-- THEN the call fails inside the sandbox and `gohan.sandbox.egress_denied` increments
-
-#### Scenario: allowlisted egress
-ID: `sandbox.egress-allowlisted`
-- WHEN `Egress` lists `api.example.com` and code connects to it and to another host
-- THEN the first succeeds and the second is denied
 
 ### Requirement: Secrets
 
@@ -560,14 +566,20 @@ ID: `sandbox.docker-link-local-denied`
 
 ### Requirement: Docker IPv6 default deny
 
-With a nonempty allow list, Docker SHALL install a default-deny IPv6 egress chain through `ip6tables` in the anchor network namespace. Loopback and ICMPv6 neighbor discovery types 133, 135 and 136 SHALL pass. IPv6 link-local destinations SHALL be denied under either private-range policy. ULA `fc00::/7` SHALL follow the private-range decision. Every other non-allowlisted IPv6 destination SHALL reach the counted deny, which contributes to `gohan.sandbox.egress_denied` with the IPv4 counter. When `Open` installs firewall chains, a base image without `ip6tables` MUST fail `Open` and leave no workspace. Docker MUST install each family's chain in one administration operation. Docker MUST refuse `Open` when `Egress.Allow` contains more than 16 literal hosts.
-
-With an empty allow list, Docker MUST use `NetworkMode none` without requiring `ip6tables`. If built for an empty list, the IPv4 and IPv6 firewall rules MUST omit private-range and resolver accepts under either private-range policy. The rules still permit loopback and IPv6 neighbor discovery.
+With a nonempty allow list, Docker SHALL install a default-deny IPv6 egress chain through `ip6tables` in the anchor network namespace. Loopback and ICMPv6 neighbor discovery types 133, 135 and 136 SHALL pass. IPv6 link-local destinations SHALL be denied under either private-range policy. ULA `fc00::/7` SHALL follow the private-range decision. Every other non-allowlisted IPv6 destination SHALL reach the counted deny, which contributes to `gohan.sandbox.egress_denied` with the IPv4 counter.
 
 #### Scenario: Docker IPv6 default deny
 ID: `sandbox.docker-ipv6-default-deny`
 - WHEN Docker applies either private-range policy with a nonempty allow list
 - THEN IPv6 link-local and non-allowlisted destinations are denied and neighbor discovery remains available
+- WHEN `Open` installs firewall chains and the base image lacks `ip6tables`
+- THEN `Open` fails and leaves no workspace
+- WHEN Docker installs the IPv4 and IPv6 chains
+- THEN each family's chain is installed in one administration operation
+- WHEN `Egress.Allow` contains more than 16 literal hosts
+- THEN Docker refuses `Open`
+- WHEN the allow list is empty
+- THEN Docker uses `NetworkMode none` without requiring `ip6tables`, rules built for an empty list omit private-range and resolver accepts under either private-range policy, and loopback and IPv6 neighbor discovery remain permitted
 
 ### Requirement: Docker resolver admission
 

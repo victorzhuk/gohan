@@ -140,17 +140,19 @@ ID: `agui.consumed-token`
 
 `adapter/agui` MUST serve SSE and WebSocket over `net/http` with adapter-owned wire types. Both transports MUST emit identical event JSON. The adapter MUST map run, text, reasoning, tool argument and result, structured result, suspension, child-run, state and custom events onto the AG-UI catalog. SSE MUST expose `Seq` as `id:`. Reconnection MUST replay through `EventLog` before live events, without a gap or duplicate.
 
+#### Scenario: reconnect
+ID: `agui.reconnect-last-event-id`
+- WHEN a client reconnects with `Last-Event-ID: 17`
+- THEN events with `Seq > 17` are replayed from `EventLog` before live events, with no gap or duplicate
+
+### Requirement: WebSocket delivery bounds
+
 The WebSocket transport MUST bound one frame write to 30 seconds and cumulative time inside frame writes to two minutes per connection. Crossing either bound MUST close the connection and cancel its pumping runs.
 
 #### Scenario: WebSocket delivery bounded
 ID: `agui.websocket-delivery-bounded`
 - WHEN a WebSocket reader stalls until the delivery budget expires
 - THEN the connection closes and its pumping runs are cancelled
-
-#### Scenario: reconnect
-ID: `agui.reconnect-last-event-id`
-- WHEN a client reconnects with `Last-Event-ID: 17`
-- THEN events with `Seq > 17` are replayed from `EventLog` before live events, with no gap or duplicate
 
 ### Requirement: Host authentication for a server principal
 

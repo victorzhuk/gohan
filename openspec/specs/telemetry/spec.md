@@ -603,6 +603,8 @@ All backends MUST produce the same span and metric tree through the governed cha
 
 Every span opened for a model call MUST end exactly once on every exit path, including journal reserve failure, completed-step replay and pre-call reconciliation refusal. Success, provider error, context cancellation and each context-overflow attempt are exits too: each attempt's end callback runs exactly once, and a retry opens its span only after the previous attempt's span ended.
 
+`Stack.Feedback` MUST record each signal through `stores.FeedbackStore`, append the `feedback` audit record and the `FeedbackRecorded` event, and emit `gohan.feedback`. The metric MUST be registered with the labels `name` and `flow` only; the metric layer stamps `release` and `variant`, so the observed series is exactly `gohan.feedback{name, flow, release, variant}`.
+
 #### Scenario: same tree on all backends
 ID: `telemetry.same-tree-on-all-backends`
 - WHEN a run with 2 model calls and 1 tool call executes on native, eino and adk-go
@@ -664,11 +666,27 @@ ID: `telemetry.no-content-in-logs`
 - WHEN a run logs at `Debug` with content capture enabled
 - THEN no log record contains message text, tool arguments, tool results or credential values
 
+### Requirement: Prompt source contract
+
+`core/types` MUST declare `PromptSource{Prompt(ctx context.Context, name, label string) (Prompt, error)}` and `Prompt{Name, Label, Version, Text string}`. A flow definition's instruction MAY be a literal (`NativeSpec.Instruction` / `ForeignSpec.Instruction`) or a `gohan.PromptRef{Name, Label}` (`NativeSpec.PromptRef` / `ForeignSpec.PromptRef`); setting both fails Build.
+
+#### Scenario: replay strictness
+ID: `telemetry.replay-strictness`
+- WHEN a cassette was recorded with `Version: v1` and the profile now pins `v2`
+- THEN `Strict` replay fails naming the version mismatch; `ByTurn` replays with a warning
+
+### Requirement: Prompt resolution at run start
+
+`WithPromptSource(src)` MUST bind the source the reference resolves through at run start. The resolver MUST cache with a TTL, require embedded fallback text so an unavailable source never blocks a run, select an A/B variant by a sticky session hash, and stamp the resolved `Version` on the run span and the audit record.
+
+#### Scenario: prompt source outage
+ID: `telemetry.prompt-source-outage`
+- WHEN the `PromptSource` is unreachable and the cache is empty
+- THEN the run uses the embedded fallback text, stamps `version=fallback`, and `gohan.prompt.fallback` increments
+
 ### Requirement: Telemetry conventions and prompts
 
-`Stack.Feedback` MUST record each signal through `stores.FeedbackStore`, append the `feedback` audit record and the `FeedbackRecorded` event, and emit `gohan.feedback`. The metric MUST be registered with the labels `name` and `flow` only; the metric layer stamps `release` and `variant`, so the observed series is exactly `gohan.feedback{name, flow, release, variant}`.
-
-`core/types` MUST declare `PromptSource{Prompt(ctx context.Context, name, label string) (Prompt, error)}` and `Prompt{Name, Label, Version, Text string}`. A flow definition's instruction MAY be a literal (`NativeSpec.Instruction` / `ForeignSpec.Instruction`) or a `gohan.PromptRef{Name, Label}` (`NativeSpec.PromptRef` / `ForeignSpec.PromptRef`); setting both fails Build. `WithPromptSource(src)` MUST bind the source the reference resolves through at run start. The resolver MUST cache with a TTL, require embedded fallback text so an unavailable source never blocks a run, select an A/B variant by a sticky session hash, and stamp the resolved `Version` on the run span and the audit record. `adapter/langfuse` MUST implement `PromptSource` over the prompt-management API, a `SkillSource` returning `Untrusted` skills, evaluation export through `types.RecordSink` accepting `SignalEval`, and a dataset provider returning `[]evals.Case`. The `Langfuse` convention MUST map the resolved prompt version with content capture off.
+`adapter/langfuse` MUST implement `PromptSource` over the prompt-management API, a `SkillSource` returning `Untrusted` skills, evaluation export through `types.RecordSink` accepting `SignalEval`, and a dataset provider returning `[]evals.Case`. The `Langfuse` convention MUST map the resolved prompt version with content capture off.
 
 #### Scenario: rename is config
 ID: `telemetry.rename-is-config`
@@ -679,16 +697,6 @@ ID: `telemetry.rename-is-config`
 ID: `telemetry.langfuse-preset`
 - WHEN the `Langfuse` convention is active and content capture is off
 - THEN spans carry `langfuse.session.id`, `langfuse.release` and `langfuse.prompt.version`, and no `langfuse.observation.input`
-
-#### Scenario: prompt source outage
-ID: `telemetry.prompt-source-outage`
-- WHEN the `PromptSource` is unreachable and the cache is empty
-- THEN the run uses the embedded fallback text, stamps `version=fallback`, and `gohan.prompt.fallback` increments
-
-#### Scenario: replay strictness
-ID: `telemetry.replay-strictness`
-- WHEN a cassette was recorded with `Version: v1` and the profile now pins `v2`
-- THEN `Strict` replay fails naming the version mismatch; `ByTurn` replays with a warning
 
 ### Requirement: Feedback values and cardinality
 

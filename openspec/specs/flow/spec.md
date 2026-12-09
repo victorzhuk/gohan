@@ -8,6 +8,7 @@ Capability: `flow` · Spec v1.7 (ADR-0229) · Source of truth for this capabilit
 
 See `docs/overview.md` for how `flow` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
+
 ## Contract
 
 ### 6.2 Flow and Conversation
@@ -145,6 +146,7 @@ Concurrency and idempotency at the seam:
 Typed output on `Conversation`: when the underlying agent flow has `Out ≠ string`, the final `AssistantMessage` carries the value as one `Text` block of canonical JSON and `Done.Result` carries the same bytes as `json.RawMessage`; clients never parse assistant prose for structured results.
 
 Agent flows map `In` to the user message via `Render func(In) []Block` (default: JSON of `In`, or the string itself) and produce `Out` via the `StructuredOutput` strategy (`Out = string` → final text).
+
 
 ## Requirements
 
@@ -388,7 +390,7 @@ ID: `flow.title-generated-after-first-done`
 
 ### Requirement: Title lock and inheritance
 
-Generation MUST skip locked or titled sessions, lock generated titles and release the claim on success, refusal or failure. The generated write is conditional on an empty unlocked title, so a rename during generation wins; a refused write releases the claim. A rename wins. Each session is titled at most once; competing attempts serialize on the claim. A fork inherits its parent's title with the suffix `(edited)` and is never retitled. Until titled, the index holds an empty Title.
+Generation MUST skip sessions with a title or `TitleLocked` set. It MUST serialize competing generation attempts and release each claim on success, refusal or failure. A generated write MUST set and lock the title only if it is still empty and unlocked, so a concurrent rename wins. Each session is titled at most once. A fork inherits the parent's title with the suffix `(edited)` and is not titled again. Until a title exists the index holds an empty `Title`.
 
 #### Scenario: title locked by rename
 ID: `flow.title-locked-by-rename`
@@ -403,6 +405,24 @@ ID: `flow.title-claim-released`
 - THEN the session's claim entry is released and a conversation serving many sessions retains no per-session claim state
 - WHEN the generated write is refused or fails
 - THEN the claim is still released and a later run of the same session may attempt the title again
+
+### Requirement: Conversation run tracking
+
+A conversation MUST NOT retain per-run or per-session tracking entries beyond their use. Once no attacher can wait on a run, a late attach resolves its terminal outcome from durable state. A failed input append MUST clear the session's live entry before returning the error. Admission still follows the durable run lease.
+
+#### Scenario: run-end marker released
+ID: `flow.run-end-marker-released`
+- WHEN a run's last event is delivered and every attacher has stopped
+- THEN the run's end marker is dropped and a later attach replays the terminal state from the store
+- WHEN a late attach arrives with a cursor before, at or past the terminal event after the marker is dropped
+- THEN the attach resolves the terminal outcome from durable state and returns instead of waiting
+
+#### Scenario: failed input append untracks
+ID: `flow.send-input-failure-untracks`
+- WHEN the input append of a `Send` fails after the run started and the failed run finalizes
+- THEN the session's live entry is cleared and a later `Send` starts a fresh run instead of returning `ErrRunActive`
+- WHEN the append and the terminal finalization both fail
+- THEN the live entry is still cleared and the next `Send` returns `ErrRunActive` until the durable lease expires or `Recover` reclaims it
 
 ### Requirement: Human handoff terminal outcome
 
@@ -441,6 +461,7 @@ History MUST NOT be rewritten by the projection.
 ID: `flow.handback-fences-operator-turns`
 - WHEN `HandBack` is called after two operator messages and the user sends again
 - THEN the assembled request contains both operator turns wrapped by `PromptSet.OperatorTurn` and the model's reply is `OriginModel`
+
 
 ### Requirement: Handoff terminal transition
 
@@ -502,21 +523,3 @@ The native constructors SHALL refuse a name registered as foreign.
 ID: `flow.native-constructor-refuses-foreign`
 - WHEN `NewNativeConversation` or `NewNativeConversationWithTools` receives a name registered foreign
 - THEN it returns an error and no conversation
-
-### Requirement: Conversation run tracking
-
-A conversation MUST NOT retain per-run or per-session tracking entries beyond their use: the run-end marker is dropped once no attacher can still wait on the run, and a failed input append clears the session's live entry before the error returns. Untracking is local hygiene; admission follows the durable run lease. After the marker is dropped, a later attach resolves the terminal outcome from durable state instead of waiting.
-
-#### Scenario: run-end marker released
-ID: `flow.run-end-marker-released`
-- WHEN a run's last event is delivered and every attacher has stopped
-- THEN the run's end marker is dropped and a later attach replays the terminal state from the store
-- WHEN a late attach arrives with a cursor before, at or past the terminal event after the marker is dropped
-- THEN the attach resolves the terminal outcome from durable state and returns instead of waiting
-
-#### Scenario: failed input append untracks
-ID: `flow.send-input-failure-untracks`
-- WHEN the input append of a `Send` fails after the run started and the failed run finalizes
-- THEN the session's live entry is cleared and a later `Send` starts a fresh run instead of returning `ErrRunActive`
-- WHEN the append and the terminal finalization both fail
-- THEN the live entry is still cleared and the next `Send` returns `ErrRunActive` until the durable lease expires or `Recover` reclaims it

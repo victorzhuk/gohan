@@ -8,6 +8,7 @@ Capability: `limits` · Spec v1.5 (ADR-0119) · Source of truth for this capabil
 
 See `docs/overview.md` for how `limits` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
+
 ## Contract
 
 ### 6.13b Run limits and outcome uncertainty
@@ -25,6 +26,7 @@ type RunLimits struct {
 	ConsumerStall       time.Duration
 	MaxSandboxSeconds   float64
 	MaxBlobBytes        int64
+	MaxTotalTokens      int
 }
 
 var (
@@ -44,11 +46,14 @@ type UncertainOutcomeError struct {
 }
 ```
 
-Defaults for fields a preset leaves zero: `MaxTurns 20`, `MaxToolCalls 50`, `MaxWallClock 10m`, `SoftRatio 0.8`, `MaxBlobBytes 256 MiB` (`messages`); `MaxSandboxSeconds` 0 is unbounded, as `ConsumerStall` 0 and `MaxCost` 0 are; every preset sets its own `MaxTurns`/`MaxToolCalls` (`Interactive` 6/20, `Agentic` 50/200, `Batch` 20/100). Reaching `MaxTurns` or `MaxToolCalls` ends the run with `Done{Reason: StopLimit}` — not resumable, with the partial outcome reported normally. Exceeding `MaxCost` or `MaxWallClock` aborts the run with `*LimitExceededError`, not resumable (ADR-0147); a steer-drain turn counts against `MaxTurns` and runs only while turns remain (`flow`, `runtime`); crossing `SoftRatio` emits `LimitWarning` once. Limits are enforced in the chains, so they apply under any backend.
+Defaults for fields a preset leaves zero: `MaxTurns 20`, `MaxToolCalls 50`, `MaxWallClock 10m`, `SoftRatio 0.8`, `MaxBlobBytes 256 MiB` (`messages`). Zero `MaxSandboxSeconds`, `ConsumerStall`, `MaxCost` or `MaxTotalTokens` is unbounded. Every preset sets its own `MaxTurns`/`MaxToolCalls` (`Interactive` 6/20, `Agentic` 50/200, `Batch` 20/100). Reaching `MaxTurns` or `MaxToolCalls` ends the run with `Done{Reason: StopLimit}`, not resumable, with the partial outcome reported normally. Exceeding `MaxCost`, `MaxTotalTokens` or `MaxWallClock` aborts the run with `*LimitExceededError`, not resumable (ADR-0147, ADR-0243). A steer-drain turn counts against `MaxTurns` and runs only while turns remain (`flow`, `runtime`).
 
-Defaults: `std.Interactive()`, `std.Agentic()` and `std.Batch()` install the matching `*Limits` value; a flow with zero `RunLimits` and no preset fails `Build` (unbounded runs are never implicit). `MaxCost` defaults to 0 = unlimited and `Build` warns when it is unset outside `Batch`. Cost is computed by the model chain's telemetry step at message end from `Usage × Pricing` (cached input at `CachedInput`, cache writes per `SocializeCacheWrites`) plus `Usage.SandboxSeconds × Pricing.SandboxSecond`, accumulated on the run and the tree, and checked against `MaxCost` after every model call and tool call.
+`std.Interactive()`, `std.Agentic()` and `std.Batch()` install the matching `*Limits` value. A flow with zero `RunLimits` and no preset or baseline fails `Build`. `MaxCost` defaults to unlimited and `Build` warns when it is unset outside `Batch`. The model limit step charges settled `Usage × Pricing`, including sandbox seconds, as cost. It counts input, cached input, cache write and output tokens in the same charge. `Usage.InputTokens` excludes cached input and cache writes. An adapter subtracts both reported cache categories from the provider prompt total when they are included in it. A cache mark fills only an unreported category.
+
+The token cap compares the run tree's total. At `SoftRatio` or higher, a limit step emits `LimitWarning` once per run and limit name. Equality with the cap is allowed. A total above the cap aborts. Stores that implement `RunSpendRecorder` save spent tokens beside cost at suspension, and resume and recovery seed the ledger from those values. `MemoryRuns` implements the optional recorder. A record without `Tokens` seeds zero. `WithoutLimits()` leaves the named bounds resolved but removes cost and token settlement and prechecks until the caller composes the limit steps.
 
 A flow whose run finished with journal entries in `Outcome: Unknown` returns `*UncertainOutcomeError{Out, Uncertain}` instead of a clean result; `Done.Uncertain` carries the same list for `Conversation`. Before that, the harness runs each tool's `Verify` (`tools`) to reconcile what it can; business code decides the rest (alert, compensate). gohan never reports a run as clean over an unknown write.
+
 
 ## Requirements
 
@@ -68,7 +73,7 @@ ID: `limits.cost-accumulates`
 
 ### Requirement: Run limits
 
-The harness MUST stop a run with `Done{Reason: StopLimit}` when `MaxTurns` or `MaxToolCalls` is reached at an effect boundary, and MUST abort with `*LimitExceededError` when `MaxCost` or `MaxWallClock` is exceeded. A ledger reservation exceeding the remaining `MaxToolCalls` MUST refuse the whole batch before any call executes, without charging it, and the native driver MUST return the error matching `types.ErrBatchOverrun` directly. If `runtime.Batch.Run` instead returns an error matching `types.ErrBatchOverrun`, the native driver MUST refund the reservation and return `*LimitExceededError{Limit: "MaxToolCalls"}`. The foreign path renders reservation failures per call as permanent `not_executed:` results. Wall clock MUST be measured on monotonic time.
+The harness MUST stop a run with `Done{Reason: StopLimit}` when `MaxTurns` or `MaxToolCalls` is reached at an effect boundary, and MUST abort with `*LimitExceededError` when `MaxCost` or `MaxWallClock` is exceeded. Wall clock MUST be measured on monotonic time.
 
 #### Scenario: hard cost abort
 ID: `limits.hard-cost-abort`
@@ -80,15 +85,23 @@ ID: `limits.wall-clock`
 - WHEN a run exceeds `MaxWallClock` during a tool call
 - THEN the tool's ctx is cancelled and the run aborts
 
+#### Scenario: wall clock is monotonic
+ID: `limits.wall-clock-monotonic`
+- WHEN the run's budget is measured while the system wall clock is stepped backwards by one hour
+- THEN `MaxWallClock` still expires after the configured duration of elapsed monotonic time
+
+### Requirement: Batch reservation refusal
+
+A ledger reservation exceeding the remaining `MaxToolCalls` MUST refuse the whole batch before any call executes, without charging it, and the native driver MUST return the error matching `types.ErrBatchOverrun` directly.
+
 #### Scenario: provider calls count
 ID: `limits.provider-calls-count`
 - WHEN `MaxToolCalls` is 3 and one model response performs three provider searches
 - THEN the next ledger reservation is refused with an error matching `types.ErrBatchOverrun` and spends no additional budget
 
-#### Scenario: wall clock is monotonic
-ID: `limits.wall-clock-monotonic`
-- WHEN the run's budget is measured while the system wall clock is stepped backwards by one hour
-- THEN `MaxWallClock` still expires after the configured duration of elapsed monotonic time
+### Requirement: Reservation refund and foreign mapping
+
+If `runtime.Batch.Run` instead returns an error matching `types.ErrBatchOverrun`, the native driver MUST refund the reservation and return `*LimitExceededError{Limit: "MaxToolCalls"}`. The foreign path renders reservation failures per call as permanent `not_executed:` results.
 
 #### Scenario: limits under foreign backend
 ID: `limits.limits-under-foreign-backend`
@@ -97,7 +110,7 @@ ID: `limits.limits-under-foreign-backend`
 
 ### Requirement: Effective per-flow limit resolution
 
-`Build` SHALL resolve limits per flow from the preset, then the last named `WithLimits`, regardless of option order. Without a preset or baseline it rejects missing or all-zero limits before defaulting. Required zeros inherit the baseline, then defaults. Depth and parallelism bounds must be positive. Reject negatives and invalid `SoftRatio`. In a named override, zero `MaxCost`, `MaxTotalTokens`, `MaxSandboxSeconds` or `ConsumerStall` stays unbounded over any positive baseline.
+`Build` SHALL apply the last named `WithLimits` over the baseline regardless of option order. With no baseline, missing or all-zero limits fail before defaulting. Required zeros inherit the baseline, then defaults. Depth and parallelism bounds must be positive. Reject negatives and invalid `SoftRatio`. A named zero `MaxCost`, `MaxTotalTokens`, `MaxSandboxSeconds` or `ConsumerStall` is unbounded, even over a positive baseline.
 
 #### Scenario: named override wins in both option orders
 ID: `limits.override-option-order`

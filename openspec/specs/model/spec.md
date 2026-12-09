@@ -8,6 +8,7 @@ Capability: `model` · Spec v1.5 (ADR-0130) · Source of truth for this capabili
 
 See `docs/overview.md` for how `model` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
+
 ## Contract
 
 ### 6.5 Model and ModelProfile
@@ -326,6 +327,7 @@ Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `
 
 **Iterator contract** (normative for every `iter.Seq2` returned by gohan or an adapter): the iterator body runs on the caller's goroutine; any helper goroutine it starts terminates before the iterator returns; a public run is the one exception, because the run protections require the run to progress while its consumer has stopped taking events - such a run is driven by one harness-owned run worker and the iterator the caller holds reads recorded events (see `streams`), while provider helpers started inside the run stay joined to their own iterators; it returns within one network read of `ctx.Done()`; when `yield` returns false it releases all resources (HTTP body, stream reader) before returning; it never yields after returning an error. `conformance.Model` verifies early break and cancellation with a goroutine-leak check. Error tuples follow the protocol in `streams`. Consumers that need pull semantics use `iter.Pull` and must call `stop`; core and `std` never do so on the request path.
 
+
 ## Requirements
 
 ### Requirement: Provider adapter contract
@@ -567,7 +569,7 @@ ID: `model.recipe-successor-idle`
 
 ### Requirement: Per-attempt local model bulkhead
 
-Each preset value MUST own one MaxInFlight registry shared by builds from it and its copies, keyed by profile and provider credential ID; missing IDs use the anonymous profile key; an independently constructed value owns its own. Zero disables the cap; conflicting caps are invalid; `WithoutLimits` installs no admission. Each attempt acquires on iterator consumption and holds its slot until termination, consumer stop or completed cancellation. A cancelled waiter MUST NOT invoke the provider.
+Each preset value MUST own one `MaxInFlight` registry shared by builds from that value and its copies. A separately constructed preset owns its own registry. The registry keys admission by selected profile and provider credential ID. Missing IDs share the profile's anonymous key. Zero disables the cap. Conflicting caps for one key are invalid. `WithoutLimits` installs no admission. Each attempt, including retry, fallback and hedge, MUST acquire on iterator consumption and hold its slot until termination, consumer stop or completed cancellation. A cancelled waiter MUST NOT invoke the provider.
 
 #### Scenario: active stream holds the slot
 ID: `model.bulkhead-stream-lifetime`
@@ -637,19 +639,21 @@ ID: `model.version-drift`
 
 ### Requirement: Tool argument deltas
 
-An adapter MUST yield a `DeltaToolArgs` chunk per tool-call argument fragment and one complete `ToolUse` block at the end. An adapter that receives arguments whole MUST yield exactly one delta before the block.
-
-An adapter that accumulates a call's fragments MUST stop with `ModelError{Class: ClassPermanent}` and emit no `ToolUse` when the fragments exceed `types.MaxToolArgsBytes`. The check runs before buffering, including on the forced-structured path. A complete `ToolUse` MUST carry nonempty `Args`, using `{}` for a zero-argument call, or a `Kind` other than `DeltaToolArgs`. An empty `DeltaToolArgs` chunk is an identity-only preview and no consumer executes it.
-
-#### Scenario: streamed arguments above the byte cap refuse the stream
-ID: `model.tool-args-stream-cap`
-- WHEN a provider streams argument fragments for one call above `types.MaxToolArgsBytes`
-- THEN the adapter yields one permanent `ModelError` and no executable call, finish or usage chunk
+An adapter MUST yield a `DeltaToolArgs` chunk per tool-call argument fragment and one complete `ToolUse` block at the end. An adapter that receives arguments whole MUST yield exactly one delta before the block. A complete `ToolUse` MUST carry nonempty `Args`, using `{}` for a zero-argument call, or a `Kind` other than `DeltaToolArgs`. An empty `DeltaToolArgs` chunk is an identity-only preview and no consumer executes it.
 
 #### Scenario: tool args delta kind
 ID: `model.tool-args-delta-kind`
 - WHEN a provider streams tool-call argument fragments
 - THEN the adapter yields `ModelChunk{Kind: DeltaToolArgs, Delta: <fragment>, ToolUse: {ID, Name}}` per fragment and one complete `ToolUse` block at the end; an adapter that receives arguments whole yields exactly one delta before the block
+
+### Requirement: Tool argument byte cap
+
+An adapter that accumulates a call's fragments MUST stop with `ModelError{Class: ClassPermanent}` and emit no `ToolUse` when the fragments exceed `types.MaxToolArgsBytes`. The check runs before buffering, including on the forced-structured path.
+
+#### Scenario: streamed arguments above the byte cap refuse the stream
+ID: `model.tool-args-stream-cap`
+- WHEN a provider streams argument fragments for one call above `types.MaxToolArgsBytes`
+- THEN the adapter yields one permanent `ModelError` and no executable call, finish or usage chunk
 
 ### Requirement: Iterator contract
 

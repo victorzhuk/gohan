@@ -137,6 +137,7 @@ Resume strategies:
 ```go
 
 func (s *Stack) Shutdown(ctx context.Context) error
+func (s *Stack) Close() error
 func (s *Stack) Ready() bool
 func (s *Stack) Health(ctx context.Context) HealthReport
 
@@ -257,6 +258,7 @@ ID: `runtime.production-loop-witness`
 - WHEN an existing native turn-loop scenario is rebound from a non-production loop
 - THEN its production lifecycle witness asserts the same contract
 
+
 ### Requirement: Run lifecycle ordering
 
 `Drive` MUST be the only loop for `native`, `eino` and `adkgo` alike: it applies `RunLimits`, emits events, persists per ADR-0048, runs `Replay` as re-execution of `Step` over recorded results, and re-drives `Resuming` runs from the stored `ResumeInput`. Callers MUST apply the resume input to the restored state before calling `DriveResume`. A runtime MUST NOT emit `Done`; the harness emits it after `Runs.Finish` returned.
@@ -292,7 +294,9 @@ ID: `runtime.readyz-false-during-shutdown`
 
 ### Requirement: Graceful shutdown
 
-Foreign runs MUST use native runtime preemption and pass the run context unchanged to model and tool calls. Cancellation aborts the current model call, drops unappended assistant deltas and stops subsequent components. Successful Shutdown MUST release the in-flight registry. Close MUST run only after a Shutdown that returned nil, releasing the in-flight registry and the shutdown flag; afterwards no call recreates either entry and admission keeps returning `ErrShuttingDown`.
+A foreign runtime MUST reach preemption through the same wrapped runtime a native run uses, and MUST pass the run ctx unchanged into every model and tool call, so cancellation stops the turn's own work at once. A cancelled turn aborts an in-flight model call, drops the partial assistant deltas it had not appended, and runs no further component of that turn; a turn MUST NOT continue its graph after its ctx is cancelled.
+
+A successful `Shutdown` MUST release the in-flight registry. `Close` MUST run only after a `Shutdown` that returned nil. It releases both stack-keyed registries. No later call recreates either entry, and admission keeps returning `ErrShuttingDown`.
 
 #### Scenario: shutdown rejects new work
 ID: `runtime.shutdown-rejects-new`
@@ -428,28 +432,6 @@ ID: `runtime.cancellation`
 
 A backend MUST reach every governed model, tool and message conversion through the exported seams, so mixing a foreign component under the native runtime and mixing governed components inside a foreign graph run the same chains. A message bridge MUST declare the fidelity it keeps, and MUST NOT drop a block the source carried.
 
-Node builders MUST fold a model stream into at most one `ToolUse` block per call ID. A later complete chunk replaces the block in place. An identity-only `DeltaToolArgs` chunk never becomes a block. `adkflow.Check(wf, in...)` MUST seed the entry with `in[0]`, or the zero `types.ModelRequest` when absent. A second input MUST produce one refusal message. The probe MUST return at its five-second deadline even when a node ignores cancellation, reporting that the probe did not return. A chat-model history seed MUST keep one role message per source message; empty text adds no content and never removes a turn.
-
-#### Scenario: ADK tool-use block identity
-ID: `runtime.adkflow-tool-use-block-identity`
-- WHEN complete chunks repeat a call ID
-- THEN the later chunk replaces the earlier block
-
-#### Scenario: ADK check entry input
-ID: `runtime.adkflow-check-entry-input`
-- WHEN a check receives an entry input
-- THEN it probes the entry with that input
-
-#### Scenario: ADK check probe deadline
-ID: `runtime.adkflow-check-probe-deadline`
-- WHEN a probe node ignores cancellation
-- THEN the check returns at its deadline with a diagnostic
-
-#### Scenario: Eino seed keeps empty turn
-ID: `runtime.eino-seed-keeps-empty-turn`
-- WHEN a source message is empty or attachment-only
-- THEN its role message remains in the history seed
-
 #### Scenario: foreign tool under native
 ID: `runtime.foreign-tool-under-native`
 - WHEN an imported eino `InvokableTool` runs under the native runtime
@@ -464,6 +446,38 @@ ID: `runtime.governed-components-in-eino-graph`
 ID: `runtime.message-round-trip`
 - WHEN a `Message` with reasoning, text, image, document, tool use and `Raw` blocks is converted to eino `AgenticMessage` / adk-go `genai.Content` and back
 - THEN block order is preserved and each block matches the adapter's declared fidelity (`Reasoning` preserved only through its own provider)
+
+### Requirement: Tool-use block folding
+
+Node builders MUST fold a model stream into at most one `ToolUse` block per call ID. A later complete chunk replaces the block in place. An identity-only `DeltaToolArgs` chunk never becomes a block.
+
+#### Scenario: ADK tool-use block identity
+ID: `runtime.adkflow-tool-use-block-identity`
+- WHEN complete chunks repeat a call ID
+- THEN the later chunk replaces the earlier block
+
+### Requirement: ADK check entry seeding and probe deadline
+
+`adkflow.Check(wf, in...)` MUST seed the entry with `in[0]`, or the zero `types.ModelRequest` when absent. A second input MUST produce one refusal message. The probe MUST return at its five-second deadline even when a node ignores cancellation, reporting that the probe did not return.
+
+#### Scenario: ADK check entry input
+ID: `runtime.adkflow-check-entry-input`
+- WHEN a check receives an entry input
+- THEN it probes the entry with that input
+
+#### Scenario: ADK check probe deadline
+ID: `runtime.adkflow-check-probe-deadline`
+- WHEN a probe node ignores cancellation
+- THEN the check returns at its deadline with a diagnostic
+
+### Requirement: Chat-model history seed fidelity
+
+A chat-model history seed MUST keep one role message per source message; empty text adds no content and never removes a turn.
+
+#### Scenario: Eino seed keeps empty turn
+ID: `runtime.eino-seed-keeps-empty-turn`
+- WHEN a source message is empty or attachment-only
+- THEN its role message remains in the history seed
 
 ### Requirement: Foreign per-call governed path
 
@@ -518,12 +532,14 @@ ID: `runtime.foreign-ctx-preserved`
 
 ### Requirement: Foreign cancellation stops the turn by effect
 
-Cancellation MUST behave by effect. A `ReadOnly` call is not shielded, so cancellation reaches the call, the call aborts, and no later component of that turn runs. After a `SideEffect` call begins its committed execution, the shield settles the call, the journal completes its result, and cancellation stops the components after settlement. Cancellation MUST NOT discard a committed `SideEffect` result before journal settlement. An interrupted `Idempotent` call is not shielded. Its journal entry stays reserved, and resume reconciles it through the uncertainty path (`Verify`). Re-execution is safe by the effect taxonomy. A `ReadOnly` call MUST NOT gain a journal requirement it did not have.
+Cancellation MUST behave by effect. A `ReadOnly` call is not shielded, so cancellation reaches the call and it aborts. After a `SideEffect` call begins its committed execution, the shield settles it, the journal completes its result, and cancellation stops the components after settlement. Cancellation MUST NOT discard a committed `SideEffect` result before journal settlement. A `ReadOnly` call MUST NOT gain a journal requirement it did not have.
 
 #### Scenario: cancellation stops the turn
 ID: `runtime.foreign-cancellation`
 - WHEN the caller's ctx is cancelled during a foreign turn
 - THEN an unshielded `ReadOnly` call aborts and no further component of that turn runs, while a committed non-`ReadOnly` `SideEffect` call settles through the shield and journals its result before the run stops
+- WHEN an `Idempotent` call is interrupted mid-execution
+- THEN it is not shielded: its journal entry stays reserved and resume reconciles it through the uncertainty path (`Verify`), since re-execution is safe by the effect taxonomy
 
 ### Requirement: Foreign recovery replays a completed call
 

@@ -50,6 +50,41 @@ type MaintainReport struct {
 }
 
 func (s *Stack) Maintain(ctx context.Context) (MaintainReport, error)
+func WithRetention(policy RetentionPolicy) Option
+func WithRetentionSource(source RetentionSource) Option
+func WithRetentionClock(now func() time.Time) Option
+func WithRetentionTenants(tenants func(context.Context) ([]string, error)) Option
+func WithBackendMaintain(maintain func(context.Context) error) Option
+
+type SessionRetentionLister interface {
+	RetentionSessions(ctx context.Context, tenant string) ([]SessionMeta, error)
+	RetentionSession(ctx context.Context, sessionID string) (SessionMeta, error)
+}
+
+type SessionRetentionPurger interface {
+	PurgeSession(ctx context.Context, tenant, sessionID string) (int, error)
+}
+
+type SessionRunLister interface {
+	SessionRuns(ctx context.Context, sessionID string) ([]Run, error)
+}
+
+type RunEvictor interface {
+	EvictRuns(ctx context.Context, runIDs []string, stillEligible func(context.Context, Run) (bool, error)) ([]string, error)
+}
+
+type RunEvictionCompleter interface {
+	CompleteRunEviction(ctx context.Context, runIDs []string) error
+}
+
+type RunEventExpirer interface {
+	ExpireRuns(ctx context.Context, runIDs []string, olderThan time.Time) (int, error)
+}
+
+type SessionTitleSetter interface {
+	SetGeneratedTitle(ctx context.Context, sessionID, title string) (bool, error)
+}
+
 func (s Stores) ForkSession(ctx context.Context, from string, upTo string) (string, error)
 
 type SchemaVersion int
@@ -502,7 +537,7 @@ After the final down sweep, the only ordinary table MUST be `schema_migrations`.
 
 ### Requirement: Store contracts
 
-`storetest.SessionLog`, `storetest.Checkpoints`, `storetest.Journal`, `storetest.Runs`, `storetest.AuditLog` SHALL pass for the core memory implementations and `adapter/postgres` (testcontainers). The journal `Entry` carries `Attempts int`, `Endpoint string` and `Finish FinishReason` in addition to its tool fields: a model step records the attempts that started, the winner's endpoint and the finish reason, and all three are zero-valued for a tool entry. An empty `Finish` on a completed model entry is a legacy record: replay applies no truncation or repair decision for it.
+`storetest.SessionLog`, `storetest.Checkpoints`, `storetest.Journal`, `storetest.Runs` and `storetest.AuditLog` SHALL pass for the core memory implementations and `adapter/postgres` (testcontainers).
 
 #### Scenario: append conflict
 ID: `stores.append-conflict`
@@ -534,6 +569,15 @@ ID: `stores.reclaim-race`
 - WHEN 10 reapers call `Reclaim` on the same stale run
 - THEN exactly one succeeds
 
+### Requirement: Journal entry metadata and legacy replay
+
+The journal `Entry` MUST carry `Attempts int`, `Endpoint string` and `Finish FinishReason` in addition to its tool fields: a model step records the attempts that started, the winner's endpoint and the finish reason, and all three are zero-valued for a tool entry. An empty `Finish` on a completed model entry is a legacy record: replay MUST apply no truncation or repair decision for it.
+
+#### Scenario: replay returns recorded result
+ID: `stores.replay-returns-recorded-result`
+- WHEN a completed call is re-invoked during resume
+- THEN the recorded result is returned, `ToolFinished.Replayed=true`, and the tool function is not called
+
 ### Requirement: Two clocks
 
 Stores MUST compute and compare persisted instants using their own clocks.
@@ -561,11 +605,6 @@ ID: `stores.memstore-clock-jump`
 ### Requirement: Exactly-once tool effects
 
 `adapter/postgres` MUST expose `CompleteTx(ctx context.Context, tx pgx.Tx, k gohan.CallKey, res gohan.ToolResult) error` on its concrete `Journal` so a caller-owned `pgx.Tx` carries a tool's own write and the journal completion to one commit; a rollback MUST leave neither. `Complete` and `CompleteTx` MUST share one guarded statement path, so a key with no live reservation is refused with `ErrJournalCompleteMissed` on either, and `CompleteTx` MUST NOT commit — the caller owns the transaction.
-
-#### Scenario: replay returns recorded result
-ID: `stores.replay-returns-recorded-result`
-- WHEN a completed call is re-invoked during resume
-- THEN the recorded result is returned, `ToolFinished.Replayed=true`, and the tool function is not called
 
 #### Scenario: crash window
 ID: `stores.crash-window`
@@ -713,7 +752,7 @@ ID: `stores.feedback-cascades-on-erase`
 
 ### Requirement: Retention and legal hold
 
-Retention MUST be one `RetentionPolicy` per stack (`agent.WithRetention`; default 90 days / 180 days / 2 years), overridable per tenant through the optional `RetentionSource`. The stack MUST expose the `Stack.Maintain` entry point the *Retention tiers* contract names: it drives the tier sweep through `stores.Sweep`, expires eligible events under each tenant’s retention policy and legal holds, evicts finished run records, and calls `postgres.Maintain` where the PostgreSQL stores are configured.
+Retention MUST be one `RetentionPolicy` per stack (`WithRetention`; default 90 days / 180 days / 2 years), overridable per tenant through the optional `RetentionSource`. `Stack.Maintain` drives the tier sweep through `stores.Sweep`. It expires eligible events and evicts finished runs under each tenant's retention policy and legal holds. It calls the configured backend maintenance hook after the sweep.
 
 #### Scenario: purge by tier
 ID: `stores.retention-purge-by-tier`
@@ -749,7 +788,9 @@ ID: `stores.maintain-isolates-retention`
 
 ### Requirement: Session deletion
 
-Stores.DeleteSession MUST remove the session and dependents, retaining checksum-only audit records. For sessions in Deleted, use EraseSessionDependents on each SessionErasureDependent. Otherwise use DeleteSessionDependents. Ordinary delete and purge MUST write no erasure record and remove run events and pending notices. Refusals cover the session and every linked descendant before any removal. PostgreSQL removes them in the session-delete transaction.
+`Stores.DeleteSession` MUST delete the session and its dependent records while retaining audit records with content checksums only.
+
+A session log MUST use `EraseSessionDependents` for each removed session named in `Deleted` when the dependent implements `SessionErasureDependent`. It MUST use `DeleteSessionDependents` for every other removed session. Ordinary `Delete` and `Purge` write no erasure record and remove run events and pending notices. Refusal checks cover the session and every linked descendant before removal. PostgreSQL removes the records in the session-delete transaction.
 
 #### Scenario: run erasure record
 ID: `stores.run-erasure-record`
@@ -786,6 +827,48 @@ ID: `stores.notices-purged-with-session`
 - THEN those notices are gone and a later `Notices` claim never returns their ids
 - WHEN one notice was claimed by a dispatcher whose claim has not expired
 - THEN the commit removes it anyway and it never returns to pending after the claim expires
+
+### Requirement: Maintenance aging and partition upkeep
+
+Maintenance age MUST follow the *Retention tiers* rules on each store's own clock: conversation-tier age is the store clock minus `SessionMeta.LastActivity`, and a record is eligible exactly when its age reaches the tier cutoff. Finished runs age with their session, never on a per-run clock. A legal hold MUST keep the session's runs, aliases, events and notices. PostgreSQL partition upkeep after the sweep MUST NOT drop a partition containing rows protected by any tenant's policy or hold.
+
+#### Scenario: partition upkeep never drops protected rows
+ID: `stores.maintain-partition-upkeep-tenant-safe`
+- WHEN one physical partition holds rows of a 30-day tenant, a 2-year tenant and a session under legal hold, all older than the 30-day cutoff
+- THEN the sweep deletes only the rows whose own session is eligible, and partition upkeep keeps the partition while a protected row remains in it
+
+### Requirement: Finished run and event eviction
+
+Eviction MUST skip both stores when the runs store lacks the eviction surface or the event log lacks `EventEraser`. Supporting stores MUST evict eligible terminal runs and their aliases under the tenant's Conversation cutoff and recheck eligibility at mutation. When event cleanup is separate from run deletion, the run IDs MUST remain recoverable until cleanup succeeds. Evicted runs lose their pending notices and all run-owned event state.
+
+#### Scenario: finished runs evicted
+ID: `stores.maintain-evicts-finished-runs`
+- WHEN the sweep runs over finished runs older than the Conversation cutoff
+- THEN their run records, operation-index aliases and still-pending notices are gone, `ByOperation` returns `ErrRunNotFound`, and the event log holds no window, sequence entry or compaction fingerprint for them
+
+#### Scenario: live run sequence survives expiry
+ID: `stores.expire-keeps-live-run-sequence`
+- WHEN `Expire` drops the old events of a run that still exists and the run appends again
+- THEN the new event's `Seq` follows the run's last assigned sequence and a `Read` at a cursor below the next sequence is refused with `ErrStaleCursor`
+- AND an evicted finished run's sequence entry and compaction fingerprints are forgotten with its window
+
+#### Scenario: eviction rechecks eligibility at mutation
+ID: `stores.eviction-rechecks-at-mutation`
+- WHEN a run passes sweep selection and then gains a legal hold, a live lease or fresh activity before its deletion
+- THEN the mutation-time recheck skips it and its record, alias, events and notices remain readable
+
+#### Scenario: failed event cleanup stays retryable
+ID: `stores.eviction-requires-event-cleanup`
+- WHEN the run store supports eviction but the event log lacks `EventEraser`
+- THEN the pair is skipped whole and the runs stay in place
+- WHEN event cleanup fails after the run records are removed
+- THEN the evicted ids stay recoverable, a later `Maintain` completes the cleanup, and no event of the evicted runs survives the retry
+
+#### Scenario: eviction bounds notices and aliases under churn
+ID: `stores.eviction-bounds-notices-and-aliases`
+- WHEN one continuously active session accumulates finished runs past the cutoff across bounded fake-clock churn with no dispatcher acking
+- THEN each `Maintain` removes the evicted runs' pending notices and aliases
+- AND the session's retained notice and alias counts stay bounded by the runs inside the cutoff, not by the number of runs ever started
 
 ### Requirement: Audit trail
 
@@ -852,7 +935,7 @@ ID: `stores.daily-pool-budget`
 
 ### Requirement: Postgres contract
 
-`adapter/postgres` MUST implement every store port the core declares in its own module `github.com/victorzhuk/gohan/adapter/postgres`: `SessionLog` (with `SessionIndex` and `SessionWorkspaceMeta`), `Checkpoints` (with `CheckpointResumer` and `ResumeReadyLister`), `Journal` (with `CompleteTx` and `ModelCompleter`), `Runs` (with `PreemptedLister`, `SuspendReasonRecorder`, `FinishReasonRecorder`, `SessionRunFinder` and `SessionLeaseProbe`), `AuditLog`, `OutputStore`, `EventLog`, `NotesStore` and `RedactionMaps`.
+`adapter/postgres` MUST implement every store port the core declares in its own module `github.com/victorzhuk/gohan/adapter/postgres`: `SessionLog` (with `SessionIndex` and `SessionWorkspaceMeta`), `Runs` (with `PreemptedLister`, `SuspendReasonRecorder`, `FinishReasonRecorder`, `SessionRunFinder` and `SessionLeaseProbe`), `AuditLog`, `OutputStore`, `EventLog`, `NotesStore` and `RedactionMaps`.
 
 #### Scenario: schema owned by the adapter
 ID: `stores.pg-schema-owned`
@@ -898,6 +981,10 @@ ID: `stores.pg-migration-down-up-down`
 ID: `stores.pg-auto-migrate-refused-in-prod`
 - WHEN a stack with `WithAutoMigrate()` is built with `CostTags.Environment: "production"`
 - THEN `Build` fails naming the option
+
+### Requirement: Postgres journal and checkpoint contract
+
+The same module MUST also implement `Checkpoints` (with `CheckpointResumer` and `ResumeReadyLister`) and `Journal` (with `CompleteTx` and `ModelCompleter`).
 
 #### Scenario: retention by partition
 ID: `stores.retention-by-partition`
@@ -1118,7 +1205,7 @@ ID: `stores.migration-requires-up-marker`
 
 ### Requirement: Postgres session run discovery
 
-`adapter/postgres.Runs` MUST implement `gohan.SessionRunFinder` through `RunForSession(ctx context.Context, sessionID string) (stores.Run, error)`. It MUST return the session's most recent run whose state is `Running` or `Resuming` and whose non-null lease expires strictly after the store clock, and MUST return `stores.ErrRunNotFound` when no row is eligible. `Suspended`, terminal, expired and null-lease runs MUST be excluded. `adapter/postgres.Runs` MUST also implement `stores.SessionLeaseProbe`: `SessionLease` MUST return `(false, nil)` only for no matching row and MUST propagate database and cancellation errors.
+`adapter/postgres.Runs` MUST implement `gohan.SessionRunFinder` through `RunForSession(ctx context.Context, sessionID string) (stores.Run, error)`. It MUST return the session's most recent run whose state is `Running` or `Resuming` and whose non-null lease expires strictly after the store clock, and MUST return `stores.ErrRunNotFound` when no row is eligible. `Suspended`, terminal, expired and null-lease runs MUST be excluded.
 
 #### Scenario: live run found for another pod
 ID: `stores.pg-run-for-session-active`
@@ -1342,45 +1429,3 @@ ID: `stores.redis-eventlog-compaction-idempotent`
 ID: `stores.redis-conformance-parity`
 - WHEN the `storetest` suites run against the redis implementations with testcontainers
 - THEN the suites pass with the same sentinel refusals and envelope shapes as the memory and Postgres implementations
-
-### Requirement: Maintenance aging and partition upkeep
-
-Maintenance age MUST follow the *Retention tiers* rules on each store's own clock: conversation-tier age is the store clock minus `SessionMeta.LastActivity`, and a record is eligible exactly when its age reaches the tier cutoff. A finished run's evictability MUST be its session's aging state, never a per-run clock, and a legal hold MUST keep a session's runs, aliases, events and notices. `postgres.Maintain` MUST drop a partition only when no row in it is protected by any tenant's policy or hold.
-
-#### Scenario: partition upkeep never drops protected rows
-ID: `stores.maintain-partition-upkeep-tenant-safe`
-- WHEN one physical partition holds rows of a 30-day tenant, a 2-year tenant and a session under legal hold, all older than the 30-day cutoff
-- THEN the sweep deletes only the rows whose own session is eligible, and partition upkeep keeps the partition while a protected row remains in it
-
-### Requirement: Finished run and event eviction
-
-Eviction pairs the run store and the event log and MUST skip the pair whole when either the optional eviction surface or `EventEraser` is missing. Supporting stores MUST evict eligible terminal runs and their aliases under the tenant's Conversation cutoff and MUST recheck eligibility at mutation. Event-cleanup ids MUST stay recoverable until cleanup is confirmed, so a failed cleanup is retryable. Evicted runs lose their pending notices and all run-owned event state.
-
-#### Scenario: finished runs evicted
-ID: `stores.maintain-evicts-finished-runs`
-- WHEN the sweep runs over finished runs older than the Conversation cutoff
-- THEN their run records, operation-index aliases and still-pending notices are gone, `ByOperation` returns `ErrRunNotFound`, and the event log holds no window, sequence entry or compaction fingerprint for them
-
-#### Scenario: live run sequence survives expiry
-ID: `stores.expire-keeps-live-run-sequence`
-- WHEN `Expire` drops the old events of a run that still exists and the run appends again
-- THEN the new event's `Seq` follows the run's last assigned sequence and a `Read` at a cursor below the next sequence is refused with `ErrStaleCursor`
-- AND an evicted finished run's sequence entry and compaction fingerprints are forgotten with its window
-
-#### Scenario: eviction rechecks eligibility at mutation
-ID: `stores.eviction-rechecks-at-mutation`
-- WHEN a run passes sweep selection and then gains a legal hold, a live lease or fresh activity before its deletion
-- THEN the mutation-time recheck skips it and its record, alias, events and notices remain readable
-
-#### Scenario: failed event cleanup stays retryable
-ID: `stores.eviction-requires-event-cleanup`
-- WHEN the run store supports eviction but the event log lacks `EventEraser`
-- THEN the pair is skipped whole and the runs stay in place
-- WHEN event cleanup fails after the run records are removed
-- THEN the evicted ids stay recoverable, a later `Maintain` completes the cleanup, and no event of the evicted runs survives the retry
-
-#### Scenario: eviction bounds notices and aliases under churn
-ID: `stores.eviction-bounds-notices-and-aliases`
-- WHEN one continuously active session accumulates finished runs past the cutoff across bounded fake-clock churn with no dispatcher acking
-- THEN each `Maintain` removes the evicted runs' pending notices and aliases
-- AND the session's retained notice and alias counts stay bounded by the runs inside the cutoff, not by the number of runs ever started

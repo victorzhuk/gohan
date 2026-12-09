@@ -121,12 +121,14 @@ ID: `recovery.redaction-tenant-continuity`
 
 ### Requirement: Missing optional recovery support has explicit behavior
 
-A governed external resume without token-fenced store support MUST return `ErrCheckpointIncompatible` before consumption. Automatic preempted recovery MUST skip an unsupported token-fenced path. After successful consumed-checkpoint discovery, recovery MUST skip candidates without token-fenced run-store support. `Recover` MUST propagate discovery errors, including unbound memory discovery's `ErrCheckpointIncompatible`. Supported stale-run recovery occurs before consumed-checkpoint discovery and does not require token-fenced support. New sends remain available.
+A governed external resume without token-fenced store support MUST return `ErrCheckpointIncompatible` before consumption. Automatic preempted recovery MUST skip an unsupported token-fenced path. Supported stale-run recovery occurs before consumed-checkpoint discovery and does not require token-fenced support. New sends remain available.
 
 #### Scenario: A custom run store has no token-fenced extension
 ID: `recovery.optional-token-surface-absent`
 - WHEN a custom store implements the frozen run port without the optional token-fenced surface
 - THEN external resume refuses without consuming its token and automatic recovery does not use that unsupported path
+- WHEN consumed-checkpoint discovery succeeds and a candidate lacks token-fenced run-store support
+- THEN recovery skips that candidate, and `Recover` propagates discovery errors, including unbound memory discovery's `ErrCheckpointIncompatible`
 
 ### Requirement: Recovery selects one backend consistently
 

@@ -77,7 +77,7 @@ ID: `skills.resource-to-store`
 
 ### Requirement: Trust and containment
 
-Untrusted skills MUST be instructions-only with no script execution, and skill scripts MUST run only through the sandbox tool set. The filesystem source MUST refuse a `SKILL.md` larger than 1 MiB and any resource larger than 64 MiB with `ErrFileTooLarge`, whether it reads, hashes or serves the file. A resource already above the cap fails at open. A resource that grows past the cap fails the read without delivering the excess byte. The returned reader exposes only `Read` and `Close`, so `io.Copy` cannot bypass the cap.
+Untrusted skills MUST be instructions-only with no script execution, and skill scripts MUST run only through the sandbox tool set.
 
 #### Scenario: untrusted is instructions-only
 ID: `skills.untrusted-no-scripts`
@@ -89,6 +89,10 @@ ID: `skills.script-sandboxed`
 - WHEN a `Trusted` skill script runs
 - THEN it runs through the `sandbox` tool set, never `tool/exec`
 
+### Requirement: Content guards
+
+Skill description text MUST pass the tool description guard; a rejected description MUST exclude the skill from the catalog. A loaded body MUST pass `StageToolResult`, and body content the guard rejects MUST reach the model as a guard block, not the body.
+
 #### Scenario: injected description excluded
 ID: `skills.description-guarded`
 - WHEN a skill description contains an instruction the description guard rejects
@@ -98,6 +102,10 @@ ID: `skills.description-guarded`
 ID: `skills.body-guarded`
 - WHEN a loaded body contains content the `StageToolResult` guard rejects
 - THEN the model receives a guard block, not the body
+
+### Requirement: Source size caps
+
+The filesystem source MUST refuse a `SKILL.md` larger than 1 MiB and any resource larger than 64 MiB with `ErrFileTooLarge`, whether it reads, hashes or serves the file. A resource already above the cap fails at open. A resource that grows past the cap fails the read without delivering the excess byte. The returned reader exposes only `Read` and `Close`, so `io.Copy` cannot bypass the cap.
 
 #### Scenario: source refuses oversized files
 ID: `skills.source-refuses-oversized-files`

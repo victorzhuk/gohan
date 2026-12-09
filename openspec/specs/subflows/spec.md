@@ -60,7 +60,7 @@ Rules:
 5. **Limits.** A child must declare `ChildLimits.MaxWallClock` ≤ the parent's declared wall clock, else the call refuses before the child starts, naming both flows; a declaration within that bound but above the parent's remaining time clamps to the remainder. `CostShare`: `ShareRemaining` (default) lets the child spend what the tree has left; `ShareFixed` caps it at `ChildLimits.FixedCost`. `MaxDepth` is checked at the call boundary; exceeding it is `*LimitExceededError`. A fan-out wave caps its concurrently running children at its parallelism, which defaults to `MaxParallelChildren`. `MaxTurns`/`MaxToolCalls` are per run; `MaxCost` and `MaxSandboxSeconds` are per tree. The constructor resolves the parent's `RunLimits` from the stack by the calling run's flow; `WithParentLimits` overrides it, and a call with neither refuses before the child starts. The derived budget travels on the child's ctx as `RunBudget` and is persisted in the child's suspension checkpoint, so a resumed level reuses the recorded values rather than re-deriving them from a changed parent.
 6. **Fan-out failure.** `fork`, `MapReduce` and `std/flow` parallel recipes take `OnError`: `FailFast` (default) cancels siblings on the first error and returns it; `Collect` waits for all, returns partial results plus `*PartialError`. Refinement loops (`Judge`-driven retries) require an explicit iteration cap.
 7. **Cancellation.** The parent ctx is the child's ctx; cancellation propagates, the `SideEffect` shield (`streams`) is unchanged inside the child. A child never outlives its parent in v1.
-8. **Events.** Child events carry `EventMeta.ParentRunID` and `Depth`. Only a recorded `LimitWarning` for `MaxCost` may cross to the parent's stream and `EventLog`, interleaved by arrival and carrying `ChildRunID`. Every other child event, including the child's `Done`, stays on the child partition.
+8. **Events.** Child events carry `EventMeta.ParentRunID` and `Depth`. Only a recorded `LimitWarning` with a finite ratio may cross to the parent's stream and `EventLog`, interleaved by arrival and carrying `ChildRunID`. Every other child event, including the child's `Done`, stays on the child partition.
 9. **Recovery.** `Runs` records exist for every child; `Recover` reclaims the root and replays the tree (`identity.nested-spans-and-recovery`).
 
 ## Requirements
@@ -149,9 +149,27 @@ ID: `subflows.inner-token-consumed-by-chain`
 - WHEN the depth-2 child's token is presented after the depth-1 level already consumed it during a chain resume
 - THEN `Resume` returns `ErrTokenConsumed`
 
-### Requirement: Limits and failure
+### Requirement: Child limit validation
 
-A child MUST declare `ChildLimits.MaxWallClock` no greater than the parent's declared wall clock, else the call refuses before the child starts, naming both flows; a declaration within that bound but above the parent's remaining time clamps to the remainder. `CostShare`: `ShareRemaining` (default) lets the child spend what the tree has left; `ShareFixed` caps it at `ChildLimits.FixedCost`. `MaxDepth` is checked at the call boundary; exceeding it is `*LimitExceededError`. A fan-out wave caps its concurrently running children at its parallelism, which defaults to `MaxParallelChildren`. `MaxTurns`/`MaxToolCalls` are per run; `MaxCost` and `MaxSandboxSeconds` are per tree.
+A child MUST declare `ChildLimits.MaxWallClock` no greater than the parent's declared wall clock, else the call refuses before the child starts, naming both flows; a declaration within that bound but above the parent's remaining time clamps to the remainder.
+
+#### Scenario: child wall clock
+ID: `subflows.child-wall-clock`
+- WHEN a child declares `MaxWallClock` greater than the parent's
+- THEN the call refuses with an error naming both flows and the child never starts
+
+### Requirement: Cost sharing
+
+`CostShare`: `ShareRemaining` (default) lets the child spend what the tree has left; `ShareFixed` MUST cap it at `ChildLimits.FixedCost`.
+
+#### Scenario: fixed cost share
+ID: `subflows.fixed-cost-share`
+- WHEN a child runs with `CostShare: ShareFixed` and `FixedCost: 0.10` and exceeds it
+- THEN the child aborts with `*LimitExceededError` and the parent receives it as the tool error; the tree budget keeps the spend already charged
+
+### Requirement: Depth, parallelism and budget scope
+
+`MaxDepth` MUST be checked at the call boundary; exceeding it is `*LimitExceededError`. A fan-out wave MUST cap its concurrently running children at its parallelism, which defaults to `MaxParallelChildren`. `MaxTurns`/`MaxToolCalls` are per run; `MaxCost` and `MaxSandboxSeconds` are per tree.
 
 #### Scenario: depth limit
 ID: `subflows.max-depth`
@@ -163,15 +181,9 @@ ID: `subflows.max-parallel-children`
 - WHEN `MapReduce` fans out 20 items with `MaxParallelChildren: 8`
 - THEN at most 8 children run concurrently
 
-#### Scenario: child wall clock
-ID: `subflows.child-wall-clock`
-- WHEN a child declares `MaxWallClock` greater than the parent's
-- THEN the call refuses with an error naming both flows and the child never starts
+### Requirement: Fan-out failure modes
 
-#### Scenario: fixed cost share
-ID: `subflows.fixed-cost-share`
-- WHEN a child runs with `CostShare: ShareFixed` and `FixedCost: 0.10` and exceeds it
-- THEN the child aborts with `*LimitExceededError` and the parent receives it as the tool error; the tree budget keeps the spend already charged
+`fork`, `MapReduce` and `std/flow` parallel recipes MUST take `OnError`: `FailFast` (default) cancels siblings on the first error and returns it; `Collect` waits for all, returns partial results plus `*PartialError`.
 
 #### Scenario: fail fast
 ID: `subflows.fail-fast`
