@@ -42,9 +42,14 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 - `adapter/openai`: `Config.MaxTokensField` selects `max_tokens` (default) or `max_completion_tokens`. Both spellings are reserved and cannot be set through `Extra`.
 
+#### Added
+
+- `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
+
 #### Changed
 
 - `adapter/openai`: marked strict function tools carry `strict: true`. Unsupported strict schemas fail before the request is sent.
+- `adapter/eino`: raised the eino pin from v0.9.1 to v0.9.23.
 
 #### Fixed
 

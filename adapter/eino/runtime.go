@@ -529,9 +529,12 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 	out := make([]*schema.Message, 0, len(in))
 	for _, m := range in {
 		var role schema.RoleType
-		if m.Role == types.RoleUser {
+		switch m.Role {
+		case types.RoleUser:
 			role = schema.User
-		} else {
+		case types.RoleSystem:
+			role = schema.System
+		default:
 			role = schema.Assistant
 		}
 		// One role message per source message keeps empty and

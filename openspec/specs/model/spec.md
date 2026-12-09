@@ -483,7 +483,7 @@ ID: `model.shared-suite-coverage`
 
 ### Requirement: Provider keys
 
-Adapters MUST obtain credentials for every call from `ProviderKeySource` according to the profile's `Keys` mode. `PlatformKey` MUST use an empty tenant. `TenantKey` MUST use the tenant from `PrincipalFrom(ctx)` and fail closed on `ErrNoProviderKey`. `TenantOrPlatformKey` MUST use that tenant and fall back to the platform key only on `ErrNoProviderKey`, never on `ClassAuth`.
+Adapters MUST obtain credentials for every call from `ProviderKeySource` according to the profile's `Keys` mode. `PlatformKey` MUST use an empty tenant. `TenantKey` MUST use the tenant from `PrincipalFrom(ctx)` and fail closed on `ErrNoProviderKey`. `TenantOrPlatformKey` MUST use that tenant and fall back to the platform key only on `ErrNoProviderKey`, never on `ClassAuth`. Exception: a foreign-model wrapper serving a caller-credentialed model MUST NOT consult `ProviderKeySource`.
 
 #### Scenario: tenant key selected
 ID: `model.tenant-key-selected`
@@ -514,6 +514,20 @@ ID: `model.key-never-in-telemetry`
 ID: `model.key-validated-at-build`
 - WHEN a platform key is invalid and the adapter implements `ProviderKeyValidator`
 - THEN `Build` fails naming the profile
+
+### Requirement: Fixed-credential foreign models
+
+A wrapper that adopts a foreign model already constructed and credentialed by its caller MUST NOT consult `ProviderKeySource`. It MUST accept only `PlatformKey`, MUST serve calls without a key lookup, MUST report an empty `Usage.KeyID`, and MUST reject a tenant-key mode at construction.
+
+#### Scenario: foreign model serves without key lookup
+ID: `model.foreign-model-no-key-lookup`
+- WHEN a foreign model wrapper is constructed with `PlatformKey` and no `ProviderKeySource` is configured
+- THEN construction succeeds, a call serves without any key lookup and `Usage.KeyID` is empty
+
+#### Scenario: foreign model rejects tenant key modes
+ID: `model.foreign-model-tenant-mode-rejected`
+- WHEN a foreign model wrapper is constructed with `TenantKey` or `TenantOrPlatformKey`
+- THEN it returns a nil model and an error before any model call or key lookup
 
 ### Requirement: Token budget
 

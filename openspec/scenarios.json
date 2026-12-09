@@ -4931,5 +4931,16 @@
   "flow.recipe-recorder-record": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recorder reports absence and estimates"},
   "flow.recipe-span-lifetime": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe span lifetime"},
   "flow.recipe-scope": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe scope"},
-  "flow.recipe-profile-only": {"capability": "flow", "origin": "govern-recipe-calls", "title": "profile-only construction unchanged"}
+  "flow.recipe-profile-only": {"capability": "flow", "origin": "govern-recipe-calls", "title": "profile-only construction unchanged"},
+  "runtime.eino-foreign-model-roundtrip": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "message round trip"},
+  "runtime.eino-foreign-model-stream": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "streamed response folds to deltas"},
+  "runtime.eino-foreign-model-usage-estimate": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "usage estimated when the eino model reports none"},
+  "runtime.eino-foreign-model-stream-teardown": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "stream teardown"},
+  "runtime.eino-foreign-model-error-class": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "error mapping"},
+  "runtime.eino-foreign-model-tool-binding": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "tool binding is per request"},
+  "runtime.eino-foreign-model-surface": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "unsupported request parts refuse"},
+  "runtime.eino-foreign-model-governed-chain": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "governed under the native chain"},
+  "runtime.eino-foreign-model-key-mode": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "credential mode checked at construction"},
+  "model.foreign-model-no-key-lookup": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model serves without key lookup"},
+  "model.foreign-model-tenant-mode-rejected": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model rejects tenant key modes"}
 }
