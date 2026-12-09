@@ -440,12 +440,16 @@ func (s *step) run(
 			return
 		}
 		for it := range w.ch {
+			w.observe(it)
 			if ctx.Err() != nil {
 				yield(types.ModelChunk{}, context.Cause(ctx))
 				return
 			}
 			if it.err != nil {
-				yield(types.ModelChunk{}, it.err)
+				if it.chunk.Usage != nil {
+					w.usageSent = true
+				}
+				yield(it.chunk, it.err)
 				return
 			}
 			if it.chunk.Usage != nil {

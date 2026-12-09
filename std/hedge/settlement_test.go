@@ -326,3 +326,101 @@ func TestHedgeWinnerSettledOnce(t *testing.T) {
 		}
 	})
 }
+
+// A winner that fails after its body chunks keeps the usage its error
+// item reports: a later cumulative report overwrites an earlier
+// forwarded update, so the winner settles once at the served endpoint's
+// pricing, and a selected no-winner secondary error settles at its own
+// endpoint's pricing.
+func TestHedgeTerminalErrorSettlement(t *testing.T) {
+	t.Run("usage-on-the-winner-error-item-settles-once", func(t *testing.T) {
+		pricing := types.Pricing{Input: 0.01, Output: 0.02}
+		earlierUsage := types.Usage{InputTokens: 4, OutputTokens: 2}
+		winnerUsage := types.Usage{InputTokens: 10, OutputTokens: 5}
+		errFail := errors.New("model failed")
+		primary := &stubModel{
+			prof: streaming("a", pricing),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "hi"}, nil) {
+					return
+				}
+				if !yield(types.ModelChunk{Kind: types.DeltaText, Usage: &earlierUsage}, nil) {
+					return
+				}
+				yield(types.ModelChunk{Kind: types.DeltaText, Usage: &winnerUsage}, errFail)
+			},
+		}
+		standby := &stubModel{
+			prof: streaming("b", pricing),
+			gen: func(ctx context.Context, _ func(types.ModelChunk, error) bool) {
+				<-ctx.Done()
+			},
+		}
+		hedgeMW := hedge.New(hedge.HedgePolicy{
+			Targets: func() []types.Model { return []types.Model{primary, standby} },
+			After:   2 * time.Second,
+		})
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
+		chunks, err := collectSettled(mw(hedgeMW(primary.Generate))(ctx, types.ModelRequest{}))
+		if !errors.Is(err, errFail) {
+			t.Fatalf("err = %v, want the winner's failure with its chunk intact", err)
+		}
+		if len(chunks) != 2 || chunks[0].Delta != "hi" {
+			t.Fatalf("chunks = %v, want the body item then the earlier usage update", chunks)
+		}
+		u := chunks[1].Usage
+		if u == nil || u.InputTokens != earlierUsage.InputTokens {
+			t.Fatalf("forwarded update = %v, want %v", u, &earlierUsage)
+		}
+		want := chains.UsageCost(winnerUsage, pricing)
+		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("ledger cost = %v, want the final cumulative usage %v, not the sum of the reports", got, want)
+		}
+		if got := st.Tokens(); got != 15 {
+			t.Fatalf("tokens = %d, want 15", got)
+		}
+	})
+
+	t.Run("secondary-error-settles-at-its-endpoint", func(t *testing.T) {
+		pricingA := types.Pricing{Input: 0.01, Output: 0.02}
+		pricingB := types.Pricing{Input: 0.02, Output: 0.04}
+		primaryUsage := types.Usage{InputTokens: 7, OutputTokens: 3}
+		secondaryUsage := types.Usage{InputTokens: 11, OutputTokens: 2}
+		errSecondary := errors.New("secondary failed")
+		primary := &stubModel{
+			prof: streaming("a", pricingA),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &primaryUsage}, nil) {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			},
+		}
+		standby := &stubModel{
+			prof: streaming("b", pricingB),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &secondaryUsage}, errSecondary)
+			},
+		}
+		hedgeMW := hedge.New(hedge.HedgePolicy{
+			Targets: func() []types.Model { return []types.Model{primary, standby} },
+			After:   20 * time.Millisecond,
+		})
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricingB)
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
+		_, err := collectSettled(mw(hedgeMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, types.ModelRequest{}))
+		if !errors.Is(err, errSecondary) {
+			t.Fatalf("err = %v, want the secondary's failure", err)
+		}
+		want := chains.UsageCost(primaryUsage, pricingA) + chains.UsageCost(secondaryUsage, pricingB)
+		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("ledger cost = %v, want the primary at its pricing plus the secondary at its own %v", got, want)
+		}
+		if got := st.Tokens(); got != 23 {
+			t.Fatalf("tokens = %d, want 23", got)
+		}
+	})
+}
