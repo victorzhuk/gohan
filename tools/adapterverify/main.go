@@ -84,7 +84,7 @@ var moduleStatuses = map[string]moduleStatus{
 	"openai":      {},
 	"openfeature": {},
 	"otel":        {},
-	"postgres":    {kind: statusPending, reason: "root v0.4.1 hosted TestMigrations timed out after 10m"},
+	"postgres":    {kind: statusPending, reason: "hosted TestMigrations timed out after 10m in 2026-12"},
 	"redis":       {},
 }
 
@@ -158,7 +158,7 @@ var expectedRoots = map[string]string{
 	"openai":      "v0.4.2",
 	"openfeature": "v0.4.1",
 	"otel":        "v0.4.1",
-	"postgres":    "v0.4.1",
+	"postgres":    "v0.4.5",
 	"redis":       "v0.4.1",
 }
 

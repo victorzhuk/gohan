@@ -264,7 +264,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 | `adapter/openai` | `v0.4.2` | `v0.4.2` | eligible |
 | `adapter/openfeature` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/otel` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/postgres` | `v0.4.1` | `v0.4.1` | pending: isolated `TestMigrations` timed out after 10 minutes in hosted CI |
+| `adapter/postgres` | `v0.4.5` | `v0.4.5` | pending: isolated `TestMigrations` timed out after 10 minutes in hosted CI |
 | `adapter/redis` | `v0.4.1` | `v0.4.1` | eligible |
 
 A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.
