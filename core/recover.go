@@ -316,7 +316,7 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 			childCtx = chains.WithLimitsState(childCtx, chainLedger)
 			childCtx = chains.WithRunLimits(childCtx, cfg.limits)
 		}
-		sig, cerr := s.recoverChainedDecision(ctx, childCtx, run, &st, cp, in)
+		sig, cerr := s.recoverChainedDecision(ctx, childCtx, run, &st, cp, in, lease)
 		if cerr != nil {
 			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, cerr))
 		}
@@ -855,7 +855,7 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 // parent; any other error fails the run closed. A settlement the session
 // log already carries is never appended twice: the drive continues past
 // the settled call instead of resuming an already consumed child token.
-func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Context, run stores.Run, st *runtime.State, cp *stores.Checkpoint, in stores.ResumeInput) (*types.SuspendError, error) {
+func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Context, run stores.Run, st *runtime.State, cp *stores.Checkpoint, in stores.ResumeInput, lease stores.Lease) (*types.SuspendError, error) {
 	if s.stores.SessionLog == nil {
 		return nil, fmt.Errorf("recover run %s: no session log to settle the chained call: %w", run.RunID, types.ErrCheckpointIncompatible)
 	}
@@ -922,6 +922,17 @@ func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Con
 	res := types.ToolResult{
 		Outcome: types.Succeeded,
 		Content: []types.Block{types.Text{Text: string(out)}},
+	}
+	// Pin the child's post-resume spend on the run row before the result
+	// becomes durable: once the session log carries the settlement the
+	// next recovery skips the child and seeds from this row, so a crash
+	// after the append must not restore the stale suspend-time total.
+	if ledger, lok := chains.LimitsStateFrom(childCtx); lok {
+		if rec, rok := s.stores.Runs.(stores.RunSpendRecorder); rok {
+			if serr := rec.RecordSpend(ctx, lease, ledger.Cost(), ledger.RowTokens()); serr != nil {
+				return nil, fmt.Errorf("record settled child spend: %w", serr)
+			}
+		}
 	}
 	if aerr := appendResumeResults(ctx, s.stores.SessionLog, cp.SessionID, st, res); aerr != nil {
 		return nil, aerr

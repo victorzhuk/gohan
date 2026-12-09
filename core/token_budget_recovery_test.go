@@ -399,3 +399,42 @@ func TestTokenBudgetWarningPersistence(t *testing.T) {
 		t.Fatalf("warnings after abort = %d, want one across all four streams", warnings)
 	}
 }
+
+func TestTokenBudgetSettledChildRecovery(t *testing.T) {
+	t.Run("settled_child_spend_pinned_on_row", func(t *testing.T) {
+		h := newChainHarness(t, 1, func(o *chainHarnessOpts) {
+			o.adopt = true
+			o.singleAsk = true
+			o.usage = types.Usage{InputTokens: 300}
+			o.rootLimits = func(l *types.RunLimits) { l.MaxTotalTokens = 1000 }
+			o.outerOpts = append(o.outerOpts,
+				WithModelMiddleware(limit.Limits(tokenBudgetLimits(1000), types.Pricing{})),
+			)
+		})
+		_, err := h.midFlow.Invoke(nrrCtx(), chainReq{Ask: "book it"})
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) || susp.Token == "" {
+			t.Fatalf("invoke err = %v, want *SuspendError with token", err)
+		}
+		midCp := h.peek(t, susp.Token)
+		if r := h.runRow(t, midCp.RunID); r.Tokens != 600 {
+			t.Fatalf("mid row tokens = %d, want the suspend-time tree 600", r.Tokens)
+		}
+
+		// The crash left the decision consumed but undelivered: recovery
+		// re-drives the parent, the child resumes and settles, and the
+		// parent's next turn spends past the cap. The abort leaves the
+		// settlement's pin on the row: without it the next seed restores
+		// the stale suspend-time total and the parent can spend the
+		// settled child's tokens again.
+		parityConsume(t, h.stores.Checkpoints, susp.Token, Approve())
+		recErr := h.convStack().Recover(nrrCtx(), 5)
+		var over *types.LimitExceededError
+		if recErr != nil && (!errors.As(recErr, &over) || over.Limit != "MaxTotalTokens") {
+			t.Fatalf("recover err = %v, want *LimitExceededError{Limit: MaxTotalTokens}", recErr)
+		}
+		if r := h.runRow(t, midCp.RunID); r.Tokens != 900 {
+			t.Fatalf("mid row tokens = %d, want the settled child's tree 900 pinned on the row", r.Tokens)
+		}
+	})
+}

@@ -719,6 +719,19 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				prepFail(cerr)
 				return
 			} else {
+				// Pin the child's post-resume spend on the run row before
+				// the result becomes durable: a crash after the append
+				// leaves a durable settlement the next recovery skips,
+				// and that recovery seeds from this row rather than the
+				// stale suspend-time total.
+				if ledger != nil {
+					if rec, ok := c.runs.(stores.RunSpendRecorder); ok {
+						if serr := rec.RecordSpend(ctx, lease, ledger.Cost(), ledger.RowTokens()); serr != nil {
+							prepFail(fmt.Errorf("resume: record settled child spend: %w", serr))
+							return
+						}
+					}
+				}
 				res := types.ToolResult{
 					Outcome: types.Succeeded,
 					Content: []types.Block{types.Text{Text: string(out)}},

@@ -354,6 +354,9 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 		}
 	}
 	if _, isSusp := errors.AsType[*types.SuspendError](callErr); isSusp {
+		if storeErr != nil {
+			return zero, fmt.Errorf("subflow %s suspension not persisted: %w", cfg.name, storeErr)
+		}
 		return zero, callErr
 	}
 	if callErr != nil {
