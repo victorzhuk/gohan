@@ -104,10 +104,16 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					var (
 						emitted    bool
 						attemptErr error
+						errChunk   types.ModelChunk
 					)
 					next(ctx, req)(func(c types.ModelChunk, err error) bool {
 						if err != nil {
 							attemptErr = err
+							// The adapter reports a measured failure on the
+							// terminal chunk. It rides only with the error
+							// this attempt surfaces: a retried attempt's
+							// usage never reaches the consumer.
+							errChunk = c
 							return false
 						}
 						emitted = true
@@ -117,7 +123,7 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 						return
 					}
 					if callerCanceled(ctx, attemptErr) {
-						yield(types.ModelChunk{}, attemptErr)
+						yield(errChunk, attemptErr)
 						return
 					}
 					chunks := 0
@@ -125,7 +131,7 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 						chunks = 1
 					}
 					if !retryableBeforeFirstChunk(attemptErr, chunks) || attempt >= p.maxRetries {
-						yield(types.ModelChunk{}, attemptErr)
+						yield(errChunk, attemptErr)
 						return
 					}
 					me, ok := errors.AsType[*types.ModelError](attemptErr)
@@ -134,7 +140,7 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					}
 					wait := delay(me, attempt, p)
 					if ctx.Err() != nil {
-						yield(types.ModelChunk{}, context.Cause(ctx))
+						yield(errChunk, context.Cause(ctx))
 						return
 					}
 					// A wait reaching the deadline ends in cancellation
@@ -142,15 +148,15 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					// post-wait check keeps a timer that fires as the
 					// context ends from restarting the call.
 					if dl, ok := ctx.Deadline(); ok && !time.Now().Add(wait).Before(dl) {
-						yield(types.ModelChunk{}, attemptErr)
+						yield(errChunk, attemptErr)
 						return
 					}
 					if !sleep(ctx, wait) {
-						yield(types.ModelChunk{}, context.Cause(ctx))
+						yield(errChunk, context.Cause(ctx))
 						return
 					}
 					if ctx.Err() != nil {
-						yield(types.ModelChunk{}, context.Cause(ctx))
+						yield(errChunk, context.Cause(ctx))
 						return
 					}
 				}

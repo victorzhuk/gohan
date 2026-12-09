@@ -112,22 +112,27 @@ func Fallback(r *Router, chain ChainFunc, opts ...FallbackOption) types.ModelFun
 				})
 				return
 			}
-			var lastErr error
+			var (
+				lastErr   error
+				lastChunk types.ModelChunk
+			)
 			for _, m := range candidates {
-				done, err := tryCandidate(ctx, chain(m), req, m, yield, r, &cfg, selfGated)
+				done, chunk, err := tryCandidate(ctx, chain(m), req, m, yield, r, &cfg, selfGated)
 				if done {
 					return
 				}
-				lastErr = err
+				lastErr, lastChunk = err, chunk
 			}
-			yield(types.ModelChunk{}, lastErr)
+			yield(lastChunk, lastErr)
 		}
 	}
 }
 
 // tryCandidate streams one endpoint. It reports done=true when the fallback
 // must stop (the endpoint served, or the error surfaced to the caller), and
-// err=nil when another endpoint should be tried.
+// err=nil when another endpoint should be tried. chunk is the terminal
+// chunk the candidate's error arrived on, so a caller that exhausts its
+// candidate list surfaces the last attempt's measured usage with its error.
 func tryCandidate(
 	ctx context.Context,
 	next types.ModelFunc,
@@ -137,7 +142,7 @@ func tryCandidate(
 	r *Router,
 	cfg *FallbackConfig,
 	selfGated bool,
-) (done bool, err error) {
+) (done bool, chunk types.ModelChunk, err error) {
 	if a, ok := chains.AttemptFrom(ctx); ok {
 		a.Serve(m.Profile())
 	}
@@ -156,7 +161,7 @@ func tryCandidate(
 			// The other hedge branch holds this endpoint's live claim:
 			// skip the candidate without recording a failure; the
 			// claimant stays eligible to win.
-			return false, ErrAdmissionDenied
+			return false, types.ModelChunk{}, ErrAdmissionDenied
 		}
 		if release != nil {
 			defer release()
@@ -169,7 +174,7 @@ func tryCandidate(
 			lease, ok = b.Admit()
 		}
 		if !ok {
-			return false, ErrAdmissionDenied
+			return false, types.ModelChunk{}, ErrAdmissionDenied
 		}
 	}
 	// The probe's outcome is resolved exactly once: the gate settles an
@@ -218,7 +223,7 @@ func tryCandidate(
 				if cfg.Served != nil {
 					cfg.Served(actual())
 				}
-				return true, nil
+				return true, types.ModelChunk{}, nil
 			}
 			continue
 		}
@@ -226,8 +231,8 @@ func tryCandidate(
 			if lease != nil {
 				lease.Release()
 			}
-			yield(types.ModelChunk{}, streamErr)
-			return true, streamErr
+			yield(chunk, streamErr)
+			return true, chunk, streamErr
 		}
 		if ctx.Err() != nil {
 			// The caller's call is over: the outcome is the caller's, the
@@ -235,8 +240,8 @@ func tryCandidate(
 			if lease != nil {
 				lease.Release()
 			}
-			yield(types.ModelChunk{}, streamErr)
-			return true, streamErr
+			yield(chunk, streamErr)
+			return true, chunk, streamErr
 		}
 		if chunks == 0 && admissionRefusal(streamErr) {
 			if e, probed := probeOutcome(); probed {
@@ -247,7 +252,7 @@ func tryCandidate(
 				if lease != nil {
 					lease.Release()
 				}
-				return false, streamErr
+				return false, chunk, streamErr
 			}
 		}
 		syncProbe(streamErr)
@@ -255,14 +260,14 @@ func tryCandidate(
 			r.RecordFailure(actual().Profile().Name, streamErr)
 		}
 		if chunks > 0 || !failoverEligible(streamErr) {
-			yield(types.ModelChunk{}, streamErr)
-			return true, streamErr
+			yield(chunk, streamErr)
+			return true, chunk, streamErr
 		}
-		return false, streamErr
+		return false, chunk, streamErr
 	}
 	syncProbe(nil)
 	served(ctx, r, cfg, actual(), settled)
-	return true, nil
+	return true, types.ModelChunk{}, nil
 }
 
 // served reports a completed stream. A healthy end closes the breaker and

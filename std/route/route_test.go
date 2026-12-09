@@ -29,11 +29,10 @@ func (f *fakeModel) Generate(ctx context.Context, req types.ModelRequest) iter.S
 		stream := f.streams[f.calls]
 		f.calls++
 		for _, item := range stream {
-			if item.err != nil {
-				yield(types.ModelChunk{}, item.err)
+			if !yield(item.chunk, item.err) {
 				return
 			}
-			if !yield(item.chunk, nil) {
+			if item.err != nil {
 				return
 			}
 		}
@@ -253,6 +252,92 @@ func TestEndpointRouting(t *testing.T) {
 		}
 		if primary.calls != 1 || secondary.calls != 1 {
 			t.Fatalf("calls = %d/%d, want one attempt per endpoint", primary.calls, secondary.calls)
+		}
+	})
+}
+
+// callTerminal drains a call and returns the chunk the error arrived on.
+func callTerminal(t *testing.T, r *Router, opts ...FallbackOption) ([]types.ModelChunk, types.ModelChunk, error) {
+	t.Helper()
+	stream := Fallback(r, func(m types.Model) types.ModelFunc { return m.Generate }, opts...)(context.Background(), types.ModelRequest{})
+	var chunks []types.ModelChunk
+	var terminal types.ModelChunk
+	var err error
+	for chunk, e := range stream {
+		if e != nil {
+			terminal, err = chunk, e
+			break
+		}
+		chunks = append(chunks, chunk)
+	}
+	return chunks, terminal, err
+}
+
+// TestTerminalErrorChunk pins the fallback's terminal chunk handling: a
+// surfaced attempt keeps the chunk carrying its measured usage, a
+// failed-over attempt's chunk never reaches the caller, and an exhausted
+// candidate list surfaces the last attempt's chunk.
+func TestTerminalErrorChunk(t *testing.T) {
+	permanent := func(provider string) error {
+		return &types.ModelError{Class: types.ClassPermanent, Provider: provider}
+	}
+
+	t.Run("non-failover error surfaces its chunk", func(t *testing.T) {
+		usage := &types.Usage{InputTokens: 7}
+		me := permanent("primary")
+		primary := newFakeModel("primary", types.Interactive,
+			[]streamItem{{chunk: types.ModelChunk{Usage: usage}, err: me}})
+		r, err := NewRouter([]types.Model{primary})
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		chunks, terminal, err := callTerminal(t, r)
+		if err != me {
+			t.Fatalf("err = %v, want the endpoint's own error", err)
+		}
+		if len(chunks) != 0 || terminal.Usage != usage {
+			t.Fatalf("chunks = %v, terminal = %v, want only the measured terminal chunk", chunks, terminal)
+		}
+	})
+
+	t.Run("failed-over attempt's chunk stays behind", func(t *testing.T) {
+		failed := &types.Usage{InputTokens: 900}
+		served := &types.Usage{InputTokens: 10}
+		primary := newFakeModel("primary", types.Interactive,
+			[]streamItem{{chunk: types.ModelChunk{Usage: failed}, err: transientErr("primary")}})
+		secondary := newFakeModel("secondary", types.Interactive,
+			[]streamItem{{chunk: types.ModelChunk{Usage: served}}})
+		r, err := NewRouter([]types.Model{primary, secondary})
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		chunks, _, err := callTerminal(t, r)
+		if err != nil {
+			t.Fatalf("err = %v, want the secondary served", err)
+		}
+		if len(chunks) != 1 || chunks[0].Usage != served {
+			t.Fatalf("chunks = %v, want only the serving endpoint's usage", chunks)
+		}
+	})
+
+	t.Run("exhausted list surfaces the last chunk", func(t *testing.T) {
+		failed := &types.Usage{InputTokens: 900}
+		last := &types.Usage{InputTokens: 300}
+		me := permanent("secondary")
+		primary := newFakeModel("primary", types.Interactive,
+			[]streamItem{{chunk: types.ModelChunk{Usage: failed}, err: transientErr("primary")}})
+		secondary := newFakeModel("secondary", types.Interactive,
+			[]streamItem{{chunk: types.ModelChunk{Usage: last}, err: me}})
+		r, err := NewRouter([]types.Model{primary, secondary})
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		_, terminal, err := callTerminal(t, r)
+		if err != me {
+			t.Fatalf("err = %v, want the last endpoint's error", err)
+		}
+		if terminal.Usage != last {
+			t.Fatalf("terminal usage = %v, want the last attempt's measurement", terminal.Usage)
 		}
 	})
 }

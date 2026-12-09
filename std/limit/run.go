@@ -69,10 +69,7 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				// it is already visible through the timeout wrapper and the
 				// call settles under it. Without one, a fresh record is
 				// materialized only when a step below first looks it up, so
-				// a chain that never asks pays nothing for it. The call's
-				// final usage reports through the loop and rides in the
-				// call state, so a call that never reported usage settles
-				// nothing.
+				// a chain that never asks pays nothing for it.
 				state := &callState{Context: callCtx}
 				var attempt *chains.Attempt
 				if inherited, ok := chains.AttemptFrom(ctx); ok {
@@ -82,6 +79,10 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 					callCtx = state
 				}
 				for chunk, cerr := range next(callCtx, req) {
+					if chunk.Usage != nil {
+						state.usage = *chunk.Usage
+						state.haveUsage = true
+					}
 					if cerr != nil {
 						settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)
 						// The settled charge still warns at the threshold; the
@@ -93,10 +94,6 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 						}
 						yield(chunk, cerr)
 						return
-					}
-					if chunk.Usage != nil {
-						state.usage = *chunk.Usage
-						state.haveUsage = true
 					}
 					if !yield(chunk, nil) {
 						settleUsage(st, ctx, state.usage, state.haveUsage, req, cfg.pricing, state, attempt)

@@ -862,3 +862,33 @@ func TestLimitsServedPricing(t *testing.T) {
 // attempt key, so a record attached beneath it stays visible only when the
 // lookup runs through Context.Value.
 type wrappedContext struct{ context.Context }
+
+// terminalErrorModel streams one chunk carrying usage together with the
+// error, the shape a provider adapter reports a measured failure with.
+func terminalErrorModel(tokens int, err error) types.ModelFunc {
+	return func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		return func(yield func(types.ModelChunk, error) bool) {
+			yield(types.ModelChunk{Usage: &types.Usage{InputTokens: tokens}}, err)
+		}
+	}
+}
+
+// TestTerminalErrorChunkSettlement pins the measured usage a provider
+// attaches to its terminal error chunk: the run's limit step settles that
+// usage once when the failing attempt surfaces, and the provider's own
+// error stays the surfaced verdict. A retry or a failover keeps a
+// discarded attempt's chunk away from the step; those pass-throughs are
+// pinned in the retry and route packages.
+func TestTerminalErrorChunkSettlement(t *testing.T) {
+	limits := types.RunLimits{MaxTotalTokens: 1000, MaxWallClock: time.Minute}
+	st := chains.NewLimitsState()
+	ctx := chains.WithLimitsState(context.Background(), st)
+	modelErr := &types.ModelError{Class: types.ClassPermanent, Provider: "openai"}
+	err := collect(Limits(limits, testPricing)(terminalErrorModel(1100, modelErr))(ctx, types.ModelRequest{}))
+	if !errors.Is(err, modelErr) {
+		t.Fatalf("err = %v, want the provider's own error", err)
+	}
+	if got := st.Tokens(); got != 1100 {
+		t.Fatalf("tokens = %d, want the terminal chunk's 1100 charged once", got)
+	}
+}

@@ -569,3 +569,59 @@ func TestFirstChunkStreamsBeforeAttemptEnds(t *testing.T) {
 		t.Fatalf("err = %v, want the post-chunk failure surfaced, not retried", err)
 	}
 }
+
+// TestTerminalErrorChunk pins the terminal chunk an adapter reports a
+// measured failure on: it rides the error that this attempt surfaces and
+// never the error a retried attempt leaves behind.
+func TestTerminalErrorChunk(t *testing.T) {
+	t.Run("surfaced attempt keeps its usage chunk", func(t *testing.T) {
+		usage := &types.Usage{InputTokens: 7}
+		me := classErr(types.ClassPermanent)
+		model := func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Usage: usage}, me)
+			}
+		}
+		var (
+			gotChunk types.ModelChunk
+			gotErr   error
+		)
+		for c, err := range Exponential(WithMaxRetries(2))(model)(context.Background(), types.ModelRequest{}) {
+			if err != nil {
+				gotChunk, gotErr = c, err
+				break
+			}
+		}
+		if gotErr != me {
+			t.Fatalf("err = %v, want the attempt error surfaced unchanged", gotErr)
+		}
+		if gotChunk.Usage != usage {
+			t.Fatalf("terminal usage = %v, want the attempt's measurement", gotChunk.Usage)
+		}
+	})
+
+	t.Run("retried attempt's usage stays behind", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			failed := &types.Usage{InputTokens: 900}
+			served := &types.Usage{InputTokens: 10}
+			calls := 0
+			model := func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(yield func(types.ModelChunk, error) bool) {
+					calls++
+					if calls == 1 {
+						yield(types.ModelChunk{Usage: failed}, transientErr(0))
+						return
+					}
+					yield(types.ModelChunk{Usage: served}, nil)
+				}
+			}
+			rec, err := consume(Exponential(WithMaxRetries(1), WithBackoff(time.Millisecond))(model))
+			if err != nil {
+				t.Fatalf("consume: %v", err)
+			}
+			if len(rec.chunks) != 1 || rec.chunks[0].Usage != served {
+				t.Fatalf("chunks = %v, want only the serving attempt's usage", rec.chunks)
+			}
+		})
+	})
+}
