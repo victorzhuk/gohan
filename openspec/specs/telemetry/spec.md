@@ -138,6 +138,8 @@ Metrics:
 
 Spans and metrics come from the governed chains, so all backends produce the same tree.
 
+`Stack.Feedback` MUST record each signal through `stores.FeedbackStore`, append the `feedback` audit record and the `FeedbackRecorded` event, and emit `gohan.feedback`. The metric MUST be registered with only the labels `name` and `flow`. The metric layer stamps `release` and `variant`. The observed series is exactly `gohan.feedback{name, flow, release, variant}`.
+
 ### 6.16a Portable telemetry export
 
 Instrumentation stays as declared above. Export is a separate, opt-in contract: dependency-free records and ports in `core/types`, delivery policy in `std/telemetry`, SDK translation in `adapter/otel` (ADR-0174). The frozen `Telemetry` methods never change; export attaches through new ports and optional interfaces discovered by type assertion. Borrowed providers (`otel.New`) stay owned by their caller and are never closed by gohan. Owned pipelines report context-bounded flush and shutdown outcomes with unresolved-work counts. Remote acceptance never implies local durability; stable IDs permit deduplication, never exactly-once aggregation.
@@ -601,10 +603,6 @@ var (
 
 All backends MUST produce the same span and metric tree through the governed chains.
 
-Every span opened for a model call MUST end exactly once on every exit path, including journal reserve failure, completed-step replay and pre-call reconciliation refusal. Success, provider error, context cancellation and each context-overflow attempt are exits too: each attempt's end callback runs exactly once, and a retry opens its span only after the previous attempt's span ended.
-
-`Stack.Feedback` MUST record each signal through `stores.FeedbackStore`, append the `feedback` audit record and the `FeedbackRecorded` event, and emit `gohan.feedback`. The metric MUST be registered with the labels `name` and `flow` only; the metric layer stamps `release` and `variant`, so the observed series is exactly `gohan.feedback{name, flow, release, variant}`.
-
 #### Scenario: same tree on all backends
 ID: `telemetry.same-tree-on-all-backends`
 - WHEN a run with 2 model calls and 1 tool call executes on native, eino and adk-go
@@ -619,6 +617,10 @@ ID: `telemetry.ttft-and-tpot`
 ID: `telemetry.loop-detection`
 - WHEN the model calls the same tool with identical args 4 times and the threshold is 3
 - THEN the 4th call is denied and `gohan.loop.detected` increments
+
+### Requirement: Model call span lifecycle
+
+Every model call span MUST end exactly once, including on journal reserve failure, completed-step replay and pre-call reconciliation refusal. Other exits include success, provider error, context cancellation and each context-overflow attempt. Each attempt's end callback runs exactly once. A retry opens its span only after the previous attempt's span ended.
 
 #### Scenario: chat span closes on every exit path
 ID: `telemetry.chat-span-closes-on-error`

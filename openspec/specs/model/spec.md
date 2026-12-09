@@ -569,7 +569,7 @@ ID: `model.recipe-successor-idle`
 
 ### Requirement: Per-attempt local model bulkhead
 
-Each preset value MUST own one `MaxInFlight` registry shared by builds from that value and its copies. A separately constructed preset owns its own registry. The registry keys admission by selected profile and provider credential ID. Missing IDs share the profile's anonymous key. Zero disables the cap. Conflicting caps for one key are invalid. `WithoutLimits` installs no admission. Each attempt, including retry, fallback and hedge, MUST acquire on iterator consumption and hold its slot until termination, consumer stop or completed cancellation. A cancelled waiter MUST NOT invoke the provider.
+Each attempt, including retry, fallback and hedge, MUST acquire on iterator consumption. It MUST hold its slot until termination, consumer stop or completed cancellation. A cancelled waiter MUST NOT invoke the provider.
 
 #### Scenario: active stream holds the slot
 ID: `model.bulkhead-stream-lifetime`
@@ -595,6 +595,10 @@ ID: `model.bulkhead-retry-readmission`
 ID: `model.bulkhead-hedge-admission`
 - **WHEN** a hedge starts concurrent attempts against different profiles
 - **THEN** each attempt acquires and retains a slot for its selected profile until its stream terminates
+
+### Requirement: Preset model bulkhead registry
+
+Each preset value MUST own one `MaxInFlight` registry shared by builds from that value and its copies. A separately constructed preset owns its own registry. The registry keys admission by selected profile and provider credential ID. Missing IDs share the profile's anonymous key. Zero disables the cap. Conflicting caps for one key are invalid. `WithoutLimits` installs no admission.
 
 #### Scenario: preset installs share the bound
 ID: `model.bulkhead-shared-across-presets`
@@ -795,14 +799,16 @@ ID: `model.anthropic-cache-break-drop-counted`
 
 Providers and the webhook sink SHALL accept positive delay seconds and future HTTP dates. Invalid values SHALL include expired dates, nonpositive seconds and duration overflow. OpenAI SHALL try its reset headers when `Retry-After` is absent or invalid. The webhook SHALL use its injected clock for dates.
 
-A retry that honours a positive `Retry-After` MUST wait for the lesser of the provider delay and the policy's maximum backoff. It MUST NOT start another attempt if that wait reaches or exceeds the call deadline. The standard model chain honours positive provider delays and otherwise uses exponential backoff.
-
 #### Scenario: Valid retry metadata produces a delay
 ID: `model.retry-after-valid-delay`
 - WHEN `Retry-After` is seven seconds or a future HTTP date
 - THEN each consumer reports the corresponding positive delay
 - WHEN the value is absent, malformed, expired, nonpositive or overflows a duration
 - THEN it is invalid and OpenAI may use a valid reset header
+
+### Requirement: Retry-After bounds model retry waits
+
+A retry that honours a positive `Retry-After` MUST wait for the lesser of the provider delay and the policy's maximum backoff. It MUST NOT start another attempt if that wait reaches or exceeds the call deadline. The standard model chain honours positive provider delays and otherwise uses exponential backoff.
 
 #### Scenario: honoured retry-after is capped
 ID: `model.retry-after-capped`

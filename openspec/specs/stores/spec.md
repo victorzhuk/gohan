@@ -786,11 +786,9 @@ ID: `stores.maintain-isolates-retention`
 - THEN maintenance expires only the first tenant's unheld, unpinned runs in aging sessions, including the expired-checkpoint suspended one, with their aliases and events
 - AND the held, pinned and live-lease runs keep their records, aliases, events and pending notices, and the second tenant's run is untouched
 
-### Requirement: Session deletion
+### Requirement: Session erasure dispatch
 
-`Stores.DeleteSession` MUST delete the session and its dependent records while retaining audit records with content checksums only.
-
-A session log MUST use `EraseSessionDependents` for each removed session named in `Deleted` when the dependent implements `SessionErasureDependent`. It MUST use `DeleteSessionDependents` for every other removed session. Ordinary `Delete` and `Purge` write no erasure record and remove run events and pending notices. Refusal checks cover the session and every linked descendant before removal. PostgreSQL removes the records in the session-delete transaction.
+A session log MUST use `EraseSessionDependents` for each removed session named in `Deleted` when the dependent implements `SessionErasureDependent`. It MUST use `DeleteSessionDependents` for every other removed session. Ordinary `Delete` and `Purge` write no erasure record.
 
 #### Scenario: run erasure record
 ID: `stores.run-erasure-record`
@@ -801,6 +799,10 @@ ID: `stores.run-erasure-record`
 ID: `stores.erasure-cascade-records-runs`
 - WHEN a PostgreSQL or memory session log erases a session with a registered PostgreSQL run dependent
 - THEN the removed runs are recorded with their removal, and an ordinary delete or purge records nothing
+
+### Requirement: Session deletion
+
+`Stores.DeleteSession` MUST delete the session and its dependent records while retaining audit records with content checksums only. Ordinary `Delete` and `Purge` remove run events and pending notices. Refusal checks cover the session and every linked descendant before removal. PostgreSQL removes the records in the session-delete transaction.
 
 #### Scenario: delete cascades
 ID: `stores.delete-cascades`

@@ -128,7 +128,9 @@ ID: `recovery.optional-token-surface-absent`
 - WHEN a custom store implements the frozen run port without the optional token-fenced surface
 - THEN external resume refuses without consuming its token and automatic recovery does not use that unsupported path
 - WHEN consumed-checkpoint discovery succeeds and a candidate lacks token-fenced run-store support
-- THEN recovery skips that candidate, and `Recover` propagates discovery errors, including unbound memory discovery's `ErrCheckpointIncompatible`
+- THEN recovery skips that candidate
+- WHEN consumed-checkpoint discovery returns an error
+- THEN `Recover` propagates that error, including `ErrCheckpointIncompatible` from unbound memory discovery
 
 ### Requirement: Recovery selects one backend consistently
 

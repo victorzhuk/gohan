@@ -296,8 +296,6 @@ ID: `runtime.readyz-false-during-shutdown`
 
 A foreign runtime MUST reach preemption through the same wrapped runtime a native run uses, and MUST pass the run ctx unchanged into every model and tool call, so cancellation stops the turn's own work at once. A cancelled turn aborts an in-flight model call, drops the partial assistant deltas it had not appended, and runs no further component of that turn; a turn MUST NOT continue its graph after its ctx is cancelled.
 
-A successful `Shutdown` MUST release the in-flight registry. `Close` MUST run only after a `Shutdown` that returned nil. It releases both stack-keyed registries. No later call recreates either entry, and admission keeps returning `ErrShuttingDown`.
-
 #### Scenario: shutdown rejects new work
 ID: `runtime.shutdown-rejects-new`
 - WHEN `Shutdown` has been called and a client calls `Send`
@@ -327,6 +325,10 @@ ID: `runtime.preempted-resume-continue`
 ID: `runtime.shutdown-grace-exhausted`
 - WHEN the `Shutdown` ctx expires while a `SideEffect` tool is still executing
 - THEN `Shutdown` returns `ErrShutdownIncomplete` naming the run and the run is later reclaimed as stale by `Recover`
+
+### Requirement: Shutdown and close release stack state
+
+A successful `Shutdown` MUST release the in-flight registry. `Close` MUST run only after a `Shutdown` that returned nil. `Close` releases both stack-keyed registries. No later call recreates either entry. Admission keeps returning `ErrShuttingDown`.
 
 #### Scenario: close releases stack state
 ID: `runtime.close-releases-stack-state`
