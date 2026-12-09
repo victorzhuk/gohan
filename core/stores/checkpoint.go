@@ -3,6 +3,7 @@ package stores
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -93,6 +94,10 @@ type CheckpointRuns interface {
 	SuspensionToken(context.Context, string) (types.ResumeToken, error)
 	ResumingCheckpoint(context.Context, string, types.ResumeToken, time.Duration) (Lease, error)
 }
+
+// ErrCheckpointNotFound reports that no checkpoint waits for the named run:
+// a read failure is returned as-is, an absent checkpoint wrapped.
+var ErrCheckpointNotFound = errors.New("gohan: no checkpoint for run")
 
 // Checkpoints stores suspension checkpoints keyed by single-use resume
 // tokens. Consume is atomic: the second caller gets types.ErrTokenConsumed.

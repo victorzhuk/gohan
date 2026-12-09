@@ -190,6 +190,39 @@ func (c txConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return c.tx.QueryRow(ctx, sql, args...)
 }
 
+func (c poolConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return c.pool.Query(ctx, sql, args...)
+}
+
+func (c txConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return c.tx.Query(ctx, sql, args...)
+}
+
+// reader is the read surface the transaction-aware paths use: one statement
+// runs unchanged on the caller's transaction or on the pool.
+type reader interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// txCtxKey carries the transaction a read context is bound to.
+type txCtxKey struct{}
+
+// withTx binds a read context to a transaction: retention predicates run
+// inside the eviction transaction and read session, run and checkpoint rows
+// through it, so one pool connection serves the whole pass.
+func withTx(ctx context.Context, tx pgx.Tx) context.Context {
+	return context.WithValue(ctx, txCtxKey{}, tx)
+}
+
+// readerOf returns the transaction the context carries, or the pool.
+func readerOf(ctx context.Context, pool *pgxpool.Pool) reader {
+	if tx, ok := ctx.Value(txCtxKey{}).(pgx.Tx); ok {
+		return txConn{tx}
+	}
+	return poolConn{pool}
+}
+
 func encodeEntry(e stores.Entry) ([]byte, error) {
 	payload, err := json.Marshal(e)
 	if err != nil {

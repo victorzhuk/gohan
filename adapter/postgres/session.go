@@ -345,13 +345,19 @@ func (s *SessionLog) Meta(ctx context.Context, sessionID string) (stores.Session
 	if err != nil {
 		return stores.SessionMeta{}, err
 	}
+	return sessionMetaOf(r, meta), nil
+}
+
+// sessionMetaOf maps one decoded row and its payload record to the index
+// shape retention and Meta read.
+func sessionMetaOf(r *sessionRow, meta sessionMetaRecord) stores.SessionMeta {
 	return stores.SessionMeta{
 		ID: r.id, Owner: r.owner, Title: meta.Title, TitleLocked: meta.TitleLocked,
 		Archived: r.archived, Pinned: meta.Pinned, Flow: meta.Flow, Kind: r.kind,
 		ForkedFrom: r.forked, Messages: meta.Messages,
 		CreatedAt: meta.CreatedAt, LastActivity: meta.LastActivity,
 		Control: meta.Control, Hold: meta.Hold, Handoff: derefHandoff(meta.Handoff),
-	}, nil
+	}
 }
 
 // Owner reports the session owner to a principal the session admits for
@@ -945,6 +951,13 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	if held {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrRunActive)
 	}
+	subtree, err := sessionSubtree(ctx, tx, sessionID)
+	if err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
+	if err := s.subtreeRefusal(ctx, txConn{tx}, subtree, sessionID); err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
 	if err := s.removeSession(ctx, tx, sessionID, nil); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
@@ -963,8 +976,10 @@ type sessionDependentTx interface {
 	deleteSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error
 }
 
-func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID string, erasing map[string]bool) error {
-	rows, err := tx.Query(ctx,
+// sessionSubtree returns the session and every linked child and shadow
+// descendant: the forked_from walk the cascade follows.
+func sessionSubtree(ctx context.Context, q pgx.Tx, sessionID string) ([]string, error) {
+	rows, err := q.Query(ctx,
 		`WITH RECURSIVE tree AS (
 			SELECT session_id FROM session_record WHERE session_id = $1
 			UNION
@@ -972,21 +987,78 @@ func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID str
 			JOIN tree t ON r.forked_from->>'SessionID' = t.session_id
 			WHERE r.kind IN (2, 3)
 		)
-		DELETE FROM session_record WHERE session_id IN (SELECT session_id FROM tree) RETURNING session_id`,
-		sessionID)
+		SELECT session_id FROM tree ORDER BY session_id`, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	var removed []string
+	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return err
+			return nil, err
 		}
-		removed = append(removed, id)
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// subtreeRefusal fails when any session of the subtree outside skip is held
+// or carries a live run lease. The target's own checks ran already.
+func (s *SessionLog) subtreeRefusal(ctx context.Context, q executor, ids []string, skip string) error {
+	for _, id := range ids {
+		if id == skip {
+			continue
+		}
+		var payload []byte
+		err := q.QueryRow(ctx,
+			`SELECT payload FROM session_record WHERE session_id = $1`, id).Scan(&payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("load session %s: %w", id, err)
+		}
+		meta, err := decodeSessionMeta(payload)
+		if err != nil {
+			return fmt.Errorf("load session %s: %w", id, err)
+		}
+		if meta.Hold != "" {
+			return fmt.Errorf("session %s: %w", id, types.ErrSessionHeld)
+		}
+		held, err := s.leaseHeld(ctx, id)
+		if err != nil {
+			return fmt.Errorf("session %s: %w", id, err)
+		}
+		if held {
+			return fmt.Errorf("session %s: %w", id, types.ErrRunActive)
+		}
+	}
+	return nil
+}
+
+func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID string, erasing map[string]bool) error {
+	removed, err := sessionSubtree(ctx, tx, sessionID)
+	if err != nil {
+		return err
+	}
+	// Run-owned event state goes with the runs, inside this transaction:
+	// the dependents below only delete run rows.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM event_record WHERE run_id IN (SELECT run_id FROM run_record WHERE session_id = ANY($1))`,
+		removed); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM event_seq WHERE run_id IN (SELECT run_id FROM run_record WHERE session_id = ANY($1))`,
+		removed); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM session_record WHERE session_id = ANY($1)`, removed); err != nil {
 		return err
 	}
 	for _, id := range removed {
@@ -1162,6 +1234,16 @@ func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived boo
 	if held {
 		return false, nil
 	}
+	subtree, err := sessionSubtree(ctx, tx, id)
+	if err != nil {
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
+	if err := s.subtreeRefusal(ctx, txConn{tx}, subtree, id); err != nil {
+		if errors.Is(err, types.ErrSessionHeld) || errors.Is(err, types.ErrRunActive) {
+			return false, nil
+		}
+		return false, fmt.Errorf("purge session %s: %w", id, err)
+	}
 	if err := s.removeSession(ctx, tx, id, nil); err != nil {
 		return false, err
 	}
@@ -1169,6 +1251,111 @@ func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived boo
 		return false, fmt.Errorf("purge session %s: %w", id, err)
 	}
 	return true, nil
+}
+
+var _ stores.SessionRetentionLister = (*SessionLog)(nil)
+
+var _ stores.SessionRetentionPurger = (*SessionLog)(nil)
+
+// RetentionSessions lists the tenant's sessions in id order. No caller
+// principal is checked: retention runs on the stack's own behalf.
+func (s *SessionLog) RetentionSessions(ctx context.Context, tenant string) ([]stores.SessionMeta, error) {
+	rows, err := s.db.pool.Query(ctx,
+		`SELECT `+sessionMetaColumns+` FROM session_record WHERE owner->>'Tenant' = $1 ORDER BY session_id`,
+		tenant)
+	if err != nil {
+		return nil, fmt.Errorf("retention sessions of tenant %s: %w", tenant, err)
+	}
+	defer rows.Close()
+	var out []stores.SessionMeta
+	for rows.Next() {
+		r, err := scanSessionMetaRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("retention sessions of tenant %s: %w", tenant, err)
+		}
+		meta, err := s.meta(ctx, r)
+		if err != nil {
+			return nil, fmt.Errorf("retention session %s: %w", r.id, err)
+		}
+		out = append(out, sessionMetaOf(r, meta))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("retention sessions of tenant %s: %w", tenant, err)
+	}
+	return out, nil
+}
+
+// RetentionSession reads one session's metadata for retention. A context
+// bound with withTx reads through that transaction, so a predicate inside
+// the eviction transaction sees the locked, mutation-time row.
+func (s *SessionLog) RetentionSession(ctx context.Context, sessionID string) (stores.SessionMeta, error) {
+	r, err := scanSessionMetaRow(readerOf(ctx, s.db.pool).QueryRow(ctx,
+		`SELECT `+sessionMetaColumns+` FROM session_record WHERE session_id = $1`, sessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return stores.SessionMeta{}, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
+	}
+	if err != nil {
+		return stores.SessionMeta{}, fmt.Errorf("retention session %s: %w", sessionID, err)
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return stores.SessionMeta{}, fmt.Errorf("retention session %s: %w", sessionID, err)
+	}
+	return sessionMetaOf(r, meta), nil
+}
+
+// PurgeSession removes one session and its dependents through the ordinary
+// cascade with no caller principal and no erasure record. A held or leased
+// session, a session another tenant owns and a session whose subtree holds
+// or leases one of its descendants is kept and reports zero.
+func (s *SessionLog) PurgeSession(ctx context.Context, tenant, sessionID string) (int, error) {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := lockSession(ctx, txConn{tx}, sessionID); err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	r, err := scanSessionMetaRow(tx.QueryRow(ctx,
+		`SELECT `+sessionMetaColumns+` FROM session_record WHERE session_id = $1 FOR UPDATE`, sessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	if r.owner.Tenant != tenant || meta.Hold != "" {
+		return 0, nil
+	}
+	held, err := s.leaseHeld(ctx, sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	if held {
+		return 0, nil
+	}
+	subtree, err := sessionSubtree(ctx, tx, sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	if err := s.subtreeRefusal(ctx, txConn{tx}, subtree, sessionID); err != nil {
+		if errors.Is(err, types.ErrSessionHeld) || errors.Is(err, types.ErrRunActive) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	if err := s.removeSession(ctx, tx, sessionID, nil); err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	return 1, nil
 }
 
 // errInvalidSessionCursor refuses a malformed, missing, expired or
@@ -1502,4 +1689,57 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 		return fmt.Errorf("update session %s: %w", sessionID, err)
 	}
 	return nil
+}
+
+var _ stores.SessionTitleSetter = (*SessionLog)(nil)
+
+// SetGeneratedTitle writes a generated title and locks it, but only while
+// the stored title is still empty and unlocked: a rename that committed
+// after generation started wins. The bool reports whether the write landed.
+func (s *SessionLog) SetGeneratedTitle(ctx context.Context, sessionID, title string) (bool, error) {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	r, err := scanSessionMetaRow(tx.QueryRow(ctx,
+		`SELECT `+sessionMetaColumns+` FROM session_record WHERE session_id = $1 FOR UPDATE`, sessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	if meta.Title != "" || meta.TitleLocked {
+		return false, nil
+	}
+	meta.Title = title
+	meta.TitleLocked = true
+	payload, err := encodeRecord("SessionMeta", meta)
+	if err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	now, err := s.db.now(ctx, txConn{tx})
+	if err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	tag, err := tx.Exec(ctx,
+		`UPDATE session_record SET payload = $1, updated_at = $2 WHERE session_id = $3
+		 AND COALESCE(payload->'payload'->>'title', '') = ''
+		 AND COALESCE((payload->'payload'->>'title_locked')::boolean, false) = false`,
+		payload, now, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
+	}
+	return true, nil
 }

@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -39,6 +40,8 @@ type inflight struct {
 type shutdownState struct {
 	mu           sync.Mutex
 	shuttingDown bool
+	incomplete   bool
+	completed    bool
 }
 
 var (
@@ -51,22 +54,30 @@ var (
 func (s *Stack) inflightRuns() *inflight {
 	inflightMu.Lock()
 	defer inflightMu.Unlock()
-	f, ok := inflights[s]
-	if !ok {
-		f = &inflight{runs: make(map[string]*Preemptor)}
-		inflights[s] = f
+	if f, ok := inflights[s]; ok {
+		return f
 	}
+	if s.closed.Load() {
+		// Close released the registries: an empty detached registry
+		// keeps readers working without recreating an entry.
+		return &inflight{runs: make(map[string]*Preemptor)}
+	}
+	f := &inflight{runs: make(map[string]*Preemptor)}
+	inflights[s] = f
 	return f
 }
 
 func (s *Stack) getShutdownState() *shutdownState {
 	shutdownMu.Lock()
 	defer shutdownMu.Unlock()
-	st, ok := shutdownStates[s]
-	if !ok {
-		st = &shutdownState{}
-		shutdownStates[s] = st
+	if st, ok := shutdownStates[s]; ok {
+		return st
 	}
+	if s.closed.Load() {
+		return &shutdownState{shuttingDown: true}
+	}
+	st := &shutdownState{}
+	shutdownStates[s] = st
 	return st
 }
 
@@ -133,11 +144,79 @@ func (s *Stack) Shutdown(ctx context.Context) error {
 	f.mu.Unlock()
 
 	if ids := s.waitInflight(ctx, f); len(ids) > 0 {
+		st.mu.Lock()
+		st.incomplete = true
+		st.mu.Unlock()
 		return &ShutdownIncomplete{RunIDs: ids}
 	}
 	inflightMu.Lock()
 	delete(inflights, s)
 	inflightMu.Unlock()
+	st.mu.Lock()
+	st.completed = true
+	st.mu.Unlock()
+	return nil
+}
+
+// ErrNotShutDown reports a Close that cannot run: no Shutdown completed,
+// one is still draining, or the last one ended incomplete.
+var ErrNotShutDown = errors.New("gohan: stack is not shut down")
+
+// Close releases the stack-keyed in-flight and shutdown registries. It runs
+// only after Shutdown returned nil: it refuses with ErrNotShutDown when no
+// shutdown completed or the last one was incomplete, and with
+// *ShutdownIncomplete while runs are still registered. Close only reads the
+// registries: a refused call leaves no entry behind. Calls after the first
+// return nil.
+func (s *Stack) Close() error {
+	if s.closed.Load() {
+		return nil
+	}
+	shutdownMu.Lock()
+	st, ok := shutdownStates[s]
+	shutdownMu.Unlock()
+	if s.closed.Load() {
+		// A concurrent Close released the registries between the map
+		// read and here.
+		return nil
+	}
+	if !ok {
+		return ErrNotShutDown
+	}
+	st.mu.Lock()
+	incomplete := st.incomplete
+	completed := st.completed
+	st.mu.Unlock()
+	if s.closed.Load() {
+		// A concurrent Close released the registries between the flag
+		// read and here.
+		return nil
+	}
+	if !completed || incomplete {
+		return ErrNotShutDown
+	}
+	inflightMu.Lock()
+	f := inflights[s]
+	inflightMu.Unlock()
+	var ids []string
+	if f != nil {
+		f.mu.Lock()
+		for id := range f.runs {
+			ids = append(ids, id)
+		}
+		f.mu.Unlock()
+		slices.Sort(ids)
+	}
+	if len(ids) > 0 {
+		return &ShutdownIncomplete{RunIDs: ids}
+	}
+	s.closed.Store(true)
+	inflightMu.Lock()
+	delete(inflights, s)
+	inflightMu.Unlock()
+	shutdownMu.Lock()
+	delete(shutdownStates, s)
+	shutdownMu.Unlock()
 	return nil
 }
 

@@ -138,7 +138,6 @@ type conversation struct {
 	mu      sync.Mutex
 	live    map[string]string
 	waiters map[string]map[chan struct{}]struct{}
-	ended   map[string]bool
 }
 
 // bindStack binds the stack-scoped state every constructor shares before
@@ -159,19 +158,6 @@ func (c *conversation) bindStack(stack *Stack) {
 	c.shadow = stack.shadow
 }
 
-// markRunEnded records that the run produced its last event and wakes any
-// Attach still waiting on it, so a late subscriber cannot sleep past the
-// run's end.
-func (c *conversation) markRunEnded(runID string) {
-	c.mu.Lock()
-	if c.ended == nil {
-		c.ended = map[string]bool{}
-	}
-	c.ended[runID] = true
-	c.mu.Unlock()
-	c.notify(runID)
-}
-
 // admitRun registers a starting run with the stack's shutdown admission;
 // without a stack nothing refuses the run.
 func (c *conversation) admitRun(runID string, pre *Preemptor) error {
@@ -188,13 +174,6 @@ func (c *conversation) dropRun(runID string) {
 		return
 	}
 	c.stack.endRun(runID)
-}
-
-// runEnded reports whether the run has finished producing events.
-func (c *conversation) runEnded(runID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.ended[runID]
 }
 
 // ConversationOption configures a Conversation built by NewConversation.
@@ -575,7 +554,9 @@ func (c *conversation) shadowSession(sessionID, runID string) string {
 // appendInput loads the history and appends the acquired run's input under
 // the lease it holds. A load or append failure closes the acquired run as
 // Failed, so the caller never leaks an active lease, and reports false
-// once the terminal error tuple is delivered.
+// once the terminal error tuple is delivered. The session's live entry is
+// cleared before either error returns, so the next send is gated only by
+// the durable run lease.
 func (c *conversation) appendInput(ctx context.Context, lease stores.Lease, sessionID string, msg Message, yield func(Event, error) bool) bool {
 	appendSession := c.shadowSession(sessionID, lease.RunID)
 	hist, err := c.load(ctx, appendSession)
@@ -597,6 +578,7 @@ func (c *conversation) appendInput(ctx context.Context, lease stores.Lease, sess
 	if err != nil {
 		lc := NewLifecycle(c.verifyOptions([]LifecycleOption{lifecycleRuns(ctx, c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 		if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
+			c.untrack(sessionID)
 			yield(nil, ferr)
 			return false
 		}
@@ -878,6 +860,13 @@ func (c *conversation) untrack(sessionID string) {
 	c.mu.Lock()
 	delete(c.live, sessionID)
 	c.mu.Unlock()
+}
+
+// tracks reports whether the session's live entry still names the run.
+func (c *conversation) tracks(sessionID, runID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.live[sessionID] == runID
 }
 
 // spillInput writes oversized blob bytes into the content store before the

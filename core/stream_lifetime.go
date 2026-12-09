@@ -315,7 +315,9 @@ func (c *conversation) runPrepared(ctx context.Context, lease stores.Lease, lc *
 	go func() {
 		defer q.close()
 		defer cancelRun()
-		defer c.markRunEnded(lease.RunID)
+		// The stored row is terminal once drivePrepared returns, so notify
+		// before q.close lets a waiter replay the boundary immediately.
+		defer c.notify(lease.RunID)
 		defer c.dropRun(lease.RunID)
 		c.drivePrepared(runCtx, lease, lc, rt, ag, q.push)
 	}()

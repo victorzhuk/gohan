@@ -173,7 +173,10 @@ func (s *MemoryRuns) CompleteRunErasure(_ context.Context, runIDs []string) erro
 
 var _ RunErasureCompleter = (*MemoryRuns)(nil)
 
-// EraseRuns implements EventEraser on the memory event log.
+// EraseRuns implements EventEraser on the memory event log: it drops the
+// runs' rings and sequence counters and, with them, the compaction
+// publication fingerprints, so a publication re-recorded after erasure is
+// accepted as new.
 func (s *MemoryEventLog) EraseRuns(_ context.Context, runIDs []string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -186,6 +189,7 @@ func (s *MemoryEventLog) EraseRuns(_ context.Context, runIDs []string) (int, err
 			delete(s.rings, runID)
 		}
 		delete(s.next, runID)
+		delete(s.compactionPubs, runID)
 	}
 	return n, nil
 }

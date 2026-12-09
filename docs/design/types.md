@@ -942,6 +942,9 @@ Method sets compare each port interface block in the capability specs with the e
 | `RunEraser` | `-` | - | `EraseSessions` | not declared |
 | `RunErasureCompleter` | `redaction` | `CompleteRunErasure` | `CompleteRunErasure` | match |
 | `RunEvaluator` | `-` | - | `Evaluate` | not declared |
+| `RunEventExpirer` | `-` | - | `ExpireRuns` | not declared |
+| `RunEvictionCompleter` | `-` | - | `CompleteRunEviction` | not declared |
+| `RunEvictor` | `-` | - | `EvictRuns` | not declared |
 | `RunStore` | `-` | - | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | not declared |
 | `Runs` | `stores` | `Start`, `Heartbeat`, `Suspend`, `Resuming`, `Finish`, `ByOperation`, `Stale`, `Reclaim`, `Signal`, `Drain`, `Notices`, `AckNotice` | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | match |
 | `Runtime` | `-` | - | `Granularity`, `Name` | not declared |
@@ -967,9 +970,12 @@ Method sets compare each port interface block in the capability specs with the e
 | `SessionLogStore` | `-` | - | `Append`, `Delete`, `Load`, `Purge` | not declared |
 | `SessionMetaReader` | `-` | - | `Meta` | not declared |
 | `SessionOwnerReader` | `-` | - | `Owner` | not declared |
-| `SessionRetentionLister` | `-` | - | `RetentionSessions` | not declared |
+| `SessionRetentionLister` | `-` | - | `RetentionSession`, `RetentionSessions` | not declared |
+| `SessionRetentionPurger` | `-` | - | `PurgeSession` | not declared |
 | `SessionRunFinder` | `stores` | `RunForSession` | `RunForSession` | match |
+| `SessionRunLister` | `-` | - | `SessionRuns` | not declared |
 | `SessionStateMeta` | `-` | - | `SetSharedStateMeta`, `SharedStateMeta` | not declared |
+| `SessionTitleSetter` | `-` | - | `SetGeneratedTitle` | not declared |
 | `SessionWorkspaceCleanup` | `-` | - | `AbortWorkspaceCleanup`, `ClaimWorkspaceCleanup`, `CleanupCandidates`, `CompleteWorkspaceCleanup`, `RecordWorkspaceCleanup`, `ValidateWorkspaceAcquire` | not declared |
 | `SessionWorkspaceMeta` | `stores` | `WorkspaceMeta`, `SetWorkspaceMeta`, `ImportWorkspaceMeta` | `ImportWorkspaceMeta`, `SetWorkspaceMeta`, `WorkspaceMeta` | match |
 | `SessionWorkspaceOwnerGuard` | `stores` | `WithWorkspaceOwner` | `WithWorkspaceOwner` | match |

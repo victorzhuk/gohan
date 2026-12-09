@@ -1,4 +1,34 @@
 {
+  "stores.maintain-evicts-finished-runs": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestRetentionEviction/stores.maintain-evicts-finished-runs", "reason": "memory run indexes and event state"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.maintain-evicts-finished-runs", "reason": "PostgreSQL transactional eviction and audit"}
+    ]
+  },
+  "stores.eviction-rechecks-at-mutation": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestRetentionEviction/stores.eviction-rechecks-at-mutation", "reason": "memory mutation-time lease and generation checks"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.eviction-rechecks-at-mutation", "reason": "PostgreSQL mutation-time lease and checkpoint checks"}
+    ]
+  },
+  "stores.eviction-requires-event-cleanup": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestRetentionEviction/stores.eviction-requires-event-cleanup", "reason": "memory retry after failed event cleanup"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.eviction-requires-event-cleanup", "reason": "PostgreSQL runs survive when the eraser is absent"}
+    ]
+  },
+  "stores.purge-cascades-events": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestSessionCascade/stores.purge-cascades-events", "reason": "memory cascade removes event state"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.purge-cascades-events", "reason": "PostgreSQL cascade removes event rows"}
+    ]
+  },
+  "stores.notices-purged-with-session": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestSessionCascade/stores.notices-purged-with-session", "reason": "memory cascade removes pending and claimed notices"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.notices-purged-with-session", "reason": "PostgreSQL cascade removes pending and claimed notices"}
+    ]
+  },
   "model.tool-args-stream-cap": {
     "bindings": [
       {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestStreamTermination/model.tool-args-stream-cap", "reason": "adapter backend or parity witness"},

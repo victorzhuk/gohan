@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
@@ -129,10 +131,24 @@ type Stack struct {
 	controlWait        time.Duration
 	streamBuffer       int
 	latencyTimeouts    map[types.LatencyClass][3]time.Duration
+	retention          stores.RetentionPolicy
+	retentionSource    stores.RetentionSource
+	retentionNow       func() time.Time
+	retentionTenants   func(context.Context) ([]string, error)
+	backendMaintain    func(context.Context) error
+
+	// retentionMu guards retentionPending: the evicted run ids whose event
+	// cleanup a pass never confirmed and the next one must retry.
+	retentionMu      sync.Mutex
+	retentionPending map[string]map[string]struct{}
 
 	// encodeBackend overrides the driver-record encoder for every run of
 	// this stack. Tests inject a failing one.
 	encodeBackend func(nativeBackend) (json.RawMessage, error)
+
+	// closed marks a stack whose Close released the stack-keyed shutdown
+	// registries: lookups must never recreate an entry afterwards.
+	closed atomic.Bool
 }
 
 // TitleProfile returns the profile the title recipe runs on: the installed
@@ -223,6 +239,8 @@ func Build(opts ...Option) (*Stack, error) {
 		controlWait:     permission.DefaultControlWait,
 		streamBuffer:    DefaultStreamBuffer,
 		latencyTimeouts: defaultTimeouts,
+		retention:       stores.DefaultRetentionPolicy,
+		retentionNow:    time.Now,
 	}
 	for _, opt := range opts {
 		if err := opt(&cfg); err != nil {
@@ -323,6 +341,12 @@ func Build(opts ...Option) (*Stack, error) {
 		controlWait:        cfg.controlWait,
 		streamBuffer:       cfg.streamBuffer,
 		latencyTimeouts:    cfg.latencyTimeouts,
+		retention:          cfg.retention,
+		retentionSource:    cfg.retentionSource,
+		retentionNow:       cfg.retentionNow,
+		retentionTenants:   cfg.retentionTenants,
+		backendMaintain:    cfg.backendMaintain,
+		retentionPending:   map[string]map[string]struct{}{},
 		exprLang:           cfg.exprLang,
 		exprEnv:            cfg.exprEnv,
 		exprBudget:         cfg.exprBudget,

@@ -22,6 +22,10 @@ type MaintainOptions struct {
 	ReapBatchSize  int           // 0 → DefaultReapBatchSize
 	MaxReapBatches int           // 0 → DefaultMaxReapBatches
 	Now            func() time.Time
+	// Swept marks a run that follows the stack's tenant-aware retention
+	// sweep. An expired partition that still holds a row is kept, and the
+	// per-run reap is skipped because the sweep owns row deletion.
+	Swept bool
 }
 
 // MaintainReport names what one Maintain run created and dropped.
@@ -94,7 +98,7 @@ func Maintain(ctx context.Context, pool *pgxpool.Pool, opts MaintainOptions) (re
 	}
 	createdAll = append(createdAll, created3...)
 	if opts.Retention > 0 {
-		dropped, err := dropRetainedPartitions(ctx, tx, schema, now.Add(-opts.Retention))
+		dropped, err := dropRetainedPartitions(ctx, tx, schema, now.Add(-opts.Retention), opts.Swept)
 		if err != nil {
 			return report, err
 		}
@@ -104,7 +108,7 @@ func Maintain(ctx context.Context, pool *pgxpool.Pool, opts MaintainOptions) (re
 		return report, fmt.Errorf("postgres maintain: %w", err)
 	}
 	report.Created = createdAll
-	if opts.Retention > 0 {
+	if opts.Retention > 0 && !opts.Swept {
 		reaped, err := reapDeadRuns(ctx, conn, schema, opts.ReapBatchSize, opts.MaxReapBatches, now, opts.Retention)
 		report.Reaped = reaped
 		if err != nil {
@@ -132,8 +136,10 @@ func partitionDay(name string) (time.Time, bool) {
 
 // dropRetainedPartitions drops whole partitions whose upper bound (the
 // day after the name encodes) is at or before the retention cutoff,
-// ascending by bound, with zero row-level DELETE.
-func dropRetainedPartitions(ctx context.Context, tx pgx.Tx, schema string, cutoff time.Time) ([]string, error) {
+// ascending by bound, with zero row-level DELETE. A swept run locks each
+// candidate and keeps an expired partition that still holds a row: the
+// lock and the emptiness check make check-and-drop atomic against inserts.
+func dropRetainedPartitions(ctx context.Context, tx pgx.Tx, schema string, cutoff time.Time, swept bool) ([]string, error) {
 	var all []string
 	for _, parent := range []string{"journal_record", "audit_record", "event_record"} {
 		rows, err := tx.Query(ctx, `
@@ -167,10 +173,25 @@ WHERE i.inhparent = ($1 || '.' || $2)::regclass AND n.nspname = $1`,
 		b, _ := partitionDay(all[j])
 		return a.Before(b)
 	})
+	dropped := all[:0]
 	for _, name := range all {
-		if _, err := tx.Exec(ctx, `DROP TABLE `+quoteIdent(schema)+"."+quoteIdent(name)); err != nil {
+		qualified := quoteIdent(schema) + "." + quoteIdent(name)
+		if swept {
+			if _, err := tx.Exec(ctx, `LOCK TABLE `+qualified+` IN ACCESS EXCLUSIVE MODE`); err != nil {
+				return nil, fmt.Errorf("postgres maintain: lock %s: %w", name, err)
+			}
+			var occupied bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+qualified+`)`).Scan(&occupied); err != nil {
+				return nil, fmt.Errorf("postgres maintain: check %s: %w", name, err)
+			}
+			if occupied {
+				continue
+			}
+		}
+		if _, err := tx.Exec(ctx, `DROP TABLE `+qualified); err != nil {
 			return nil, fmt.Errorf("postgres maintain: drop %s: %w", name, err)
 		}
+		dropped = append(dropped, name)
 	}
-	return all, nil
+	return dropped, nil
 }

@@ -8,7 +8,6 @@ Capability: `model` · Spec v1.5 (ADR-0130) · Source of truth for this capabili
 
 See `docs/overview.md` for how `model` fits the architecture. Out of scope for this capability is anything owned by another capability spec; cross-references are by capability name.
 
-
 ## Contract
 
 ### 6.5 Model and ModelProfile
@@ -327,7 +326,6 @@ Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `
 
 **Iterator contract** (normative for every `iter.Seq2` returned by gohan or an adapter): the iterator body runs on the caller's goroutine; any helper goroutine it starts terminates before the iterator returns; a public run is the one exception, because the run protections require the run to progress while its consumer has stopped taking events - such a run is driven by one harness-owned run worker and the iterator the caller holds reads recorded events (see `streams`), while provider helpers started inside the run stay joined to their own iterators; it returns within one network read of `ctx.Done()`; when `yield` returns false it releases all resources (HTTP body, stream reader) before returning; it never yields after returning an error. `conformance.Model` verifies early break and cancellation with a goroutine-leak check. Error tuples follow the protocol in `streams`. Consumers that need pull semantics use `iter.Pull` and must call `stop`; core and `std` never do so on the request path.
 
-
 ## Requirements
 
 ### Requirement: Provider adapter contract
@@ -569,7 +567,7 @@ ID: `model.recipe-successor-idle`
 
 ### Requirement: Per-attempt local model bulkhead
 
-The preset bulkhead SHALL enforce `MaxInFlight` per selected profile and provider credential ID. Missing IDs share the profile's anonymous key. Zero disables the cap; conflicting caps for one key are invalid. Each attempt, including retry, fallback and hedge, SHALL acquire on iterator consumption and hold its slot until termination, consumer stop or completed cancellation. A cancelled waiter SHALL NOT invoke the provider.
+Each preset value MUST own one MaxInFlight registry shared by builds from it and its copies, keyed by profile and provider credential ID; missing IDs use the anonymous profile key; an independently constructed value owns its own. Zero disables the cap; conflicting caps are invalid; `WithoutLimits` installs no admission. Each attempt acquires on iterator consumption and holds its slot until termination, consumer stop or completed cancellation. A cancelled waiter MUST NOT invoke the provider.
 
 #### Scenario: active stream holds the slot
 ID: `model.bulkhead-stream-lifetime`
@@ -595,6 +593,13 @@ ID: `model.bulkhead-retry-readmission`
 ID: `model.bulkhead-hedge-admission`
 - **WHEN** a hedge starts concurrent attempts against different profiles
 - **THEN** each attempt acquires and retains a slot for its selected profile until its stream terminates
+
+#### Scenario: preset installs share the bound
+ID: `model.bulkhead-shared-across-presets`
+- **WHEN** `Preset.Options` is applied to two builds from the same preset value and both run attempts against the same profile and credential
+- **THEN** all attempts share one `MaxInFlight` bound per endpoint
+- **WHEN** one build uses a copy of the preset value and another uses a separately constructed preset with equal fields
+- **THEN** the copies share the original's registry and the separately constructed preset admits through its own
 
 ### Requirement: Failover and version pinning
 

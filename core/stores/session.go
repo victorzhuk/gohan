@@ -137,6 +137,13 @@ type SessionIndex interface {
 	UpdateSession(ctx context.Context, sessionID string, p SessionPatch) error
 }
 
+// SessionTitleSetter is the optional surface a generated title writes
+// through: it sets the title and locks it only while the title is empty and
+// unlocked, so a rename that committed during generation wins.
+type SessionTitleSetter interface {
+	SetGeneratedTitle(ctx context.Context, sessionID, title string) (bool, error)
+}
+
 // SessionStateMeta is the optional shared-state metadata surface on a
 // SessionLog. The shared state lives outside the message history so a
 // resume on another pod reads it from the session row alone; the version

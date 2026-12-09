@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -155,17 +156,22 @@ type runRecord struct {
 // clock is authoritative for StartedAt, Heartbeat and lease expiry: a
 // caller with a skewed clock cannot shorten or extend anyone's lease.
 type MemoryRuns struct {
-	mu         sync.Mutex
-	runs       map[string]*runRecord
-	byOp       map[string]string
-	onSess     map[string]string
-	bySess     map[string]map[string]struct{}
-	erasedRuns map[string]string
-	now        func() time.Time
-	info       RunInfoSource
-	generation uint64
-	schemas    *SchemaRegistry
-	region     string
+	mu          sync.Mutex
+	runs        map[string]*runRecord
+	byOp        map[string]string
+	onSess      map[string]string
+	bySess      map[string]map[string]struct{}
+	erasedRuns  map[string]string
+	evictedRuns map[string]string
+	now         func() time.Time
+	info        RunInfoSource
+	generation  uint64
+	schemas     *SchemaRegistry
+	region      string
+
+	// events, when wired, is the erasure surface the session cascade uses
+	// to drop a session's run events with no erasure record.
+	events EventEraser
 
 	notices   []*noticeEntry
 	noticeSeq uint64
@@ -195,17 +201,25 @@ func WithMemoryRunRegion(region string) MemoryRunOption {
 	return func(s *MemoryRuns) { s.region = region }
 }
 
+// WithMemoryRunEvents wires the event log erasure surface the session
+// cascade uses: removing a session erases its runs' events with no erasure
+// record. Unwired, the cascade drops rows, aliases and notices only.
+func WithMemoryRunEvents(events EventEraser) MemoryRunOption {
+	return func(s *MemoryRuns) { s.events = events }
+}
+
 func (s *MemoryRuns) Region() string { return s.region }
 
 func NewMemoryRuns(opts ...MemoryRunOption) *MemoryRuns {
 	s := &MemoryRuns{
-		runs:       map[string]*runRecord{},
-		byOp:       map[string]string{},
-		onSess:     map[string]string{},
-		bySess:     map[string]map[string]struct{}{},
-		erasedRuns: map[string]string{},
-		now:        time.Now,
-		schemas:    NewSchemaRegistry(),
+		runs:        map[string]*runRecord{},
+		byOp:        map[string]string{},
+		onSess:      map[string]string{},
+		bySess:      map[string]map[string]struct{}{},
+		erasedRuns:  map[string]string{},
+		evictedRuns: map[string]string{},
+		now:         time.Now,
+		schemas:     NewSchemaRegistry(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -535,3 +549,209 @@ func (s *MemoryRuns) heldLocked(l Lease) (*runRecord, error) {
 	}
 	return rec, nil
 }
+
+// SessionRuns implements SessionRunLister: the stored rows of one session in
+// any state, clones, sorted by run id. Retention ages sessions and picks
+// expiry candidates through it.
+func (s *MemoryRuns) SessionRuns(ctx context.Context, sessionID string) ([]Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	runIDs := make([]string, 0, len(s.bySess[sessionID]))
+	for runID := range s.bySess[sessionID] {
+		runIDs = append(runIDs, runID)
+	}
+	sort.Strings(runIDs)
+	runs := make([]Run, 0, len(runIDs))
+	for _, runID := range runIDs {
+		run, err := s.decodeRun(ctx, s.runs[runID])
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
+// EvictRuns implements RunEvictor: it removes the named runs whose state and
+// lease generation still match the snapshot taken before stillEligible ran
+// and whose session holds no live lease at recheck time, together with their
+// operation-index aliases, session aliases and notice outbox entries. The
+// predicate runs with no store lock held: the session log takes this store's
+// lock while answering, so the lock order stays session log then runs. Every
+// removed id is recorded with its session and reported again by a later call
+// until CompleteRunEviction clears it, so a failed event cleanup leaves the
+// id recoverable instead of stranded.
+func (s *MemoryRuns) EvictRuns(
+	ctx context.Context,
+	runIDs []string,
+	stillEligible func(ctx context.Context, run Run) (bool, error),
+) ([]string, error) {
+	type evictSnapshot struct {
+		run        Run
+		generation uint64
+	}
+	s.mu.Lock()
+	named := make([]string, 0, len(runIDs))
+	snapshots := make(map[string]evictSnapshot, len(runIDs))
+	var pending []string
+	seen := make(map[string]struct{}, len(runIDs))
+	for _, runID := range runIDs {
+		if _, dup := seen[runID]; dup {
+			continue
+		}
+		seen[runID] = struct{}{}
+		named = append(named, runID)
+		rec, ok := s.runs[runID]
+		if !ok {
+			if _, awaiting := s.evictedRuns[runID]; awaiting {
+				// The row is gone and its event cleanup is still
+				// unconfirmed: report the id again, ahead of the new
+				// removals.
+				pending = append(pending, runID)
+			}
+			continue
+		}
+		snapshots[runID] = evictSnapshot{run: cloneRun(rec.run), generation: rec.lease.Generation}
+	}
+	s.mu.Unlock()
+
+	var eligibleIDs []string
+	for _, runID := range named {
+		snap, ok := snapshots[runID]
+		if !ok {
+			continue
+		}
+		eligible, err := stillEligible(ctx, snap.run)
+		if err != nil {
+			return nil, err
+		}
+		if eligible {
+			eligibleIDs = append(eligibleIDs, runID)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := make(map[string]string, len(eligibleIDs))
+	for _, runID := range eligibleIDs {
+		snap := snapshots[runID]
+		rec, ok := s.runs[runID]
+		if !ok || rec.run.State != snap.run.State || rec.lease.Generation != snap.generation {
+			continue
+		}
+		if _, live := s.liveSessionOwnerLocked(rec.run.SessionID, s.now()); live {
+			continue
+		}
+		removed[runID] = rec.run.SessionID
+	}
+	if len(removed) > 0 {
+		s.dropRunsLocked(removed)
+		for runID, sessionID := range removed {
+			s.evictedRuns[runID] = sessionID
+		}
+	}
+	out := append([]string(nil), pending...)
+	for runID := range removed {
+		out = append(out, runID)
+	}
+	sort.Strings(out)
+	return slices.Compact(out), nil
+}
+
+// CompleteRunEviction implements RunEvictionCompleter: it drops the record
+// entries of the run ids whose event cleanup succeeded. Ids left out keep
+// their entry, so an overlapping batch cannot clear another batch's
+// unfinished eviction.
+func (s *MemoryRuns) CompleteRunEviction(_ context.Context, runIDs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, runID := range runIDs {
+		delete(s.evictedRuns, runID)
+	}
+	return nil
+}
+
+// dropRunsLocked removes run rows with their aliases and notices under the
+// store lock: the row, every by-operation entry pointing at it, its
+// by-session entry (the session key once empty), the on-session pointer when
+// it names the run, and the run's notice outbox entries, claimed ones
+// included. The session cascade reuses it, so a session purge releases
+// exactly what eviction releases.
+func (s *MemoryRuns) dropRunsLocked(removed map[string]string) {
+	for runID, sessionID := range removed {
+		delete(s.runs, runID)
+		if set := s.bySess[sessionID]; set != nil {
+			delete(set, runID)
+			if len(set) == 0 {
+				delete(s.bySess, sessionID)
+			}
+		}
+		if s.onSess[sessionID] == runID {
+			delete(s.onSess, sessionID)
+		}
+	}
+	kept := s.notices[:0]
+	for _, e := range s.notices {
+		if _, gone := removed[e.notice.RunID]; gone {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	s.notices = kept
+	for op, runID := range s.byOp {
+		if _, ok := removed[runID]; ok {
+			delete(s.byOp, op)
+		}
+	}
+}
+
+// DeleteSessionDependents implements SessionDependent: the session cascade
+// removes the session's run rows, aliases, notices and events. The events
+// go through the wired eraser, no erasure record written, and the ids of
+// runs an earlier eviction already dropped join the cleanup: their rows are
+// gone but their events can still wait behind a failed cleanup pass. A
+// confirmed cleanup releases their eviction records; a failed one keeps
+// them recoverable.
+func (s *MemoryRuns) DeleteSessionDependents(ctx context.Context, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored := make([]string, 0, len(s.bySess[sessionID]))
+	for runID := range s.bySess[sessionID] {
+		stored = append(stored, runID)
+	}
+	var pending []string
+	for runID, sess := range s.evictedRuns {
+		if sess == sessionID {
+			pending = append(pending, runID)
+		}
+	}
+	if s.events != nil {
+		ids := append(slices.Clone(stored), pending...)
+		if _, err := s.events.EraseRuns(ctx, ids); err != nil {
+			return err
+		}
+	}
+	if len(stored) > 0 {
+		removed := make(map[string]string, len(stored))
+		for _, runID := range stored {
+			removed[runID] = sessionID
+		}
+		s.dropRunsLocked(removed)
+	}
+	for _, runID := range pending {
+		delete(s.evictedRuns, runID)
+	}
+	return nil
+}
+
+// CopySessionDependents copies nothing: a fork carries no run.
+func (s *MemoryRuns) CopySessionDependents(_ context.Context, _, _ string) error {
+	return nil
+}
+
+var (
+	_ SessionRunLister     = (*MemoryRuns)(nil)
+	_ RunEvictor           = (*MemoryRuns)(nil)
+	_ RunEvictionCompleter = (*MemoryRuns)(nil)
+	_ SessionDependent     = (*MemoryRuns)(nil)
+)

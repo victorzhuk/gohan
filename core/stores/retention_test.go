@@ -84,6 +84,15 @@ func (f *fakeRetentionSessions) RetentionSessions(_ context.Context, _ string) (
 	return f.sessions, nil
 }
 
+func (f *fakeRetentionSessions) RetentionSession(_ context.Context, sessionID string) (SessionMeta, error) {
+	for _, m := range f.sessions {
+		if m.ID == sessionID {
+			return m, nil
+		}
+	}
+	return SessionMeta{}, ErrSessionNotFound
+}
+
 func retentionDeps(now time.Time, sessions *fakeRetentionSessions, trail *fakeRetentionTrail, working *fakeWorkingStore, sessionPurgers ...*fakeSessionPurger) RetentionDeps {
 	deps := RetentionDeps{
 		Now:      func() time.Time { return now },

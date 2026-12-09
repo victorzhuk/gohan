@@ -72,6 +72,7 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 		if err != nil {
 			lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 			if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
+				c.untrack(sessionID)
 				c.dropRun(runID)
 				yield(nil, ferr)
 				return

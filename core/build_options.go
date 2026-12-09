@@ -1,6 +1,7 @@
 package gohan
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,6 +173,11 @@ type config struct {
 	redactor           types.Redactor
 	redactionPolicy    types.RedactionPolicy
 	tenant             types.Tenant
+	retention          stores.RetentionPolicy
+	retentionSource    stores.RetentionSource
+	retentionNow       func() time.Time
+	retentionTenants   func(context.Context) ([]string, error)
+	backendMaintain    func(context.Context) error
 	native             []NativeSpec
 	consolidator       func(ConsolidationWiring) MemoryConsolidator
 	evaluator          RunEvaluator
@@ -204,6 +210,56 @@ func WithTenant(t types.Tenant) Option {
 func WithStores(s stores.Stores) Option {
 	return func(c *config) error {
 		c.stores = s
+		return nil
+	}
+}
+
+// WithRetention sets the stack's default retention policy. A policy whose
+// Audit tier is shorter than its Conversation tier fails the build.
+func WithRetention(p stores.RetentionPolicy) Option {
+	return func(c *config) error {
+		if err := p.Validate(); err != nil {
+			return err
+		}
+		c.retention = p
+		return nil
+	}
+}
+
+// WithRetentionSource overrides the retention policy per tenant at sweep
+// time. A tenant the source does not answer keeps the stack policy.
+func WithRetentionSource(src stores.RetentionSource) Option {
+	return func(c *config) error {
+		c.retentionSource = src
+		return nil
+	}
+}
+
+// WithRetentionClock sets the clock the sweep and eviction judge age with.
+// Without it Build seeds time.Now.
+func WithRetentionClock(now func() time.Time) Option {
+	return func(c *config) error {
+		c.retentionNow = now
+		return nil
+	}
+}
+
+// WithRetentionTenants lists the tenants one Maintain pass sweeps. Without
+// it Maintain sweeps the stack tenant from WithTenant and fails without
+// either.
+func WithRetentionTenants(tenants func(context.Context) ([]string, error)) Option {
+	return func(c *config) error {
+		c.retentionTenants = tenants
+		return nil
+	}
+}
+
+// WithBackendMaintain registers the backend maintenance Maintain runs after
+// the tier sweep: the PostgreSQL adapter's partition upkeep reaps what no
+// tenant policy or hold protects.
+func WithBackendMaintain(fn func(context.Context) error) Option {
+	return func(c *config) error {
+		c.backendMaintain = fn
 		return nil
 	}
 }

@@ -117,6 +117,56 @@ func TestSessionTitleOnce(t *testing.T) {
 		}
 	})
 
+	t.Run("flow.title-locked-by-rename/concurrent-rename", func(t *testing.T) {
+		log := titleLog()
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		generated := make(chan struct{})
+		release := make(chan struct{})
+		conv.titleGenerate = func(context.Context, []types.Block) (string, error) {
+			calls.Add(1)
+			close(generated)
+			<-release
+			return "Slow Title", nil
+		}
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		conv.maybeTitle(ctx, "s1")
+		<-generated
+		renamed := "My Own Name"
+		if err := log.UpdateSession(ctx, "s1", stores.SessionPatch{Title: &renamed}); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		close(release)
+		// The conditional generated write refuses: the rename stays and the
+		// claim is still released.
+		waitFor(t, "claim released after a refused write", func() bool {
+			conv.titleMu.Lock()
+			defer conv.titleMu.Unlock()
+			return len(conv.titled) == 0
+		})
+		meta := sessionMeta(t, log, "s1")
+		if meta.Title != renamed {
+			t.Fatalf("title = %q, want the user's rename kept", meta.Title)
+		}
+		if !meta.TitleLocked {
+			t.Fatal("rename left TitleLocked = false, want the rename to lock the title")
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("title generator called %d times, want one generation", calls.Load())
+		}
+		conv.maybeTitle(ctx, "s1")
+		time.Sleep(20 * time.Millisecond)
+		if calls.Load() != 1 {
+			t.Fatalf("title generator called %d times after the rename, want no second generation", calls.Load())
+		}
+		if got := sessionMeta(t, log, "s1").Title; got != renamed {
+			t.Fatalf("title = %q, want the user's rename kept", got)
+		}
+	})
+
 	t.Run("claim-is-atomic-under-concurrent-triggers", func(t *testing.T) {
 		log := titleLog()
 		conv := &conversation{log: log}
@@ -169,6 +219,105 @@ func TestSessionTitleOnce(t *testing.T) {
 		}
 		if got := sessionMeta(t, log, "s1").Title; got != "" {
 			t.Fatalf("title = %q, want none without a hook", got)
+		}
+	})
+}
+
+// flakyTitleLog fails the generated-title write while armed, so a title
+// generation observes the store error the claim must survive.
+type flakyTitleLog struct {
+	*stores.MemorySessionLog
+	fail atomic.Bool
+}
+
+var errGeneratedTitleFailed = errors.New("generated title write unavailable")
+
+func (l *flakyTitleLog) SetGeneratedTitle(ctx context.Context, sessionID, title string) (bool, error) {
+	if l.fail.Load() {
+		return false, errGeneratedTitleFailed
+	}
+	return l.MemorySessionLog.SetGeneratedTitle(ctx, sessionID, title)
+}
+
+// TestTitleClaimReleased proves flow.title-claim-released: the session's
+// claim entry is released on completion, generation failure and generated
+// write failure, and a later run of the same session may attempt the title
+// again.
+func TestTitleClaimReleased(t *testing.T) {
+	t.Run("flow.title-claim-released", func(t *testing.T) {
+		log := titleLog()
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		conv.titleGenerate = titleGen(&calls)
+		ctx := principalCtx(context.Background())
+		for _, sid := range []string{"s1", "s2"} {
+			if _, err := log.Append(ctx, sid, 0, userMsg("hello there")); err != nil {
+				t.Fatalf("append %s: %v", sid, err)
+			}
+		}
+		titleRun(t, log, conv, "s1", "Title 1")
+		titleRun(t, log, conv, "s2", "Title 2")
+		waitFor(t, "claims released after completion", func() bool {
+			conv.titleMu.Lock()
+			defer conv.titleMu.Unlock()
+			return len(conv.titled) == 0
+		})
+	})
+
+	t.Run("flow.title-claim-released/failure-releases", func(t *testing.T) {
+		log := titleLog()
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		conv.titleGenerate = func(context.Context, []types.Block) (string, error) {
+			calls.Add(1)
+			return "", errors.New("generator down")
+		}
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		conv.maybeTitle(ctx, "s1")
+		waitFor(t, "claim released after a failed generation", func() bool {
+			conv.titleMu.Lock()
+			defer conv.titleMu.Unlock()
+			return len(conv.titled) == 0
+		})
+		if got := sessionMeta(t, log, "s1").Title; got != "" {
+			t.Fatalf("title = %q, want none after a failed generation", got)
+		}
+
+		// A later run of the same session may attempt the title again.
+		conv.titleGenerate = titleGen(&calls)
+		titleRun(t, log, conv, "s1", "Title 2")
+		if calls.Load() != 2 {
+			t.Fatalf("title generator called %d times, want the retry", calls.Load())
+		}
+	})
+
+	t.Run("flow.title-claim-released/write-failure-releases", func(t *testing.T) {
+		log := &flakyTitleLog{MemorySessionLog: titleLog()}
+		log.fail.Store(true)
+		conv := &conversation{log: log}
+		var calls atomic.Int32
+		conv.titleGenerate = titleGen(&calls)
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "s1", 0, userMsg("hello there")); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		conv.maybeTitle(ctx, "s1")
+		waitFor(t, "claim released after a failed write", func() bool {
+			conv.titleMu.Lock()
+			defer conv.titleMu.Unlock()
+			return len(conv.titled) == 0
+		})
+		if got := sessionMeta(t, log.MemorySessionLog, "s1").Title; got != "" {
+			t.Fatalf("title = %q, want none after a failed write", got)
+		}
+
+		log.fail.Store(false)
+		titleRun(t, log.MemorySessionLog, conv, "s1", "Title 2")
+		if calls.Load() != 2 {
+			t.Fatalf("title generator called %d times, want the retry", calls.Load())
 		}
 	})
 }

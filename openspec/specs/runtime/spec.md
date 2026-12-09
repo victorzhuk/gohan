@@ -257,7 +257,6 @@ ID: `runtime.production-loop-witness`
 - WHEN an existing native turn-loop scenario is rebound from a non-production loop
 - THEN its production lifecycle witness asserts the same contract
 
-
 ### Requirement: Run lifecycle ordering
 
 `Drive` MUST be the only loop for `native`, `eino` and `adkgo` alike: it applies `RunLimits`, emits events, persists per ADR-0048, runs `Replay` as re-execution of `Step` over recorded results, and re-drives `Resuming` runs from the stored `ResumeInput`. Callers MUST apply the resume input to the restored state before calling `DriveResume`. A runtime MUST NOT emit `Done`; the harness emits it after `Runs.Finish` returned.
@@ -293,7 +292,7 @@ ID: `runtime.readyz-false-during-shutdown`
 
 ### Requirement: Graceful shutdown
 
-A foreign runtime MUST reach preemption through the same wrapped runtime a native run uses, and MUST pass the run ctx unchanged into every model and tool call, so cancellation stops the turn's own work at once. A cancelled turn aborts an in-flight model call, drops the partial assistant deltas it had not appended, and runs no further component of that turn; a turn MUST NOT continue its graph after its ctx is cancelled.
+Foreign runs MUST use native runtime preemption and pass the run context unchanged to model and tool calls. Cancellation aborts the current model call, drops unappended assistant deltas and stops subsequent components. Successful Shutdown MUST release the in-flight registry. Close MUST run only after a Shutdown that returned nil, releasing the in-flight registry and the shutdown flag; afterwards no call recreates either entry and admission keeps returning `ErrShuttingDown`.
 
 #### Scenario: shutdown rejects new work
 ID: `runtime.shutdown-rejects-new`
@@ -324,6 +323,18 @@ ID: `runtime.preempted-resume-continue`
 ID: `runtime.shutdown-grace-exhausted`
 - WHEN the `Shutdown` ctx expires while a `SideEffect` tool is still executing
 - THEN `Shutdown` returns `ErrShutdownIncomplete` naming the run and the run is later reclaimed as stale by `Recover`
+
+#### Scenario: close releases stack state
+ID: `runtime.close-releases-stack-state`
+- WHEN `Close` is called on a stack after `Shutdown` returned nil
+- THEN the stack-keyed in-flight and shutdown registries hold no entry for it
+- AND a later `Send` still returns `ErrShuttingDown` without recreating either entry, and a rebuilt stack starts with empty state
+
+#### Scenario: close refuses an incomplete shutdown
+ID: `runtime.close-refuses-incomplete`
+- WHEN `Close` is called while a run is still in flight or after `Shutdown` returned `ErrShutdownIncomplete`
+- THEN `Close` refuses without releasing either registry
+- AND the incomplete runs stay tracked and remain reclaimable as stale by `Recover`
 
 ### Requirement: Tool batch protocol
 

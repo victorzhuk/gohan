@@ -44,7 +44,12 @@ func (c *conversation) subscribe(runID string) (wake chan struct{}, stop func())
 	c.mu.Unlock()
 	return ch, func() {
 		c.mu.Lock()
-		delete(c.waiters[runID], ch)
+		if set := c.waiters[runID]; set != nil {
+			delete(set, ch)
+			if len(set) == 0 {
+				delete(c.waiters, runID)
+			}
+		}
 		c.mu.Unlock()
 	}
 }

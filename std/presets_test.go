@@ -301,10 +301,10 @@ func TestPresetOptions(t *testing.T) {
 			t.Fatalf("WithoutLimits still returned a middleware %v", mw)
 		}
 		opts := p.Options()
-		// The six Defaults options cross with every preset; only the
-		// limits middleware drops.
-		if len(opts) != 7 {
-			t.Fatalf("WithoutLimits yields %d options, want the six Defaults plus WithPrompts", len(opts))
+		// The limits middleware is the only drop; the remaining options
+		// still build a working preset.
+		if _, err := testBuild(opts...); err != nil {
+			t.Fatalf("WithoutLimits options rejected: %v", err)
 		}
 	})
 }
@@ -446,5 +446,72 @@ func TestPresetBulkheadFollowsLimitOptOut(t *testing.T) {
 		if n := m2.entries(); n != 2 {
 			t.Fatalf("provider entries without limits = %d, want both attempts admitted", n)
 		}
+	})
+}
+
+func TestBulkheadSharedAcrossPresets(t *testing.T) {
+	t.Run("model.bulkhead-shared-across-presets", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			prof := types.ModelProfile{Name: "p", MaxInFlight: 1}
+			release := make(chan struct{})
+			m := &presetBulkModel{profile: prof, gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+				if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "x"}, nil) {
+					return false
+				}
+				<-release
+				return true
+			}}
+			base := std.Interactive()
+			copied := base
+			own := std.Preset{
+				Name:         base.Name,
+				Prompts:      base.Prompts,
+				ToolChain:    base.ToolChain,
+				Limits:       base.Limits,
+				Pricing:      base.Pricing,
+				ToolDefaults: base.ToolDefaults,
+			}
+			build := func(p std.Preset) types.ModelFunc {
+				s, err := gohan.Build(append([]gohan.Option{gohan.WithModels(m)}, p.Options()...)...)
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				rc, err := s.RecipeModel("p")
+				if err != nil {
+					t.Fatalf("RecipeModel: %v", err)
+				}
+				return rc.Call
+			}
+			firstChunk := make(chan struct{})
+			ownChunk := make(chan struct{})
+			shared := drainRecipeCall(build(base), sync.OnceFunc(func() { close(firstChunk) }))
+			<-firstChunk
+			blocked := drainRecipeCall(build(copied), nil)
+			synctest.Wait()
+			if n := m.entries(); n != 1 {
+				t.Fatalf("provider entries while the shared slot is open = %d, want 1", n)
+			}
+			separate := drainRecipeCall(build(own), sync.OnceFunc(func() { close(ownChunk) }))
+			<-ownChunk
+			if n := m.entries(); n != 2 {
+				t.Fatalf("provider entries with the equal-field preset = %d, want 2", n)
+			}
+			close(release)
+			for _, call := range []struct {
+				name string
+				errc <-chan error
+			}{
+				{"shared first", shared},
+				{"shared copy", blocked},
+				{"equal-field preset", separate},
+			} {
+				if err := <-call.errc; err != nil {
+					t.Fatalf("%s call: %v", call.name, err)
+				}
+			}
+			if n := m.entries(); n != 3 {
+				t.Fatalf("provider entries = %d, want 3", n)
+			}
+		})
 	})
 }

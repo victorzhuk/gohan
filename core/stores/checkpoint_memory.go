@@ -256,7 +256,7 @@ func (s *MemoryCheckpoints) PendingInput(ctx context.Context, runID string) (Che
 	defer s.mu.Unlock()
 	token, ok := s.byRun[runID]
 	if !ok {
-		return Checkpoint{}, ResumeInput{}, fmt.Errorf("gohan: no checkpoint for run %s", runID)
+		return Checkpoint{}, ResumeInput{}, fmt.Errorf("gohan: no checkpoint for run %s: %w", runID, ErrCheckpointNotFound)
 	}
 	rec := s.toks[token]
 	cp, err := s.decode(ctx, rec)

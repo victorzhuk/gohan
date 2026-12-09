@@ -306,6 +306,24 @@ func (s *EventLog) Expire(ctx context.Context, olderThan time.Time) error {
 	return nil
 }
 
+// ExpireRuns drops the recorded events of the named runs older than
+// olderThan and reports how many rows it removed. It touches neither
+// event_seq nor the compaction publications, so every run's sequence
+// entry and fingerprint stays and live runs keep their cursor.
+func (s *EventLog) ExpireRuns(ctx context.Context, runIDs []string, olderThan time.Time) (int, error) {
+	if len(runIDs) == 0 {
+		return 0, nil
+	}
+	tag, err := s.db.pool.Exec(ctx,
+		`DELETE FROM event_record WHERE run_id = ANY($1) AND at < $2`, runIDs, olderThan)
+	if err != nil {
+		return 0, fmt.Errorf("event expire: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+var _ stores.RunEventExpirer = (*EventLog)(nil)
+
 // eventRecord is the Event stored shape: the payload kind selects the
 // concrete payload type on decode, since payloads carry no type of their
 // own on the wire.

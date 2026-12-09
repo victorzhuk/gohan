@@ -103,9 +103,13 @@ func (c *conversation) titlePending(ctx context.Context, sessionID string) (bool
 }
 
 // generateTitle runs one governed child run of the primary run it titles
-// and writes the result with UpdateSession. The write locks the title, so
-// a rename always wins and a session is titled at most once.
+// and writes the result through the log's conditional generated-title
+// surface: the write locks the title only while it is still empty and
+// unlocked, so a rename always wins and a session is titled at most once.
+// The claim is released on every exit, so a later run of the same session
+// can attempt the title again.
 func (c *conversation) generateTitle(ctx context.Context, sessionID string) {
+	defer c.releaseTitle(sessionID)
 	runID, err := newRunID()
 	if err != nil {
 		return
@@ -136,8 +140,10 @@ func (c *conversation) generateTitle(ctx context.Context, sessionID string) {
 		c.finishTitleRun(ctx, lease, stores.Failed)
 		return
 	}
-	if idx, ok := c.log.(stores.SessionIndex); ok {
-		if err := idx.UpdateSession(ctx, sessionID, stores.SessionPatch{Title: &title}); err != nil {
+	// A refused write records nothing: the rename that committed during
+	// generation stays. A log without the surface keeps no generated title.
+	if setter, ok := c.log.(stores.SessionTitleSetter); ok {
+		if _, err := setter.SetGeneratedTitle(ctx, sessionID, title); err != nil {
 			recordDroppedWrite(ctx, c.telemetry, "title write", runID, sessionID, err)
 		}
 	}

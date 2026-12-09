@@ -38,6 +38,13 @@ type Preset struct {
 	Limits       types.RunLimits
 	Pricing      types.Pricing
 	ToolDefaults ToolDefaults
+
+	// bulkhead is the attempt admission limit.Bulkhead created with the
+	// preset: copies of the value share its registry, so builds over one
+	// value share the MaxInFlight bound per endpoint. A preset value
+	// without one, a hand-built literal, admits through a registry each
+	// Options call creates.
+	bulkhead func(profile types.ModelProfile, credentialID string, next types.ModelFunc) types.ModelFunc
 }
 
 // Interactive bundles the low-latency class.
@@ -62,6 +69,7 @@ func limitsPreset(name string, limits types.RunLimits) Preset {
 		ToolChain:    presetChain(limits),
 		Limits:       limits,
 		ToolDefaults: DefaultToolDefaults,
+		bulkhead:     limit.Bulkhead(),
 	}
 }
 
@@ -136,7 +144,11 @@ func Defaults() []gohan.Option {
 // a named WithLimits entry resolves from, while the middleware charges
 // against the run's resolved value. The preset's MaxInFlight bulkhead
 // crosses as WithAttemptAdmission and follows the limit opt-out: without
-// the limit step no admission installs. It is a local in-process limiter
+// the limit step no admission installs. The registry comes from the
+// preset value: limitsPreset creates it once, so builds over the value
+// and its copies share the bound per endpoint, and a preset value
+// without one, a hand-built literal, admits through a registry each
+// Options call creates. It is a local in-process limiter
 // over each selected profile's endpoint, not the QuotaPool distributed
 // rate limiter. The tool-chain steps cross as chain data a service
 // composes itself. Options never constructs a Build itself; the caller
@@ -144,7 +156,11 @@ func Defaults() []gohan.Option {
 func (p Preset) Options() []gohan.Option {
 	opts := append(Defaults(), gohan.WithPrompts(p.Prompts))
 	if mw, ok := p.LimitsMiddleware(); ok {
-		opts = append(opts, gohan.WithModelMiddleware(mw), gohan.WithLimitBaseline(p.Limits), gohan.WithAttemptAdmission(limit.Bulkhead()))
+		admit := p.bulkhead
+		if admit == nil {
+			admit = limit.Bulkhead()
+		}
+		opts = append(opts, gohan.WithModelMiddleware(mw), gohan.WithLimitBaseline(p.Limits), gohan.WithAttemptAdmission(admit))
 	}
 	return opts
 }

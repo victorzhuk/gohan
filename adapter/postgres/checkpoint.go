@@ -198,15 +198,17 @@ func (s *Checkpoints) Consume(ctx context.Context, t types.ResumeToken, in store
 }
 
 // PendingInput returns the checkpoint a suspended run waits on and the
-// input Consume recorded.
+// input Consume recorded. A context bound with withTx reads through that
+// transaction, so a predicate inside the eviction transaction sees the
+// mutation-time row.
 func (s *Checkpoints) PendingInput(ctx context.Context, runID string) (stores.Checkpoint, stores.ResumeInput, error) {
 	var r checkpointRow
 	var input []byte
-	err := s.db.pool.QueryRow(ctx,
+	err := readerOf(ctx, s.db.pool).QueryRow(ctx,
 		`SELECT `+checkpointColumns+` FROM checkpoint_record WHERE run_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).
 		Scan(&r.token, &r.consumed, &r.expiresAt, &r.payload, &input)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return stores.Checkpoint{}, stores.ResumeInput{}, fmt.Errorf("gohan: no checkpoint for run %s", runID)
+		return stores.Checkpoint{}, stores.ResumeInput{}, fmt.Errorf("gohan: no checkpoint for run %s: %w", runID, stores.ErrCheckpointNotFound)
 	}
 	if err != nil {
 		return stores.Checkpoint{}, stores.ResumeInput{}, fmt.Errorf("pending input for run %s: %w", runID, err)

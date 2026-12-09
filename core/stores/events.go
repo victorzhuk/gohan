@@ -308,6 +308,39 @@ func (s *MemoryEventLog) Read(ctx context.Context, runID string, afterSeq int64)
 	}
 }
 
+// expireRingLocked drops one run's events recorded before olderThan,
+// compacting the retained window in place, and returns how many it dropped.
+// The run's sequence counter is the caller's concern: the ring alone never
+// restarts numbering.
+func (s *MemoryEventLog) expireRingLocked(ring *eventRing, olderThan time.Time) int {
+	dropped := 0
+	kept := 0
+	write := ring.head
+	for i := range ring.count {
+		idx := (ring.head + i) % s.capacity
+		slot := ring.slots[idx]
+		if slot.event.Meta.Time.Before(olderThan) {
+			ring.slots[idx] = eventSlot{}
+			dropped++
+			continue
+		}
+		if idx != write {
+			ring.slots[write] = slot
+			ring.slots[idx] = eventSlot{}
+		}
+		kept++
+		write = (write + 1) % s.capacity
+	}
+	for i := kept; i < ring.count; i++ {
+		ring.slots[(ring.head+i)%s.capacity] = eventSlot{}
+	}
+	ring.count = kept
+	if kept > 0 {
+		ring.first = ring.slots[ring.head].event.Meta.Seq
+	}
+	return dropped
+}
+
 // Expire drops events whose recorded instant is before olderThan, across
 // every run. It clears the payload references it removes and compacts the
 // ring in place; a run's sequence counter survives so later appends for the
@@ -317,34 +350,38 @@ func (s *MemoryEventLog) Expire(ctx context.Context, olderThan time.Time) error 
 	defer s.mu.Unlock()
 
 	for runID, ring := range s.rings {
-		kept := 0
-		write := ring.head
-		for i := range ring.count {
-			idx := (ring.head + i) % s.capacity
-			slot := ring.slots[idx]
-			if slot.event.Meta.Time.Before(olderThan) {
-				ring.slots[idx] = eventSlot{}
-				continue
-			}
-			if idx != write {
-				ring.slots[write] = slot
-				ring.slots[idx] = eventSlot{}
-			}
-			kept++
-			write = (write + 1) % s.capacity
-		}
-		for i := kept; i < ring.count; i++ {
-			ring.slots[(ring.head+i)%s.capacity] = eventSlot{}
-		}
-		ring.count = kept
-		if kept == 0 {
+		s.expireRingLocked(ring, olderThan)
+		if ring.count == 0 {
 			delete(s.rings, runID)
-			continue
 		}
-		ring.first = ring.slots[ring.head].event.Meta.Seq
 	}
 	return nil
 }
+
+// ExpireRuns implements RunEventExpirer: it drops the named runs' events
+// recorded before olderThan and keeps each run's sequence counter and
+// compaction fingerprints, so a later append keeps counting and a replayed
+// publication stays a no-op. A run whose retained window empties reads like
+// one fully expired: a cursor below its next sequence is refused with an
+// error wrapping ErrStaleCursor.
+func (s *MemoryEventLog) ExpireRuns(_ context.Context, runIDs []string, olderThan time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, runID := range runIDs {
+		ring, ok := s.rings[runID]
+		if !ok {
+			continue
+		}
+		n += s.expireRingLocked(ring, olderThan)
+		if ring.count == 0 {
+			delete(s.rings, runID)
+		}
+	}
+	return n, nil
+}
+
+var _ RunEventExpirer = (*MemoryEventLog)(nil)
 
 // eventRecord is the Event stored shape: the payload kind selects the
 // concrete payload type on decode, since payloads carry no type of their

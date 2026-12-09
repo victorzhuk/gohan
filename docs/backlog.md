@@ -29,5 +29,4 @@ Candidates raised after the capability freeze (ADR-0098). Each entry names the e
 | Fence run creation against session erasure | A `Start` committed after run deletion can leave a run and events for a removed session. Check session existence or add a foreign key. | `stores`, `adapter/postgres` |
 | Separate recreated session erasure generations | Session completion can clear a newer pending record with the same session ID. | `redaction`, stores |
 | Propagate context to memory cascade dependents | The memory cascade uses `context.Background()` for dependents. | `core/stores` |
-| Remove events during ordinary session cascades | `Delete` and `Purge` leave events of cascade-deleted runs although `stores.delete-cascades` includes events. | `stores` |
 | Guard PostgreSQL run ID reuse | PostgreSQL does not reject reuse of a run ID while its erasure record is pending. | `adapter/postgres` |

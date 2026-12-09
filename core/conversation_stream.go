@@ -19,31 +19,48 @@ type MetaStream interface {
 
 // AttachStream mirrors Attach: it subscribes before replaying, follows live
 // events with the same cross-instance ticker, and stops at the run boundary.
-// It yields the full stores.Event so Meta.Seq and the tree fields survive.
-// A refused caller gets one error tuple and no event.
+// A finished or failed run with nothing left to replay resolves from its
+// stored row, so a late attach returns instead of waiting; a suspended run
+// waits for its resume unless the replay already carried the Suspended
+// event. It yields the full stores.Event so Meta.Seq and the tree fields
+// survive. A refused caller gets one error tuple and no event.
 func (c *conversation) AttachStream(ctx context.Context, runID string, afterSeq int64) iter.Seq2[stores.Event, error] {
 	return func(yield func(stores.Event, error) bool) {
-		if err := c.authorizeAttach(ctx, runID); err != nil {
+		run, err := c.authorizeAttach(ctx, runID)
+		if err != nil {
 			yield(stores.Event{}, err)
 			return
 		}
+		c.mu.Lock()
+		local := c.live[run.SessionID] == run.RunID
+		c.mu.Unlock()
 		seq := afterSeq
 		// Local wakeups only reach same-instance waiters; the ticker makes
 		// a second conversation over the shared event log catch up too.
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
-		for {
+		for first := true; ; first = false {
 			wake, stop := c.subscribe(runID)
 			terminal, advanced, ok := c.replayStream(ctx, runID, &seq, yield)
 			if !ok || terminal {
 				stop()
 				return
 			}
-			// The run can complete between the last relay and this check;
-			// replaying once more first keeps that tail from being lost.
-			if !advanced && c.runEnded(runID) {
-				stop()
-				return
+			if !advanced {
+				// Nothing replayed, so the run's boundary comes from its
+				// stored row instead of a marker: the attach-time row on the
+				// first pass, and once the driver here has untracked the
+				// run, a fresh read of that row.
+				if first && runBoundary(run.State) {
+					stop()
+					return
+				}
+				if local && !c.tracks(run.SessionID, run.RunID) {
+					if fresh, ferr := c.runByID(ctx, runID); ferr == nil && runBoundary(fresh.State) {
+						stop()
+						return
+					}
+				}
 			}
 			if advanced {
 				stop()
@@ -68,25 +85,47 @@ func (c *conversation) AttachStream(ctx context.Context, runID string, afterSeq 
 
 // authorizeAttach admits the caller to the run's session before the attach
 // subscribes or reads an event: an actual principal, the run row for its
-// session, then the session owner. A run whose row or session cannot be
-// read fails closed rather than streaming to an unverified caller.
-func (c *conversation) authorizeAttach(ctx context.Context, runID string) error {
+// session, then the session owner. It returns the row it loaded, so the
+// attach can resolve the run's boundary from the attach-time state. A run
+// whose row or session cannot be read fails closed rather than streaming
+// to an unverified caller.
+func (c *conversation) authorizeAttach(ctx context.Context, runID string) (stores.Run, error) {
 	p, ok := types.PrincipalFrom(ctx)
 	if !ok {
-		return types.ErrNoPrincipal
+		return stores.Run{}, types.ErrNoPrincipal
 	}
-	byID, ok := c.runs.(runByIDReader)
-	if !ok {
-		return fmt.Errorf("attach run %s: run lookup is not wired: %w", runID, types.ErrSessionForbidden)
-	}
-	run, err := byID.ByID(ctx, runID)
+	run, err := c.runByID(ctx, runID)
 	if err != nil {
-		return fmt.Errorf("attach run %s: %w", runID, err)
+		return stores.Run{}, fmt.Errorf("attach run %s: %w", runID, err)
 	}
 	if err := authorizeSession(ctx, sessionOwnerReader(c.log), p, run.SessionID, types.ScopeSessionRead); err != nil {
-		return fmt.Errorf("attach run %s: %w", runID, err)
+		return stores.Run{}, fmt.Errorf("attach run %s: %w", runID, err)
 	}
-	return nil
+	return run, nil
+}
+
+// runByID reads one run row through the optional ByID surface.
+func (c *conversation) runByID(ctx context.Context, runID string) (stores.Run, error) {
+	byID, ok := c.runs.(runByIDReader)
+	if !ok {
+		return stores.Run{}, fmt.Errorf("run %s: run lookup is not wired: %w", runID, types.ErrSessionForbidden)
+	}
+	return byID.ByID(ctx, runID)
+}
+
+// runBoundary reports whether the row's state ends an attach sequence from
+// durable state alone. A finished or failed run has no further events. A
+// suspended run does not: its boundary is the recorded Suspended event, and
+// a cursor past it must wait for the resume instead of treating the
+// suspension as the run's end, or a resume racing this attach would be
+// missed.
+func runBoundary(state stores.RunState) bool {
+	switch state {
+	case stores.Finished, stores.Failed:
+		return true
+	default:
+		return false
+	}
 }
 
 // replayStream delivers the events the log holds past *seq, advancing it. It

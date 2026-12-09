@@ -12,8 +12,17 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Remove `structured.ReasonFirst` and `structured.NewReasonFirst`. Keep the schema in `ModelOptions.ResponseSchema` for constrained output. Use a separate unconstrained model call if the workflow needs a reasoning phase.
 - Refusal phrases match whole string values after trimming whitespace, folding case and ignoring trailing `.`, `!` and `?`. Longer answers that contain a phrase no longer count as refusals.
 
+#### Added
+
+- `Stack.Maintain` sweeps session retention by tenant, expires eligible events and evicts finished runs. Stores can opt in to retention listing, purging, eviction and event expiry. Hosts own scheduling and backend upkeep.
+- `Stack.Close` releases stack process state after a successful `Shutdown`. Closed stacks still refuse new runs.
+
 #### Fixed
 
+- Ordinary session deletion and purge remove run events and pending notices. An active lease or legal hold on a linked descendant protects the subtree.
+- Late attach resolves terminal runs from durable state. Failed input appends clear local tracking without releasing the durable lease.
+- Generated titles release their claim on every exit and cannot overwrite a concurrent rename.
+- Builds from one preset or its copies share the per-profile and per-credential `MaxInFlight` limit.
 - The chat span ends once on every model-call exit and the run identity forwards gauges. `Online.Shutdown` returns within its context and reports unacknowledged records as unresolved. Judge parsing ignores list numbering and returns an unscored result when no score exists.
 - Caller cancellation skips fallback breaker accounting and preserves the endpoint's failure history. It never enters retry or failover, and the supervised model stream reports the caller's cause.
 - The standard model chain selects the actual fallback endpoint and shares stack admission with direct recipe calls. Retries release their slots during backoff and honor capped `Retry-After` delays. Hedge branches cannot overlap on one endpoint, and the secondary cannot take a half-open probe.
@@ -45,6 +54,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
 - `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
+- `adapter/postgres`: retention sweeps preserve protected rows during partition upkeep. Run eviction and session cascades remove run events in the same transaction.
 
 ## [0.4.5] - 2026-12-03
 

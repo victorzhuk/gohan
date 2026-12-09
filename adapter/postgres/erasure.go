@@ -28,6 +28,7 @@ type Stores struct {
 	Notes       *Notes
 	Redaction   *RedactionMaps
 	Audit       *AuditLog
+	DB          *DB
 }
 
 // EraseSubject removes every record the subject owns: its sessions with

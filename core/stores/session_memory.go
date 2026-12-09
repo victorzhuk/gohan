@@ -662,6 +662,50 @@ func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, e
 	}
 }
 
+// subtreeLocked lists the session and every linked child and shadow
+// descendant through kidsOf, target first, in removal order. The caller
+// holds the session mutex.
+func (s *MemorySessionLog) subtreeLocked(sessionID string) []string {
+	ids := []string{sessionID}
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return ids
+	}
+	var walk func(parent *sessionRecord)
+	walk = func(parent *sessionRecord) {
+		for _, kind := range []SessionKind{SessionChild, SessionShadow} {
+			for _, kid := range parent.kidsOf[kind] {
+				ids = append(ids, kid)
+				walk(s.sessions[kid])
+			}
+		}
+	}
+	walk(rec)
+	return ids
+}
+
+// checkSubtreeLocked refuses sessionID's removal subtree while any member
+// is legally held or drives a live run: holds first, then leases, in
+// subtree order. A lease probe failure reports itself as the error.
+func (s *MemorySessionLog) checkSubtreeLocked(ctx context.Context, sessionID string) error {
+	members := s.subtreeLocked(sessionID)
+	for _, member := range members {
+		if s.sessions[member].meta.Hold != "" {
+			return fmt.Errorf("session %s: %w", member, types.ErrSessionHeld)
+		}
+	}
+	for _, member := range members {
+		held, err := s.leaseHeld(ctx, member)
+		if err != nil {
+			return fmt.Errorf("session %s: %w", member, err)
+		}
+		if held {
+			return fmt.Errorf("session %s: %w", member, types.ErrRunActive)
+		}
+	}
+	return nil
+}
+
 func (s *MemorySessionLog) Delete(ctx context.Context, sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -678,6 +722,9 @@ func (s *MemorySessionLog) Delete(ctx context.Context, sessionID string) error {
 	}
 	if held {
 		return fmt.Errorf("delete session %s: %w", sessionID, types.ErrRunActive)
+	}
+	if err := s.checkSubtreeLocked(ctx, sessionID); err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
 	s.removeLocked(ctx, sessionID, nil, nil)
 	return nil
@@ -697,6 +744,14 @@ func (s *MemorySessionLog) Purge(ctx context.Context, olderThan time.Time) (int,
 		if rec.meta.Hold != "" {
 			continue
 		}
+		// A hold or a live run lease anywhere in the removal subtree keeps
+		// the whole candidate; a failed lease probe aborts the purge.
+		if err := s.checkSubtreeLocked(ctx, id); err != nil {
+			if errors.Is(err, types.ErrSessionHeld) || errors.Is(err, types.ErrRunActive) {
+				continue
+			}
+			return 0, fmt.Errorf("purge session %s: %w", id, err)
+		}
 		if rec.meta.Archived {
 			if rec.meta.LastActivity.Before(archivedCut) {
 				purged = append(purged, id)
@@ -712,6 +767,63 @@ func (s *MemorySessionLog) Purge(ctx context.Context, olderThan time.Time) (int,
 	}
 	return len(purged), nil
 }
+
+// RetentionSessions implements SessionRetentionLister: the tenant's session
+// metas in id order, read with no caller principal. Retention judges on
+// these rows alone.
+func (s *MemorySessionLog) RetentionSessions(_ context.Context, tenant string) ([]SessionMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var metas []SessionMeta
+	for _, rec := range s.sessions {
+		if rec.meta.Owner.Tenant != tenant {
+			continue
+		}
+		metas = append(metas, rec.meta)
+	}
+	slices.SortFunc(metas, func(a, b SessionMeta) int { return strings.Compare(a.ID, b.ID) })
+	return metas, nil
+}
+
+// RetentionSession implements SessionRetentionLister's single read: the
+// session's meta for retention decisions, ErrSessionNotFound when the log
+// lost it.
+func (s *MemorySessionLog) RetentionSession(_ context.Context, sessionID string) (SessionMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return SessionMeta{}, fmt.Errorf("session %s: %w", sessionID, ErrSessionNotFound)
+	}
+	return rec.meta, nil
+}
+
+// PurgeSession implements SessionRetentionPurger: retention removes one
+// session and its linked descendants through the ordinary cascade, with no
+// caller principal and no erasure record. It reports zero and keeps the
+// session when the log lost it, another tenant owns it, or a legal hold or
+// a live run lease sits on it or any linked descendant.
+func (s *MemorySessionLog) PurgeSession(ctx context.Context, tenant, sessionID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok || rec.meta.Owner.Tenant != tenant {
+		return 0, nil
+	}
+	if err := s.checkSubtreeLocked(ctx, sessionID); err != nil {
+		if errors.Is(err, types.ErrSessionHeld) || errors.Is(err, types.ErrRunActive) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
+	s.removeLocked(ctx, sessionID, nil, nil)
+	return 1, nil
+}
+
+var (
+	_ SessionRetentionLister = (*MemorySessionLog)(nil)
+	_ SessionRetentionPurger = (*MemorySessionLog)(nil)
+)
 
 // forkTitleSuffix marks a fork's inherited title as edited, so the two stay
 // distinguishable in a listing and the fork is never titled again.
@@ -990,6 +1102,26 @@ func (s *MemorySessionLog) UpdateSession(ctx context.Context, sessionID string, 
 	rec.meta = candidate
 	return nil
 }
+
+// SetGeneratedTitle writes a generated title and locks it, but only while
+// the stored title is still empty and unlocked: a rename that committed
+// during generation wins. The bool reports whether the write landed.
+func (s *MemorySessionLog) SetGeneratedTitle(ctx context.Context, sessionID, title string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.get(ctx, sessionID, scopeSessionWrite)
+	if err != nil {
+		return false, err
+	}
+	if rec.meta.Title != "" || rec.meta.TitleLocked {
+		return false, nil
+	}
+	rec.meta.Title = title
+	rec.meta.TitleLocked = true
+	return true, nil
+}
+
+var _ SessionTitleSetter = (*MemorySessionLog)(nil)
 
 var _ SessionMetaReader = (*MemorySessionLog)(nil)
 

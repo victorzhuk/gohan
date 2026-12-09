@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"time"
 
@@ -902,5 +904,178 @@ var _ stores.RunErasureCompleter = (*Runs)(nil)
 // CopySessionDependents has no runs to move: a fork copies history, not
 // executions.
 func (s *Runs) CopySessionDependents(ctx context.Context, from, to string) error {
+	return nil
+}
+
+var _ stores.SessionRunLister = (*Runs)(nil)
+
+var _ stores.RunEvictor = (*Runs)(nil)
+
+// evictSnapshot is the state EvictRuns rechecks at mutation time: the
+// decoded run, the lease generation it carried when listed and the owning
+// session.
+type evictSnapshot struct {
+	run        stores.Run
+	generation uint64
+	sessionID  string
+}
+
+// SessionRuns lists the session's runs in id order. Retention reads it to
+// age a session and to pick expiry and eviction candidates. A context bound
+// with withTx reads through that transaction, so a predicate inside the
+// eviction transaction sees the locked, mutation-time rows.
+func (s *Runs) SessionRuns(ctx context.Context, sessionID string) ([]stores.Run, error) {
+	rows, err := readerOf(ctx, s.db.pool).Query(ctx,
+		`SELECT `+runColumns+` FROM run_record WHERE session_id = $1 ORDER BY run_id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("runs of session %s: %w", sessionID, err)
+	}
+	rs, err := scanRunRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("runs of session %s: %w", sessionID, err)
+	}
+	return s.decodeAll(ctx, rs)
+}
+
+// EvictRuns removes the named runs whose state and lease generation still
+// match the selection and whose session holds no live lease at recheck
+// time, together with their notices, signals, checkpoints and run-owned
+// event state, in one committed transaction. The session advisory locks
+// come first in id order, then the session row locks, then the run row
+// locks, matching Start's order. stillEligible runs inside the transaction
+// through a withTx-bound context: its session, run and checkpoint reads
+// see the locked, mutation-time rows, so one pool connection serves the
+// whole pass. The removed ids are reported once; a cleanup that fails
+// after the commit stays with the caller's recovery record.
+func (s *Runs) EvictRuns(
+	ctx context.Context,
+	runIDs []string,
+	stillEligible func(context.Context, stores.Run) (bool, error),
+) ([]string, error) {
+	named := slices.Compact(slices.Sorted(slices.Values(runIDs)))
+	if len(named) == 0 {
+		return nil, nil
+	}
+	snapshots := make(map[string]evictSnapshot, len(named))
+	var sessions []string
+	bySession := make(map[string][]string, len(named))
+	rows, err := s.db.pool.Query(ctx,
+		`SELECT `+runColumns+` FROM run_record WHERE run_id = ANY($1)`, named)
+	if err != nil {
+		return nil, fmt.Errorf("evict runs: %w", err)
+	}
+	rs, err := scanRunRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("evict runs: %w", err)
+	}
+	for _, r := range rs {
+		run, err := s.decode(ctx, r)
+		if err != nil {
+			return nil, fmt.Errorf("evict run %s: %w", r.runID, err)
+		}
+		snapshots[r.runID] = evictSnapshot{run: run, generation: r.generation, sessionID: r.sessionID}
+		if _, seen := bySession[r.sessionID]; !seen {
+			sessions = append(sessions, r.sessionID)
+		}
+		bySession[r.sessionID] = append(bySession[r.sessionID], r.runID)
+	}
+	sort.Strings(sessions)
+	for _, sessionID := range sessions {
+		sort.Strings(bySession[sessionID])
+	}
+
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("evict runs: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	for _, sessionID := range sessions {
+		if err := lockSession(ctx, txConn{tx}, sessionID); err != nil {
+			return nil, fmt.Errorf("evict runs: %w", err)
+		}
+	}
+	for _, sessionID := range sessions {
+		if _, err := tx.Exec(ctx,
+			`SELECT 1 FROM session_record WHERE session_id = $1 FOR UPDATE`, sessionID); err != nil {
+			return nil, fmt.Errorf("evict runs: lock session row %s: %w", sessionID, err)
+		}
+	}
+	var rechecked []string
+	for _, sessionID := range sessions {
+		for _, runID := range bySession[sessionID] {
+			r, err := scanRunRow(tx.QueryRow(ctx,
+				`SELECT `+runColumns+` FROM run_record WHERE run_id = $1 FOR UPDATE`, runID))
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("evict run %s: %w", runID, err)
+			}
+			snap := snapshots[runID]
+			if r.state != snap.run.State || r.generation != snap.generation {
+				continue
+			}
+			rechecked = append(rechecked, runID)
+		}
+	}
+
+	var eligible []string
+	readCtx := withTx(ctx, tx)
+	for _, runID := range rechecked {
+		keep, err := stillEligible(readCtx, snapshots[runID].run)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			eligible = append(eligible, runID)
+		}
+	}
+
+	eligibleSet := make(map[string]struct{}, len(eligible))
+	for _, runID := range eligible {
+		eligibleSet[runID] = struct{}{}
+	}
+	var removed []string
+	for _, sessionID := range sessions {
+		owner, err := s.liveSessionOwner(ctx, txConn{tx}, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("evict runs: %w", err)
+		}
+		if owner != "" {
+			continue
+		}
+		for _, runID := range bySession[sessionID] {
+			if _, ok := eligibleSet[runID]; !ok {
+				continue
+			}
+			if err := deleteEvictedRun(ctx, txConn{tx}, runID); err != nil {
+				return nil, err
+			}
+			removed = append(removed, runID)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("evict runs: %w", err)
+	}
+	sort.Strings(removed)
+	return removed, nil
+}
+
+// deleteEvictedRun removes one run's dependents before its row: the notice
+// outbox entries, signals, checkpoints and run-owned event state. The
+// operation-index alias is the run_record unique index, so the row delete
+// removes it.
+func deleteEvictedRun(ctx context.Context, q executor, runID string) error {
+	for _, table := range []string{
+		"run_notice", "run_signal", "checkpoint_record",
+		"event_record", "event_compaction_publication", "event_seq",
+	} {
+		if _, err := q.Exec(ctx, `DELETE FROM `+table+` WHERE run_id = $1`, runID); err != nil {
+			return fmt.Errorf("evict run %s: delete %s: %w", runID, table, err)
+		}
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM run_record WHERE run_id = $1`, runID); err != nil {
+		return fmt.Errorf("evict run %s: %w", runID, err)
+	}
 	return nil
 }
