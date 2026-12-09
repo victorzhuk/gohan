@@ -219,7 +219,7 @@ func suspendingChild() Flow[subflowIn, subflowOut] {
 }
 
 func TestTokenBudgetSuspensionPersistence(t *testing.T) {
-	call := func(t *testing.T, fr *spendFaultRuns) (error, stores.Run) {
+	call := func(t *testing.T, fr *spendFaultRuns) (stores.Run, error) {
 		t.Helper()
 		s, err := testBuild(WithStores(stores.Stores{Runs: fr}), WithLimits("parent", subflowLimits(nil)))
 		if err != nil {
@@ -230,11 +230,11 @@ func TestTokenBudgetSuspensionPersistence(t *testing.T) {
 			t.Fatalf("flow as tool: %v", err)
 		}
 		_, callErr := tool.Call(subflowParentCtx(0, "run-parent"), nil)
-		return callErr, fr.row(t)
+		return fr.row(t), callErr
 	}
 
 	t.Run("healthy store returns the resumable token", func(t *testing.T) {
-		err, row := call(t, newSpendFaultRuns())
+		row, err := call(t, newSpendFaultRuns())
 		var susp *types.SuspendError
 		if !errors.As(err, &susp) || susp.Token == "" {
 			t.Fatalf("call err = %v, want *SuspendError with token", err)
@@ -250,7 +250,7 @@ func TestTokenBudgetSuspensionPersistence(t *testing.T) {
 	t.Run("failed spend write refuses the suspension signal", func(t *testing.T) {
 		fr := newSpendFaultRuns()
 		fr.spendErr = errSpendBoom
-		err, row := call(t, fr)
+		row, err := call(t, fr)
 		var susp *types.SuspendError
 		if errors.As(err, &susp) {
 			t.Fatalf("call err = %v: a resumable token crossed with the spend write failed", err)
@@ -266,7 +266,7 @@ func TestTokenBudgetSuspensionPersistence(t *testing.T) {
 	t.Run("failed suspend transition refuses the suspension signal", func(t *testing.T) {
 		fr := newSpendFaultRuns()
 		fr.suspendErr = errSuspendBoom
-		err, row := call(t, fr)
+		row, err := call(t, fr)
 		var susp *types.SuspendError
 		if errors.As(err, &susp) {
 			t.Fatalf("call err = %v: a resumable token crossed with the store transition failed", err)

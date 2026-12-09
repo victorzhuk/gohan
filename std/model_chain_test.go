@@ -560,7 +560,11 @@ func TestModelChainHedgeLedger(t *testing.T) {
 				if len(chunks) != 1 || chunks[0].Delta != "b" {
 					t.Fatalf("chunks = %v, want the winner's first chunk only", chunks)
 				}
-				near(t, st.Cost(), 0.5)
+				// The consumer stops before the winner's usage chunk, so
+				// the cleanup drain reports it: the loser settles its last
+				// usage (40 in, 5 out at a) and the winner its drained
+				// usage (200 in, 10 out at b), each once.
+				near(t, st.Cost(), 6.9)
 				if !a.returnedKey("a/1") {
 					t.Fatal("the loser's script had not returned when the iterator did")
 				}
