@@ -265,15 +265,15 @@ type item struct {
 
 // attempt is one in-flight model attempt: the profile serving it, its
 // cancel, its pump channel, the pre-body items held until the winner is
-// known, whether any of its items was forwarded, the last usage it
-// reported, and the drain-join channel a started drain goroutine closes.
+// known, whether its final usage already left through a yield, the last
+// usage it reported, and the drain-join channel a started drain goroutine closes.
 type attempt struct {
 	profile   types.ModelProfile
 	cancel    context.CancelFunc
 	ch        chan item
 	pending   []item
 	usage     *types.Usage
-	forwarded bool
+	usageSent bool
 	drained   chan struct{}
 }
 
@@ -355,14 +355,14 @@ func (s *step) run(
 		if sec != nil {
 			sec.drain()
 		}
-		if !p.forwarded && !inner.Metered() {
+		if !inner.Metered() && !p.usageSent {
 			price := p.profile.Pricing
 			if prof, ok := inner.Served(); ok {
 				price = prof.Pricing
 			}
 			s.charge(ctx, req, p.usage, price)
 		}
-		if sec != nil && sec != winner {
+		if sec != nil && !secInner.Metered() && !sec.usageSent {
 			price := sec.profile.Pricing
 			if prof, ok := secInner.Served(); ok {
 				price = prof.Pricing
@@ -422,7 +422,9 @@ func (s *step) run(
 				yield(types.ModelChunk{}, context.Cause(ctx))
 				return
 			}
-			w.forwarded = true
+			if it.chunk.Usage != nil {
+				w.usageSent = true
+			}
 			if !yield(it.chunk, it.err) {
 				return
 			}
@@ -431,7 +433,9 @@ func (s *step) run(
 			yield(types.ModelChunk{}, context.Cause(ctx))
 			return
 		}
-		w.forwarded = true
+		if first.chunk.Usage != nil {
+			w.usageSent = true
+		}
 		if !yield(first.chunk, first.err) {
 			return
 		}
@@ -443,6 +447,9 @@ func (s *step) run(
 			if it.err != nil {
 				yield(types.ModelChunk{}, it.err)
 				return
+			}
+			if it.chunk.Usage != nil {
+				w.usageSent = true
 			}
 			if !yield(it.chunk, nil) {
 				return
@@ -470,7 +477,6 @@ func (s *step) run(
 				return
 			}
 			if len(p.pending) > 0 {
-				p.forwarded = true
 				if outer != nil {
 					if prof, ok := inner.Served(); ok {
 						outer.Serve(prof)
@@ -481,6 +487,9 @@ func (s *step) run(
 				if ctx.Err() != nil {
 					yield(types.ModelChunk{}, context.Cause(ctx))
 					return
+				}
+				if it.chunk.Usage != nil {
+					p.usageSent = true
 				}
 				if !yield(it.chunk, it.err) {
 					return

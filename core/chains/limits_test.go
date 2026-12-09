@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -194,6 +196,55 @@ func TestChainLimits(t *testing.T) {
 				t.Fatalf("%s snapshot %d vs enforcement %d, want the shared tree 1050", name, got, want)
 			}
 		}
+	})
+
+	t.Run("a lineage read never sees a resumed branch before its seed", func(t *testing.T) {
+		const (
+			rounds   = 400
+			seedTok  = int64(100)
+			floorTok = int64(50)
+		)
+		var (
+			current atomic.Pointer[LimitsState]
+			wg      sync.WaitGroup
+		)
+		stop := make(chan struct{})
+		readers := runtime.GOMAXPROCS(0)
+		if readers > 6 {
+			readers = 6
+		}
+		if readers < 2 {
+			readers = 2
+		}
+		wg.Add(readers)
+		for range readers {
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					st := current.Load()
+					if st == nil {
+						continue
+					}
+					if got := st.SubtreeTokens(); got < floorTok {
+						t.Errorf("lineage read %d below the floor %d: a child total was read before its seed landed", got, floorTok)
+						return
+					}
+				}
+			}()
+		}
+		for range rounds {
+			parent := NewLimitsState()
+			parent.Charge(types.Usage{InputTokens: 50}, pending)
+			current.Store(parent)
+			parent.ResumeBranch(0, seedTok)
+		}
+		close(stop)
+		wg.Wait()
 	})
 
 	t.Run("branches started concurrently share one tree spend", func(t *testing.T) {

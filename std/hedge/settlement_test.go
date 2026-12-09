@@ -2,6 +2,7 @@ package hedge_test
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"math"
 	"testing"
@@ -85,12 +86,14 @@ func TestHedgeLoserTokens(t *testing.T) {
 			Targets: func() []types.Model { return []types.Model{primary, standby} },
 			After:   20 * time.Millisecond,
 		})
-		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		limits := types.RunLimits{MaxWallClock: time.Minute, MaxTotalTokens: 30}
+		mw := limit.Limits(limits, pricing)
 		st := chains.NewLimitsState()
 		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
 		chunks, err := collectSettled(mw(hedgeMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, types.ModelRequest{}))
-		if err != nil {
-			t.Fatalf("err = %v, want a clean stream", err)
+		var over *types.LimitExceededError
+		if !errors.As(err, &over) || over.Limit != "MaxTotalTokens" || over.Value != 40 {
+			t.Fatalf("settlement err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 40}", err)
 		}
 		if len(chunks) != 1 || chunks[0].Delta != "ok" {
 			t.Fatalf("chunks = %v, want the standby's chunk", chunks)
@@ -98,6 +101,64 @@ func TestHedgeLoserTokens(t *testing.T) {
 		want := chains.UsageCost(loserUsage, pricing) + chains.UsageCost(winnerUsage, pricing)
 		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
 			t.Fatalf("cost = %v, want %v", got, want)
+		}
+		if got := st.Tokens(); got != 40 {
+			t.Fatalf("tokens = %d, want 40", got)
+		}
+		entries := 0
+		next := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			entries++
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "again"}, nil)
+			}
+		}
+		_, err = collectSettled(mw(next)(ctx, types.ModelRequest{}))
+		if !errors.As(err, &over) || over.Limit != "MaxTotalTokens" || over.Value != 40 {
+			t.Fatalf("next call err = %v, want *LimitExceededError{Limit: MaxTotalTokens, Value: 40}", err)
+		}
+		if entries != 0 {
+			t.Fatalf("model entries = %d, want the refusal to precede the next entry", entries)
+		}
+	})
+
+	// A secondary an inner limit step already settled stays uncharged: the
+	// metered mark, not the forwarding outcome, decides who pays.
+	t.Run("secondary_metered_by_inner_limit_charges_once", func(t *testing.T) {
+		pricing := types.Pricing{Input: 0.01, Output: 0.02}
+		loserUsage := types.Usage{InputTokens: 10, OutputTokens: 5}
+		winnerUsage := types.Usage{InputTokens: 20, OutputTokens: 5}
+		primary := &stubModel{
+			prof: streaming("a", pricing),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &winnerUsage}, nil) {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "ok"}, nil)
+			},
+		}
+		standby := &stubModel{
+			prof: streaming("b", pricing),
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &loserUsage}, nil) {
+					return
+				}
+				<-ctx.Done()
+			},
+		}
+		hedgeMW := hedge.New(hedge.HedgePolicy{
+			Targets: func() []types.Model { return []types.Model{primary, standby} },
+			After:   20 * time.Millisecond,
+		})
+		innerMW := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
+		if _, err := collectSettled(hedgeMW(innerMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("err = %v, want a clean stream", err)
+		}
+		want := chains.UsageCost(winnerUsage, pricing) + chains.UsageCost(loserUsage, pricing)
+		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("cost = %v, want %v; the metered secondary settles once", got, want)
 		}
 		if got := st.Tokens(); got != 40 {
 			t.Fatalf("tokens = %d, want 40", got)
@@ -215,6 +276,53 @@ func TestHedgeWinnerSettledOnce(t *testing.T) {
 		}
 		if got := st.Cost(); got != want {
 			t.Fatalf("ledger cost = %v, want one call's %v", got, want)
+		}
+	})
+
+	// The winner's final usage can arrive during cleanup, after the
+	// consumer stopped: the drain completes it, and an unforwarded usage
+	// still reaches a meter exactly once.
+	t.Run("usage-drained-after-a-consumer-stop-settles-once", func(t *testing.T) {
+		pricing := types.Pricing{Input: 0.01, Output: 0.02}
+		loserUsage := types.Usage{InputTokens: 10, OutputTokens: 5}
+		winnerUsage := types.Usage{InputTokens: 20, OutputTokens: 5}
+		primary := &stubModel{
+			prof: streaming("a", pricing),
+			gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
+				if !yield(types.ModelChunk{Kind: types.DeltaReasoning, Usage: &loserUsage}, nil) {
+					return
+				}
+				<-ctx.Done()
+			},
+		}
+		standby := &stubModel{
+			prof: streaming("b", pricing),
+			gen: func(_ context.Context, yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "ok"}, nil)
+				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "tail", Usage: &winnerUsage}, nil)
+			},
+		}
+		hedgeMW := hedge.New(hedge.HedgePolicy{
+			Targets: func() []types.Model { return []types.Model{primary, standby} },
+			After:   20 * time.Millisecond,
+		})
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
+		for chunk, err := range mw(hedgeMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, types.ModelRequest{}) {
+			if err != nil {
+				t.Fatalf("err = %v, want a clean stream", err)
+			}
+			if chunk.Delta == "ok" {
+				break
+			}
+		}
+		want := chains.UsageCost(loserUsage, pricing) + chains.UsageCost(winnerUsage, pricing)
+		if got := st.Cost(); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("cost = %v, want %v; the drained winner usage settles once with the loser", got, want)
+		}
+		if got := st.Tokens(); got != 40 {
+			t.Fatalf("tokens = %d, want 40", got)
 		}
 	})
 }

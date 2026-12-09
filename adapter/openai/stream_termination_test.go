@@ -93,7 +93,11 @@ func TestStreamTermination(t *testing.T) {
 		if got := log.finalFinish(); got != "" {
 			t.Errorf("final finish %q, want none", got)
 		}
-		assertNoUsage(t, log)
+		// The broken frame refuses the batch, but the usage the finish
+		// frame already reported survives the failure chunk.
+		if u := log.usageReports(); len(u) != 1 || u[0].InputTokens != 40 || u[0].OutputTokens != 10 {
+			t.Errorf("streamed %d usage reports, want the finish frame's totals (40,10) preserved on the failure chunk", len(u))
+		}
 	})
 
 	t.Run("unknown reason fails before commit", func(t *testing.T) {

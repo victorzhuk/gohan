@@ -211,11 +211,7 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 				run.reportCancel()
 				return
 			}
-			yield(types.ModelChunk{}, &types.ModelError{
-				Class:    types.ClassTransient,
-				Provider: p.profile.Name,
-				Err:      fmt.Errorf("read stream: %w", err),
-			})
+			run.fail(types.ClassTransient, fmt.Errorf("read stream: %w", err))
 			return
 		}
 		if run.canceled() {
@@ -228,11 +224,7 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 		}
 		var chunk wireChunk
 		if err := json.Unmarshal(frame.Data, &chunk); err != nil {
-			yield(types.ModelChunk{}, &types.ModelError{
-				Class:    types.ClassTransient,
-				Provider: p.profile.Name,
-				Err:      fmt.Errorf("decode stream chunk: %w", err),
-			})
+			run.fail(types.ClassTransient, fmt.Errorf("decode stream chunk: %w", err))
 			return
 		}
 		if chunk.Error != nil {
@@ -492,14 +484,35 @@ func (r *streamRun) terminal(finish types.FinishReason) bool {
 	return r.yield(types.ModelChunk{Finish: finish, Usage: use}, nil)
 }
 
-// fail reports one terminal model error. The stream ends with it: no usage
-// and no completion follows a failure.
+// fail reports one terminal model error. The stream ends with it: the
+// usage the provider reported before the failure rides on the error
+// chunk so the measured spend still reaches a meter, and no completion
+// follows.
 func (r *streamRun) fail(class types.ErrorClass, err error) {
-	r.yield(types.ModelChunk{}, &types.ModelError{
+	r.yield(types.ModelChunk{Usage: r.reportedUsage()}, &types.ModelError{
 		Class:    class,
 		Provider: r.provider.profile.Name,
 		Err:      err,
 	})
+}
+
+// reportedUsage resolves the usage the provider reported before the
+// failure, normalized like a terminal report. A stream that received no
+// report returns nil: a failure invents no estimate.
+func (r *streamRun) reportedUsage() *types.Usage {
+	if r.wire == nil {
+		return nil
+	}
+	version := r.served
+	if version == "" {
+		version = r.provider.profile.Version
+	}
+	use := r.provider.usageFrom(r.wire, r.keyID, version)
+	if use != nil {
+		reclassifyMark(use, r.req)
+		gohan.CountProviderCalls(r.req.Tools, r.completed, use)
+	}
+	return use
 }
 
 // usageFrom fills the usage the provider reported. InputTokens excludes the
@@ -537,7 +550,8 @@ func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usag
 // reclassifyMark moves the prefix an inclusive prompt total still counts
 // into its cache category: a hit reports it as CachedInputTokens, a
 // repopulating miss as CacheWriteTokens. A total that already carries a
-// cache category is authoritative and stays alone.
+// cache category is authoritative and stays alone. The move never exceeds
+// the reported input, so a mark wider than the total cannot invent spend.
 func reclassifyMark(use *types.Usage, req types.ModelRequest) {
 	if use.CachedInputTokens > 0 || use.CacheWriteTokens > 0 {
 		return
@@ -546,12 +560,13 @@ func reclassifyMark(use *types.Usage, req types.ModelRequest) {
 	if !ok || o.Tokens <= 0 {
 		return
 	}
-	use.InputTokens = max(use.InputTokens-o.Tokens, 0)
+	moved := min(use.InputTokens, o.Tokens)
+	use.InputTokens -= moved
 	if o.Hit {
-		use.CachedInputTokens = o.Tokens
+		use.CachedInputTokens = moved
 		return
 	}
-	use.CacheWriteTokens = o.Tokens
+	use.CacheWriteTokens = moved
 }
 
 func (p *Provider) estimatedUsage(req types.ModelRequest, keyID, version string, streamed textTally) *types.Usage {

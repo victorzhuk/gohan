@@ -25,7 +25,9 @@ import (
 // serve. The assembly cache's outcome mark folds into the usage before
 // the charge, so a served prefix prices at the cached rate. Every exit —
 // the stream's end, a model error, a consumer break — charges the usage
-// consumed so far, exactly once. When the context carries the run's
+// consumed so far, exactly once. A call that never reported usage
+// settles nothing: the cache mark folds into a reported usage, never
+// into an empty one. When the context carries the run's
 // resolved limits they govern the step; without them, or without a ledger
 // in the context, the step keeps its configured behavior and forwards
 // unchanged. When the call's context carries a served attempt record,
@@ -67,27 +69,25 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 				// it is already visible through the timeout wrapper and the
 				// call settles under it. Without one, a fresh record is
 				// materialized only when a step below first looks it up, so
-				// a chain that never asks pays nothing for it. The usage
-				// snapshot rides in the state on a fresh call and beside it
-				// on an inherited one.
+				// a chain that never asks pays nothing for it. The call's
+				// final usage reports through the loop; a call that never
+				// reported usage settles nothing.
 				var (
-					state   *callState
-					attempt *chains.Attempt
-					usage   *types.Usage
+					state    *callState
+					attempt  *chains.Attempt
+					usage    *types.Usage
+					reported types.Usage
 				)
 				if inherited, ok := chains.AttemptFrom(ctx); ok {
 					inherited.Meter()
 					attempt = inherited
-					var spent types.Usage
-					usage = &spent
 				} else {
 					state = &callState{Context: callCtx}
-					usage = &state.usage
 					callCtx = state
 				}
 				for chunk, cerr := range next(callCtx, req) {
 					if cerr != nil {
-						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
 						// The settled charge still warns at the threshold; the
 						// attempt's own outcome stays the return value.
 						_ = st.AfterChargeWithContext(ctx, limits)
@@ -99,27 +99,28 @@ func Limits(l types.RunLimits, p types.Pricing) types.ModelMiddleware {
 						return
 					}
 					if chunk.Usage != nil {
-						*usage = *chunk.Usage
+						reported = *chunk.Usage
+						usage = &reported
 					}
 					if !yield(chunk, nil) {
-						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
 						_ = st.AfterChargeWithContext(ctx, limits)
 						return
 					}
 					if callCtx.Err() != nil && ctx.Err() == nil {
-						settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+						settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
 						_ = st.AfterChargeWithContext(ctx, limits)
 						yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 						return
 					}
 				}
 				if callCtx.Err() != nil && ctx.Err() == nil {
-					settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+					settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
 					_ = st.AfterChargeWithContext(ctx, limits)
 					yield(types.ModelChunk{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()})
 					return
 				}
-				settleUsage(st, ctx, *usage, req, cfg.pricing, state, attempt)
+				settleUsage(st, ctx, usage, req, cfg.pricing, state, attempt)
 				if err := st.AfterChargeWithContext(ctx, limits); err != nil {
 					yield(types.ModelChunk{}, err)
 				}
@@ -142,7 +143,6 @@ type config struct {
 // call consumed rides in the same allocation.
 type callState struct {
 	context.Context
-	usage  types.Usage
 	record atomic.Pointer[chains.Attempt]
 }
 
@@ -171,18 +171,22 @@ func (c *callState) Value(key any) any {
 }
 
 // settleUsage charges the usage one model invocation consumed and records
-// the run cost. The cache mark folds in first, so a served prefix prices
-// at the cached rate; RecordCost dedupes, so composing paths can call it
-// again without duplicating the metric.
+// the run cost. A nil usage settles nothing: no cache mark invents spend
+// for a call that reported no usage. The cache mark folds in first, so a
+// served prefix prices at the cached rate; RecordCost dedupes, so
+// composing paths can call it again without duplicating the metric.
 func settleUsage(
 	st *chains.LimitsState,
 	ctx context.Context,
-	u types.Usage,
+	u *types.Usage,
 	req types.ModelRequest,
 	p types.Pricing,
 	state *callState,
 	a *chains.Attempt,
 ) {
+	if u == nil {
+		return
+	}
 	if a == nil && state != nil {
 		a = state.record.Load()
 	}
@@ -191,7 +195,7 @@ func settleUsage(
 			p = prof.Pricing
 		}
 	}
-	st.Charge(chains.ApplyCacheUsage(u, req), p)
+	st.Charge(chains.ApplyCacheUsage(*u, req), p)
 	st.RecordCost(ctx)
 }
 

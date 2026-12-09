@@ -261,6 +261,39 @@ func TestStreamFrames(t *testing.T) {
 			refusalSurvivesReason(t, "quantum_flap", "refusal then unknown reason")
 		})
 	})
+	t.Run("model.openai-error-after-usage-keeps-the-report", func(t *testing.T) {
+		raw := sse(
+			textFrame("ok"),
+			usageFrame(usageTotals),
+			frameErrorChunk("server_error", "server_error", "The stream broke."),
+			sseDone,
+		)
+		p := fixtureProvider(t, proofCaps(nil), &sseTransport{status: 200, raw: raw})
+		log := drain(t, p, compositionRequest("usage then failure"))
+		merr := log.firstModelErr()
+		if merr == nil {
+			t.Fatalf("no ModelError after a valid usage frame")
+		}
+		if merr.Class != types.ClassTransient {
+			t.Errorf("error class %d, want %d", merr.Class, types.ClassTransient)
+		}
+		if got := merr.Err.Error(); got != "provider error: The stream broke." {
+			t.Errorf("error message %q, want the provider message preserved", got)
+		}
+		if after := log.chunksAfterError(); after != 0 {
+			t.Errorf("%d chunks after the failure, want none", after)
+		}
+		if fin := log.finalFinish(); fin != "" {
+			t.Errorf("failed stream finalized with finish %q, want none", fin)
+		}
+		reports := log.usageReports()
+		if len(reports) != 1 {
+			t.Fatalf("usage reports = %d, want the saved wire report on the failure chunk", len(reports))
+		}
+		if reports[0].InputTokens != 40 || reports[0].OutputTokens != 10 {
+			t.Errorf("preserved totals (%d,%d), want the wire totals (40,10)", reports[0].InputTokens, reports[0].OutputTokens)
+		}
+	})
 }
 
 func TestUsageNormalization(t *testing.T) {
@@ -340,6 +373,60 @@ func TestUsageNormalization(t *testing.T) {
 		}
 		if got := st.Cost(); got != 85 {
 			t.Errorf("settled cost = %v, want the priced disjoint usage 85", got)
+		}
+	})
+
+	t.Run("hit_mark_on_reported_write", func(t *testing.T) {
+		const writeUsage = `{"prompt_tokens":105,"completion_tokens":10,"cache_write_tokens":100}`
+		raw := sse(textFrame("ok"), finishFrame("stop", writeUsage), sseDone)
+		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+		req := chains.Mark(compositionRequest("hit mark on the provider's cache write"), chains.Outcome{Hit: true, Tokens: 100})
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+		u := assertSingleUsage(t, drain(t, p, req), false)
+		if u.InputTokens != 5 || u.CachedInputTokens != 0 || u.CacheWriteTokens != 100 {
+			t.Errorf("provider usage (in %d, read %d, write %d), want (5,0,100); the write detail is authoritative", u.InputTokens, u.CachedInputTokens, u.CacheWriteTokens)
+		}
+		pricing := types.Pricing{Input: 1, CachedInput: 0.5, CacheWrite: 2, Output: 3}
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		for _, err := range mw(p.Generate)(ctx, req) {
+			if err != nil {
+				t.Fatalf("governed stream err = %v", err)
+			}
+		}
+		if got := st.Tokens(); got != 115 {
+			t.Errorf("settled tokens = %d, want the wire total 115, not the doubled 215", got)
+		}
+		if got := st.Cost(); got != 235 {
+			t.Errorf("settled cost = %v, want 235; the provider's cache write prices the prefix once", got)
+		}
+	})
+
+	t.Run("mark_above_prompt_total", func(t *testing.T) {
+		const smallUsage = `{"prompt_tokens":50,"completion_tokens":10}`
+		raw := sse(textFrame("ok"), finishFrame("stop", smallUsage), sseDone)
+		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
+		req := chains.Mark(compositionRequest("mark wider than the prompt total"), chains.Outcome{Hit: true, Tokens: 100})
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
+		u := assertSingleUsage(t, drain(t, p, req), false)
+		if u.InputTokens != 0 || u.CachedInputTokens != 50 {
+			t.Errorf("reclassified usage (in %d, read %d), want (0,50); the move never exceeds the reported input", u.InputTokens, u.CachedInputTokens)
+		}
+		pricing := types.Pricing{Input: 1, CachedInput: 0.5, CacheWrite: 2, Output: 3}
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := limit.Limits(types.RunLimits{MaxWallClock: time.Minute}, pricing)
+		for _, err := range mw(p.Generate)(ctx, req) {
+			if err != nil {
+				t.Fatalf("governed stream err = %v", err)
+			}
+		}
+		if got := st.Tokens(); got != 60 {
+			t.Errorf("settled tokens = %d, want the wire total 60, not the inflated 110", got)
+		}
+		if got := st.Cost(); got != 55 {
+			t.Errorf("settled cost = %v, want 55", got)
 		}
 	})
 

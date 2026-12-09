@@ -125,14 +125,8 @@ func (n *subtreeSpend) addBoth(cost float64, tokens int64) {
 	n.mu.Unlock()
 }
 
-// seed marks the tokens a resumed branch's row already records.
-func (n *subtreeSpend) seed(tokens int64) {
-	n.mu.Lock()
-	n.seedTokens = tokens
-	n.mu.Unlock()
-}
-
-// restoredTokens reports the token seed the branch resumed with.
+// restoredTokens reports the token seed the branch resumed with. The seed
+// is set before adoption publishes the node and never changes after.
 func (n *subtreeSpend) restoredTokens() int64 {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -246,11 +240,10 @@ func (s *LimitsState) ResumeBranch(cost float64, tokens int64) *LimitsState {
 		cost:     cost,
 		tokens:   tokens,
 		tokenHub: hub,
-		subtree:  &subtreeSpend{own: cost},
+		subtree:  &subtreeSpend{own: cost, seedTokens: tokens},
 		branched: true,
 	}
 	node.adopt(b.subtree)
-	b.subtree.seed(tokens)
 	return b
 }
 
@@ -650,19 +643,18 @@ func (s *LimitsState) Charge(u types.Usage, p types.Pricing) float64 {
 
 // ApplyCacheUsage folds the assembly cache's outcome mark into a usage
 // record: a hit reports the served prefix as CachedInputTokens, a
-// repopulating miss as CacheWriteTokens. A hit fills the cached-input
-// category when the provider left it at zero; a miss fills the
-// cache-write category only when the provider reported no category,
-// because a reported cached read already accounts for the same prefix.
-// Otherwise the mark adds on top of the reported counts. An unmarked
-// request changes nothing.
+// repopulating miss as CacheWriteTokens. Each fills its category only
+// when the provider reported no cache category at all: the provider's
+// own detail is authoritative, and a reported cached read or cache write
+// already accounts for the same prefix. Otherwise the mark adds on top
+// of the reported counts. An unmarked request changes nothing.
 func ApplyCacheUsage(u types.Usage, req types.ModelRequest) types.Usage {
 	o, ok := OutcomeOf(req)
 	if !ok || o.Tokens <= 0 {
 		return u
 	}
 	if o.Hit {
-		if u.CachedInputTokens == 0 {
+		if u.CachedInputTokens == 0 && u.CacheWriteTokens == 0 {
 			u.CachedInputTokens = o.Tokens
 		}
 		return u

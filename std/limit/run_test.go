@@ -721,6 +721,33 @@ func TestRunLimitsSettlement(t *testing.T) {
 			t.Fatalf("cost = %v, want %v over two chunks", got, 2*testPricing.Input)
 		}
 	})
+
+	t.Run("a call that never reported usage settles nothing", func(t *testing.T) {
+		st := chains.NewLimitsState()
+		ctx := chains.WithLimitsState(context.Background(), st)
+		mw := Limits(types.RunLimits{MaxWallClock: time.Minute}, testPricing)
+		modelErr := errors.New("provider refused")
+		next := func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{}, modelErr)
+			}
+		}
+		if err := collect(mw(next)(ctx, mark(true, 100))); !errors.Is(err, modelErr) {
+			t.Fatalf("err = %v, want the model's own error", err)
+		}
+		if got := st.Tokens(); got != 0 {
+			t.Fatalf("tokens = %d, want 0; the mark never invents spend for a call that reported no usage", got)
+		}
+		if got := st.Cost(); got != 0 {
+			t.Fatalf("cost = %v, want 0", got)
+		}
+		if err := collect(mw(expensive)(ctx, types.ModelRequest{})); err != nil {
+			t.Fatalf("next call: %v", err)
+		}
+		if got := st.Cost(); got != 6*testPricing.Input {
+			t.Fatalf("cost = %v, want only the next call's %v", got, 6*testPricing.Input)
+		}
+	})
 }
 
 // TestLimitsServedPricing pins the served-endpoint settlement: when the
