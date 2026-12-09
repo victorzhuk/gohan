@@ -261,7 +261,7 @@ func TestStreamFrames(t *testing.T) {
 			refusalSurvivesReason(t, "quantum_flap", "refusal then unknown reason")
 		})
 	})
-	t.Run("model.openai-error-after-usage-keeps-the-report", func(t *testing.T) {
+	t.Run("error after usage keeps the report", func(t *testing.T) {
 		raw := sse(
 			textFrame("ok"),
 			usageFrame(usageTotals),
