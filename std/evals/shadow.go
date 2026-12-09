@@ -1,14 +1,18 @@
 package evals
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 	"uuid"
 
@@ -18,11 +22,143 @@ import (
 
 // Case is one recorded or scripted input a shadow run replays: the
 // dataset shape the release spec pins (Input, optional Expected, Tags).
+// Structured datasets carry the same fields as raw JSON in InputRaw and
+// ExpectedRaw; a non-empty raw field wins over the string field.
+// Case is not comparable, keyed literals only.
 type Case struct {
 	ID       string   `json:"id,omitempty"` // optional; sha256(Input)[:16] hex when empty
 	Input    string   `json:"input"`
 	Expected string   `json:"expected,omitempty"` // optional; scripted suites set it, cassettes rarely do
 	Tags     []string `json:"tags,omitempty"`     // optional
+
+	InputRaw    json.RawMessage // structured input; wins over Input when non-empty
+	ExpectedRaw json.RawMessage // structured expected; wins over Expected when non-empty
+	Meta        map[string]any  // dataset metadata the runner never reads
+}
+
+// UnmarshalJSON decodes one record by the dataset field rule: a JSON
+// string or null for input or expected lands in the string field, any
+// other JSON value lands in the raw field compacted and validated, an
+// omitted key leaves both fields zero.
+func (c *Case) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		ID       json.RawMessage `json:"id"`
+		Input    json.RawMessage `json:"input"`
+		Expected json.RawMessage `json:"expected"`
+		Tags     []string        `json:"tags"`
+		Meta     map[string]any  `json:"meta"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	decoded := Case{Tags: wire.Tags, Meta: wire.Meta}
+	if wire.ID != nil {
+		if err := json.Unmarshal(wire.ID, &decoded.ID); err != nil {
+			return fmt.Errorf("decode id: %w", err)
+		}
+	}
+	if err := decodeTextField(wire.Input, &decoded.Input, &decoded.InputRaw); err != nil {
+		return fmt.Errorf("decode input: %w", err)
+	}
+	if err := decodeTextField(wire.Expected, &decoded.Expected, &decoded.ExpectedRaw); err != nil {
+		return fmt.Errorf("decode expected: %w", err)
+	}
+	*c = decoded
+	return nil
+}
+
+// MarshalJSON emits the canonical dataset shape the hash pins — id,
+// input, expected, tags — with a raw field re-emitted under its original
+// key and Meta excluded.
+func (c Case) MarshalJSON() ([]byte, error) {
+	input, err := c.inputJSON()
+	if err != nil {
+		return nil, err
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, len(input)+32))
+	buf.WriteString(`{`)
+	if c.ID != "" {
+		id, err := json.Marshal(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString(`"id":`)
+		buf.Write(id)
+		buf.WriteString(`,"input":`)
+	} else {
+		buf.WriteString(`"input":`)
+	}
+	buf.Write(input)
+	expected, hasExpected, err := c.expectedJSON()
+	if err != nil {
+		return nil, err
+	}
+	if hasExpected {
+		buf.WriteString(`,"expected":`)
+		buf.Write(expected)
+	}
+	if len(c.Tags) > 0 {
+		tags, err := json.Marshal(c.Tags)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString(`,"tags":`)
+		buf.Write(tags)
+	}
+	buf.WriteString(`}`)
+	return buf.Bytes(), nil
+}
+
+// decodeTextField applies the dataset field rule to one record key: a
+// JSON string or null fills dst, any other value fills rawDst compacted
+// and validated, an absent key leaves both zero.
+func decodeTextField(data json.RawMessage, dst *string, rawDst *json.RawMessage) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		return json.Unmarshal(trimmed, dst)
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err != nil {
+		return err
+	}
+	*rawDst = buf.Bytes()
+	return nil
+}
+
+// inputJSON encodes the effective input as JSON: the compacted raw
+// field when set, else the string field.
+func (c Case) inputJSON() ([]byte, error) {
+	if len(c.InputRaw) > 0 {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, c.InputRaw); err != nil {
+			return nil, fmt.Errorf("input: %w", err)
+		}
+		return buf.Bytes(), nil
+	}
+	return json.Marshal(c.Input)
+}
+
+// expectedJSON encodes the effective expected as JSON and reports
+// whether the canonical record carries the key at all.
+func (c Case) expectedJSON() ([]byte, bool, error) {
+	if len(c.ExpectedRaw) > 0 {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, c.ExpectedRaw); err != nil {
+			return nil, false, fmt.Errorf("expected: %w", err)
+		}
+		return buf.Bytes(), true, nil
+	}
+	if c.Expected == "" {
+		return nil, false, nil
+	}
+	data, err := json.Marshal(c.Expected)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
 }
 
 // Input provenance a report records.
@@ -45,10 +181,66 @@ func LoadCases(path string) ([]Case, error) {
 	return cases, nil
 }
 
+// LoadCasesJSONL reads a cassette exported one Case per line: one JSON
+// record per non-empty physical line, streamed one line at a time with
+// no line-length cap. A missing file is an error; the first line that
+// fails to decode fails the load with CaseLineError. A file without
+// case lines yields zero cases, which Shadow refuses.
+func LoadCasesJSONL(path string) ([]Case, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("gohan/evals: read cassette %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var cases []Case
+	r := bufio.NewReader(f)
+	line := 0
+	for {
+		data, rerr := r.ReadBytes('\n')
+		if len(data) > 0 {
+			line++
+			if record := bytes.TrimSpace(data); len(record) > 0 {
+				var c Case
+				if derr := json.Unmarshal(record, &c); derr != nil {
+					return nil, &CaseLineError{Path: path, Line: line, Err: derr}
+				}
+				cases = append(cases, c)
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("gohan/evals: read cassette %s: %w", path, rerr)
+		}
+	}
+	return cases, nil
+}
+
+// CaseLineError names the JSONL line that failed to decode into a Case:
+// Line is the 1-based physical line, blank lines counted.
+type CaseLineError struct {
+	Path string
+	Line int
+	Err  error
+}
+
+func (e *CaseLineError) Error() string {
+	return fmt.Sprintf("gohan/evals: parse %s line %d: %v", e.Path, e.Line, e.Err)
+}
+
+func (e *CaseLineError) Unwrap() error { return e.Err }
+
 // ShadowFlow is the runnable seam Shadow drives: one input in, one
 // observed outcome out. The orchestrator owns the context, so a flow
 // never decides its own run identity or mode.
 type ShadowFlow func(ctx context.Context, input string) (ShadowOutcome, error)
+
+// ShadowCaseFlow is the typed seam a structured case drives: the decoded
+// case in, one observed outcome out. The orchestrator owns the context,
+// so a flow never decides its own run identity or mode.
+type ShadowCaseFlow func(ctx context.Context, c Case) (ShadowOutcome, error)
 
 // ShadowOutcome is what one flow reports for one input. Cost is the
 // run's own accounting (types.Done.Cost for a conversation); History
@@ -62,9 +254,11 @@ type ShadowOutcome struct {
 }
 
 // Side names one release under comparison: the flow to drive plus the
-// release identity every row attributes its results to.
+// release identity every row attributes its results to. Side is not
+// comparable, keyed literals only.
 type Side struct {
 	Flow      ShadowFlow
+	CaseFlow  ShadowCaseFlow // optional; structured cases drive it
 	ReleaseID string
 	Variant   string // optional; empty variant is recorded as empty
 }
@@ -158,7 +352,8 @@ type ShadowRun struct {
 // evals.Shadow(champion, challenger Flow, inputs)). The champion runs
 // under types.Primary; the challenger runs under types.Shadow with its
 // own ReleaseID and Variant. Every input yields one pairwise row; a
-// failed side keeps its row unscored with the error. A non-nil
+// failed side keeps its row unscored with the error. A structured case
+// drives CaseFlow on a side, a text case drives Flow. A non-nil
 // CallerTransport fails with ErrCallerServing before any run starts.
 func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 	logger := run.Logger
@@ -167,12 +362,6 @@ func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 	}
 	if run.CallerTransport != nil {
 		return Report{}, fmt.Errorf("%w: candidate transport %T", ErrCallerServing, run.CallerTransport)
-	}
-	if run.Champion.Flow == nil {
-		return Report{}, fmt.Errorf("gohan/evals: champion flow missing: %w", ErrShadowConfig)
-	}
-	if run.Challenger.Flow == nil {
-		return Report{}, fmt.Errorf("gohan/evals: challenger flow missing: %w", ErrShadowConfig)
 	}
 	if len(run.Inputs) == 0 {
 		return Report{}, fmt.Errorf("gohan/evals: no inputs to replay: %w", ErrShadowConfig)
@@ -183,12 +372,52 @@ func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 	if run.Challenger.ReleaseID == "" {
 		return Report{}, fmt.Errorf("gohan/evals: challenger release id missing: %w", ErrShadowConfig)
 	}
+	if err := validateSeams(run.Champion, run.Challenger, run.Inputs); err != nil {
+		return Report{}, err
+	}
 
 	source := run.Source
 	if source == "" {
 		source = SourceScripted
 	}
-	datasetHash := sha256.Sum256([]byte(mustJSON(run.Inputs)))
+	ids := make([]string, len(run.Inputs))
+	inputs := make([]string, len(run.Inputs))
+	canonical := make([][]byte, len(run.Inputs))
+	for i, c := range run.Inputs {
+		inputJSON, err := c.inputJSON()
+		if err != nil {
+			return Report{}, fmt.Errorf("gohan/evals: hash case %s: %w", caseLabel(i, c), err)
+		}
+		ids[i] = c.ID
+		if ids[i] == "" {
+			fallback := []byte(c.Input)
+			if len(c.InputRaw) > 0 {
+				fallback = inputJSON
+			}
+			sum := sha256.Sum256(fallback)
+			ids[i] = hex.EncodeToString(sum[:])[:16]
+		}
+		if len(c.InputRaw) > 0 {
+			inputs[i] = string(inputJSON)
+		} else {
+			inputs[i] = c.Input
+		}
+		data, err := c.MarshalJSON()
+		if err != nil {
+			return Report{}, fmt.Errorf("gohan/evals: hash case %s: %w", caseLabel(i, c), err)
+		}
+		canonical[i] = data
+	}
+	encoded := make([]byte, 0, 2)
+	encoded = append(encoded, '[')
+	for i, data := range canonical {
+		if i > 0 {
+			encoded = append(encoded, ',')
+		}
+		encoded = append(encoded, data...)
+	}
+	encoded = append(encoded, ']')
+	datasetHash := sha256.Sum256(encoded)
 	if run.DatasetHash != "" {
 		got := hex.EncodeToString(datasetHash[:])
 		if got != run.DatasetHash {
@@ -211,19 +440,13 @@ func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 		}
 	}
 
-	for _, c := range run.Inputs {
-		caseID := c.ID
-		if caseID == "" {
-			sum := sha256.Sum256([]byte(c.Input))
-			caseID = hex.EncodeToString(sum[:])[:16]
-		}
-
-		champOutcome, champInfo, champErr := runSide(ctx, logger, types.Primary, run.Champion, caseID, c.Input)
-		challOutcome, challInfo, challErr := runSide(ctx, logger, types.Shadow, run.Challenger, caseID, c.Input)
+	for i, c := range run.Inputs {
+		champOutcome, champInfo, champErr := runSide(ctx, logger, types.Primary, run.Champion, ids[i], c)
+		challOutcome, challInfo, challErr := runSide(ctx, logger, types.Shadow, run.Challenger, ids[i], c)
 
 		row := Row{
-			CaseID:              caseID,
-			Input:               c.Input,
+			CaseID:              ids[i],
+			Input:               inputs[i],
 			ChampionReleaseID:   run.Champion.ReleaseID,
 			ChallengerReleaseID: run.Challenger.ReleaseID,
 			ChampionVariant:     run.Champion.Variant,
@@ -254,9 +477,11 @@ type sideResult struct {
 	latency time.Duration
 }
 
-// runSide drives one side over one input with the side's run identity
-// attached and the latency measured around the call.
-func runSide(ctx context.Context, logger *slog.Logger, mode types.RunMode, side Side, caseID, input string) (ShadowOutcome, sideResult, error) {
+// runSide drives one side over one case with the side's run identity
+// attached and the latency measured around the call. The case routes on
+// its effective input alone: a structured case drives the side's
+// CaseFlow, a text case drives Flow.
+func runSide(ctx context.Context, logger *slog.Logger, mode types.RunMode, side Side, caseID string, c Case) (ShadowOutcome, sideResult, error) {
 	info := types.RunInfo{
 		Flow:      "evals.shadow",
 		SessionID: "evals-shadow-" + caseID,
@@ -267,7 +492,15 @@ func runSide(ctx context.Context, logger *slog.Logger, mode types.RunMode, side 
 	}
 	sctx := types.WithRunInfo(ctx, info)
 	start := time.Now()
-	outcome, err := side.Flow(sctx, input)
+	var (
+		outcome ShadowOutcome
+		err     error
+	)
+	if len(c.InputRaw) > 0 {
+		outcome, err = side.CaseFlow(sctx, c)
+	} else {
+		outcome, err = side.Flow(sctx, c.Input)
+	}
 	latency := time.Since(start)
 	if err != nil {
 		logger.Error("shadow side failed", slog.String("release", side.ReleaseID), slog.String("case", caseID), slog.String("err", err.Error()))
@@ -355,10 +588,36 @@ func diffToolSeq(champion, challenger []string) []string {
 	return diff
 }
 
-func mustJSON(v any) string {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return ""
+// validateSeams refuses a suite before any case runs when a side lacks
+// the seam a case needs: a structured case drives CaseFlow, a text case
+// drives Flow.
+func validateSeams(champion, challenger Side, cases []Case) error {
+	for i, c := range cases {
+		label := caseLabel(i, c)
+		if len(c.InputRaw) > 0 {
+			if champion.CaseFlow == nil {
+				return fmt.Errorf("gohan/evals: case %s needs champion CaseFlow: %w", label, ErrShadowConfig)
+			}
+			if challenger.CaseFlow == nil {
+				return fmt.Errorf("gohan/evals: case %s needs challenger CaseFlow: %w", label, ErrShadowConfig)
+			}
+			continue
+		}
+		if champion.Flow == nil {
+			return fmt.Errorf("gohan/evals: case %s needs champion Flow: %w", label, ErrShadowConfig)
+		}
+		if challenger.Flow == nil {
+			return fmt.Errorf("gohan/evals: case %s needs challenger Flow: %w", label, ErrShadowConfig)
+		}
 	}
-	return string(data)
+	return nil
+}
+
+// caseLabel names a case in pre-run refusals: its index, with its ID
+// when set.
+func caseLabel(i int, c Case) string {
+	if c.ID == "" {
+		return strconv.Itoa(i)
+	}
+	return strconv.Itoa(i) + " (" + c.ID + ")"
 }

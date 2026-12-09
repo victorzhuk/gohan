@@ -11,6 +11,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Replace `bounds:"min=1,max=10"` with `min:"1" max:"10"`. The same tags now declare schema and local bounds. Remove `bounds:"-"` and omit `min` or `max` to leave a value unbounded.
 - Remove `structured.ReasonFirst` and `structured.NewReasonFirst`. Keep the schema in `ModelOptions.ResponseSchema` for constrained output. Use a separate unconstrained model call if the workflow needs a reasoning phase.
 - Refusal phrases match whole string values after trimming whitespace, folding case and ignoring trailing `.`, `!` and `?`. Longer answers that contain a phrase no longer count as refusals.
+- `std/evals.Case` gained `InputRaw`, `ExpectedRaw` and `Meta`. `std/evals.Side` gained `CaseFlow`. Unkeyed composite literals over these types break. Keyed literals are unaffected.
 
 #### Added
 

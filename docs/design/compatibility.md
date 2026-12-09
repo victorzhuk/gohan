@@ -45,7 +45,7 @@ Before `v1` a port may still change, but every growth is expressed as an optiona
 
 - Behaviour is extended with functional options (`Option`, `notes.Option`, …) or new functions; signatures never change within a major.
 - New behaviour within a major is opt-in; defaults do not change.
-- Exported value structs in core (`RunLimits`, `Caps`, `Usage`, `ModelProfile`, `ToolSpec`, …) are documented as *not comparable, keyed literals only*: fields may be added when the zero value preserves behaviour, and a field of non-comparable type may be added at any time.
+- Exported value structs in every module (`core`, `std`, `adapter/*`) are *not comparable, keyed literals only*: fields may be added when the zero value preserves behaviour. The first growth of a struct not yet documented so is listed under *Breaking* with the unkeyed-literal note.
 - Sentinel errors and error types are part of the API: their identity is stable; their messages are not.
 
 ### Egress proxy routing correction (security)

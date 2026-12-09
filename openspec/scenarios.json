@@ -4942,5 +4942,13 @@
   "runtime.eino-foreign-model-governed-chain": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "governed under the native chain"},
   "runtime.eino-foreign-model-key-mode": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "credential mode checked at construction"},
   "model.foreign-model-no-key-lookup": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model serves without key lookup"},
-  "model.foreign-model-tenant-mode-rejected": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model rejects tenant key modes"}
+  "model.foreign-model-tenant-mode-rejected": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model rejects tenant key modes"},
+  "release.cases-array-unbroken": {"capability": "release", "origin": "typed-eval-cases", "title": "array loading unchanged"},
+  "release.cases-jsonl-lines": {"capability": "release", "origin": "typed-eval-cases", "title": "JSONL loads one case per line"},
+  "release.cases-jsonl-line-error": {"capability": "release", "origin": "typed-eval-cases", "title": "malformed line named"},
+  "release.case-structured-fields": {"capability": "release", "origin": "typed-eval-cases", "title": "structured input decodes beside the string form"},
+  "release.case-text-flow": {"capability": "release", "origin": "typed-eval-cases", "title": "structured case drives the typed flow"},
+  "release.case-field-precedence": {"capability": "release", "origin": "typed-eval-cases", "title": "raw fields win on a hand-built case"},
+  "release.case-hash-stable": {"capability": "release", "origin": "typed-eval-cases", "title": "one hash across formats and round trips"},
+  "release.case-unhashable-refused": {"capability": "release", "origin": "typed-eval-cases", "title": "invalid raw JSON refused before any run"}
 }
