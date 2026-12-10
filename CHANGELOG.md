@@ -37,8 +37,9 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/openai`: reported usage totals take precedence over estimates. An all-zero report counts as absent and never replaces an earlier report, and an absent cache-write count stays zero.
 - `adapter/openai`: caller cancellation returns the context cause without a model error, including during key resolution and while a response is read.
 - `adapter/openai`: `Extra["metadata"]` cannot override run cost tags.
+- `adapter/eino`: the foreign model bridge preserves tool-result order, rejects unsupported nested result content, caps accumulated tool arguments, and suppresses late tools and usage after cancellation. Wrapped models must terminate their streams when the call context ends.
 - `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
-- `adapter/anthropic`: caller cancellation returns the context cause without a model error, including during key resolution and terminal emission.
+- `adapter/anthropic`: caller cancellation returns the context cause without a model error, including during key resolution, error response reads, and terminal emission. The default client preserves custom HTTP transports.
 - `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
 - `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.

@@ -17,7 +17,7 @@
 ## 4. Release
 
 - [x] 4.1 Add the `[Unreleased]` > Root module > `#### Breaking` entry quoted in task 1.3 (no separate Added entry for the struct growth).
-- [ ] 4.2 Run `task lint`, `task spec`, `task test` and `task api:check`. `api:check` prints the compatible verdict ("exported API compatible with <baseline>") and lists no additions: it does not enumerate added names, and the keyed-literal growth is compatible by design.
+- [x] 4.2 Run `task lint`, `task spec`, `task test` and `task api:check`. The original API comparison reported no `std/evals` incompatibility against `v0.4.5` but could not load Anthropic against its old root pin. After the pin moved, the [hosted API job at `579150f`](https://github.com/victorzhuk/gohan/actions/runs/48517056982/job/149049772949) passed the full sweep and reported the root compatible with `v0.4.6` and Anthropic compatible with `adapter/anthropic/v0.1.1`.
 
 ## Evidence
 

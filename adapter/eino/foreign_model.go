@@ -23,10 +23,25 @@ import (
 // ProviderKeySource and reports an empty Usage.KeyID; governance applies
 // through the standard model chain above the bridge.
 //
-// Requests convert at the *schema.Message boundary through toSchemaMessages:
+// Requests convert at the *schema.Message boundary through foreignMessages:
 // Text, ToolUse and ToolResult blocks and the system, user and assistant
-// roles map; anything else refuses at call time with ClassPermanent and
-// names the part, so a block can never disappear silently. Governed
+// roles map in source order, so a result-only turn carries no synthesized
+// empty role turn and results keep the position they hold between the
+// turn's text and tool calls; anything else refuses at call time with
+// ClassPermanent and names the part, so a block can never disappear
+// silently. Nested ToolResult content carries Text only, and a streamed
+// tool call's cumulative arguments honor the types.MaxToolArgsBytes cap
+// before buffering. A caller cancellation observed at the read boundary
+// wins over the delivered chunk, the EOF classification and the terminal
+// batch: the reader is released first and the context cause is the last
+// yield. Honoring cancellation is the bridge's obligation, because eino's
+// reader Close cannot interrupt a Recv that is already parked: the caller
+// context drives the wrapped Stream call, the loop re-reads it at the top
+// of every turn, and the first return from Recv is checked before the
+// delivered chunk, the EOF classification and the failure mapping alike,
+// so a cancellation arriving after the loop-top check but before Recv
+// returns still closes the reader and ends the stream with the cause.
+// Governed
 // sampling fields map onto the eino option set where it carries them
 // (max tokens, temperature, tool choice); a governed field with no eino
 // counterpart refuses. Every call binds exactly its request's tools through
@@ -52,6 +67,11 @@ import (
 // ClassPermanent, because an eino chat model returns plain errors with no
 // status surface. The mapping applies identically to Stream-open and Recv
 // failures; adapter-specific wrappers can refine it without a spec change.
+// A *schema.SourceEOF notification is not a failure: when the wrapped
+// stream is a MergeNamedStreamReaders merge, each finished source is
+// reported once before the merged io.EOF, and the loop skips the notice
+// after the cancellation check and before the failure mapping, so the
+// remaining sources keep feeding the fold.
 //
 // Construction is NewForeignModel:
 //
@@ -89,7 +109,7 @@ func (f *foreignModel) Generate(ctx context.Context, req types.ModelRequest) ite
 			yield(types.ModelChunk{}, err)
 			return
 		}
-		msgs := toSchemaMessages(withForeignSystem(req))
+		msgs := foreignMessages(withForeignSystem(req))
 		reader, err := f.cm.Stream(ctx, msgs, foreignOptions(req)...)
 		if err != nil {
 			yield(types.ModelChunk{}, classifyForeignErr(f.profile.Name, ctx, err))
@@ -106,16 +126,32 @@ func (f *foreignModel) Generate(ctx context.Context, req types.ModelRequest) ite
 				return
 			}
 			chunk, err := reader.Recv()
+			// The cancellation observed after Recv wins over the delivered
+			// chunk and over the EOF classification alike.
+			if ctx.Err() != nil {
+				reader.Close()
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
 			if err != nil {
+				if _, fromSource := schema.GetSourceName(err); fromSource {
+					// MergeNamedStreamReaders reports each finished
+					// source once before the merged EOF; the notice is
+					// stream control, so the remaining sources keep
+					// feeding the fold.
+					continue
+				}
 				reader.Close()
 				if errors.Is(err, io.EOF) {
-					fold.complete(yield)
+					if !fold.complete(ctx, yield) {
+						yield(types.ModelChunk{}, context.Cause(ctx))
+					}
 					return
 				}
 				yield(types.ModelChunk{}, classifyForeignErr(f.profile.Name, ctx, err))
 				return
 			}
-			if !fold.consume(chunk, yield) {
+			if !fold.consume(ctx, chunk, yield) {
 				reader.Close()
 				return
 			}
@@ -178,8 +214,15 @@ func (f *foreignModel) check(ctx context.Context, req types.ModelRequest) error 
 }
 
 func checkForeignBlock(b types.Block) error {
-	switch b.(type) {
-	case types.Text, types.ToolUse, types.ToolResult:
+	switch v := b.(type) {
+	case types.Text, types.ToolUse:
+		return nil
+	case types.ToolResult:
+		for _, c := range v.Content {
+			if _, ok := c.(types.Text); !ok {
+				return fmt.Errorf("tool result content block kind %T: outside the declared surface", c)
+			}
+		}
 		return nil
 	default:
 		return fmt.Errorf("block kind %T: outside the declared surface", b)
@@ -214,6 +257,67 @@ func withForeignSystem(req types.ModelRequest) []types.Message {
 	msgs := make([]types.Message, 0, len(req.Messages)+1)
 	msgs = append(msgs, types.Message{Role: types.RoleSystem, Blocks: req.System})
 	return append(msgs, req.Messages...)
+}
+
+// foreignMessages converts the history at the schema.Message boundary in
+// block order: text and tool calls accumulate on the role turn preceding
+// the results positioned after them, a result-only turn emits its tool
+// messages without a synthesized empty role turn, and content after a
+// result opens the next role turn, so every result stays adjacent to the
+// call it answers. A turn without blocks keeps its bare role message, so
+// empty turns stay alive.
+func foreignMessages(in []types.Message) []*schema.Message {
+	out := make([]*schema.Message, 0, len(in))
+	for _, m := range in {
+		var role schema.RoleType
+		switch m.Role {
+		case types.RoleUser:
+			role = schema.User
+		case types.RoleSystem:
+			role = schema.System
+		default:
+			role = schema.Assistant
+		}
+		if len(m.Blocks) == 0 {
+			out = append(out, &schema.Message{Role: role})
+			continue
+		}
+		var cur *schema.Message
+		for _, b := range m.Blocks {
+			switch v := b.(type) {
+			case types.Text:
+				if cur == nil {
+					cur = &schema.Message{Role: role}
+				}
+				cur.Content += v.Text
+			case types.ToolUse:
+				if cur == nil {
+					cur = &schema.Message{Role: role}
+				}
+				cur.ToolCalls = append(cur.ToolCalls, schema.ToolCall{
+					ID: v.ID,
+					Function: schema.FunctionCall{
+						Name:      v.Name,
+						Arguments: string(v.Args),
+					},
+				})
+			case types.ToolResult:
+				if cur != nil {
+					out = append(out, cur)
+					cur = nil
+				}
+				out = append(out, &schema.Message{
+					Role:       schema.Tool,
+					Content:    textOf(v.Content),
+					ToolCallID: v.ID,
+				})
+			}
+		}
+		if cur != nil {
+			out = append(out, cur)
+		}
+	}
+	return out
 }
 
 // foreignOptions binds exactly the request's tools per call: WithTools with
@@ -301,10 +405,16 @@ func newForeignFold(profile types.ModelProfile, req types.ModelRequest) *foreign
 	return &foreignFold{profile: profile, req: req, indexed: map[int]*foreignCallAcc{}}
 }
 
-func (f *foreignFold) consume(chunk *schema.Message, yield func(types.ModelChunk, error) bool) bool {
+func (f *foreignFold) consume(ctx context.Context, chunk *schema.Message, yield func(types.ModelChunk, error) bool) bool {
 	if chunk.Content != "" {
 		f.text += chunk.Content
 		if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: chunk.Content}, nil) {
+			return false
+		}
+		// The consumer may cancel while accepting the text yield, so the
+		// cause wins before this chunk's fragments fold.
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
 			return false
 		}
 	}
@@ -367,6 +477,10 @@ func (f *foreignFold) foldCall(tc schema.ToolCall, yield func(types.ModelChunk, 
 		}
 		acc.name = tc.Function.Name
 	}
+	if len(acc.args)+len(tc.Function.Arguments) > types.MaxToolArgsBytes {
+		f.fail(yield, fmt.Errorf("tool call %q carries arguments above the byte cap", acc.id))
+		return false
+	}
 	acc.args += tc.Function.Arguments
 	return true
 }
@@ -382,28 +496,38 @@ func (f *foreignFold) open() *foreignCallAcc {
 // reason and the usage. A unit that carries no identity or a broken
 // argument set refuses whole: no sibling of it is emitted. A unit that
 // streamed no arguments at all is the parameterless call and emits {}.
-func (f *foreignFold) complete(yield func(types.ModelChunk, error) bool) {
+// Cancellation observed between the yields or before the final usage
+// yields nothing further and reports false, so Generate closes the reader
+// and propagates the context cause; every other outcome reports true.
+func (f *foreignFold) complete(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
 	calls := make([]types.ToolUse, 0, len(f.units))
 	for _, acc := range f.units {
 		if acc.id == "" || acc.name == "" {
 			f.fail(yield, errors.New("tool call completed with an empty id or name"))
-			return
+			return true
 		}
 		args := acc.args
 		if args == "" {
 			args = "{}"
 		} else if !json.Valid([]byte(args)) {
 			f.fail(yield, errors.New("tool call "+acc.id+" carries invalid arguments"))
-			return
+			return true
 		}
 		calls = append(calls, types.ToolUse{ID: acc.id, Name: acc.name, Args: json.RawMessage(args)})
 	}
 	for i := range calls {
+		if ctx.Err() != nil {
+			return false
+		}
 		if !yield(types.ModelChunk{ToolUse: &calls[i]}, nil) {
-			return
+			return true
 		}
 	}
+	if ctx.Err() != nil {
+		return false
+	}
 	yield(types.ModelChunk{Finish: foreignFinish(f.finish), Usage: f.reportedUsage()}, nil)
+	return true
 }
 
 func (f *foreignFold) fail(yield func(types.ModelChunk, error) bool, err error) {

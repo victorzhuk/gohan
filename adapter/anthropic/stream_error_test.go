@@ -164,6 +164,31 @@ func (t *cancelInStatusRead) RoundTrip(r *http.Request) (*http.Response, error) 
 	}, nil
 }
 
+// cancelDuringErrorRead serves a non-2xx response and cancels the call
+// context on the first error-body read, after the send already returned,
+// so the classification itself runs while the caller's cancellation lands.
+type cancelDuringErrorRead struct {
+	cancel   func()
+	requests int
+}
+
+type cancelOnReadBody struct{ cancel func() }
+
+func (b cancelOnReadBody) Read([]byte) (int, error) {
+	b.cancel()
+	return 0, errors.New("read failed after cancellation")
+}
+
+func (t *cancelDuringErrorRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.requests++
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(cancelOnReadBody{cancel: t.cancel}),
+		Request:    r,
+	}, nil
+}
+
 // servedStream answers every request with one complete 200 event stream,
 // so the decoder reaches the terminal decision over a live transport.
 type servedStream struct{ head []byte }
@@ -314,6 +339,19 @@ func TestCallerCancel(t *testing.T) {
 		}
 	})
 
+	t.Run("cancel during error read preserves the caller cause", func(t *testing.T) {
+		cause := errors.New("caller stopped waiting")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		tr := &cancelDuringErrorRead{cancel: func() { cancel(cause) }}
+		m := newTestModel(t, &captureTransport{}, func(c *Config) { c.Client = &http.Client{Transport: tr} })
+		_, err := collectChunks(ctx, m, probeReq())
+		cancelErr(t, err, cause)
+		if tr.requests != 1 {
+			t.Fatalf("reached the endpoint %d times, want the classified call to happen once", tr.requests)
+		}
+	})
+
 	t.Run("cancel during terminal batch emission", func(t *testing.T) {
 		tr := &servedStream{head: sse(
 			compMsgStart(),
@@ -361,4 +399,54 @@ func TestCallerCancel(t *testing.T) {
 			t.Fatalf("%d chunks followed the cancellation, want none: %+v", len(after), after)
 		}
 	})
+}
+
+// customDefaultTransport stands in for an application that replaced
+// http.DefaultTransport with its own nonstandard round tripper.
+type customDefaultTransport struct {
+	requests int
+}
+
+func (t *customDefaultTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.requests++
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(sse(compMsgStart(), compMsgDelta("end_turn"), compStop()))),
+		Request:    r,
+	}, nil
+}
+
+// TestServedClientDefaultTransport witnesses the default client's
+// transport choice: an application-provided nonstandard
+// http.DefaultTransport serves the calls instead of a panic. The global
+// swap restores the saved value through t.Cleanup and runs sequentially,
+// so no other test observes mutated state.
+func TestServedClientDefaultTransport(t *testing.T) {
+	prev := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	custom := &customDefaultTransport{}
+	http.DefaultTransport = custom
+
+	m := newTestModel(t, &captureTransport{}, func(c *Config) { c.Client = nil })
+	if m.hc.Transport != custom {
+		t.Fatalf("default client transport = %T, want the application's own round tripper", m.hc.Transport)
+	}
+	if m.hc.CheckRedirect == nil {
+		t.Error("default client lost the redirect refusal")
+	}
+	if m.hc.Timeout != 0 {
+		t.Errorf("default client sets a whole-call timeout %v, want none", m.hc.Timeout)
+	}
+
+	chunks, err := collectChunks(context.Background(), m, probeReq())
+	if err != nil {
+		t.Fatalf("collectChunks: %v", err)
+	}
+	if custom.requests != 1 {
+		t.Errorf("custom transport saw %d requests, want 1", custom.requests)
+	}
+	if len(chunks) == 0 {
+		t.Error("stream produced no chunks over the custom transport")
+	}
 }

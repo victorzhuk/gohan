@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"reflect"
 	"slices"
@@ -62,6 +63,19 @@ type foreignScript struct {
 	// released the stream before the script ended; a script without one is
 	// array-backed and closes freely.
 	witness chan struct{}
+	// onEOF fires inside Recv at the stream's EOF, before the io.EOF
+	// surfaces to the bridge, so a test can cancel exactly between the
+	// loop-top check and the EOF return; the script serves its chunks
+	// through a pipe the producer closes after the last chunk.
+	onEOF func() (any, error)
+	// merge serves prebuilt named sources through MergeNamedStreamReaders,
+	// whose one SourceEOF per finished source precedes the merged EOF.
+	merge map[string]*schema.StreamReader[*schema.Message]
+	// coop drives a producer on the context the bridge passed to Stream:
+	// once its second send is held inside the bridge's pending read, the
+	// producer cancels that context, closes the writer and releases the
+	// read, so the cause wins over the held chunk.
+	coop func(ctx context.Context, popped chan struct{}, released chan struct{}, sw *schema.StreamWriter[*schema.Message])
 }
 
 type foreignOpts struct {
@@ -91,7 +105,7 @@ func (f *fakeForeignModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatM
 	return f, nil
 }
 
-func (f *fakeForeignModel) Stream(_ context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+func (f *fakeForeignModel) Stream(ctx context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
 	o := model.GetCommonOptions(&model.Options{}, opts...)
 	call := foreignStreamCall{msgs: msgs, opts: foreignOpts{tools: o.Tools, maxTokens: o.MaxTokens, temperature: o.Temperature, toolChoice: o.ToolChoice}}
 	f.mu.Lock()
@@ -104,6 +118,48 @@ func (f *fakeForeignModel) Stream(_ context.Context, msgs []*schema.Message, opt
 	f.mu.Unlock()
 	if script.openErr != nil {
 		return nil, script.openErr
+	}
+	if script.merge != nil {
+		return schema.MergeNamedStreamReaders(script.merge), nil
+	}
+	if script.onEOF != nil {
+		sr, sw := schema.Pipe[*schema.Message](0)
+		f.mu.Lock()
+		f.writers = append(f.writers, sw)
+		f.mu.Unlock()
+		go func() {
+			for _, c := range script.chunks {
+				if sw.Send(c, nil) {
+					return
+				}
+			}
+			sw.Close()
+		}()
+		return schema.StreamReaderWithConvert(sr,
+			func(m *schema.Message) (*schema.Message, error) { return m, nil },
+			schema.WithOnEOF(script.onEOF)), nil
+	}
+	if script.coop != nil {
+		sr, sw := schema.Pipe[*schema.Message](0)
+		f.mu.Lock()
+		f.writers = append(f.writers, sw)
+		f.mu.Unlock()
+		popped := make(chan struct{})
+		released := make(chan struct{})
+		go script.coop(ctx, popped, released, sw)
+		reads := 0
+		return schema.StreamReaderWithConvert(sr,
+			func(m *schema.Message) (*schema.Message, error) {
+				reads++
+				if reads == 2 {
+					// The second read holds the item inside Recv, so
+					// the producer's cancel lands in the pending window
+					// before this return reaches the bridge.
+					close(popped)
+					<-released
+				}
+				return m, nil
+			}), nil
 	}
 	if script.witness == nil && script.recvErr == nil {
 		return schema.StreamReaderFromArray(script.chunks), nil
@@ -291,8 +347,8 @@ func TestForeignModel(t *testing.T) {
 				ID:       "call-1",
 				Function: schema.FunctionCall{Name: "lookup", Arguments: `{"q":"go"}`},
 			}}},
-			{Role: schema.User, Content: "go on"},
 			{Role: schema.Tool, Content: "res", ToolCallID: "call-1"},
+			{Role: schema.User, Content: "go on"},
 		}
 		calls := fake.streamCalls()
 		if len(calls) != 1 {
@@ -327,6 +383,86 @@ func TestForeignModel(t *testing.T) {
 		if chunks[1].Finish != types.FinishStop {
 			t.Fatalf("finish = %q, want stop", chunks[1].Finish)
 		}
+
+		t.Run("result-only turn", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{foreignText("ok")}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			req := types.ModelRequest{
+				Messages: []types.Message{
+					{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}},
+					{Role: types.RoleAssistant, Blocks: []types.Block{types.ToolUse{ID: "call-1", Name: "lookup", Args: json.RawMessage(`{}`)}}},
+					{Role: types.RoleUser, Blocks: []types.Block{types.ToolResult{ID: "call-1", Content: []types.Block{types.Text{Text: "res"}}}}},
+					{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "go on"}}},
+				},
+			}
+			if _, err := drainForeign(t, m, req); err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			wantMsgs := []*schema.Message{
+				{Role: schema.User, Content: "hi"},
+				{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{
+					ID:       "call-1",
+					Function: schema.FunctionCall{Name: "lookup", Arguments: `{}`},
+				}}},
+				{Role: schema.Tool, Content: "res", ToolCallID: "call-1"},
+				{Role: schema.User, Content: "go on"},
+			}
+			calls := fake.streamCalls()
+			if len(calls) != 1 {
+				t.Fatalf("stream calls = %d, want 1", len(calls))
+			}
+			if !reflect.DeepEqual(calls[0].msgs, wantMsgs) {
+				t.Fatalf("schema messages = %+v, want %+v", calls[0].msgs, wantMsgs)
+			}
+		})
+
+		t.Run("interleaved turn splits at results", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{foreignText("ok")}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			req := types.ModelRequest{
+				Messages: []types.Message{
+					{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}},
+					{Role: types.RoleAssistant, Blocks: []types.Block{
+						types.ToolUse{ID: "call-1", Name: "lookup", Args: json.RawMessage(`{"q":"a"}`)},
+						types.ToolResult{ID: "call-1", Content: []types.Block{types.Text{Text: "first"}}},
+						types.Text{Text: "noted"},
+						types.ToolUse{ID: "call-2", Name: "swap", Args: json.RawMessage(`{"r":1}`)},
+						types.ToolResult{ID: "call-2", Content: []types.Block{types.Text{Text: "second"}}},
+						types.Text{Text: "done"},
+					}},
+				},
+			}
+			if _, err := drainForeign(t, m, req); err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			wantMsgs := []*schema.Message{
+				{Role: schema.User, Content: "hi"},
+				{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{
+					ID:       "call-1",
+					Function: schema.FunctionCall{Name: "lookup", Arguments: `{"q":"a"}`},
+				}}},
+				{Role: schema.Tool, Content: "first", ToolCallID: "call-1"},
+				{Role: schema.Assistant, Content: "noted", ToolCalls: []schema.ToolCall{{
+					ID:       "call-2",
+					Function: schema.FunctionCall{Name: "swap", Arguments: `{"r":1}`},
+				}}},
+				{Role: schema.Tool, Content: "second", ToolCallID: "call-2"},
+				{Role: schema.Assistant, Content: "done"},
+			}
+			calls := fake.streamCalls()
+			if len(calls) != 1 {
+				t.Fatalf("stream calls = %d, want 1", len(calls))
+			}
+			if !reflect.DeepEqual(calls[0].msgs, wantMsgs) {
+				t.Fatalf("schema messages = %+v, want %+v", calls[0].msgs, wantMsgs)
+			}
+		})
 	})
 
 	t.Run("runtime.eino-foreign-model-stream", func(t *testing.T) {
@@ -559,6 +695,267 @@ func TestForeignModel(t *testing.T) {
 				t.Fatalf("the pipe writer never saw the reader close after the clean EOF")
 			}
 		})
+
+		t.Run("cancel at eof boundary", func(t *testing.T) {
+			// WithOnEOF fires inside Recv, before the io.EOF surfaces, so
+			// the cancellation lands after the loop-top check and before
+			// Recv returns EOF: the deterministic interleave the read
+			// boundary owns. The streamed tool fragment folds without a
+			// yield, so a cancelled EOF must not complete it out.
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fake := newFakeForeignModel(foreignScript{
+				chunks: []*schema.Message{
+					foreignText("one"),
+					foreignCallChunk("c1", 0, "swap", `{"a":1}`),
+				},
+				onEOF: func() (any, error) { cancel(); return nil, io.EOF },
+			})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			next, stop := iter.Pull2(m.Generate(ctx, foreignRequest()))
+			defer stop()
+			c, err, ok := next()
+			if !ok || err != nil || c.Delta != "one" {
+				t.Fatalf("first pull = (%+v, %v, %v), want the served text chunk", c, err, ok)
+			}
+			c, err, ok = next()
+			if !ok {
+				t.Fatalf("pull after cancel = (%+v, %v, %v), want the terminal cancellation", c, err, ok)
+			}
+			if c != (types.ModelChunk{}) {
+				t.Fatalf("chunk = %+v, want no late tool use or usage after cancellation", c)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the caller context cause", err)
+			}
+			var me *types.ModelError
+			if errors.As(err, &me) {
+				t.Fatalf("err %v, want the bare context cause without classification", err)
+			}
+			if _, _, ok := next(); ok {
+				t.Fatalf("want nothing after the terminal cancellation")
+			}
+			stop()
+			if !fake.eofWriterSawClose() {
+				t.Fatalf("the pipe writer never saw the reader close at the cancelled EOF")
+			}
+		})
+
+		t.Run("cooperative producer cancel", func(t *testing.T) {
+			// The producer runs on the context the bridge passed to
+			// Stream: the conversion wrapper holds its second item inside
+			// the pending read, the producer cancels that context and
+			// closes the writer, and the test joins it before probing.
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			joined := make(chan struct{})
+			fake := newFakeForeignModel(foreignScript{coop: func(ctx context.Context, popped chan struct{}, released chan struct{}, sw *schema.StreamWriter[*schema.Message]) {
+				defer close(joined)
+				if ctx.Err() != nil {
+					return
+				}
+				if sw.Send(foreignText("one"), nil) {
+					return
+				}
+				if sw.Send(foreignText("two"), nil) {
+					return
+				}
+				// The second send completes only inside the bridge's next
+				// Recv, so the pop witness proves a pending read.
+				<-popped
+				cancel()
+				sw.Close()
+				close(released)
+			}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			next, stop := iter.Pull2(m.Generate(ctx, foreignRequest()))
+			defer stop()
+			c, err, ok := next()
+			if !ok || err != nil || c.Delta != "one" {
+				t.Fatalf("first pull = (%+v, %v, %v), want the served text chunk", c, err, ok)
+			}
+			c, err, ok = next()
+			if !ok {
+				t.Fatalf("pull after cancel = (%+v, %v, %v), want the terminal cancellation", c, err, ok)
+			}
+			if c != (types.ModelChunk{}) {
+				t.Fatalf("chunk = %+v, want the held chunk dropped for the cause", c)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the caller context cause", err)
+			}
+			if _, _, ok := next(); ok {
+				t.Fatalf("want nothing after the terminal cancellation")
+			}
+			stop()
+			<-joined
+			if !fake.eofWriterSawClose() {
+				t.Fatalf("the pipe writer never saw the reader close after the cooperative cancel")
+			}
+		})
+
+		t.Run("cancel after text before fold", func(t *testing.T) {
+			// One chunk carries text and an oversized fragment: the
+			// consumer cancels while accepting the text yield, so the
+			// cause must win before the fold-time refusal surfaces.
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{{
+				Role:    schema.Assistant,
+				Content: "hi",
+				ToolCalls: []schema.ToolCall{{
+					ID:       "c1",
+					Function: schema.FunctionCall{Name: "swap", Arguments: strings.Repeat("a", types.MaxToolArgsBytes+1)},
+				}},
+			}}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			next, stop := iter.Pull2(m.Generate(ctx, foreignRequest()))
+			defer stop()
+			c, err, ok := next()
+			if !ok || err != nil || c.Delta != "hi" {
+				t.Fatalf("first pull = (%+v, %v, %v), want the text yield", c, err, ok)
+			}
+			cancel()
+			c, err, ok = next()
+			if !ok {
+				t.Fatalf("pull after cancel = (%+v, %v, %v), want the terminal cancellation", c, err, ok)
+			}
+			if c != (types.ModelChunk{}) {
+				t.Fatalf("chunk = %+v, want none after cancellation", c)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the cause before the fold-time refusal", err)
+			}
+			var me *types.ModelError
+			if errors.As(err, &me) {
+				t.Fatalf("err %v, want the bare cause, not the permanent refusal", err)
+			}
+			if _, _, ok := next(); ok {
+				t.Fatalf("want nothing after the terminal cancellation")
+			}
+		})
+
+		t.Run("cancel between terminal yields", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("c1", 0, "swap", `{"a":1}`),
+				foreignCallChunk("c2", 1, "swap", `{"b":2}`),
+				foreignMetaChunk("tool_calls", &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 5}),
+			}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			next, stop := iter.Pull2(m.Generate(ctx, foreignRequest()))
+			defer stop()
+			c, err, ok := next()
+			if !ok || err != nil || c.ToolUse == nil || c.ToolUse.ID != "c1" {
+				t.Fatalf("first pull = (%+v, %v, %v), want the complete c1 call", c, err, ok)
+			}
+			cancel()
+			c, err, ok = next()
+			if !ok {
+				t.Fatalf("pull after cancel = (%+v, %v, %v), want the terminal cancellation", c, err, ok)
+			}
+			if c != (types.ModelChunk{}) {
+				t.Fatalf("chunk = %+v, want no second tool use and no usage after cancellation", c)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the caller context error", err)
+			}
+			if _, _, ok := next(); ok {
+				t.Fatalf("want nothing after the terminal cancellation")
+			}
+		})
+
+		t.Run("cancel before final usage", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("c1", 0, "swap", `{"a":1}`),
+				foreignMetaChunk("tool_calls", &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 5}),
+			}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			next, stop := iter.Pull2(m.Generate(ctx, foreignRequest()))
+			defer stop()
+			c, err, ok := next()
+			if !ok || err != nil || c.ToolUse == nil || c.ToolUse.ID != "c1" {
+				t.Fatalf("first pull = (%+v, %v, %v), want the complete c1 call", c, err, ok)
+			}
+			cancel()
+			c, err, ok = next()
+			if !ok {
+				t.Fatalf("pull after cancel = (%+v, %v, %v), want the terminal cancellation", c, err, ok)
+			}
+			if c != (types.ModelChunk{}) {
+				t.Fatalf("chunk = %+v, want no finish or usage after cancellation", c)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the caller context error instead of the usage chunk", err)
+			}
+			if _, _, ok := next(); ok {
+				t.Fatalf("want nothing after the terminal cancellation")
+			}
+		})
+	})
+
+	t.Run("named merge source eof", func(t *testing.T) {
+		// MergeNamedStreamReaders reports one SourceEOF per finished
+		// source before the merged EOF; the loop must skip the notices
+		// and serve the surviving source through to the terminal batch.
+		fake := newFakeForeignModel(foreignScript{merge: map[string]*schema.StreamReader[*schema.Message]{
+			"text": schema.StreamReaderFromArray([]*schema.Message{foreignText("hello")}),
+			"tool": schema.StreamReaderFromArray([]*schema.Message{
+				foreignCallChunk("c1", 0, "swap", `{"a":1}`),
+				foreignMetaChunk("tool_calls", &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 5}),
+			}),
+		}})
+		m, err := NewForeignModel(fake, foreignProfile)
+		if err != nil {
+			t.Fatalf("NewForeignModel: %v", err)
+		}
+		chunks, err := drainForeign(t, m, foreignRequest())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		var text strings.Builder
+		var uses []types.ToolUse
+		var terminal types.ModelChunk
+		for _, c := range chunks {
+			switch {
+			case c.ToolUse != nil:
+				uses = append(uses, *c.ToolUse)
+			case c.Usage != nil:
+				terminal = c
+			case c.Delta != "":
+				text.WriteString(c.Delta)
+			}
+		}
+		if text.String() != "hello" {
+			t.Fatalf("text deltas = %q, want hello served past the finished source", text.String())
+		}
+		if len(uses) != 1 || uses[0].ID != "c1" || string(uses[0].Args) != `{"a":1}` {
+			t.Fatalf("tool uses = %+v, want the complete c1 call", uses)
+		}
+		if terminal.Usage == nil || terminal.Finish != types.FinishToolUse {
+			t.Fatalf("terminal chunk = %+v, want the usage and finish from the merged EOF", terminal)
+		}
+		if terminal.Usage.Estimated || terminal.Usage.InputTokens != 10 || terminal.Usage.OutputTokens != 5 {
+			t.Fatalf("usage = %+v, want the reported 10/5 without estimation", terminal.Usage)
+		}
 	})
 
 	t.Run("runtime.eino-foreign-model-error-class", func(t *testing.T) {
@@ -720,6 +1117,16 @@ func TestForeignModel(t *testing.T) {
 			req := foreignRequest()
 			req.Messages[0].Blocks = append(req.Messages[0].Blocks, types.Image{MIME: "image/png", Data: []byte{1}})
 			refuseForeignSurface(t, req, "Image")
+		})
+		t.Run("nested result content", func(t *testing.T) {
+			req := foreignRequest()
+			req.Messages[0].Blocks = append(req.Messages[0].Blocks,
+				types.ToolResult{ID: "call-1", Content: []types.Block{types.Image{MIME: "image/png", Data: []byte{1}}}})
+			refuseForeignSurface(t, req, "Image")
+			req = foreignRequest()
+			req.Messages[0].Blocks = append(req.Messages[0].Blocks,
+				types.ToolResult{ID: "call-2", Content: []types.Block{types.ToolUse{ID: "call-2", Name: "lookup", Args: json.RawMessage(`{}`)}}})
+			refuseForeignSurface(t, req, "ToolUse")
 		})
 		t.Run("extra key", func(t *testing.T) {
 			req := foreignRequest()
@@ -904,6 +1311,69 @@ func TestForeignModel(t *testing.T) {
 				t.Fatalf("key mode %d: stream calls = %d, want no model call or key lookup", mode, calls)
 			}
 		}
+	})
+
+	t.Run("streamed tool args byte cap", func(t *testing.T) {
+		valid := "{\"a\":\"" + strings.Repeat("a", types.MaxToolArgsBytes-8) + "\"}"
+		// over stays valid JSON at cap+1 bytes, so a missing cap check
+		// cannot hide behind a syntax rejection.
+		over := "{\"a\":\"" + strings.Repeat("a", types.MaxToolArgsBytes-7) + "\"}"
+
+		t.Run("exact cap completes", func(t *testing.T) {
+			split := len(valid) / 2
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("call-1", 0, "echo", valid[:split]),
+				foreignCallChunk("", 0, "", valid[split:]),
+				foreignMetaChunk("tool_calls", &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 5}),
+			}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			chunks, err := drainForeign(t, m, foreignRequest())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var uses []types.ToolUse
+			for _, c := range chunks {
+				if c.ToolUse != nil {
+					uses = append(uses, *c.ToolUse)
+				}
+			}
+			if len(uses) != 1 || uses[0].ID != "call-1" {
+				t.Fatalf("tool uses = %+v, want one executable call-1", uses)
+			}
+			if string(uses[0].Args) != valid {
+				t.Fatalf("call args = %d bytes, want the full %d-byte argument set", len(uses[0].Args), len(valid))
+			}
+			last := chunks[len(chunks)-1]
+			if last.Finish != types.FinishToolUse || last.Usage == nil {
+				t.Fatalf("terminal chunk = %+v, want finish tool_use and usage", last)
+			}
+		})
+
+		t.Run("fragmented overflow refuses", func(t *testing.T) {
+			split := len(over) - 4
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("call-1", 0, "echo", over[:split]),
+				foreignCallChunk("", 0, "", over[split:]),
+				foreignMetaChunk("tool_calls", &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 5}),
+			}})
+			m, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			chunks, err := foreignTerminal(t, m, foreignRequest())
+			if modelErrClass(t, err) != types.ClassPermanent {
+				t.Fatalf("err class = %v, want permanent", err)
+			}
+			if !strings.Contains(err.Error(), `tool call "call-1" carries arguments above the byte cap`) {
+				t.Fatalf("err = %v, want the capped call named", err)
+			}
+			if len(chunks) != 0 {
+				t.Fatalf("chunks = %+v, want no executable call, finish or usage", chunks)
+			}
+		})
 	})
 }
 

@@ -2,7 +2,7 @@
 
 ### Requirement: Eino foreign model bridge
 
-`adapter/eino` MUST expose `NewForeignModel(cm model.ToolCallingChatModel, profile types.ModelProfile) (types.Model, error)` wrapping an eino chat model as a governed `types.Model`. Requests convert at the model boundary over a declared surface: `Text`, `ToolUse`, `ToolResult` map; anything else refuses `ClassPermanent`. Tool binding is per call; streaming folds per index with complete `ToolUse` blocks and final `Usage`. The bridge MUST NOT consult `ProviderKeySource`; `Usage.KeyID` is empty.
+`adapter/eino` MUST expose `NewForeignModel(cm model.ToolCallingChatModel, profile types.ModelProfile) (types.Model, error)`. It MUST map `Text`, `ToolUse` and `ToolResult`, refuse unsupported input with `ClassPermanent`, bind tools per call and fold streams by index. It MUST NOT consult `ProviderKeySource` or set `Usage.KeyID`. The wrapped model MUST end its stream when the context passed to `Stream` ends.
 
 #### Scenario: message round trip
 ID: `runtime.eino-foreign-model-roundtrip`
@@ -22,7 +22,7 @@ ID: `runtime.eino-foreign-model-usage-estimate`
 #### Scenario: stream teardown
 ID: `runtime.eino-foreign-model-stream-teardown`
 - **WHEN** the caller cancels midstream or the consumer breaks after the first chunk
-- **THEN** the eino stream reader is released before the iterator returns, the return happens within one read of `ctx.Done()`, and nothing is yielded after the break or the cancellation
+- **THEN** the bridge closes the reader before returning. A consumer break produces no further yields. On cancellation, the bridge stops at the next read boundary and yields only the caller's context cause, without another success chunk.
 
 #### Scenario: error mapping
 ID: `runtime.eino-foreign-model-error-class`

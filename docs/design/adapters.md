@@ -18,6 +18,8 @@ The eino mapping (§7.1) was verified against eino v0.9.x (`adk`, `compose`, `co
 
 `Runtime.Step` installs `NewToolCallIDHandler` through `ChatModelAgentConfig.Handlers` (eino v0.9.23). The middleware transports the backend call ID into the tool context; permission, limits and journal governance remain in the integrated components. Framework callbacks/tracing are disabled by default to avoid duplicate spans.
 
+`NewForeignModel` requires a wrapped model whose `Stream` producer stops on context cancellation. Eino v0.9.23 cannot interrupt a blocked `Recv` from the reader side. The bridge closes the reader at the next read boundary and does not emit late tools or usage. See [ADR-0250](../adr/0250-eino-foreign-model-cancellation.md).
+
 `turnModel.call` and `einoflow`'s `turnOutput.fold` exclude identity-only `DeltaToolArgs` previews from executable calls. Legacy non-preview calls with nil `Args` remain calls. Pending calls replay before the next model invocation under their recorded identity; the checkpoint format and `replayCall` identity are unchanged.
 
 Governed tool batches run sequentially (`ToolsNodeConfig.ExecuteSequentially`): each call's durable admission appends under an expected session version, so parallel execution of one assistant message's calls collides on that version and can drop the loser before the permission gate. Model-order execution keeps every call's identity visible to admission, permission and journal.

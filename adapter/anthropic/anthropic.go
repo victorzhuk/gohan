@@ -95,15 +95,19 @@ func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastR
 // to a target the configuration never chose; the first response is the
 // verdict. The default client bounds the connection phases only: dial
 // 30 s, TLS handshake 30 s, response header 2 m. The body read follows the
-// call context, so a stream lives as long as the caller allows.
-// A caller-supplied client keeps its own timeout.
+// call context, so a stream lives as long as the caller allows. An
+// application-provided default round tripper survives the default client;
+// a caller-supplied client keeps its own timeout.
 func servedClient(cfg Config) *http.Client {
 	if cfg.Client == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.DialContext = defaultDialer.DialContext
-		tr.TLSHandshakeTimeout = 30 * time.Second
-		tr.ResponseHeaderTimeout = 2 * time.Minute
-		return &http.Client{Transport: tr, CheckRedirect: noRedirects}
+		if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
+			tr = tr.Clone()
+			tr.DialContext = defaultDialer.DialContext
+			tr.TLSHandshakeTimeout = 30 * time.Second
+			tr.ResponseHeaderTimeout = 2 * time.Minute
+			return &http.Client{Transport: tr, CheckRedirect: noRedirects}
+		}
+		return &http.Client{Transport: http.DefaultTransport, CheckRedirect: noRedirects}
 	}
 	if cfg.Client.CheckRedirect != nil {
 		return cfg.Client
@@ -198,7 +202,14 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 				yield(types.ModelChunk{}, context.Cause(ctx))
 				return
 			}
-			yield(types.ModelChunk{}, mapError(resp.StatusCode, resp.Header, resp.Body))
+			mapped := mapError(resp.StatusCode, resp.Header, resp.Body)
+			// A caller cancel that lands while the error frame is read
+			// wins over the classification of a body nobody waits for.
+			if ctx.Err() != nil {
+				yield(types.ModelChunk{}, context.Cause(ctx))
+				return
+			}
+			yield(types.ModelChunk{}, mapped)
 			return
 		}
 		if drift := servedVersionDrift(resp.Header, m.cfg.Profile); drift != "" {
