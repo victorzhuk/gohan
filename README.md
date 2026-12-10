@@ -72,9 +72,11 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 The latest root release is [`v0.4.6`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.6). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
-These published adapter versions built in fresh modules using the public Go proxy. OpenAI requires root `v0.4.6`, Anthropic requires `v0.4.2`, and the other listed releases require `v0.4.1`.
+These published adapter versions built in fresh modules using the public Go proxy. Eino and OpenAI require root `v0.4.6`, Anthropic requires `v0.4.2`, and the other listed releases require `v0.4.1`.
 
 OpenAI `v0.1.2` includes the stream wire repair, streamed tool-call and usage validation, and rejection of invalid rate-limit reset delays. See the [publication history](docs/design/compatibility.md#versions-and-timeline).
+
+Eino `v0.1.2` adds `NewForeignModel` and upgrades the Eino dependency to `v0.9.23`. Wrapped models must end their streams when the call context is cancelled. See the [adapter guide](docs/design/adapters.md).
 
 | Adapter | Install |
 |---|---|
@@ -83,7 +85,7 @@ OpenAI `v0.1.2` includes the stream wire repair, streamed tool-call and usage va
 | Anthropic | `go get github.com/victorzhuk/gohan/adapter/anthropic@v0.1.1` |
 | CEL | `go get github.com/victorzhuk/gohan/adapter/cel@v0.1.1` |
 | Docker | `go get github.com/victorzhuk/gohan/adapter/docker@v0.1.1` |
-| Eino | `go get github.com/victorzhuk/gohan/adapter/eino@v0.1.1` |
+| Eino (requires root `v0.4.6`) | `go get github.com/victorzhuk/gohan/adapter/eino@v0.1.2` |
 | HTTP API | `go get github.com/victorzhuk/gohan/adapter/httpapi@v0.1.0` |
 | Jev | `go get github.com/victorzhuk/gohan/adapter/jev@v0.1.0` |
 | Langfuse | `go get github.com/victorzhuk/gohan/adapter/langfuse@v0.1.0` |

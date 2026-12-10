@@ -27,6 +27,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/openai`: marked strict function tools carry `strict: true`. Unsupported strict schemas fail before the request is sent.
 - `adapter/eino`: raised the eino pin from v0.9.1 to v0.9.23.
 - `adapter/openai/v0.1.2` published; requires root `v0.4.6`.
+- [`adapter/eino/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/eino/v0.1.2) published; requires root `v0.4.6`.
 
 #### Fixed
 
