@@ -4969,5 +4969,17 @@
   "model.embed-openai-batch-split": {"capability": "model", "origin": "add-embedding-port", "title": "batch split preserves order"},
   "model.embed-openai-token-split": {"capability": "model", "origin": "add-embedding-port", "title": "aggregate token split"},
   "model.embed-unsplittable-input": {"capability": "model", "origin": "add-embedding-port", "title": "unsplittable input refused"},
-  "model.embed-openai-construction": {"capability": "model", "origin": "add-embedding-port", "title": "embedding-only construction"}
+  "model.embed-openai-construction": {"capability": "model", "origin": "add-embedding-port", "title": "embedding-only construction"},
+  "model.transcribe-blob-resolved": {"capability": "model", "origin": "add-speech-ports", "title": "blob ref resolved"},
+  "model.transcribe-url-refused": {"capability": "model", "origin": "add-speech-ports", "title": "url refused"},
+  "model.transcribe-audio-cap": {"capability": "model", "origin": "add-speech-ports", "title": "audio cap enforced"},
+  "model.transcribe-duration-usage": {"capability": "model", "origin": "add-speech-ports", "title": "duration and usage reported"},
+  "model.transcribe-error-classes": {"capability": "model", "origin": "add-speech-ports", "title": "status maps to class"},
+  "model.transcribe-tenant-key": {"capability": "model", "origin": "add-speech-ports", "title": "tenant key resolved"},
+  "model.transcribe-version-evidence": {"capability": "model", "origin": "add-speech-ports", "title": "version evidence"},
+  "model.transcribe-span-usage": {"capability": "model", "origin": "add-speech-ports", "title": "span carries usage and cost"},
+  "model.transcribe-cost-run-ledger": {"capability": "model", "origin": "add-speech-ports", "title": "cost charged to the run"},
+  "model.transcribe-openai-wire": {"capability": "model", "origin": "add-speech-ports", "title": "wire mapping"},
+  "model.transcribe-openai-error-classes": {"capability": "model", "origin": "add-speech-ports", "title": "wire errors classified"},
+  "model.transcribe-openai-construction": {"capability": "model", "origin": "add-speech-ports", "title": "transcription-only construction"}
 }

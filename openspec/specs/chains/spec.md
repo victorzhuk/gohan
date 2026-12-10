@@ -20,6 +20,9 @@ type ModelMiddleware func(next ModelFunc) ModelFunc
 type EmbedFunc func(ctx context.Context, req EmbedRequest) (EmbedResponse, error)
 type EmbedMiddleware func(next EmbedFunc) EmbedFunc
 
+type TranscribeFunc func(ctx context.Context, req TranscribeRequest) (Transcript, error)
+type TranscribeMiddleware func(next TranscribeFunc) TranscribeFunc
+
 type ToolFunc func(ctx context.Context, call ToolUse) (ToolResult, error)
 type ToolMiddleware func(next ToolFunc) ToolFunc
 

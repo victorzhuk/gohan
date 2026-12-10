@@ -79,6 +79,7 @@ func Chain(t *testing.T, newHarness func(Scenario) Harness)                  // 
 func Flow(t *testing.T)                                                     // flow.*, suspension.* scenarios
 func Model(t *testing.T, newModel func(Fixture) types.Model, fixtures Fixtures) // model.status-to-class … model.raw-round-trip
 func EmbedScenarios(t *testing.T, newEmbedder func(types.ModelProfile, Fixture) (types.Embedder, func() int), fixtures Fixtures) // model.embed-error-classes … model.embed-empty-refused
+func TranscribeScenarios(t *testing.T, newTranscriber func(types.ModelProfile, Fixture) (types.Transcriber, func() int), fixtures Fixtures) // model.transcribe-error-classes
 
 // storetest — each suite takes a factory, not a store, so a fresh instance
 // per subtest is the suite's own business

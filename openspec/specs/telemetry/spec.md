@@ -66,7 +66,7 @@ type Prompt struct {
 
 A flow definition's instruction may be a literal (`NativeSpec.Instruction` / `ForeignSpec.Instruction`) or `gohan.PromptRef{Name, Label}` resolved through the `PromptSource` at run start (cached with TTL; embedded fallback text is required so an unavailable source never blocks a request). A reference is declared as `NativeSpec.PromptRef` / `ForeignSpec.PromptRef` (`*gohan.PromptRef`); setting both the blocks and the reference fails Build. The resolved `Version` is stamped on the run span, the audit record and, for A/B, chosen by a sticky selector (`Decider` over session hash). `adapter/langfuse` implements `PromptSource` over the prompt-management API, evaluation export through `types.RecordSink` accepting `types.SignalEval`, and a dataset provider.
 
-Spans (OTel GenAI semantic conventions where defined, *verify* current names): `invoke_agent` / `gohan.flow` (run), `invoke_workflow` (graph/workflow flow), `chat` (model call), `embeddings` (embedding batch), `plan` (router/decider), `execute_tool` (tool call), `retrieval` (tool call returning `Document` blocks), `gohan.guard` (guard evaluation), `gohan.suspend`, `gohan.resume`.
+Spans (OTel GenAI semantic conventions where defined, *verify* current names): `invoke_agent` / `gohan.flow` (run), `invoke_workflow` (graph/workflow flow), `chat` (model call), `embeddings` (embedding batch), `transcribe` (transcription call), `plan` (router/decider), `execute_tool` (tool call), `retrieval` (tool call returning `Document` blocks), `gohan.guard` (guard evaluation), `gohan.suspend`, `gohan.resume`.
 
 Canonical attribute keys (core emits these; the `Convention` layer maps them to `gen_ai.*` where a semantic convention exists):
 
@@ -77,7 +77,7 @@ Canonical attribute keys (core emits these; the `Convention` layer maps them to 
 | `gohan.prompt.name`, `gohan.prompt.version` | run span | — |
 | `gohan.release`, `gohan.variant`, `gohan.mode` | all spans, all metrics | — |
 | `gohan.model.profile`, `gohan.model.version`, `gohan.model.endpoint`, `gohan.model.key_id` | model span | `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.provider.name` |
-| `gohan.usage.input`, `gohan.usage.cached_input`, `gohan.usage.cache_write`, `gohan.usage.output`, `gohan.usage.hedge_loser`, `gohan.cost` | model span, run span (sums) | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
+| `gohan.usage.input`, `gohan.usage.cached_input`, `gohan.usage.cache_write`, `gohan.usage.output`, `gohan.usage.hedge_loser`, `gohan.usage.audio_seconds`, `gohan.cost` | model span, run span (sums) | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
 | `gohan.tool.name`, `gohan.tool.effect`, `gohan.tool.outcome`, `gohan.journal.replayed` | tool span | `gen_ai.tool.name` |
 | `gohan.guard.stage`, `gohan.guard.verdict` | guard span | — |
 | `gohan.router.decision`, `gohan.router.confidence` | model span | — |
