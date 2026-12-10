@@ -143,19 +143,19 @@ var requiredConformance = map[string][]string{
 // go.mod files; a pending module pins the version that will unblock it, so
 // the pin and the go.mod bump move together with the tag.
 var expectedRoots = map[string]string{
-	"adkgo":       "v0.4.1",
+	"adkgo":       "v0.4.6",
 	"agui":        "v0.4.1",
-	"anthropic":   "v0.4.2",
+	"anthropic":   "v0.4.6",
 	"cel":         "v0.4.1",
 	"docker":      "v0.4.1",
 	"e2b":         "v0.2.0",
-	"eino":        "v0.4.1",
+	"eino":        "v0.4.6",
 	"httpapi":     "v0.4.1",
 	"jev":         "v0.4.1",
 	"langfuse":    "v0.4.1",
 	"lispico":     "v0.4.1",
 	"mcp":         "v0.4.1",
-	"openai":      "v0.4.2",
+	"openai":      "v0.4.6",
 	"openfeature": "v0.4.1",
 	"otel":        "v0.4.1",
 	"postgres":    "v0.4.5",

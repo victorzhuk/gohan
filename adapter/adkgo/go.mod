@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/google/jsonschema-go v0.4.3
-	github.com/victorzhuk/gohan v0.4.1
+	github.com/victorzhuk/gohan v0.4.6
 	google.golang.org/adk/v2 v2.7.1
 	google.golang.org/genai v1.75.0
 )

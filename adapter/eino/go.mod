@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/eino-contrib/jsonschema v1.0.3
-	github.com/victorzhuk/gohan v0.4.1
+	github.com/victorzhuk/gohan v0.4.6
 )
 
 require (
