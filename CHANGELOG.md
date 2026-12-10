@@ -4,6 +4,41 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+### Integrations (separate modules)
+
+#### Breaking
+
+- `adapter/openai`: `Config.MaxTokensField` selects `max_tokens` (default) or `max_completion_tokens`. Both spellings are reserved and cannot be set through `Extra`.
+
+#### Added
+
+- `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
+- `adapter/openai`: `NewEmbedder` serves `/v1/embeddings` with order-preserving batch splitting, declared per-request item and token limits, dimensions selection, per-vector provenance from the served model, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
+- `adapter/openai`: `NewTranscriber` serves `/v1/audio/transcriptions` with `gpt-transcribe` declared, multipart audio upload from inline bytes or a caller-supplied blob reader, language and prompt hints, duration usage and serving-version provenance, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
+
+#### Changed
+
+- `adapter/openai`: marked strict function tools carry `strict: true`. Unsupported strict schemas fail before the request is sent.
+- `adapter/eino`: raised the eino pin from v0.9.1 to v0.9.23.
+
+#### Fixed
+
+- `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities.
+- `adapter/openai`: every chat-completions request sets `stream: true` and `stream_options.include_usage: true`, including requests to gateways.
+- `adapter/openai`: in-stream errors are classified by provider code or type and retain the provider message.
+- `adapter/openai`: refusal deltas report `FinishRefusal` and discard pending tool arguments. No later finish reason overrides a staged refusal.
+- `adapter/openai`: reported usage totals take precedence over estimates. An all-zero report counts as absent and never replaces an earlier report, and an absent cache-write count stays zero.
+- `adapter/openai`: caller cancellation returns the context cause without a model error, including during key resolution and while a response is read.
+- `adapter/openai`: `Extra["metadata"]` cannot override run cost tags.
+- `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
+- `adapter/anthropic`: caller cancellation returns the context cause without a model error, including during key resolution and terminal emission.
+- `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
+- `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
+- `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
+- `adapter/postgres`: retention sweeps preserve protected rows during partition upkeep. Run eviction and session cascades remove run events in the same transaction.
+
+## [0.4.6] - 2026-12-10
+
 ### Root module
 
 #### Breaking
@@ -40,39 +75,6 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Extraction and titles honor `FinishRefusal` without decoding or repairing the payload. JSON refusals record one `gohan.model.refusal_as_json` count per invocation.
 - OpenAI cached input and cache writes count once in usage-based budgets.
 - A redirect refuses a successor that cannot serve the request's temperature, tool choice or response schema.
-
-### Integrations (separate modules)
-
-#### Breaking
-
-- `adapter/openai`: `Config.MaxTokensField` selects `max_tokens` (default) or `max_completion_tokens`. Both spellings are reserved and cannot be set through `Extra`.
-
-#### Added
-
-- `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
-- `adapter/openai`: `NewEmbedder` serves `/v1/embeddings` with order-preserving batch splitting, declared per-request item and token limits, dimensions selection, per-vector provenance from the served model, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
-- `adapter/openai`: `NewTranscriber` serves `/v1/audio/transcriptions` with `gpt-transcribe` declared, multipart audio upload from inline bytes or a caller-supplied blob reader, language and prompt hints, duration usage and serving-version provenance, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
-
-#### Changed
-
-- `adapter/openai`: marked strict function tools carry `strict: true`. Unsupported strict schemas fail before the request is sent.
-- `adapter/eino`: raised the eino pin from v0.9.1 to v0.9.23.
-
-#### Fixed
-
-- `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities.
-- `adapter/openai`: every chat-completions request sets `stream: true` and `stream_options.include_usage: true`, including requests to gateways.
-- `adapter/openai`: in-stream errors are classified by provider code or type and retain the provider message.
-- `adapter/openai`: refusal deltas report `FinishRefusal` and discard pending tool arguments. No later finish reason overrides a staged refusal.
-- `adapter/openai`: reported usage totals take precedence over estimates. An all-zero report counts as absent and never replaces an earlier report, and an absent cache-write count stays zero.
-- `adapter/openai`: caller cancellation returns the context cause without a model error, including during key resolution and while a response is read.
-- `adapter/openai`: `Extra["metadata"]` cannot override run cost tags.
-- `adapter/anthropic`: stream read failures are classified as transient, estimated output usage is marked, and repeated open block indices are refused. The default client bounds connection phases without a whole-stream timeout.
-- `adapter/anthropic`: caller cancellation returns the context cause without a model error, including during key resolution and terminal emission.
-- `adapter/mcp`: imported results are bounded and non-text blocks receive markers. Detached tasks retain caller identity.
-- `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
-- `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
-- `adapter/postgres`: retention sweeps preserve protected rows during partition upkeep. Run eviction and session cascades remove run events in the same transaction.
 
 ## [0.4.5] - 2026-12-03
 
@@ -558,7 +560,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.5...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/victorzhuk/gohan/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/victorzhuk/gohan/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/victorzhuk/gohan/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/victorzhuk/gohan/compare/v0.4.2...v0.4.3
