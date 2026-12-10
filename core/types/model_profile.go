@@ -64,12 +64,20 @@ type Caps struct {
 	Blobs            BlobCaps
 	StreamsToolArgs  bool
 	Embed            EmbedCaps
+	Speech           SpeechCaps
 }
 
 // EmbedCaps lists the vector widths the profile's embeddings endpoint
 // serves; an empty list means the provider default only.
 type EmbedCaps struct {
 	Dimensions []int
+}
+
+// SpeechCaps is the profile's speech input bound. MaxAudioBytes zero
+// means the adapter's declared default; a profile value may lower it,
+// never raise it.
+type SpeechCaps struct {
+	MaxAudioBytes int64
 }
 
 // BlobCaps is the profile's blob policy: the hard per-block cap, the
@@ -89,9 +97,10 @@ type BlobUploader interface {
 	Upload(ctx context.Context, b Blob, mime string) (string, error)
 }
 
-// Pricing is per token; SandboxSecond per sandbox second. SocializeCacheWrites
-// folds cache-write cost into cached reads; BatchDiscount is applied pro rata
-// per item by token share.
+// Pricing is per token; SandboxSecond per sandbox second; AudioSecond
+// per billable audio second. SocializeCacheWrites folds cache-write cost
+// into cached reads; BatchDiscount is applied pro rata per item by token
+// share.
 type Pricing struct {
 	Input                float64
 	CachedInput          float64
@@ -100,6 +109,7 @@ type Pricing struct {
 	BatchDiscount        float64
 	SocializeCacheWrites bool
 	SandboxSecond        float64
+	AudioSecond          float64
 	ProviderCall         map[string]float64
 }
 

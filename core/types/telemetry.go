@@ -77,6 +77,7 @@ const (
 	KeyUsageCacheWrite   = "gohan.usage.cache_write"
 	KeyUsageOutput       = "gohan.usage.output"
 	KeyUsageHedgeLoser   = "gohan.usage.hedge_loser"
+	KeyUsageAudioSeconds = "gohan.usage.audio_seconds"
 	KeyCost              = "gohan.cost"
 	KeyToolName          = "gohan.tool.name"
 	KeyToolEffect        = "gohan.tool.effect"

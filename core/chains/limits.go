@@ -15,16 +15,17 @@ const metricCostPerRun = "gohan.cost.per_run"
 // run keeps one state across every call its chains make; the tree
 // accounting projects the root's Done.Cost from it.
 type LimitsState struct {
-	mu          sync.Mutex
-	cost        float64
-	tokens      int64
-	inputTokens int64
-	start       time.Time
-	turns       int
-	toolUses    int
-	warned      map[string]bool
-	warnings    []types.LimitWarning
-	tree        *treeSpend
+	mu           sync.Mutex
+	cost         float64
+	tokens       int64
+	inputTokens  int64
+	audioSeconds float64
+	start        time.Time
+	turns        int
+	toolUses     int
+	warned       map[string]bool
+	warnings     []types.LimitWarning
+	tree         *treeSpend
 	// tokenHub carries the token total a resumed branch shares with its
 	// caller's tree; the branch's cost stays its own.
 	tokenHub *treeSpend
@@ -428,15 +429,16 @@ func (s *LimitsState) RestoreWarnings(ws []types.LimitWarning) {
 // AccountingSnapshot is a copy of one ledger's counters, free of its lock
 // and of the tree pointer: exactly what resume stores.
 type AccountingSnapshot struct {
-	Cost        float64
-	Tokens      int64
-	InputTokens int64
-	Start       time.Time
-	Turns       int
-	ToolUses    int
-	Warnings    []types.LimitWarning
-	TreeCost    float64
-	TreeTokens  int64
+	Cost         float64
+	Tokens       int64
+	InputTokens  int64
+	AudioSeconds float64
+	Start        time.Time
+	Turns        int
+	ToolUses     int
+	Warnings     []types.LimitWarning
+	TreeCost     float64
+	TreeTokens   int64
 }
 
 // Snapshot reports the ledger's counters without mutating them.
@@ -444,13 +446,14 @@ func (s *LimitsState) Snapshot() AccountingSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap := AccountingSnapshot{
-		Cost:        s.cost,
-		Tokens:      s.tokens,
-		InputTokens: s.inputTokens,
-		Start:       s.start,
-		Turns:       s.turns,
-		ToolUses:    s.toolUses,
-		Warnings:    append([]types.LimitWarning(nil), s.warnings...),
+		Cost:         s.cost,
+		Tokens:       s.tokens,
+		InputTokens:  s.inputTokens,
+		AudioSeconds: s.audioSeconds,
+		Start:        s.start,
+		Turns:        s.turns,
+		ToolUses:     s.toolUses,
+		Warnings:     append([]types.LimitWarning(nil), s.warnings...),
 	}
 	snap.TreeCost, snap.TreeTokens = s.cost, s.tokens
 	if s.tree != nil {
@@ -466,9 +469,9 @@ func (s *LimitsState) Snapshot() AccountingSnapshot {
 
 // UsageCost prices one usage record under the ledger's rule: tokens at
 // their per-token prices, cache writes at CacheWrite or at CachedInput
-// when the pricing socializes them, sandbox seconds at SandboxSecond and
-// provider-executed calls at ProviderCall[name]. The limit steps and the
-// judge accounting share it.
+// when the pricing socializes them, sandbox seconds at SandboxSecond,
+// audio seconds at AudioSecond and provider-executed calls at
+// ProviderCall[name]. The limit steps and the judge accounting share it.
 func UsageCost(u types.Usage, p types.Pricing) float64 {
 	writePrice := p.CacheWrite
 	if p.SocializeCacheWrites {
@@ -478,7 +481,8 @@ func UsageCost(u types.Usage, p types.Pricing) float64 {
 		float64(u.CachedInputTokens)*p.CachedInput +
 		float64(u.CacheWriteTokens)*writePrice +
 		float64(u.OutputTokens)*p.Output +
-		u.SandboxSeconds*p.SandboxSecond
+		u.SandboxSeconds*p.SandboxSecond +
+		u.AudioSeconds*p.AudioSecond
 	for name, n := range u.ProviderToolCalls {
 		spent += float64(n) * p.ProviderCall[name]
 	}
@@ -502,6 +506,7 @@ func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
 	s.cost += spent
 	s.tokens += tokens
 	s.inputTokens += int64(u.InputTokens)
+	s.audioSeconds += u.AudioSeconds
 	if s.tree != nil {
 		s.tree.addBoth(spent, tokens)
 	}

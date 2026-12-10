@@ -20,6 +20,7 @@ const (
 	SpanPlan  = "gohan.decide"
 
 	SpanEmbeddings = "embeddings"
+	SpanTranscribe = "transcribe"
 )
 
 // Metric names core counts from the governed sites.

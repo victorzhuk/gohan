@@ -29,13 +29,15 @@ type ModelChunk struct {
 	Finish  FinishReason
 }
 
-// Usage accumulates token and cost accounting for a model call.
+// Usage accumulates token and cost accounting, plus sandbox and audio
+// seconds, for a model call.
 type Usage struct {
 	InputTokens       int
 	CachedInputTokens int
 	OutputTokens      int
 	CacheWriteTokens  int
 	SandboxSeconds    float64
+	AudioSeconds      float64
 	ProviderToolCalls map[string]int
 	KeyID             string
 	ModelVersion      string
