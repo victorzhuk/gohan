@@ -20,15 +20,15 @@ var (
 )
 
 // expectedRootVersions is the published root version each adapter module
-// must pin. openai and anthropic reference contract constants introduced
-// after v0.4.1, so they pin v0.4.2; postgres needs the erasure symbols
+// must pin. adkgo, anthropic, eino, and openai use surface first published
+// in v0.4.6, so they pin v0.4.6; postgres needs the erasure symbols
 // published in v0.4.3, so it pins v0.4.5; the rest keep v0.4.1.
 var expectedRootVersions = map[string]string{
-	"adkgo":     "v0.4.1",
-	"anthropic": "v0.4.2",
+	"adkgo":     "v0.4.6",
+	"anthropic": "v0.4.6",
 	"docker":    "v0.4.1",
-	"eino":      "v0.4.1",
-	"openai":    "v0.4.2",
+	"eino":      "v0.4.6",
+	"openai":    "v0.4.6",
 	"otel":      "v0.4.1",
 	"postgres":  "v0.4.5",
 }
