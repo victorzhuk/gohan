@@ -72,9 +72,9 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 The latest root release is [`v0.4.6`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.6). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
-These published adapter versions built in fresh modules using the public Go proxy. Anthropic and OpenAI require root `v0.4.2`. The other listed releases require root `v0.4.1`.
+These published adapter versions built in fresh modules using the public Go proxy. OpenAI requires root `v0.4.6`, Anthropic requires `v0.4.2`, and the other listed releases require `v0.4.1`.
 
-The OpenAI checkout and verifier require root `v0.4.6`. The published adapter lacks the stream wire repair, streamed tool-call and usage validation, and rejection of invalid rate-limit reset delays. See the [publication history](docs/design/compatibility.md#versions-and-timeline).
+OpenAI `v0.1.2` includes the stream wire repair, streamed tool-call and usage validation, and rejection of invalid rate-limit reset delays. See the [publication history](docs/design/compatibility.md#versions-and-timeline).
 
 | Adapter | Install |
 |---|---|
@@ -89,7 +89,7 @@ The OpenAI checkout and verifier require root `v0.4.6`. The published adapter la
 | Langfuse | `go get github.com/victorzhuk/gohan/adapter/langfuse@v0.1.0` |
 | Lispico | `go get github.com/victorzhuk/gohan/adapter/lispico@v0.1.0` |
 | MCP | `go get github.com/victorzhuk/gohan/adapter/mcp@v0.1.1` |
-| OpenAI (requires root `v0.4.2`) | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.1` |
+| OpenAI (requires root `v0.4.6`) | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.2` |
 | OpenFeature | `go get github.com/victorzhuk/gohan/adapter/openfeature@v0.1.0` |
 | OpenTelemetry | `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.1` |
 | Redis | `go get github.com/victorzhuk/gohan/adapter/redis@v0.1.0` |

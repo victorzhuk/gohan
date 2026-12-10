@@ -275,7 +275,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 
 A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.
 
-The OpenAI row describes the checkout. The published `adapter/openai/v0.1.1` [manifest](https://proxy.golang.org/github.com/victorzhuk/gohan/adapter/openai/@v/v0.1.1.mod) requires root `v0.4.2`. That release lacks the stream wire repair, streamed tool-call and usage validation, and rejection of invalid rate-limit reset delays.
+The OpenAI row describes the checkout. The published `adapter/openai/v0.1.2` [manifest](https://proxy.golang.org/github.com/victorzhuk/gohan/adapter/openai/@v/v0.1.2.mod) also requires root `v0.4.6`.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 
