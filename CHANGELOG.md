@@ -4,6 +4,12 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+### Root module
+
+#### Fixed
+
+- Updated the install and upgrade docs for root `v0.4.6` and clarified which OpenAI fixes remain unpublished.
+
 ### Integrations (separate modules)
 
 #### Breaking

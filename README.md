@@ -17,15 +17,15 @@
 
 ## Install
 
-Install root `v0.4.4` from an existing Go module.
+Install root `v0.4.6` from an existing Go module.
 
 ```sh
-go get github.com/victorzhuk/gohan/core@v0.4.4
+go get github.com/victorzhuk/gohan/core@v0.4.6
 ```
 
 Import `github.com/victorzhuk/gohan/core` for the framework and `github.com/victorzhuk/gohan/std` for defaults. Optional integrations are separate modules with independent versions. The root release does not publish them.
 
-Before v1, breaking changes are possible. See the [v0.4.3 migration notes](CHANGELOG.md#043---2026-12-01), [v0.4.2 migration notes](CHANGELOG.md#042---2026-11-30), [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
+Before v1, breaking changes are possible. See the [v0.4.6 migration notes](CHANGELOG.md#046---2026-12-10), [v0.4.5 release notes](CHANGELOG.md#045---2026-12-03), [v0.4.4 release notes](CHANGELOG.md#044---2026-12-03), [v0.4.3 migration notes](CHANGELOG.md#043---2026-12-01), [v0.4.2 migration notes](CHANGELOG.md#042---2026-11-30), [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
 
 - [Quickstart](#quickstart)
 - [What is implemented](#what-is-implemented)
@@ -70,9 +70,11 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The root release is [`v0.4.4`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.4). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
+The latest root release is [`v0.4.6`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.6). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
-These adapter versions built in fresh modules using the public Go proxy. Anthropic and OpenAI require root `v0.4.2`; the others require root `v0.4.1`.
+These published adapter versions built in fresh modules using the public Go proxy. Anthropic and OpenAI require root `v0.4.2`. The other listed releases require root `v0.4.1`.
+
+The OpenAI checkout and verifier require root `v0.4.6`. The published adapter lacks the stream wire repair, streamed tool-call and usage validation, and rejection of invalid rate-limit reset delays. See the [publication history](docs/design/compatibility.md#versions-and-timeline).
 
 | Adapter | Install |
 |---|---|
@@ -87,7 +89,7 @@ These adapter versions built in fresh modules using the public Go proxy. Anthrop
 | Langfuse | `go get github.com/victorzhuk/gohan/adapter/langfuse@v0.1.0` |
 | Lispico | `go get github.com/victorzhuk/gohan/adapter/lispico@v0.1.0` |
 | MCP | `go get github.com/victorzhuk/gohan/adapter/mcp@v0.1.1` |
-| OpenAI | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.1` |
+| OpenAI (requires root `v0.4.2`) | `go get github.com/victorzhuk/gohan/adapter/openai@v0.1.1` |
 | OpenFeature | `go get github.com/victorzhuk/gohan/adapter/openfeature@v0.1.0` |
 | OpenTelemetry | `go get github.com/victorzhuk/gohan/adapter/otel@v0.1.1` |
 | Redis | `go get github.com/victorzhuk/gohan/adapter/redis@v0.1.0` |

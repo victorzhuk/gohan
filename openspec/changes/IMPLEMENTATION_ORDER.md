@@ -132,6 +132,24 @@ Order 35, `repair-verification-gates`, is archived at `openspec/changes/archive/
 
 `review-fixes-and-root-v0-4-3` is archived at `openspec/changes/archive/2026-12-02-review-fixes-and-root-v0-4-3`. Review fixes B1–B8 landed in `f610078..c174978` and passed the local integration floor, PR #6 checks, and exact-SHA master CI at `f355fb8`. Root `v0.4.3` and `v0.1.1` releases for `adkgo`, `agui`, `anthropic`, `cel`, `docker`, `eino`, `mcp`, and `openai` published at `f355fb8` and passed fresh public Go proxy consumer builds; publication evidence landed in `71b12d2`. [Release and consumer evidence](../../docs/design/review-2026-11-30-final-grill-findings.md#release-evidence).
 
+Root `v0.4.4` published at `c45305f` and root `v0.4.5` at `d7b645f`, both on 2026-12-03. `v0.4.4` carries the post-`v0.4.3` review fixes `03d45f6`, `a1d5e51`, `bbfee85`, `4c79fa2` and `4447068`, with their changelog recorded at `1941670`; `v0.4.5` carries `51ff6a9` (checkpoint budget and completion hooks restored across recovery, resumed runs tracked so cancellation reaches the active lease holder), matching `openspec/changes/archive/2026-12-03-cancel-active-resumes`. Neither release is owned by a change package row; `repair-release-docs-drift` reconciles the docs, pin tables and publication history to both.
+
+## Grill 4 implementation order
+
+All twelve changes are proposed. Integrate changes from left to right within each row.
+
+| Order | Changes | Exit witness |
+|---|---|---|
+| 1 | `repair-openai-stream-wire`, `repair-structured-extraction` | Wire fixtures deliver usage, refusal and cancellation. Extraction validates constrained output and tool arguments across repairs. |
+| 2 | `repair-routing-breaker-hedge`, `repair-telemetry-and-eval-bounds`, `repair-long-lived-retention` | Routed attempts respect endpoint admission. Spans close on early exits. Repeated sessions and closed stacks release their tracking state. |
+| 3 | `add-run-token-budget`, `govern-recipe-calls` | One invocation charges each measured attempt once. Repairs and successors observe the same limits and telemetry. |
+| 4 | `typed-eval-cases`, `add-embedding-port`, `add-speech-ports`, `bump-eino-adapter` | Legacy datasets retain their hashes. Provider fixtures verify provenance, bounds and classified errors. The isolated Eino module passes conformance. |
+| 5 | `repair-release-docs-drift` | Reconcile docs and adapter pins with the integrated tree. Verify published versions through a fresh consumer. |
+
+Serialize edits to the OpenAI adapter, model capability, pricing and release tables. Rebase deltas on integrated requirements before sync. Register new scenario IDs and regenerate the types index when each contract lands.
+
+Root release `v0.4.6` is the root the order-4 adapter tags pin. No change package cuts it: the one integration writer who admits the shared packets (changelog, scenario registry, generated types index) cuts root `v0.4.6` after the order-3 root changes and the order-4 root-facing packets integrate, before the first order-4 adapter tag. Every release task that says "release `adapter/<name>` after the root module" (`add-embedding-port` 4.1, `add-speech-ports` 5.1, `bump-eino-adapter` 3.1) pins that release; `repair-release-docs-drift` task 1.1 then confirms the published root by the GitHub release, peeled annotated tag and module-proxy metadata, and its pin-table tasks reconcile to it.
+
 `repair-telemetry-and-eval-bounds` is archived at `openspec/changes/archive/2026-12-08-repair-telemetry-and-eval-bounds`, with ADR-0242 and the synced `telemetry` and `release` specs. The chat span ends once on every model-call exit, the run identity forwards gauge observations through the decorator chain to the sink that supports them, `Online.Shutdown` returns at its deadline and counts an unacknowledged record as unresolved instead of delivered or retried, and judge score parsing ignores list numbering. Ten scenarios are registered. `task spec` exits 0 with `missing_in_scope=0` under the disposable live engines, and `task lint` and `task test` pass on the final tree.
 
 `bump-eino-adapter` is archived at `openspec/changes/archive/2026-12-10-bump-eino-adapter`, with ADR-0247 accepted and the synced `runtime` and `model` specs. The eino pin moves from v0.9.1 to v0.9.23 and `NewForeignModel` bridges an eino chat model as a governed `types.Model` under the fixed-credential exception to the provider-keys rule. Eleven scenarios are registered and their exact subtests pass in the adapter module; the module short suite, lint, the bridge race sweep and the eino API comparison against `adapter/eino/v0.1.1` are green. Tasks 1.3 and 3.1 stay unchecked with their exact unblock condition: the isolated published-dependency verification and the adapter patch release wait on root `v0.4.6` publication and the verifier's expected-root move, because committed adapter tests already use root surface no published root carries.

@@ -100,7 +100,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 
 Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 
-Capability freeze: no new capability specs until M0 ships; candidates go to `docs/backlog.md` (ADR-0098).
+New capability specs require an approved proposal. Record candidates in the [backlog](backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](adr/0244-embedding-port.md)).
 
 <!-- scenario-exceptions:begin -->
 Total: 1110 scenarios in `openspec/scenarios.json`.

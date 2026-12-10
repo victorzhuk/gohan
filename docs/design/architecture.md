@@ -79,7 +79,7 @@ The canonical chain is the `chains` requirement *Canonical chain* (`openspec/spe
 >
 > Contract constants a spec prescribes directly (`stores.LeaseTTL`, `HeartbeatEvery`, `ReaperEvery`, `MaxPendingSignals`, `InlineBlobBytes`, `types.MaxToolArgsBytes`, the session-index page bounds) belong to their ports and are not policy defaults.
 
-New capabilities are frozen until M0 ships; later grill rounds append to `docs/backlog.md`.
+New capability specs require an approved proposal. Record candidates in the [backlog](../backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](../adr/0244-embedding-port.md)).
 
 ### 4.2b Governed native construction
 
@@ -255,25 +255,27 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 
 | Adapter | `go.mod` pin | Verifier-required root | Verifier status |
 |---|---|---|---|
-| `adapter/adkgo` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/adkgo` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/agui` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/anthropic` | `v0.4.2` | `v0.4.2` | eligible |
+| `adapter/anthropic` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/cel` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/docker` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/e2b` | `v0.2.0` | `v0.2.0` | blocked: needs a live E2B cloud credential (`E2B_API_KEY`) and network transport |
-| `adapter/eino` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/eino` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/httpapi` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/jev` | `v0.4.1` | `v0.4.1` | eligible (offline fixtures) |
 | `adapter/langfuse` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/lispico` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/mcp` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/openai` | `v0.4.2` | `v0.4.2` | eligible |
+| `adapter/openai` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/openfeature` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/otel` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/postgres` | `v0.4.5` | `v0.4.5` | pending: isolated `TestMigrations` timed out after 10 minutes in hosted CI |
 | `adapter/redis` | `v0.4.1` | `v0.4.1` | eligible |
 
 A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.
+
+The OpenAI row describes the checkout. The published `adapter/openai/v0.1.1` [manifest](https://proxy.golang.org/github.com/victorzhuk/gohan/adapter/openai/@v/v0.1.1.mod) requires root `v0.4.2`. That release lacks the stream wire repair, streamed tool-call and usage validation, and rejection of invalid rate-limit reset delays.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 
@@ -292,7 +294,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The published root is `v0.4.3`. Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
+- The latest published root is [`v0.4.6`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.6). Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
 - `task adapters:verify` checks published dependencies, builds and requires passing conformance events from isolated copies with `GOWORK=off`. CI's `release-verify` job provisions Docker fixtures for the sandbox and store conformance. The task creates no tag or publication. Workspace replacements cannot satisfy it.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.

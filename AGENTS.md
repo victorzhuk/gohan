@@ -20,7 +20,8 @@ The archived monolith `docs/archive/gohan-spec-v0.13.md` is history, not a sourc
 - **Types index**: after editing any spec run `task spec:types`; it fails on duplicate or undefined identifiers.
 - **Changes**: work is organised as OpenSpec changes under `openspec/changes/<name>/` (`proposal.md`, `design.md`, `tasks.md`). A task is done when its listed scenario IDs pass, `task lint`, `task spec` (types index, ledger, then the `M4` gate) and `task test` (`-short`) are green. CI runs the same nineteen legs under the race detector through `task test:race`.
 - **Compatibility**: `docs/design/compatibility.md` — ports are frozen at v1 and grow only through optional interfaces; handles may grow; `task api:check` gates releases.
-- **Spec edits** require an ADR under `docs/adr/` (next number) and a regenerated `docs/design/types.md`; capability additions are frozen until M0 ships (`docs/backlog.md`).
+- **Spec edits** require an ADR under `docs/adr/` (next number) and a regenerated `docs/design/types.md`.
+- **New capability specs** require an approved proposal. Record candidates in the [backlog](docs/backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](docs/adr/0244-embedding-port.md)).
 - **Code conventions**: Go 1.27.4 (`docs/design/go-baseline.md`), `log/slog` only, functional options, small interfaces, `errors.AsType`, no comments except *why* (and `// Deprecated:`), short error wraps (`"create user: %w"`), Conventional Commits. Never reference AI tooling, rule names or spec IDs in code or commit messages; scenario IDs appear only as subtest names.
 
 ## Commands
