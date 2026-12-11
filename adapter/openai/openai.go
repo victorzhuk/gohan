@@ -28,6 +28,8 @@ type Config struct {
 	// PriorityField names the top-level request field that carries
 	// Options.Priority; empty disables priority encoding.
 	PriorityField string
+	// UnaryOnly selects one tool-free JSON completion per Generate call.
+	UnaryOnly bool
 	// MaxTokensField selects the wire key that carries Options.MaxTokens:
 	// empty means max_tokens, and max_completion_tokens is the only other
 	// accepted name.
@@ -52,6 +54,7 @@ type Provider struct {
 	keys           types.ProviderKeySource
 	affinityHeader string
 	priorityField  string
+	unaryOnly      bool
 	maxTokensField string
 	now            func() time.Time
 }
@@ -60,7 +63,10 @@ type Provider struct {
 // profile fails construction, never a Generate.
 func New(cfg Config) (*Provider, error) {
 	p := cfg.Profile
-	if !p.Caps.Streaming {
+	if cfg.UnaryOnly && (p.Caps.Streaming || p.Caps.Tools || p.Caps.Constrained) {
+		return nil, fmt.Errorf("profile %q must disable streaming, tools and constrained output in unary mode", p.Name)
+	}
+	if !cfg.UnaryOnly && !p.Caps.Streaming {
 		return nil, fmt.Errorf("profile %q does not declare streaming", p.Name)
 	}
 	for _, kind := range modelledKinds {
@@ -97,6 +103,7 @@ func New(cfg Config) (*Provider, error) {
 		keys:           cfg.Keys,
 		affinityHeader: cfg.AffinityHeader,
 		priorityField:  cfg.PriorityField,
+		unaryOnly:      cfg.UnaryOnly,
 		maxTokensField: maxTokensField,
 		now:            now,
 	}, nil
@@ -176,6 +183,12 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 			})
 			return
 		}
+		if p.unaryOnly && usesTools(req) {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class: types.ClassPermanent, Provider: p.profile.Name, Code: "unary_tools_unsupported",
+			})
+			return
+		}
 		body, err := p.assembleBody(ctx, req)
 		if err != nil {
 			var modelErr *types.ModelError
@@ -246,6 +259,10 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 				return
 			}
 			yield(types.ModelChunk{}, p.mapResponseError(resp))
+			return
+		}
+		if p.unaryOnly {
+			p.unary(ctx, resp.Body, req, cred.ID, yield)
 			return
 		}
 		p.stream(ctx, resp, req, cred.ID, yield)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"net/http"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -24,6 +25,7 @@ type policy struct {
 	backoff       time.Duration
 	maxBackoff    time.Duration
 	providerDelay bool
+	retryHTTP429  bool
 }
 
 type Option func(*policy)
@@ -49,6 +51,12 @@ func WithMaxBackoff(d time.Duration) Option {
 // option the exponential schedule ignores error metadata.
 func WithProviderDelay() Option {
 	return func(p *policy) { p.providerDelay = true }
+}
+
+// WithHTTP429Retry makes a response classified as rate limited at HTTP 429
+// eligible for same-endpoint retry. In-stream and non-429 quotas still fail over.
+func WithHTTP429Retry() Option {
+	return func(p *policy) { p.retryHTTP429 = true }
 }
 
 // Exponential retries transient failures with exponential backoff. With
@@ -130,7 +138,7 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					if emitted {
 						chunks = 1
 					}
-					if !retryableBeforeFirstChunk(attemptErr, chunks) || attempt >= p.maxRetries {
+					if !retryableBeforeFirstChunk(attemptErr, chunks, p.retryHTTP429) || attempt >= p.maxRetries {
 						yield(errChunk, attemptErr)
 						return
 					}
@@ -177,12 +185,15 @@ func callerCanceled(ctx context.Context, err error) bool {
 	return errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))
 }
 
-// retryableBeforeFirstChunk holds the class table: only ClassTransient is
-// retried, and only when no chunk was emitted. ClassRateLimited never
-// retries on the same endpoint, so it surfaces at once.
-func retryableBeforeFirstChunk(err error, chunks int) bool {
+func retryableBeforeFirstChunk(err error, chunks int, retryHTTP429 bool) bool {
 	if chunks > 0 {
 		return false
+	}
+	if retryHTTP429 {
+		if me, ok := errors.AsType[*types.ModelError](err); ok &&
+			me.Class == types.ClassRateLimited && me.Status == http.StatusTooManyRequests {
+			return true
+		}
 	}
 	e, ok := Eligible(err)
 	return ok && e.Retry

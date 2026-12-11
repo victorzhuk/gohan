@@ -1,4 +1,7 @@
 {
+  "chains.http-429-retry-opt-in": {"capability": "chains", "origin": "ADR-0251", "title": "configured HTTP 429 retry preserves other retry decisions"},
+  "model.openai-unary-completion": {"capability": "model", "origin": "ADR-0251", "title": "unary completion carries ordinary provider text and usage"},
+  "model.openai-unary-refusal": {"capability": "model", "origin": "ADR-0251", "title": "unary refusal withholds assistant text"},
   "stores.eviction-requires-session-read": {"capability": "stores", "origin": "ADR-0249", "title": "eviction requires the session read"},
   "stores.maintain-covers-runs-and-events": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "maintain covers runs and events"},
   "stores.maintain-isolates-retention": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "maintenance respects tenant cutoffs and holds"},

@@ -63,7 +63,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `assembly` | Context assembly | 3 |
 | `build` | Strategies and Build | 9 |
 | `cache` | Cache contract | 9 |
-| `chains` | Chains, prompts and Explain | 34 |
+| `chains` | Chains, prompts and Explain | 35 |
 | `context` | Context management | 49 |
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
@@ -76,7 +76,7 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
 | `limits` | Run limits and uncertainty | 30 |
 | `messages` | Messages and blocks | 18 |
-| `model` | Model and profiles | 110 |
+| `model` | Model and profiles | 112 |
 | `performance` | Harness performance budgets | 9 |
 | `permission` | Permission gate and approvals | 27 |
 | `recovery` | Crash recovery | 26 |
@@ -103,7 +103,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 New capability specs require an approved proposal. Record candidates in the [backlog](backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](adr/0244-embedding-port.md)).
 
 <!-- scenario-exceptions:begin -->
-Total: 1110 scenarios in `openspec/scenarios.json`.
+Total: 1113 scenarios in `openspec/scenarios.json`.
 
 9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
 

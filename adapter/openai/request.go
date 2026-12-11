@@ -23,6 +23,10 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
 	}
+	if p.unaryOnly {
+		body["stream"] = false
+		delete(body, "stream_options")
+	}
 	// messages stays untyped so the opaque compaction item can ride
 	// through as the provider sent it: json.RawMessage marshals
 	// byte-identically and is never pruned or rewritten.

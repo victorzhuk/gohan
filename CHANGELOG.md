@@ -18,6 +18,8 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 #### Added
 
+- `adapter/openai`: `Config.UnaryOnly` enables tool-free JSON completions.
+
 - `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
 - `adapter/openai`: `NewEmbedder` serves `/v1/embeddings` with order-preserving batch splitting, declared per-request item and token limits, dimensions selection, per-vector provenance from the served model, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
 - `adapter/openai`: `NewTranscriber` serves `/v1/audio/transcriptions` with `gpt-transcribe` declared, multipart audio upload from inline bytes or a caller-supplied blob reader, language and prompt hints, duration usage and serving-version provenance, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
@@ -45,6 +47,14 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
 - `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
 - `adapter/postgres`: retention sweeps preserve protected rows during partition upkeep. Run eviction and session cascades remove run events in the same transaction.
+
+## [0.4.7] - 2026-12-11
+
+### Root module
+
+#### Added
+
+- Added an opt-in same-endpoint retry for HTTP 429 responses before the first chunk.
 
 ## [0.4.6] - 2026-12-10
 

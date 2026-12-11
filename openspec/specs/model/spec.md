@@ -384,7 +384,7 @@ These obligations bind the adapter call path; the shared conformance suite that 
 
 Every `Model` implementation (`adapter/openai`, `adapter/anthropic`, gateways, `gohantest.ScriptedModel`) SHALL:
 
-1. **Errors.** Return failures as `*ModelError`, except caller cancellation. The OpenAI and Anthropic adapters surface caller cancellation as `context.Cause`, never as a classified `*ModelError`. Mapping: HTTP 429 and provider quota codes → `ClassRateLimited` with `RetryAfter` parsed from `Retry-After` / `x-ratelimit-reset-*` when present; 5xx, connection errors, `Connect`/`FirstChunk` timeouts → `ClassTransient`; context-length errors → `ClassContextOverflow`; safety refusals at the request level → `ClassContentPolicy`; model-retired/not-found → `ClassDeprecated`; 401/403 → `ClassAuth`; 400 and everything else → `ClassPermanent`; a `Usage.ModelVersion` that differs from `Profile.Version` on a profile with `Caps.StrictVersion` → `ClassVersionDrift`. `RetryAfter` rides on the error so the transport can send `Retry-After`; the chain never retries `ClassRateLimited` on the same endpoint, so `retry.RetryAfter` does not apply to it (`chains`).
+1. **Errors.** Return failures as `*ModelError`, except caller cancellation. The OpenAI and Anthropic adapters surface caller cancellation as `context.Cause`, never as a classified `*ModelError`. Mapping: HTTP 429 and provider quota codes → `ClassRateLimited` with `RetryAfter` parsed from `Retry-After` / `x-ratelimit-reset-*` when present; 5xx, connection errors, `Connect`/`FirstChunk` timeouts → `ClassTransient`; context-length errors → `ClassContextOverflow`; safety refusals at the request level → `ClassContentPolicy`; model-retired/not-found → `ClassDeprecated`; 401/403 → `ClassAuth`; 400 and everything else → `ClassPermanent`; a `Usage.ModelVersion` that differs from `Profile.Version` on a profile with `Caps.StrictVersion` → `ClassVersionDrift`. `RetryAfter` rides on the error for the transport to expose. The default chain fails over for `ClassRateLimited`. The explicitly configured HTTP 429 retry policy may instead wait before retrying (`chains`).
 2. **Fidelity.** Declare `Caps.Fidelity` for every `BlockKind` the adapter may receive; `KindText`, `KindToolUse`, `KindToolResult` default to `Preserved`, all other kinds must be declared explicitly. `Build` fails when a flow can produce a kind the profile leaves undeclared. `Degraded` conversions are deterministic and documented per adapter.
 3. **Cache.** `CacheNone`: `CacheBreak` blocks are dropped. `CacheAuto`: provider-side prefix caching, `CacheBreak` dropped, `Usage.CachedInputTokens` filled from the provider's usage. `CacheExplicit`: the first `Caps.CacheBreakpoints` `CacheBreak`s map to provider cache markers in order, later ones are dropped with `gohan.cache.breakpoints_dropped`; cache-write tokens are reported in `Usage.CacheWriteTokens`.
 4. **Structured output.** `ResponseSchema` on a profile without `Caps.Constrained` is a `ClassPermanent` `ModelError` at call time; adapters never silently ignore a schema. `std/structured.ToolSchema` is the app-side fallback the strategy resolver picks at `Build`.
@@ -420,7 +420,7 @@ ID: `model.status-to-class`
 #### Scenario: retry-after parsed
 ID: `model.retry-after-parsed`
 - WHEN a 429 carries `Retry-After: 7`
-- THEN `ModelError.RetryAfter == 7s`; `ClassRateLimited` is never retried on the same endpoint, so the request fails over at once and, when every endpoint is exhausted, the value is returned to the client as `Retry-After`
+- THEN `ModelError.RetryAfter == 7s`. The default chain fails over at once and returns the value as `Retry-After` when every endpoint is exhausted.
 
 #### Scenario: undeclared fidelity fails build
 ID: `model.undeclared-fidelity`
@@ -480,11 +480,11 @@ ID: `model.caller-cancel-entry-and-cause`
 
 ### Requirement: OpenAI streaming request wire
 
-Every OpenAI chat-completions request MUST carry `"stream": true` and `stream_options: {"include_usage": true}`. `stream_options` is governed. `types.GovernedModelOptionKeys` keeps its signature. Membership uses `types.IsGovernedModelOptionKey`. Both keys are sent to every OpenAI-compatible endpoint the adapter serves; an endpoint that rejects either key is not supported.
+Every streaming OpenAI chat-completions request MUST carry `"stream": true` and `stream_options: {"include_usage": true}`. `stream_options` is governed. `types.GovernedModelOptionKeys` keeps its signature. Membership uses `types.IsGovernedModelOptionKey`. Both keys are sent on the streaming path.
 
 #### Scenario: request asks for a stream with usage
 ID: `model.openai-stream-request-fields`
-- **WHEN** the adapter assembles any chat-completions request
+- **WHEN** the adapter assembles a streaming chat-completions request
 - **THEN** the body carries `"stream": true` and `stream_options: {"include_usage": true}` for a native OpenAI profile and for a gateway profile that declares no extra caps
 - **AND** a static `Extra` naming either key fails `Build` with `types.ErrExtraGovernedKey`, and a dynamic `Extra` naming either key returns `ClassPermanent` before transport
 
@@ -502,6 +502,20 @@ ID: `model.openai-stream-usage-reported`
 ID: `model.openai-stream-usage-zero`
 - **WHEN** the final frames carry a usage block with every detail field, a block with only `prompt_tokens` and `completion_tokens`, a block with nonzero input and zero output, an all-zero block, or a nonzero report followed by a trailing all-zero block
 - **THEN** the first three are reported as served, absent detail fields stay zero and are not estimated, the all-zero block is treated as absent so the estimator fills `Usage` with `Estimated` true, and a trailing all-zero block leaves the earlier nonzero report in place
+
+### Requirement: Tool-free OpenAI unary completion
+
+The OpenAI adapter SHALL offer an explicit `Config.UnaryOnly` mode for profiles without streaming, tool or constrained-output capabilities. Unary requests MUST set `stream` to false and omit `stream_options`. The adapter MUST refuse tool specifications and tool history before transport. It MUST bound each JSON response to 8 MiB and preserve typed provider errors, cancellation, reported usage and the served model. A refusal MUST yield only a refusal terminal chunk.
+
+#### Scenario: unary completion carries ordinary provider text and usage
+ID: `model.openai-unary-completion`
+- **WHEN** a caller uses the unary profile for a tool-free request
+- **THEN** the adapter requests one JSON completion, emits the result and reported usage, and refuses a request with tools before transport
+
+#### Scenario: unary refusal withholds assistant text
+ID: `model.openai-unary-refusal`
+- **WHEN** a unary completion reports a refusal with assistant content
+- **THEN** the adapter emits a refusal terminal chunk without the content
 
 ### Requirement: OpenAI stream terminal frames
 
