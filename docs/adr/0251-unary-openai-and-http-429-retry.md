@@ -14,4 +14,6 @@ Expose an opt-in for same-endpoint retry when the provider classifies the failur
 
 ## Consequences
 
+Negative token totals or details are ignored on both OpenAI request paths. An earlier valid streaming report is preserved. Usage is estimated when the provider supplies no valid report.
+
 Clients choose unary or streaming when constructing the OpenAI profile. A caller that wants one total attempt count across retries and fallbacks admits each provider call against its own operation budget. Existing clients retain the same stream wire format and rate-limit policy.

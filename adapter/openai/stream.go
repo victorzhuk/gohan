@@ -35,6 +35,16 @@ type wireUsage struct {
 	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
+func (u *wireUsage) reported() bool {
+	if u == nil || u.PromptTokens < 0 || u.CompletionTokens < 0 || u.CacheWriteTokens < 0 {
+		return false
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens < 0 {
+		return false
+	}
+	return u.PromptTokens != 0 || u.CompletionTokens != 0
+}
+
 type wireChunk struct {
 	Model   string `json:"model"`
 	Choices []struct {
@@ -148,10 +158,10 @@ func (r *streamRun) reportCancel() bool {
 	return false
 }
 
-// reportUsage keeps the last wire report whose total is nonzero: an
-// all-zero block counts as absent and never replaces an earlier report.
+// reportUsage keeps the last valid nonzero report so absent or malformed
+// trailing blocks cannot erase measured usage.
 func (r *streamRun) reportUsage(u *wireUsage) {
-	if u == nil || (u.PromptTokens == 0 && u.CompletionTokens == 0) {
+	if !u.reported() {
 		return
 	}
 	r.wire = u
@@ -522,7 +532,7 @@ func (r *streamRun) reportedUsage() *types.Usage {
 // usage leaves the report to the estimate rule: a zero report never
 // reaches the accounting.
 func (p *Provider) usageFrom(wire *wireUsage, keyID, version string) *types.Usage {
-	if wire == nil || (wire.PromptTokens == 0 && wire.CompletionTokens == 0) {
+	if !wire.reported() {
 		return nil
 	}
 	use := &types.Usage{

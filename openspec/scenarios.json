@@ -1,4 +1,5 @@
 {
+  "model.openai-negative-usage-estimated": {"capability": "model", "origin": "ADR-0251", "title": "negative OpenAI usage falls back to estimated accounting"},
   "chains.http-429-retry-opt-in": {"capability": "chains", "origin": "ADR-0251", "title": "configured HTTP 429 retry preserves other retry decisions"},
   "model.openai-unary-completion": {"capability": "model", "origin": "ADR-0251", "title": "unary completion carries ordinary provider text and usage"},
   "model.openai-unary-refusal": {"capability": "model", "origin": "ADR-0251", "title": "unary refusal withholds assistant text"},

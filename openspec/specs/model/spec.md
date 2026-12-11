@@ -517,6 +517,15 @@ ID: `model.openai-unary-refusal`
 - **WHEN** a unary completion reports a refusal with assistant content
 - **THEN** the adapter emits a refusal terminal chunk without the content
 
+### Requirement: Malformed OpenAI usage
+
+The OpenAI adapter SHALL treat any usage block with a negative input, output, cached input, or cache-write token count as absent. A malformed trailing block MUST preserve the earlier valid report. Clean completions with no valid report MUST use estimated accounting.
+
+#### Scenario: negative OpenAI usage falls back to estimated accounting
+ID: `model.openai-negative-usage-estimated`
+- **WHEN** a unary or streaming response reports negative token counts or a stream ends with a malformed usage block after a valid report
+- **THEN** the adapter estimates usage when every report is invalid and preserves any earlier valid report
+
 ### Requirement: OpenAI stream terminal frames
 
 An in-stream `error` frame MUST fail the stream once with the class the adapter's code table gives its code, or its type when the code is absent; an unrecognized frame stays `ClassTransient`. A `delta.refusal` MUST stage `FinishRefusal`; a later finish reason MUST NOT override it and pending tool arguments MUST NOT execute. Usage MUST be taken from the wire when the provider reports a nonzero total.

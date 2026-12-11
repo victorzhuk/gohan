@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -433,45 +434,47 @@ func TestBudget(t *testing.T) {
 
 	t.Run("closure settles per policy", func(t *testing.T) {
 		t.Run("close unscored", func(t *testing.T) {
-			gate := make(chan struct{})
-			m := &gateJudgeModel{gate: gate, entered: make(chan struct{})}
-			rec := &settleSink{settled: make(chan struct{}, 1)}
-			eng, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
-				WithRedactor(passRedactor{}, types.RedactionPolicy{}))
-			if err != nil {
-				t.Fatalf("NewOnline: %v", err)
-			}
-			eng.Closure = CloseUnscored
-			eng.Limits = OnlineLimits{Workers: 1, JobDeadline: time.Hour}
+			synctest.Test(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				m := &gateJudgeModel{gate: gate, entered: make(chan struct{})}
+				rec := &settleSink{settled: make(chan struct{}, 1)}
+				eng, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
+					WithRedactor(passRedactor{}, types.RedactionPolicy{}))
+				if err != nil {
+					t.Fatalf("NewOnline: %v", err)
+				}
+				eng.Closure = CloseUnscored
+				eng.Limits = OnlineLimits{Workers: 1, JobDeadline: time.Second}
 
-			if err := eng.Evaluate(context.Background(), evalCompletion("c0")); err != nil {
-				t.Fatalf("Evaluate: %v", err)
-			}
-			<-m.entered
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			if err := eng.Shutdown(ctx); err != nil {
-				t.Fatalf("Shutdown: %v", err)
-			}
-			if live := liveWorkers(eng); live != 0 {
-				t.Fatalf("live workers after Shutdown = %d, want 0", live)
-			}
-			recs := rec.snapshot()
-			if len(recs) != 1 {
-				t.Fatalf("settled records = %d, want the owned job settled as unscored/timeout", len(recs))
-			}
-			results := recs[0].Eval.Results
-			if len(results) != 1 || results[0].Status != types.EvalUnscored || results[0].ErrorCategory != types.EvalErrTimeout {
-				t.Fatalf("results = %+v, want unscored/timeout under CloseUnscored", results)
-			}
-			// The engine stays shut down: post-closure offers are drained.
-			before := eng.Rates().Skipped
-			if err := eng.Evaluate(context.Background(), evalCompletion("c1")); err != nil {
-				t.Fatalf("post-shutdown Evaluate: %v", err)
-			}
-			if after := eng.Rates().Skipped; after != before+1 {
-				t.Fatalf("skipped after post-shutdown offer = %d, want %d+1 (drained)", after, before)
-			}
+				if err := eng.Evaluate(context.Background(), evalCompletion("c0")); err != nil {
+					t.Fatalf("Evaluate: %v", err)
+				}
+				<-m.entered
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				if err := eng.Shutdown(ctx); err != nil {
+					t.Fatalf("Shutdown: %v", err)
+				}
+				if live := liveWorkers(eng); live != 0 {
+					t.Fatalf("live workers after Shutdown = %d, want 0", live)
+				}
+				recs := rec.snapshot()
+				if len(recs) != 1 {
+					t.Fatalf("settled records = %d, want the owned job settled as unscored/timeout", len(recs))
+				}
+				results := recs[0].Eval.Results
+				if len(results) != 1 || results[0].Status != types.EvalUnscored || results[0].ErrorCategory != types.EvalErrTimeout {
+					t.Fatalf("results = %+v, want unscored/timeout under CloseUnscored", results)
+				}
+				// The engine stays shut down: post-closure offers are drained.
+				before := eng.Rates().Skipped
+				if err := eng.Evaluate(context.Background(), evalCompletion("c1")); err != nil {
+					t.Fatalf("post-shutdown Evaluate: %v", err)
+				}
+				if after := eng.Rates().Skipped; after != before+1 {
+					t.Fatalf("skipped after post-shutdown offer = %d, want %d+1 (drained)", after, before)
+				}
+			})
 		})
 
 		t.Run("close skipped", func(t *testing.T) {
