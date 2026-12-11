@@ -34,6 +34,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 #### Fixed
 
 - `adapter/openai`: ignore negative reported token counts and preserve earlier valid stream usage.
+- `adapter/adkgo` and `adapter/httpapi`: use the security-fixed x/net v0.64.0 dependency.
 - `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities.
 - `adapter/openai`: every chat-completions request sets `stream: true` and `stream_options.include_usage: true`, including requests to gateways.
 - `adapter/openai`: in-stream errors are classified by provider code or type and retain the provider message.
