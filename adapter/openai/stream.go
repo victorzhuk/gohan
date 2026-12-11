@@ -26,6 +26,16 @@ type wireToolCallDelta struct {
 	} `json:"function"`
 }
 
+type streamUsageObserverKey struct{}
+
+// WithStreamUsageObserver reports normalized provider token counts when a stream
+// reads them. The callback runs synchronously before yielding that frame's
+// deltas. Reports are snapshots and must not be summed or treated as completion.
+// Terminal chunks and cancellation errors retain their ordinary semantics.
+func WithStreamUsageObserver(ctx context.Context, observe func(types.Usage)) context.Context {
+	return context.WithValue(ctx, streamUsageObserverKey{}, observe)
+}
+
 type wireUsage struct {
 	PromptTokens        int `json:"prompt_tokens"`
 	CompletionTokens    int `json:"completion_tokens"`
@@ -129,6 +139,7 @@ type streamRun struct {
 	yield    func(types.ModelChunk, error) bool
 	ctx      context.Context
 	forced   bool
+	observe  func(types.Usage)
 
 	served    string
 	finish    string
@@ -165,6 +176,9 @@ func (r *streamRun) reportUsage(u *wireUsage) {
 		return
 	}
 	r.wire = u
+	if r.observe != nil && !r.canceled() {
+		r.observe(*r.reportedUsage())
+	}
 }
 
 // stage records a recognized finish reason and defers the commit to
@@ -206,6 +220,7 @@ func (r *streamRun) commit(done bool) bool {
 // Generate owns and closes the response body; stream returns at the first
 // refusal and yields nothing after a terminal error.
 func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.ModelRequest, keyID string, yield func(types.ModelChunk, error) bool) {
+	observe, _ := ctx.Value(streamUsageObserverKey{}).(func(types.Usage))
 	run := &streamRun{
 		provider: p,
 		req:      req,
@@ -213,6 +228,7 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 		yield:    yield,
 		ctx:      ctx,
 		forced:   p.forcedSchema(req),
+		observe:  observe,
 		pending:  map[int]*toolCall{},
 	}
 	for frame, err := range sse.Frames(resp.Body) {
@@ -250,10 +266,10 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 				finish = *choice.FinishReason
 			}
 		}
+		run.reportUsage(chunk.Usage)
 		if !run.consume(chunk) {
 			return
 		}
-		run.reportUsage(chunk.Usage)
 		if finish != "" && !run.stage(finish) {
 			return
 		}

@@ -19,6 +19,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 #### Added
 
 - `adapter/openai`: `Config.UnaryOnly` enables tool-free JSON completions.
+- `adapter/openai`: `WithStreamUsageObserver` exposes reported stream token counts before the terminal chunk.
 
 - `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
 - `adapter/openai`: `NewEmbedder` serves `/v1/embeddings` with order-preserving batch splitting, declared per-request item and token limits, dimensions selection, per-vector provenance from the served model, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
