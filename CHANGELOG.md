@@ -8,7 +8,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 #### Fixed
 
-- Updated the install and upgrade docs for root `v0.4.6`.
+- Updated the install, compatibility and adapter release docs for root `v0.4.7` and the published adapter releases.
 
 ### Integrations (separate modules)
 
@@ -31,6 +31,11 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/eino`: raised the eino pin from v0.9.1 to v0.9.23.
 - `adapter/openai/v0.1.2` published; requires root `v0.4.6`.
 - [`adapter/eino/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/eino/v0.1.2) published; requires root `v0.4.6`.
+- [`adapter/openai/v0.1.3`](https://github.com/victorzhuk/gohan/releases/tag/adapter/openai/v0.1.3) and [`adapter/openai/v0.1.4`](https://github.com/victorzhuk/gohan/releases/tag/adapter/openai/v0.1.4) published; require root `v0.4.6`.
+- [`adapter/anthropic/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/anthropic/v0.1.2) published; requires root `v0.4.6`.
+- [`adapter/adkgo/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/adkgo/v0.1.2) published; requires root `v0.4.6`.
+- [`adapter/httpapi/v0.1.1`](https://github.com/victorzhuk/gohan/releases/tag/adapter/httpapi/v0.1.1) published; requires root `v0.4.1`.
+- [`adapter/mcp/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/mcp/v0.1.2) published; requires root `v0.4.1`.
 
 #### Fixed
 
@@ -582,7 +587,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.6...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/victorzhuk/gohan/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/victorzhuk/gohan/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/victorzhuk/gohan/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/victorzhuk/gohan/compare/v0.4.3...v0.4.4

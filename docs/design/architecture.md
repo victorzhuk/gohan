@@ -275,7 +275,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 
 A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.
 
-The OpenAI row describes the checkout. The published `adapter/openai/v0.1.2` [manifest](https://proxy.golang.org/github.com/victorzhuk/gohan/adapter/openai/@v/v0.1.2.mod) also requires root `v0.4.6`.
+The OpenAI row describes the checkout. The published `adapter/openai/v0.1.4` [manifest](https://proxy.golang.org/github.com/victorzhuk/gohan/adapter/openai/@v/v0.1.4.mod) also requires root `v0.4.6`.
 
 Telemetry export keeps records, including evaluation signals, and destination, sink and optional lifecycle ports in `core/types`. `std/telemetry` owns bounded delivery and admission policy; `adapter/otel` translates SDK signals. `otel.New` borrows caller-owned providers, while `otel.NewExportPipeline` owns its providers and exposes flush and shutdown (ADR-0174). The opt-in durable local spool in `std/telemetry` owns delivery without wrapping `Pipeline` (ADR-0175). On Linux local filesystems it uses exclusive flock ownership, syncs before durable acknowledgement, delivers at least once with per-destination durable cursors, and supports crash-safe subject erasure. `adapter/otel` reaches it through `SpoolSink`, which promises bounded admission only; critical callers use explicit `Append`.
 
@@ -294,7 +294,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The latest published root is [`v0.4.6`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.6). Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
+- The latest published root is [`v0.4.7`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.7). Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
 - `task adapters:verify` checks published dependencies, builds and requires passing conformance events from isolated copies with `GOWORK=off`. CI's `release-verify` job provisions Docker fixtures for the sandbox and store conformance. The task creates no tag or publication. Workspace replacements cannot satisfy it.
 - `task examples:test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.
