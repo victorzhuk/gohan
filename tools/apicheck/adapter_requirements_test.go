@@ -27,7 +27,7 @@ var expectedRootVersions = map[string]string{
 	"eino":      "v0.4.6",
 	"openai":    "v0.4.6",
 	"otel":      "v0.4.1",
-	"postgres":  "v0.4.7",
+	"postgres":  "v0.4.8",
 }
 
 func TestAdapterPublishedRequirements(t *testing.T) {

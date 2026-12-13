@@ -17,15 +17,15 @@
 
 ## Install
 
-Install root `v0.4.7` from an existing Go module.
+Install root `v0.4.8` from an existing Go module.
 
 ```sh
-go get github.com/victorzhuk/gohan/core@v0.4.7
+go get github.com/victorzhuk/gohan/core@v0.4.8
 ```
 
 Import `github.com/victorzhuk/gohan/core` for the framework and `github.com/victorzhuk/gohan/std` for defaults. Optional integrations are separate modules with independent versions. The root release does not publish them.
 
-Before v1, breaking changes are possible. See the [v0.4.7 release notes](CHANGELOG.md#047---2026-12-11), [v0.4.6 migration notes](CHANGELOG.md#046---2026-12-10), [v0.4.5 release notes](CHANGELOG.md#045---2026-12-03), [v0.4.4 release notes](CHANGELOG.md#044---2026-12-03), [v0.4.3 migration notes](CHANGELOG.md#043---2026-12-01), [v0.4.2 migration notes](CHANGELOG.md#042---2026-11-30), [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
+Before v1, breaking changes are possible. See the [v0.4.8 release notes](CHANGELOG.md#048---2026-12-13), [v0.4.7 release notes](CHANGELOG.md#047---2026-12-11), [v0.4.6 migration notes](CHANGELOG.md#046---2026-12-10), [v0.4.5 release notes](CHANGELOG.md#045---2026-12-03), [v0.4.4 release notes](CHANGELOG.md#044---2026-12-03), [v0.4.3 migration notes](CHANGELOG.md#043---2026-12-01), [v0.4.2 migration notes](CHANGELOG.md#042---2026-11-30), [v0.4.1 migration notes](CHANGELOG.md#041---2026-11-29), [v0.4.0 migration notes](CHANGELOG.md#040---2026-11-28), and [compatibility policy](docs/design/compatibility.md).
 
 - [Quickstart](#quickstart)
 - [What is implemented](#what-is-implemented)
@@ -70,7 +70,7 @@ No adapter module remains planned: all listed adapters are on disk. Release stat
 
 `go.work` contains the root module, 17 adapter modules and `examples/`. Core and std are in the root module and have only standard-library dependencies. Each adapter has its own module and third-party dependencies.
 
-The latest root release is [`v0.4.7`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.7). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
+The latest root release is [`v0.4.8`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.8). Adapter tags use their module-directory prefix and release independently. [Architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) tracks checkout pins and verifier status. Examples remain a development workspace consumer.
 
 These published adapter versions built in fresh modules using the public Go proxy. ADK Go, Anthropic, Eino and OpenAI require root `v0.4.6`, and the other listed releases require `v0.4.1`.
 

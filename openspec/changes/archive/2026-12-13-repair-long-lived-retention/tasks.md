@@ -44,4 +44,9 @@
 - [x] 9.5 Require `task lint`, `task test` and `task spec` with Docker and the disposable engines before closing this follow-up.
 - [x] 9.6 Verify tenant-specific Working retention and the store TTL for subject memory. Preserve fresh entries and versions, and count each expired entry once.
 - [x] 9.7 Check standalone PostgreSQL builds, full-tag test compilation and migration 12 with the published root.
-- [ ] 9.8 Verify integrated maintenance again after publishing the root with Working retention.
+- [x] 9.8 Verify integrated maintenance again after publishing the root with Working retention.
+
+## Evidence
+
+- Root `v0.4.8` published at `54604ded7119e1bb4130b7c767f5892f622eef51` on 2026-12-13 after `ci.yml` run `49115926689` passed all six required jobs (`spec` with `missing_in_scope=0`, `failed_legs=0`, `lint`, `test`, `security`, `api-check`, `release-verify`) and `release.yml` run `49117012410` succeeded. Public Go proxy `proxy.golang.org/github.com/victorzhuk/gohan/@v/v0.4.8.info` matches the commit and a fresh `GOWORK=off` consumer installed `github.com/victorzhuk/gohan/core@v0.4.8`.
+- `adapter/postgres` pinned `github.com/victorzhuk/gohan v0.4.8` (`go mod tidy -diff` clean). Standalone `GOWORK=off go -C adapter/postgres test -tags full -count=1 -timeout 8m -p 2 -parallel 2 -v -run '^(TestNotesRetention|TestNotesRetentionMigration|TestRetainedNotesSessionReuse|TestMaintain|TestRetention|TestSessionPurgeEligibility|TestPurgeWritesNoRecord)$' .` passed against PostgreSQL 16 (all 7 suites green).

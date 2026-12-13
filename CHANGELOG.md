@@ -34,7 +34,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 #### Fixed
 
 - `adapter/postgres`: migration 12 starts the retention clock for existing notes at migration time. Apply it before enabling Working-tier cleanup.
-- `adapter/postgres` now requires gohan `v0.4.7` so standalone builds resolve the store interfaces.
+- `adapter/postgres` now requires gohan `v0.4.8` so standalone builds resolve Working-tier note retention and maintenance.
 - `adapter/redis`: event expiry keeps paginated runs indexed by the oldest surviving event.
 - `adapter/anthropic`: truncated tool calls emit each argument fragment once.
 - `adapter/openai`: ignore negative reported token counts and preserve earlier valid stream usage.

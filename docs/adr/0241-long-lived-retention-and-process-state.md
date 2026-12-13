@@ -1,6 +1,6 @@
 # ADR-0241: Bound long-lived retention and stack process state
 
-Status: proposed
+Status: accepted
 
 ## Decision
 
