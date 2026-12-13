@@ -222,13 +222,13 @@ func (l *EventLog) Expire(ctx context.Context, olderThan time.Time) error {
 // sweep must visit. empty reports that the run retains nothing at all.
 func (l *EventLog) expireRun(ctx context.Context, runID string, cutoff int64) (oldest int64, empty bool, err error) {
 	start := "-"
+	kept := false
 	for {
 		entries, err := l.client.XRangeN(ctx, l.streamKey(runID), start, "+", eventReadPage).Result()
 		if err != nil {
 			return 0, false, fmt.Errorf("event expire: %w", err)
 		}
 		var drop []string
-		kept := false
 		for _, entry := range entries {
 			raw, err := entryField(entry, eventTimeField)
 			if err != nil {

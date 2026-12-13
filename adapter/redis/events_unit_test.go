@@ -3,12 +3,73 @@ package redis
 import (
 	"bytes"
 	"context"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
+
+type expiryPageClient struct {
+	goredis.UniversalClient
+	pages   map[string][]goredis.XMessage
+	cursors []string
+	dropped []string
+}
+
+func (c *expiryPageClient) XRangeN(_ context.Context, _, start, _ string, _ int64) *goredis.XMessageSliceCmd {
+	c.cursors = append(c.cursors, start)
+	return goredis.NewXMessageSliceCmdResult(c.pages[start], nil)
+}
+
+func (c *expiryPageClient) XDel(_ context.Context, _ string, ids ...string) *goredis.IntCmd {
+	c.dropped = append(c.dropped, ids...)
+	return goredis.NewIntResult(int64(len(ids)), nil)
+}
+
+func TestExpireRunKeepsOldestAcrossPages(t *testing.T) {
+	first := make([]goredis.XMessage, eventReadPage)
+	for i := range first {
+		first[i] = goredis.XMessage{
+			ID:     strconv.Itoa(i+1) + "-0",
+			Values: map[string]any{eventTimeField: "30"},
+		}
+	}
+	first[0].Values[eventTimeField] = "10"
+	first[1].Values[eventTimeField] = "20"
+	nextCursor := "(" + first[len(first)-1].ID
+
+	for _, tc := range []struct {
+		name string
+		next []goredis.XMessage
+	}{
+		{name: "empty trailing page"},
+		{name: "newer event on next page", next: []goredis.XMessage{{
+			ID: strconv.Itoa(eventReadPage+1) + "-0", Values: map[string]any{eventTimeField: "40"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &expiryPageClient{pages: map[string][]goredis.XMessage{"-": first, nextCursor: tc.next}}
+			log := NewEventLog(client)
+			oldest, empty, err := log.expireRun(t.Context(), "run-1", 15)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if empty || oldest != 20 {
+				t.Errorf("expireRun returned oldest=%d, empty=%t, want oldest=20, empty=false", oldest, empty)
+			}
+			if !slices.Equal(client.cursors, []string{"-", nextCursor}) {
+				t.Errorf("read cursors = %v, want [- %s]", client.cursors, nextCursor)
+			}
+			if !slices.Equal(client.dropped, []string{"1-0"}) {
+				t.Errorf("deleted IDs = %v, want [1-0]", client.dropped)
+			}
+		})
+	}
+}
 
 func TestEventRecordKindRoundTrip(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
