@@ -259,26 +259,36 @@ func TestHedgeGates(t *testing.T) {
 }
 
 func TestHedgeTimer(t *testing.T) {
-	t.Run("fires-after-latency-source-p90-clamped-to-floor", func(t *testing.T) {
-		slow := &fakeModel{name: "a", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
-			select {
-			case <-ctx.Done():
-			case <-time.After(2 * time.Second):
-				yield(types.ModelChunk{Kind: types.DeltaText, Delta: "slow"}, nil)
-			}
-		}}
-		fast := &fakeModel{name: "b"}
-		mw := New(HedgePolicy{Targets: hedgeTargets(slow, fast)},
-			WithLatency(func(string) time.Duration { return 20 * time.Millisecond }))
-		start := time.Now()
-		chunks, _ := callWith(t, mw, runCtx("r1"), types.ModelRequest{}, dispatchNext(slow.Generate, slow, fast))
-		if len(chunks) == 0 || chunks[0].Delta != "ok" {
-			t.Fatalf("winner = %v, want the fast endpoint's chunk", chunks)
-		}
-		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Fatalf("hedge fired after %v, want the 20ms P90 not the floor", elapsed)
-		}
-	})
+	for _, tt := range []struct {
+		name             string
+		primaryP90, want time.Duration
+	}{
+		{"primary P90", 2 * time.Second, 2 * time.Second},
+		{"primary P90 below floor", 20 * time.Millisecond, DefaultAfterFloor},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				primary := &fakeModel{name: "primary", gen: func(ctx context.Context, _ func(types.ModelChunk, error) bool) {
+					<-ctx.Done()
+				}}
+				backup := &fakeModel{name: "backup"}
+				mw := New(HedgePolicy{Targets: hedgeTargets(primary, backup)}, WithLatency(func(endpoint string) time.Duration {
+					if endpoint == primary.name {
+						return tt.primaryP90
+					}
+					return 3 * time.Second
+				}))
+				start := time.Now()
+				chunks, err := callWith(t, mw, runCtx("r1"), types.ModelRequest{}, dispatchNext(primary.Generate, backup))
+				if err != nil || len(chunks) != 1 || chunks[0].Delta != "ok" {
+					t.Fatalf("chunks = %v, err = %v, want the backup's chunk", chunks, err)
+				}
+				if elapsed := time.Since(start); elapsed != tt.want {
+					t.Fatalf("hedge fired after %v, want %v", elapsed, tt.want)
+				}
+			})
+		})
+	}
 	t.Run("floor-holds-without-source", func(t *testing.T) {
 		slow := &fakeModel{name: "a", gen: func(ctx context.Context, yield func(types.ModelChunk, error) bool) {
 			<-ctx.Done()

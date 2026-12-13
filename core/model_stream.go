@@ -156,8 +156,7 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 		go func() {
 			defer close(readerDone)
 			defer buf.close()
-			// A zero effective timeout means no timeout: the clock
-			// never arms, and a nil timer's channel never fires.
+			// Each phase arms its own positive timeout.
 			var timer *time.Timer
 			if firstChunk > 0 {
 				timer = time.NewTimer(firstChunk)
@@ -226,8 +225,12 @@ func (s *ModelStream) Generate(ctx context.Context, req types.ModelRequest) iter
 					}
 					// Held down through a blocked send so a full
 					// buffer cannot trip the idle clock.
-					if timer != nil {
-						timer.Reset(idle)
+					if idle > 0 {
+						if timer == nil {
+							timer = time.NewTimer(idle)
+						} else {
+							timer.Reset(idle)
+						}
 					}
 				}
 			}

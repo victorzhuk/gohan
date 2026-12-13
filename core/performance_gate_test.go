@@ -5,16 +5,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 // TestPerformanceGate drives tools/performance_gate.go against throwaway git
 // repositories, exercising the offline measure-and-compare path and the
-// identity-keyed verdict cache. Benchmarks use 1000 iterations per op where
-// allocation counts are judged so a stray runtime allocation cannot pollute
-// the exact per-op numbers; latency fixtures use few iterations of a sleep so
-// the chain-overhead gap dominates the frozen 20 µs budget deterministically.
+// identity-keyed verdict cache. The latency fixture reports a fixed duration
+// so runtime activity during a slow loop cannot skew the allocation samples.
 func TestPerformanceGate(t *testing.T) {
 	t.Run("performance.regression-gate", func(t *testing.T) {
 		fixture := benchFixtureRepo(t, "regress")
@@ -117,23 +116,11 @@ const fixtureBenchBase = `package benchfixture
 import (
 	"fmt"
 	"testing"
-	"time"
 )
 
 var sink int
 
 var zeroSample = %ZEROSAMPLE%
-
-var _ = time.Second
-
-// burnChain spins for d so the chain op's overhead is far above the frozen
-// budget without any allocation jitter from runtime timers.
-func burnChain(d time.Duration) {
-	start := time.Now()
-	for time.Since(start) < d {
-		sink++
-	}
-}
 
 func BenchmarkToolCall_Raw(b *testing.B) {
 	if zeroSample {
@@ -146,7 +133,10 @@ func BenchmarkToolCall_Raw(b *testing.B) {
 
 func BenchmarkToolChain_ReadOnly(b *testing.B) {
 	for b.Loop() {
-%s
+		%CHAIN%
+	}
+	if %SLOW% {
+		b.ReportMetric(200_000, "ns/op")
 	}
 }
 `
@@ -156,7 +146,7 @@ func BenchmarkToolChain_ReadOnly(b *testing.B) {
 //
 //	same        identical commits
 //	regress     one extra allocation per chain op, an exact-axis regression
-//	slowchain   chain op sleeps 200 µs: stable, far above the 20 µs budget
+//	slowchain   chain op reports 200 µs, above the 20 µs budget
 //	skipchain   head skips BenchmarkToolChain_ReadOnly: no samples
 //	zerosample  head prints a 0.00 ns/op line for BenchmarkToolCall_Raw
 func benchFixtureRepo(t *testing.T, variant string) string {
@@ -178,19 +168,17 @@ func writeFixtureBench(t *testing.T, dir, phase, variant string) {
 	t.Helper()
 	head := phase == "head"
 	zero := head && variant == "zerosample"
-	body := strings.Replace(fixtureBenchBase, "%ZEROSAMPLE%", map[bool]string{true: "true", false: "false"}[zero], 1)
+	body := strings.Replace(fixtureBenchBase, "%ZEROSAMPLE%", strconv.FormatBool(zero), 1)
+	body = strings.Replace(body, "%SLOW%", strconv.FormatBool(variant == "slowchain"), 1)
+	chain := "sink = 1"
 	switch {
 	case head && variant == "regress":
-		body = strings.Replace(body, "\t\tsink = 1\n", "\t\tsink = 1\n\t\tsinkBytes = make([]byte, 8)\n", 1)
 		body = strings.Replace(body, "var sink int\n", "var sink int\n\nvar sinkBytes []byte\n", 1)
-		body = strings.Replace(body, "%s", "\t\tsink = 1\n", 1)
-	case variant == "slowchain":
-		body = strings.Replace(body, "%s", "\t\tburnChain(200 * time.Microsecond)\n", 1)
+		chain = "sinkBytes = make([]byte, 8)"
 	case head && variant == "skipchain":
-		body = strings.Replace(body, "%s", "\t\tb.Skip(\"fixture: no chain samples\")\n", 1)
-	default:
-		body = strings.Replace(body, "%s", "\t\tsink = 1\n", 1)
+		chain = "b.Skip(\"fixture: no chain samples\")"
 	}
+	body = strings.Replace(body, "%CHAIN%", chain, 1)
 	if err := os.WriteFile(filepath.Join(dir, "bench_test.go"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}

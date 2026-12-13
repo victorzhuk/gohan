@@ -1,6 +1,7 @@
 package gohan
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,43 @@ func TestRunLimits(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "agent") {
 			t.Errorf("err %q does not name the flow", err)
+		}
+	})
+
+	t.Run("nonfinite-limits-refused", func(t *testing.T) {
+		for _, field := range []struct {
+			name string
+			set  func(*types.RunLimits, float64)
+		}{
+			{"MaxCost", func(l *types.RunLimits, v float64) { l.MaxCost = v }},
+			{"MaxSandboxSeconds", func(l *types.RunLimits, v float64) { l.MaxSandboxSeconds = v }},
+			{"SoftRatio", func(l *types.RunLimits, v float64) { l.SoftRatio = v }},
+		} {
+			for _, value := range []struct {
+				name string
+				val  float64
+			}{
+				{"nan", math.NaN()},
+				{"positive-infinity", math.Inf(1)},
+				{"negative-infinity", math.Inf(-1)},
+			} {
+				l := types.InteractiveLimits
+				field.set(&l, value.val)
+				for _, config := range []struct {
+					name string
+					opts []Option
+				}{
+					{"named", []Option{WithLimits("chat", l)}},
+					{"baseline", []Option{WithLimitBaseline(l), WithNativeAgent(NativeSpec{Request: FlowRequest{Name: "chat"}})}},
+				} {
+					t.Run(field.name+"/"+value.name+"/"+config.name, func(t *testing.T) {
+						_, err := Build(config.opts...)
+						if err == nil || !strings.Contains(err.Error(), "chat") || !strings.Contains(err.Error(), field.name) {
+							t.Fatalf("Build error = %v, want chat and %s", err, field.name)
+						}
+					})
+				}
+			}
 		}
 	})
 }

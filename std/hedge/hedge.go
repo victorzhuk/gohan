@@ -151,8 +151,7 @@ func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
 				forward(next(ctx, req), yield)
 				return
 			}
-			extra := s.targets(targets, inflight.Name)
-			if len(extra) == 0 {
+			if len(s.targets(targets, inflight.Name)) == 0 {
 				forward(next(ctx, req), yield)
 				return
 			}
@@ -161,7 +160,7 @@ func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
 				forward(next(ctx, req), yield)
 				return
 			}
-			s.run(ctx, req, next, targets[0], extra, yield)
+			s.run(ctx, req, next, targets[0], yield)
 		}
 	}
 }
@@ -318,7 +317,6 @@ func (s *step) run(
 	req types.ModelRequest,
 	next types.ModelFunc,
 	primary types.Model,
-	extra []types.Model,
 	yield func(types.ModelChunk, error) bool,
 ) {
 	sink := sinkFrom(ctx)
@@ -339,7 +337,7 @@ func (s *step) run(
 	}
 	go stream(next(pctx, req), p.ch)
 
-	timer := s.arm(extra)
+	timer := time.NewTimer(s.resolveAfter(p.profile.Name))
 	var (
 		sec      *attempt
 		secInner *chains.Attempt
@@ -577,12 +575,6 @@ func (s *step) run(
 	}
 }
 
-// arm resolves the timer for the primary attempt; run stops it on exit;
-// a zero-duration policy with no latency source takes the floor.
-func (s *step) arm(extra []types.Model) *time.Timer {
-	return time.NewTimer(s.resolveAfter(extra))
-}
-
 func stream(seq iter.Seq2[types.ModelChunk, error], out chan<- item) {
 	defer close(out)
 	for c, err := range seq {
@@ -597,12 +589,12 @@ func body(c types.ModelChunk) bool {
 	return c.Kind == types.DeltaText || c.Kind == types.DeltaToolArgs || c.ToolUse != nil
 }
 
-func (s *step) resolveAfter(extra []types.Model) time.Duration {
+func (s *step) resolveAfter(primary string) time.Duration {
 	if s.policy.After > 0 {
 		return s.policy.After
 	}
-	if s.latency != nil && len(extra) > 0 {
-		if d := s.latency(extra[0].Profile().Name); d > 0 {
+	if s.latency != nil {
+		if d := s.latency(primary); d > 0 {
 			if d < DefaultAfterFloor {
 				return DefaultAfterFloor
 			}

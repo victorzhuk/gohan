@@ -184,6 +184,42 @@ func TestModelStream(t *testing.T) {
 		})
 	})
 
+	t.Run("idle timeout with first chunk timeout disabled", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakeProvider(types.ModelTimeout{}, textChunk("a"))
+			s := newModelStream(p, WithStreamTimeouts(map[types.LatencyClass][3]time.Duration{
+				types.Interactive: {0, 0, time.Second},
+			}))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			chunks, err := collect(t, s, ctx, req)
+			if len(chunks) != 1 || chunks[0].Delta != "a" {
+				t.Fatalf("chunks = %+v, want the first text chunk", chunks)
+			}
+			if me, ok := errors.AsType[*types.ModelError](err); !ok || me.Class != types.ClassPermanent {
+				t.Fatalf("err = %v, want permanent idle timeout", err)
+			}
+		})
+	})
+
+	t.Run("first chunk timeout with idle timeout disabled", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakeProvider(types.ModelTimeout{}, textChunk("a"))
+			s := newModelStream(p, WithStreamTimeouts(map[types.LatencyClass][3]time.Duration{
+				types.Interactive: {0, time.Second, 0},
+			}))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			chunks, err := collect(t, s, ctx, req)
+			if len(chunks) != 1 || chunks[0].Delta != "a" {
+				t.Fatalf("chunks = %+v, want the first text chunk", chunks)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want caller deadline", err)
+			}
+		})
+	})
+
 	t.Run("normal drain", func(t *testing.T) {
 		p := newFakeProvider(types.ModelTimeout{FirstChunk: time.Minute, Idle: time.Minute},
 			textChunk("a"), textChunk("b"), finishChunk())

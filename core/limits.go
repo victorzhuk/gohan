@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -56,8 +57,8 @@ func WithLimitBaseline(baseline types.RunLimits) Option {
 // MaxCost, MaxSandboxSeconds, ConsumerStall and MaxTotalTokens stays
 // unbounded and never inherits. Without an override the baseline stands under the same
 // defaults. A flow with neither, or an all-zero named set without a
-// baseline, fails before defaulting. Negatives and a SoftRatio outside
-// [0, 1] always fail naming the flow.
+// baseline, fails before defaulting. Negative or nonfinite bounds and a
+// SoftRatio outside [0, 1] fail naming the flow.
 func resolveLimits(flow string, named types.RunLimits, hasNamed bool, baseline types.RunLimits, hasBaseline bool) (types.RunLimits, error) {
 	if !hasNamed && !hasBaseline {
 		return types.RunLimits{}, fmt.Errorf("gohan: flow %q: unbounded run limits", flow)
@@ -118,9 +119,6 @@ func resolveLimits(flow string, named types.RunLimits, hasNamed bool, baseline t
 	return l, nil
 }
 
-// rejectInvalidLimits refuses the values zero cannot repair: a negative
-// bound, or a SoftRatio outside [0, 1]. The error names the flow and the
-// field.
 func rejectInvalidLimits(flow string, l types.RunLimits) error {
 	switch {
 	case l.MaxTurns < 0:
@@ -129,9 +127,11 @@ func rejectInvalidLimits(flow string, l types.RunLimits) error {
 		return fmt.Errorf("gohan: flow %q: MaxToolCalls %d: value must not be negative", flow, l.MaxToolCalls)
 	case l.MaxCost < 0:
 		return fmt.Errorf("gohan: flow %q: MaxCost %g: value must not be negative", flow, l.MaxCost)
+	case math.IsNaN(l.MaxCost) || math.IsInf(l.MaxCost, 1):
+		return fmt.Errorf("gohan: flow %q: MaxCost %g: value must be finite", flow, l.MaxCost)
 	case l.MaxWallClock < 0:
 		return fmt.Errorf("gohan: flow %q: MaxWallClock %s: value must not be negative", flow, l.MaxWallClock)
-	case l.SoftRatio < 0 || l.SoftRatio > 1:
+	case math.IsNaN(l.SoftRatio) || l.SoftRatio < 0 || l.SoftRatio > 1:
 		return fmt.Errorf("gohan: flow %q: SoftRatio %g: value must be in [0, 1]", flow, l.SoftRatio)
 	case l.MaxDepth < 0:
 		return fmt.Errorf("gohan: flow %q: MaxDepth %d: value must not be negative", flow, l.MaxDepth)
@@ -143,6 +143,8 @@ func rejectInvalidLimits(flow string, l types.RunLimits) error {
 		return fmt.Errorf("gohan: flow %q: ConsumerStall %s: value must not be negative", flow, l.ConsumerStall)
 	case l.MaxSandboxSeconds < 0:
 		return fmt.Errorf("gohan: flow %q: MaxSandboxSeconds %g: value must not be negative", flow, l.MaxSandboxSeconds)
+	case math.IsNaN(l.MaxSandboxSeconds) || math.IsInf(l.MaxSandboxSeconds, 1):
+		return fmt.Errorf("gohan: flow %q: MaxSandboxSeconds %g: value must be finite", flow, l.MaxSandboxSeconds)
 	case l.MaxBlobBytes < 0:
 		return fmt.Errorf("gohan: flow %q: MaxBlobBytes %d: value must not be negative", flow, l.MaxBlobBytes)
 	case l.MaxTotalTokens < 0:

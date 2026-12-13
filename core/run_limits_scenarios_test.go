@@ -741,18 +741,18 @@ func TestLimitResolutionScenarios(t *testing.T) {
 	t.Run("limits.parallel-tools-resolved", func(t *testing.T) {
 		barrier := newBarrierTool(2)
 		model := &scenarioModel{fn: sixToolTurn()}
+		named := fullLimits(8, 0)
+		named.MaxParallelTools = 2
 		stack := scenarioBuild(t,
 			scenarioStores(),
 			gohan.WithModels(model),
 			gohan.MaxParallelTools(8),
 			gohan.WithNativeAgent(scenarioNative("chat", barrier)),
-			gohan.WithLimits("chat", fullLimits(8, 0)),
+			gohan.WithLimits("chat", named),
 		)
-		// fullLimits carries MaxParallelTools 4; the resolved flow limit of
-		// the scenario tightens it to two.
 		resolved, _ := stack.Limits("chat")
-		if resolved.MaxParallelTools != 4 {
-			t.Fatalf("resolved MaxParallelTools = %d, want 4", resolved.MaxParallelTools)
+		if resolved.MaxParallelTools != 2 {
+			t.Fatalf("resolved MaxParallelTools = %d, want 2", resolved.MaxParallelTools)
 		}
 		res := scenarioCollect(scenarioConversation(t, stack, "chat").Send(scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go")))
 		if res.err != nil {
