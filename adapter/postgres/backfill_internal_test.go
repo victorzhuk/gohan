@@ -20,6 +20,8 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
+const stagedRetireFile = "00013_session_history_retire.sql"
+
 // retireMapFS composes the real embedded-eligible migrations with the
 // staged retirement migration, as migrateFS would see it after the retire
 // file is accepted into migrations/.
@@ -40,11 +42,11 @@ func retireMapFS(t *testing.T) fstest.MapFS {
 		}
 		out["migrations/"+e.Name()] = &fstest.MapFile{Data: data}
 	}
-	staged, err := os.ReadFile(filepath.Join("migrations-retire", "00012_session_history_retire.sql"))
+	staged, err := os.ReadFile(filepath.Join("migrations-retire", stagedRetireFile))
 	if err != nil {
 		t.Fatalf("read staged retire migration: %v", err)
 	}
-	out["migrations/00012_session_history_retire.sql"] = &fstest.MapFile{Data: staged}
+	out["migrations/"+stagedRetireFile] = &fstest.MapFile{Data: staged}
 	return out
 }
 
@@ -103,8 +105,7 @@ func TestHistoryRetirement(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("stores.pg-history-retirement-barrier", func(t *testing.T) {
-		// A declared floor of 10 carries version 11 to the contract gate,
-		// and a refusal leaves the legacy column in place.
+		// A reader below the declared floor must keep the legacy column.
 		schema := fmt.Sprintf("retire_block_%d", time.Now().UnixNano())
 		pool := poolFor(t, schema)
 		if _, err := migrateFS(ctx, pool, retireMapFS(t), MigrateOptions{Schema: schema, MinReaderVersion: 10, TargetVersion: 10}); err != nil {
@@ -112,7 +113,7 @@ func TestHistoryRetirement(t *testing.T) {
 		}
 		_, err := migrateFS(ctx, pool, retireMapFS(t), MigrateOptions{Schema: schema, MinReaderVersion: 10})
 		if !errors.Is(err, ErrContractMigrationBlocked) {
-			t.Fatalf("migrate 11 with floor 10 = %v, want ErrContractMigrationBlocked", err)
+			t.Fatalf("migrate retirement with floor 10 = %v, want ErrContractMigrationBlocked", err)
 		}
 		if !slices.Contains(sessionRecordColumns(t, pool, schema), "history") {
 			t.Fatalf("history column dropped despite the refusal")
@@ -157,14 +158,14 @@ func TestHistoryRetirement(t *testing.T) {
 		}
 	})
 
-	t.Run("retire_fresh_to_11_drops_history", func(t *testing.T) {
+	t.Run("retire_fresh_drops_history", func(t *testing.T) {
 		schema := fmt.Sprintf("retire_fresh_%d", time.Now().UnixNano())
 		pool := poolFor(t, schema)
 		if _, err := migrateFS(ctx, pool, retireMapFS(t), MigrateOptions{Schema: schema, MinReaderVersion: 12}); err != nil {
-			t.Fatalf("fresh migrate with floor 11: %v", err)
+			t.Fatalf("fresh migrate with floor 12: %v", err)
 		}
 		if slices.Contains(sessionRecordColumns(t, pool, schema), "history") {
-			t.Fatalf("fresh-to-11 still carries the history column")
+			t.Fatalf("fresh schema still carries the history column")
 		}
 	})
 
@@ -182,7 +183,7 @@ func TestHistoryRetirement(t *testing.T) {
 		fresh := fmt.Sprintf("retire_up_fresh_%d", time.Now().UnixNano())
 		fpool := poolFor(t, fresh)
 		if _, err := migrateFS(ctx, pool, retireMapFS(t), MigrateOptions{Schema: fresh, MinReaderVersion: 12}); err != nil {
-			t.Fatalf("fresh migrate with floor 11: %v", err)
+			t.Fatalf("fresh migrate with floor 12: %v", err)
 		}
 		gotUp := sessionRecordColumns(t, pool, upgraded)
 		gotFresh := sessionRecordColumns(t, fpool, fresh)
@@ -198,9 +199,9 @@ func TestHistoryRetirement(t *testing.T) {
 		schema := fmt.Sprintf("retire_down_%d", time.Now().UnixNano())
 		pool := poolFor(t, schema)
 		if _, err := migrateFS(ctx, pool, retireMapFS(t), MigrateOptions{Schema: schema, MinReaderVersion: 12}); err != nil {
-			t.Fatalf("fresh migrate with floor 11: %v", err)
+			t.Fatalf("fresh migrate with floor 12: %v", err)
 		}
-		staged, err := os.ReadFile(filepath.Join("migrations-retire", "00012_session_history_retire.sql"))
+		staged, err := os.ReadFile(filepath.Join("migrations-retire", stagedRetireFile))
 		if err != nil {
 			t.Fatalf("read staged retire migration: %v", err)
 		}

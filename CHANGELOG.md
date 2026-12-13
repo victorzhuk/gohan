@@ -8,6 +8,13 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 #### Fixed
 
+- `Stack.Maintain` expires notes by last write under each tenant's Working policy. Notes survive conversation expiry and remain subject to holds and explicit erasure.
+- In-memory subject entries expire at the earlier of the tenant's Working deadline and the store TTL.
+- Conversation cleanup preserves later runs on the same session, including resumes. A retry or late attach stops at the run boundary even when feedback follows it in the log.
+- Model streams enforce first-chunk and idle timeouts independently. Hedge delays use the primary profile's P90.
+- `Build` rejects nonfinite cost and sandbox limits and warning ratios.
+- API checks allow additive methods on the two core handles and detect changes to generic and nested field types.
+- The scenario ledger rejects unregistered spec IDs. Scheduled engine checks require a passing result for each named scenario.
 - Updated the install, compatibility and adapter release docs for root `v0.4.7` and the published adapter releases.
 
 ### Integrations (separate modules)
@@ -39,6 +46,10 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 #### Fixed
 
+- `adapter/postgres`: migration 12 starts the retention clock for existing notes at migration time. Apply it before enabling Working-tier cleanup.
+- `adapter/postgres` now requires gohan `v0.4.7` so standalone builds resolve the store interfaces.
+- `adapter/redis`: event expiry keeps paginated runs indexed by the oldest surviving event.
+- `adapter/anthropic`: truncated tool calls emit each argument fragment once.
 - `adapter/openai`: ignore negative reported token counts and preserve earlier valid stream usage.
 - `adapter/adkgo` and `adapter/httpapi`: use the security-fixed x/net v0.64.0 dependency.
 - `adapter/openai`: streamed tool calls preserve name fragments and reject changed or missing identities.

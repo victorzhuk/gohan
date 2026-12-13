@@ -19,10 +19,7 @@ var (
 	replaceRe     = regexp.MustCompile(`^\s*replace\s`)
 )
 
-// expectedRootVersions is the published root version each adapter module
-// must pin. adkgo, anthropic, eino, and openai use surface first published
-// in v0.4.6, so they pin v0.4.6; postgres needs the erasure symbols
-// published in v0.4.3, so it pins v0.4.5; the rest keep v0.4.1.
+// PostgreSQL needs the store retention interfaces from the published root.
 var expectedRootVersions = map[string]string{
 	"adkgo":     "v0.4.6",
 	"anthropic": "v0.4.6",
@@ -30,7 +27,7 @@ var expectedRootVersions = map[string]string{
 	"eino":      "v0.4.6",
 	"openai":    "v0.4.6",
 	"otel":      "v0.4.1",
-	"postgres":  "v0.4.5",
+	"postgres":  "v0.4.7",
 }
 
 func TestAdapterPublishedRequirements(t *testing.T) {

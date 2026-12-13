@@ -263,7 +263,7 @@ func TestRetention(t *testing.T) {
 		}
 	})
 
-	t.Run("working-state.notes-follow-working-retention", func(t *testing.T) {
+	t.Run("working sweep preserves audit records", func(t *testing.T) {
 		def := RetentionPolicy{
 			Conversation: 90 * 24 * time.Hour,
 			Working:      180 * 24 * time.Hour,

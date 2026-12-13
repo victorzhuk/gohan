@@ -43,7 +43,9 @@ func downFiles(t *testing.T) []downFile {
 			script = string(raw[i+len("-- +goose Down"):])
 		}
 		var version int64
-		fmt.Sscanf(filepath.Base(name), "%d", &version)
+		if _, err := fmt.Sscanf(filepath.Base(name), "%d", &version); err != nil {
+			t.Fatalf("migration version in %s: %v", name, err)
+		}
 		out = append(out, downFile{version: version, sql: script})
 	}
 	// Reverse order: a down run unwinds newest first.
@@ -157,18 +159,18 @@ func TestMigrationCycle(t *testing.T) {
 		if len(reup) != len(fresh) {
 			t.Fatalf("re-up objects = %d, fresh = %d", len(reup), len(fresh))
 		}
-	// Constraint definitions qualify the FK target with the install's
-	// own schema, so the comparison strips the qualifier and compares
-	// field sets, the same way the fresh-equals-upgraded comparison
-	// does.
-	for k, def := range fresh {
-		if normalizeDef(def) != normalizeDef(reup[k]) {
-			t.Fatalf("%s drifted after a down/up cycle:\n fresh: %s\n re-up: %s", k, normalizeDef(def), normalizeDef(reup[k]))
+		// Constraint definitions qualify the FK target with the install's
+		// own schema, so the comparison strips the qualifier and compares
+		// field sets, the same way the fresh-equals-upgraded comparison
+		// does.
+		for k, def := range fresh {
+			if normalizeDef(def) != normalizeDef(reup[k]) {
+				t.Fatalf("%s drifted after a down/up cycle:\n fresh: %s\n re-up: %s", k, normalizeDef(def), normalizeDef(reup[k]))
+			}
 		}
-	}
 
-	// Second down: every versioned table is gone, only the
-	// version bookkeeping survives.
+		// Second down: every versioned table is gone, only the
+		// version bookkeeping survives.
 		runDown(t, ctx, pool, downSchema, files)
 		left, err := schemaTables(ctx, pool, downSchema)
 		if err != nil {

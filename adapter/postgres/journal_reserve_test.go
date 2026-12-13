@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/victorzhuk/gohan/adapter/postgres"
@@ -75,10 +76,9 @@ func TestJournalReserveAtomic(t *testing.T) {
 						results <- outcome{err: err}
 						return
 					}
-					defer tx.Rollback(ctx)
 					_, created, err := j.ReserveTx(ctx, tx, k, "tool", "jr-fp", json.RawMessage(`{"x":1}`))
 					if err != nil {
-						results <- outcome{err: err}
+						results <- outcome{err: errors.Join(err, tx.Rollback(ctx))}
 						return
 					}
 					if err := tx.Commit(ctx); err != nil {

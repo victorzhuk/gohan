@@ -950,6 +950,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `Model` | `model` | `Profile`, `Generate` | `Generate`, `Profile` | match |
 | `ModelCompleter` | `-` | - | `CompleteModel` | not declared |
 | `NetworkFixtureProvider` | `-` | - | `NetworkFixture` | not declared |
+| `NotesRetentionPurger` | `-` | - | `PurgeNotes` | not declared |
 | `NotesStore` | `working-state` | `Read`, `Write` | `Read`, `Write` | match |
 | `NoticeEndpointRecorder` | `-` | - | `FinishWithEndpoint`, `SuspendWithEndpoint` | not declared |
 | `Notifier` | `streams` | `Notify` | `Notify` | match |

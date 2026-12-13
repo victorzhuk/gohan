@@ -958,7 +958,7 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	if err := s.subtreeRefusal(ctx, txConn{tx}, subtree, sessionID); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
-	if err := s.removeSession(ctx, tx, sessionID, nil); err != nil {
+	if err := s.removeSession(ctx, tx, sessionID, nil, false); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -974,6 +974,10 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 // bounded atomicity guarantee.
 type sessionDependentTx interface {
 	deleteSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error
+}
+
+type sessionNotesDependentTx interface {
+	deleteOwnedSessionNotes(context.Context, pgx.Tx, string, types.SessionOwner) error
 }
 
 // sessionSubtree returns the session and every linked child and shadow
@@ -1040,7 +1044,7 @@ func (s *SessionLog) subtreeRefusal(ctx context.Context, q executor, ids []strin
 	return nil
 }
 
-func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID string, erasing map[string]bool) error {
+func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID string, erasing map[string]bool, keepWorking bool) error {
 	removed, err := sessionSubtree(ctx, tx, sessionID)
 	if err != nil {
 		return err
@@ -1057,11 +1061,26 @@ func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID str
 		removed); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM session_record WHERE session_id = ANY($1)`, removed); err != nil {
+	rows, err := tx.Query(ctx,
+		`DELETE FROM session_record WHERE session_id = ANY($1) RETURNING session_id, owner`, removed)
+	if err != nil {
+		return err
+	}
+	owners := make(map[string]types.SessionOwner, len(removed))
+	for rows.Next() {
+		var id string
+		var owner types.SessionOwner
+		if err := rows.Scan(&id, &owner); err != nil {
+			rows.Close()
+			return err
+		}
+		owners[id] = owner
+	}
+	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, id := range removed {
+		owner, haveOwner := owners[id]
 		if _, err := tx.Exec(ctx, `DELETE FROM session_blob WHERE session_id = $1`, id); err != nil {
 			return err
 		}
@@ -1071,6 +1090,17 @@ func (s *SessionLog) removeSession(ctx context.Context, tx pgx.Tx, sessionID str
 			return err
 		}
 		for _, d := range s.dependents {
+			if _, notes := d.(notesRetentionPurger); keepWorking && notes {
+				continue
+			}
+			if notes, ok := d.(sessionNotesDependentTx); ok {
+				if haveOwner {
+					if err := notes.deleteOwnedSessionNotes(ctx, tx, id, owner); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			// A subject erasure runs the recording entry for every session
 			// it names; the sessions the tree cascade removes beside them
 			// follow the ordinary entry, so a delete or purge records
@@ -1244,7 +1274,7 @@ func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived boo
 		}
 		return false, fmt.Errorf("purge session %s: %w", id, err)
 	}
-	if err := s.removeSession(ctx, tx, id, nil); err != nil {
+	if err := s.removeSession(ctx, tx, id, nil, false); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1307,7 +1337,7 @@ func (s *SessionLog) RetentionSession(ctx context.Context, sessionID string) (st
 }
 
 // PurgeSession removes one session and its dependents through the ordinary
-// cascade with no caller principal and no erasure record. A held or leased
+// cascade while keeping Working-tier notes. A held or leased
 // session, a session another tenant owns and a session whose subtree holds
 // or leases one of its descendants is kept and reports zero.
 func (s *SessionLog) PurgeSession(ctx context.Context, tenant, sessionID string) (int, error) {
@@ -1351,7 +1381,7 @@ func (s *SessionLog) PurgeSession(ctx context.Context, tenant, sessionID string)
 		}
 		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
 	}
-	if err := s.removeSession(ctx, tx, sessionID, nil); err != nil {
+	if err := s.removeSession(ctx, tx, sessionID, nil, true); err != nil {
 		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

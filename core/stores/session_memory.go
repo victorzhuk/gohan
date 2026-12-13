@@ -635,7 +635,7 @@ func (s *MemorySessionLog) leaseHeld(ctx context.Context, sessionID string) (boo
 // A non-nil record hook fires for each session exactly when it leaves the
 // store, so an erasure can write its durable record no later than the
 // removal it describes; Delete and Purge pass nil.
-func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, erasing map[string]bool, record func(string)) {
+func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, erasing map[string]bool, record func(string), keepWorking bool) {
 	rec, ok := s.sessions[sessionID]
 	if !ok {
 		return
@@ -648,10 +648,18 @@ func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, e
 	delete(s.publications, sessionID)
 	for _, kind := range []SessionKind{SessionChild, SessionShadow} {
 		for _, kid := range rec.kidsOf[kind] {
-			s.removeLocked(ctx, kid, erasing, record)
+			s.removeLocked(ctx, kid, erasing, record, keepWorking)
 		}
 	}
 	for _, d := range s.dependents {
+		if _, notes := d.(NotesRetentionPurger); keepWorking && notes {
+			continue
+		}
+		if notes, ok := d.(interface{ deleteOwnedNotes(NotesKey) }); ok {
+			// A purged session ID may now belong to another owner.
+			notes.deleteOwnedNotes(NotesKey{Scope: ScopeSession, Tenant: rec.meta.Owner.Tenant, Subject: rec.meta.Owner.Subject, Session: sessionID})
+			continue
+		}
 		if erasing[sessionID] {
 			if e, ok := d.(SessionErasureDependent); ok {
 				_ = e.EraseSessionDependents(ctx, sessionID)
@@ -726,7 +734,7 @@ func (s *MemorySessionLog) Delete(ctx context.Context, sessionID string) error {
 	if err := s.checkSubtreeLocked(ctx, sessionID); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
-	s.removeLocked(ctx, sessionID, nil, nil)
+	s.removeLocked(ctx, sessionID, nil, nil, false)
 	return nil
 }
 
@@ -763,7 +771,7 @@ func (s *MemorySessionLog) Purge(ctx context.Context, olderThan time.Time) (int,
 		}
 	}
 	for _, id := range purged {
-		s.removeLocked(ctx, id, nil, nil)
+		s.removeLocked(ctx, id, nil, nil, false)
 	}
 	return len(purged), nil
 }
@@ -799,9 +807,8 @@ func (s *MemorySessionLog) RetentionSession(_ context.Context, sessionID string)
 }
 
 // PurgeSession implements SessionRetentionPurger: retention removes one
-// session and its linked descendants through the ordinary cascade, with no
-// caller principal and no erasure record. It reports zero and keeps the
-// session when the log lost it, another tenant owns it, or a legal hold or
+// session and its linked descendants while preserving Working-tier notes.
+// It reports zero when the log lost the session, another tenant owns it, or a legal hold or
 // a live run lease sits on it or any linked descendant.
 func (s *MemorySessionLog) PurgeSession(ctx context.Context, tenant, sessionID string) (int, error) {
 	s.mu.Lock()
@@ -816,7 +823,7 @@ func (s *MemorySessionLog) PurgeSession(ctx context.Context, tenant, sessionID s
 		}
 		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
 	}
-	s.removeLocked(ctx, sessionID, nil, nil)
+	s.removeLocked(ctx, sessionID, nil, nil, true)
 	return 1, nil
 }
 

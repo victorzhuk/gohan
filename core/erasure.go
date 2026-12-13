@@ -101,6 +101,13 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 		}
 		report.Outputs = n
 	}
+	if notes, ok := s.stores.Notes.(interface {
+		EraseNotes(context.Context, string, string, []string) error
+	}); ok {
+		if err := notes.EraseNotes(ctx, tenant, subject, erased.Held); err != nil {
+			return report, fmt.Errorf("erase notes: %w", err)
+		}
+	}
 	if mme, ok := s.stores.Notes.(stores.MemoryEraser); ok {
 		ids, err := mme.EraseSubject(ctx, tenant, subject, erased.Deleted)
 		if err != nil {

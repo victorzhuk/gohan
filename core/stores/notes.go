@@ -37,22 +37,27 @@ type NotesStore interface {
 	Write(ctx context.Context, key NotesKey, expectedVersion int64, notes string) (int64, error)
 }
 
+// NotesRetentionPurger expires a tenant's notes through the inclusive
+// last-write cutoff. Protected session IDs must survive the sweep.
+type NotesRetentionPurger interface {
+	PurgeNotes(ctx context.Context, tenant string, cutoff time.Time, protected []string) (int, error)
+}
+
 // MemoryNotes is the in-memory NotesStore reference implementation.
 type MemoryNotes struct {
 	mu    sync.Mutex
 	byKey map[NotesKey]notesRecord
 	// memory backs the optional MemoryStore surface; session notes and
 	// subject memory share the key space but not the records.
-	memory map[NotesKey][]memoryRecord
-	// memNow and memPolicy govern subject memory only: the stamp, the TTL
-	// comparison and the schema check.
+	memory    map[NotesKey][]memoryRecord
 	memNow    func() time.Time
 	memPolicy MemoryPolicy
 }
 
 type notesRecord struct {
-	notes   string
-	version int64
+	notes     string
+	version   int64
+	writtenAt time.Time
 }
 
 // Read returns the notes and their version for the key.
@@ -85,6 +90,27 @@ func (s *MemoryNotes) Write(ctx context.Context, key NotesKey, expectedVersion i
 		s.byKey = make(map[NotesKey]notesRecord)
 	}
 	version := expectedVersion + 1
-	s.byKey[key] = notesRecord{notes: notes, version: version}
+	s.byKey[key] = notesRecord{notes: notes, version: version, writtenAt: s.memoryClock()}
 	return version, nil
+}
+
+func (s *MemoryNotes) PurgeNotes(ctx context.Context, tenant string, cutoff time.Time, protected []string) (int, error) {
+	keep := make(map[string]bool, len(protected))
+	for _, id := range protected {
+		keep[id] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for key, rec := range s.byKey {
+		if key.Tenant != tenant || rec.writtenAt.After(cutoff) || (key.Scope == ScopeSession && keep[key.Session]) {
+			continue
+		}
+		delete(s.byKey, key)
+		n++
+	}
+	return n, nil
 }

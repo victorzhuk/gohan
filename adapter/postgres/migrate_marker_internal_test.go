@@ -130,13 +130,14 @@ func TestMigrationMarker(t *testing.T) {
 			schema := fmt.Sprintf("marker_future_%d", time.Now().UnixNano())
 			pool := poolFor(t, schema)
 			files := realFS(t)
-			files["migrations/00012_unmarked_probe.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE marker_probe (id int PRIMARY KEY);")}
+			probeVersion := srcHeadVersion(files) + 1
+			files[fmt.Sprintf("migrations/%05d_unmarked_probe.sql", probeVersion)] = &fstest.MapFile{Data: []byte("CREATE TABLE marker_probe (id int PRIMARY KEY);")}
 			_, err := migrateFS(ctx, pool, files, MigrateOptions{Schema: schema})
 			if !errors.Is(err, errMissingUpMarker) {
-				t.Fatalf("migrateFS with unmarked 00012 = %v, want errMissingUpMarker", err)
+				t.Fatalf("migrateFS with unmarked version %d = %v, want errMissingUpMarker", probeVersion, err)
 			}
-			if !strings.Contains(err.Error(), "missing goose Up marker") || !strings.Contains(err.Error(), "version 12") {
-				t.Fatalf("error %q, want missing goose Up marker naming version 12", err)
+			if !strings.Contains(err.Error(), "missing goose Up marker") || !strings.Contains(err.Error(), fmt.Sprintf("version %d", probeVersion)) {
+				t.Fatalf("error %q, want missing goose Up marker naming version %d", err, probeVersion)
 			}
 			var tables int
 			if qerr := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'marker_probe'`, schema).Scan(&tables); qerr != nil {

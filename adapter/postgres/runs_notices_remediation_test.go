@@ -58,28 +58,21 @@ func TestNoticesRemediation(t *testing.T) {
 					t.Errorf("dispatcher %d: %v", i, err)
 					return
 				}
-				for _, id := range noticeIDs(got) {
-					for j, other := range seen {
-						if j == i {
-							continue
-						}
-						for _, dup := range other {
-							if id == dup {
-								t.Errorf("notice %s claimed by dispatchers %d and %d", id, i, j)
-							}
-						}
-					}
-				}
 				seen[i] = noticeIDs(got)
 			}(i)
 		}
 		close(start)
 		wg.Wait()
-		total := 0
-		for _, ids := range seen {
-			total += len(ids)
+		live := make(map[string]int, notices)
+		for i, ids := range seen {
+			for _, id := range ids {
+				if j, ok := live[id]; ok {
+					t.Fatalf("notice %s claimed by dispatchers %d and %d", id, j, i)
+				}
+				live[id] = i
+			}
 		}
-		if total != notices {
+		if total := len(live); total != notices {
 			t.Fatalf("dispatchers claimed %d notices, want all %d with no duplicates", total, notices)
 		}
 
@@ -93,14 +86,8 @@ func TestNoticesRemediation(t *testing.T) {
 		if len(got) != notices {
 			t.Fatalf("Notices after expiry = %d notices, want %d", len(got), notices)
 		}
-		live := map[string]bool{}
-		for _, ids := range seen {
-			for _, id := range ids {
-				live[id] = true
-			}
-		}
 		for _, id := range noticeIDs(got) {
-			if !live[id] {
+			if _, ok := live[id]; !ok {
 				t.Fatalf("notice %s after expiry, want one of the originally claimed ids", id)
 			}
 			delete(live, id)

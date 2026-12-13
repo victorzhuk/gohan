@@ -4,11 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
+
+const notesRetentionSchemaVersion = 12
+
+type notesRetentionPurger interface {
+	PurgeNotes(ctx context.Context, tenant string, cutoff time.Time, protected []string) (int, error)
+}
 
 // Notes is the versioned notes primitive on Postgres. Read is
 // unconditional; Write is a compare-and-swap on the stored version.
@@ -48,6 +55,39 @@ func (s *Notes) Write(ctx context.Context, key stores.NotesKey, expectedVersion 
 		return s.insert(ctx, key, notes)
 	}
 	return s.update(ctx, key, expectedVersion, notes)
+}
+
+// PurgeNotes expires the tenant's notes at or before cutoff, excluding
+// protected sessions. Session row locks order expiry against hold updates.
+func (s *Notes) PurgeNotes(ctx context.Context, tenant string, cutoff time.Time, protected []string) (int, error) {
+	if s.db.schemaVersion < notesRetentionSchemaVersion {
+		return 0, fmt.Errorf("purge notes: migration %d required: %w", notesRetentionSchemaVersion, types.ErrSchemaTooOld)
+	}
+	tag, err := s.db.pool.Exec(ctx, `
+		WITH candidate_sessions AS MATERIALIZED (
+			SELECT s.session_id, s.owner, s.payload
+			FROM session_record s
+			WHERE s.owner->>'Tenant' = $1 AND EXISTS (
+				SELECT 1 FROM notes_record n
+				WHERE n.tenant = $1 AND n.written_at <= $2 AND n.scope = $4 AND n.session = s.session_id
+			)
+			ORDER BY s.session_id FOR SHARE
+		)
+		DELETE FROM notes_record n
+		WHERE n.tenant = $1 AND n.written_at <= $2
+		  AND (n.scope <> $4 OR (
+			NOT COALESCE(n.session = ANY($3::text[]), false)
+			AND NOT EXISTS (
+				SELECT 1 FROM candidate_sessions s
+				WHERE s.session_id = n.session
+				  AND s.owner->>'Subject' = n.subject
+				  AND COALESCE(convert_from(s.payload, 'UTF8')::jsonb->'payload'->>'hold', '') <> ''
+			)
+		  ))`, tenant, cutoff, protected, int(stores.ScopeSession))
+	if err != nil {
+		return 0, fmt.Errorf("purge notes: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 func (s *Notes) insert(ctx context.Context, key stores.NotesKey, notes string) (int64, error) {

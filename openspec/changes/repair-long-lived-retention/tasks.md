@@ -34,3 +34,14 @@
 - [x] 8.2 Keep the deletion and erasure scenarios green under the cascade change: `stores.delete-cascades`, `stores.run-erasure-record`, `stores.erasure-cascade-records-runs`.
 - [x] 8.3 Keep the shutdown scenarios green under `Close`: `runtime.shutdown-rejects-new`, `runtime.shutdown-preempts-at-safe-point`, `runtime.shutdown-side-effect-completes`, `runtime.shutdown-partial-model-call-dropped`, `runtime.preempted-resume-continue`, `runtime.shutdown-grace-exhausted`.
 - [x] 8.4 Keep the bulkhead scenarios green under the shared registry: `model.bulkhead-stream-lifetime`, `model.bulkhead-fallback-isolation`, `model.bulkhead-cancelled-queue`, `model.bulkhead-retry-readmission`, `model.bulkhead-hedge-admission`.
+
+## 9. Retention and replay follow-up
+
+- [x] 9.1 Exercise `working-state.notes-follow-working-retention` through `Stack.Maintain` with real stores. Verify the last successful write sets the cutoff, conversation expiry preserves notes, holds stay tenant-scoped after session ID reuse and explicit erasure reaches orphaned notes.
+- [x] 9.2 Verify migration 12 on a disposable PostgreSQL database. Check existing rows receive the migration timestamp, older writers renew it, stale writes fail and the rollback restores the old schema. Keep session history retirement outside the embedded migrations.
+- [x] 9.3 Exercise overlapping sends and same-ID resumes under the race detector. Verify late attachment and keyed retries stop at the run boundary after feedback is recorded.
+- [x] 9.4 Run two Redis expiry passes over a paginated run. The first must preserve its surviving events and index entry. The second must remove both once the remaining events expire.
+- [x] 9.5 Require `task lint`, `task test` and `task spec` with Docker and the disposable engines before closing this follow-up.
+- [x] 9.6 Verify tenant-specific Working retention and the store TTL for subject memory. Preserve fresh entries and versions, and count each expired entry once.
+- [x] 9.7 Check standalone PostgreSQL builds, full-tag test compilation and migration 12 with the published root.
+- [ ] 9.8 Verify integrated maintenance again after publishing the root with Working retention.

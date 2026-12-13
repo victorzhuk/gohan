@@ -181,13 +181,11 @@ func TestSessionHistory(t *testing.T) {
 					return
 				}
 				if _, err := tx.Exec(ctx, `SELECT session_id FROM `+schema+`.session_record WHERE session_id = $1 FOR UPDATE`, "s1"); err != nil {
-					tx.Rollback(ctx)
-					errCh <- err
+					errCh <- errors.Join(err, tx.Rollback(ctx))
 					return
 				}
 				if _, err := tx.Exec(ctx, `UPDATE `+schema+`.session_record SET history = history || $2::jsonb, version = version + 1 WHERE session_id = $1`, "s1", legacyEnvelope(id)); err != nil {
-					tx.Rollback(ctx)
-					errCh <- err
+					errCh <- errors.Join(err, tx.Rollback(ctx))
 					return
 				}
 				if err := tx.Commit(ctx); err != nil {

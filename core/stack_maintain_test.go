@@ -315,6 +315,132 @@ func assertIDs(t *testing.T, what string, got, want []string) {
 func TestMaintain(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("subject memory expires at the earlier tenant or store cutoff", func(t *testing.T) {
+		const day = 24 * time.Hour
+		start := time.Now()
+		clock := start
+		now := func() time.Time { return clock }
+		notes := stores.NewMemoryNotes(stores.WithMemoryNotesClock(now))
+		short := stores.DefaultRetentionPolicy
+		short.Working = 30 * day
+		stack, err := testBuild(
+			WithStores(stores.Stores{Notes: notes, SessionLog: newMaintainSessions(now)}),
+			WithRetentionTenants(func(context.Context) ([]string, error) {
+				return []string{"t1", "t2"}, nil
+			}),
+			WithRetentionSource(maintainSource{"t1": short}),
+			WithRetentionClock(now),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := stores.NotesKey{Scope: stores.ScopeSubject, Tenant: "t1", Subject: "u1"}
+		second := first
+		second.Tenant = "t2"
+		for _, k := range []stores.NotesKey{first, second} {
+			if err := notes.Put(ctx, k, stores.MemoryEntry{ID: "old"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clock = start.Add(day)
+		if err := notes.Put(ctx, first, stores.MemoryEntry{ID: "fresh"}); err != nil {
+			t.Fatal(err)
+		}
+		sweep := func(age time.Duration, want int) {
+			t.Helper()
+			clock = start.Add(age)
+			report, err := stack.Maintain(ctx)
+			if err != nil || report.Purged["memory"] != want {
+				t.Fatalf("at %v maintenance = (%+v, %v), want %d memory entries removed", age, report, err, want)
+			}
+		}
+		sweep(short.Working, 1)
+		if got, err := notes.Entries(ctx, first); err != nil || len(got) != 1 || got[0].ID != "fresh" || got[0].Version != 2 {
+			t.Fatalf("short policy entries = (%v, %v), want fresh version 2", got, err)
+		}
+		if got, err := notes.Entries(ctx, second); err != nil || len(got) != 1 || got[0].ID != "old" {
+			t.Fatalf("default policy entries = (%v, %v), want old", got, err)
+		}
+		sweep(short.Working, 0)
+		sweep(short.Working+day, 1)
+		sweep(stores.DefaultMemoryTTL, 1)
+		sweep(stores.DefaultMemoryTTL, 0)
+	})
+
+	t.Run("working-state.notes-follow-working-retention", func(t *testing.T) {
+		const day = 24 * time.Hour
+		clock := time.Now()
+		now := func() time.Time { return clock }
+		notes := stores.NewMemoryNotes(stores.WithMemoryNotesClock(now))
+		sessions := &maintainSessions{MemorySessionLog: stores.NewMemorySessionLog(
+			stores.WithMemorySessionClock(now),
+			stores.WithSessionPrincipals(maintainPrincipal),
+			stores.WithSessionDependents(notes),
+		)}
+		stack, err := testBuild(
+			WithTenant(types.Tenant{ID: "t1"}),
+			WithStores(stores.Stores{SessionLog: sessions, Notes: notes}),
+			WithRetentionClock(now),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		maintainSeedSession(t, sessions, &clock, "old", "t1", clock, nil)
+		maintainSeedSession(t, sessions, &clock, "held", "t1", clock, func(p *stores.SessionPatch) {
+			p.Hold = new("case-42")
+		})
+		key := func(id string) stores.NotesKey {
+			return stores.NotesKey{Scope: stores.ScopeSession, Tenant: "t1", Subject: "u1", Session: id}
+		}
+		other := key("other")
+		other.Tenant = "t2"
+		for _, k := range []stores.NotesKey{key("old"), key("held"), key("updated"), other} {
+			if _, err := notes.Write(ctx, k, 0, "original"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(k stores.NotesKey, want int64) {
+			t.Helper()
+			if _, version, err := notes.Read(ctx, k); err != nil || version != want {
+				t.Errorf("notes %v version = %d, %v, want %d", k, version, err, want)
+			}
+		}
+		clock = clock.Add(100 * day)
+		if _, err := stack.Maintain(ctx); err != nil || sessions.has("old") {
+			t.Fatalf("session should be purged after 100 days, err = %v", err)
+		}
+		check(key("old"), 1)
+		maintainSeedSession(t, sessions, &clock, "old", "t2", clock, nil)
+		reused := key("old")
+		reused.Tenant = "t2"
+		if _, err := notes.Write(ctx, reused, 0, "new owner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sessions.Delete(maintainCtx("t2"), "old"); err != nil {
+			t.Fatal(err)
+		}
+		check(reused, 0)
+		check(key("old"), 1)
+		if _, err := notes.Write(ctx, key("updated"), 1, "recent"); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(100 * day)
+		report, err := stack.Maintain(ctx)
+		if err != nil || report.Purged["notes"] != 1 || report.Held != 1 {
+			t.Errorf("working sweep = %+v, %v, want one expired note and one hold", report, err)
+		}
+		check(key("old"), 0)
+		check(key("held"), 1)
+		check(other, 1)
+		check(key("updated"), 2)
+		if _, err := stack.EraseSubject(types.WithPrincipal(ctx, types.Principal{Tenant: "t1", Subject: "u1"}), "t1", "u1"); err != nil {
+			t.Fatal(err)
+		}
+		check(key("held"), 1)
+		check(other, 1)
+		check(key("updated"), 0)
+	})
+
 	t.Run("stores.maintain-covers-runs-and-events", func(t *testing.T) {
 		clock := time.Now()
 		now := func() time.Time { return clock }

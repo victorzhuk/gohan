@@ -219,6 +219,13 @@ func (s *MemoryCheckpoints) EraseSessions(_ context.Context, sessionIDs []string
 	return erased, nil
 }
 
+func (s *MemoryNotes) deleteOwnedNotes(key NotesKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.byKey, key)
+	delete(s.memory, key)
+}
+
 // DeleteSessionDependents drops the session-scope notes and memory of one
 // session, so registering the notes store as a session dependent carries
 // them through the delete cascade. The subject-scope records need the
@@ -323,7 +330,7 @@ func (s *MemorySessionLog) EraseSessions(ctx context.Context, tenant, subject st
 		out.BlobRefs = append(out.BlobRefs, refsOf[id]...)
 	}
 	for _, id := range live {
-		s.removeLocked(context.Background(), id, erasing, record)
+		s.removeLocked(context.Background(), id, erasing, record, false)
 		if err := s.appendErasure(ctx, id, tenant, subject, "erased"); err != nil {
 			return ErasedSessions{}, err
 		}
@@ -384,6 +391,21 @@ func (s *MemoryRedactionMaps) Delete(_ context.Context, tenant, session string) 
 	return nil
 }
 
+// EraseNotes includes notes whose sessions have already aged out.
+func (s *MemoryNotes) EraseNotes(ctx context.Context, tenant, subject string, held []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for key := range s.byKey {
+		if key.Tenant == tenant && key.Subject == subject && (key.Scope != ScopeSession || !slices.Contains(held, key.Session)) {
+			delete(s.byKey, key)
+		}
+	}
+	return nil
+}
+
 // EraseSubject implements MemoryEraser on the memory notes store: it drops
 // the subject-scope entries and the erased sessions' session-scope entries
 // and reports their ids.
@@ -400,7 +422,7 @@ func (s *MemoryNotes) EraseSubject(_ context.Context, tenant, subject string, se
 			continue
 		}
 		subjectHit := key.Scope == ScopeSubject && key.Subject == subject
-		sessionHit := key.Scope == ScopeSession && bySession[key.Session]
+		sessionHit := key.Scope == ScopeSession && key.Subject == subject && bySession[key.Session]
 		if !subjectHit && !sessionHit {
 			continue
 		}

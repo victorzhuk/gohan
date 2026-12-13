@@ -13,9 +13,9 @@
 // not a shared contract for every SessionIndex implementation.
 //
 // The session delete cascade is transactional for the concrete dependents:
-// Runs, Notes, Outputs and Checkpoints each supply a package-local
-// deleteSessionDependentsTx entry that SessionLog.removeSession calls on
-// the transaction it already holds, so Delete, Purge and EraseSessions
+// Runs, Notes, Outputs and Checkpoints each supply a package-local delete
+// entry that SessionLog.removeSession calls on the transaction it already
+// holds, so Delete, Purge and EraseSessions
 // commit or roll back the session and every dependent row as one. The
 // guarantee is bounded to those four stores; a third-party
 // stores.SessionDependent that supplies no transaction entry is deleted on

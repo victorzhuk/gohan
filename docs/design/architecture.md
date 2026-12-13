@@ -137,6 +137,12 @@ With an event log configured, recovered execution records its redacted event tai
 
 The host schedules `Stack.Maintain`. It sweeps sessions under tenant retention and legal holds, then invokes any configured backend maintenance hook. A single-tenant stack can use its configured tenant. Multi-tenant hosts supply tenant discovery. PostgreSQL upkeep after the sweep keeps occupied partitions.
 
+The optional `stores.NotesRetentionPurger` lets the sweep expire notes by their last successful write. The Working cutoff is inclusive. Zero Working retention keeps notes indefinitely. Conversation expiry preserves these notes, even after the session disappears. Held, pinned and archived sessions keep their notes. Explicit deletion still removes the owner's session notes, and subject erasure includes retained notes from expired sessions. Stores without the optional method keep their existing behavior.
+
+For in-memory subject entries, maintenance applies the earlier of the tenant's Working deadline and the store TTL. Each tenant's purge counts list these removals under `memory`. A zero Working duration disables this sweep. Reads and writes still enforce the store TTL.
+
+Each invocation owns its local session entry. Cleanup checks that ownership because a resume can reuse a run ID while the previous iterator unwinds. Feedback recorded after completion extends the durable event log only. A late attach at the terminal cursor returns an empty stream.
+
 After `Shutdown` succeeds, the host can call `Stack.Close` to release stack-keyed process state. A closed stack still refuses new runs and must be rebuilt to serve traffic again.
 
 ### 4.3 Adapter roles
@@ -270,7 +276,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 | `adapter/openai` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/openfeature` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/otel` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/postgres` | `v0.4.5` | `v0.4.5` | pending: isolated `TestMigrations` timed out after 10 minutes in hosted CI |
+| `adapter/postgres` | `v0.4.7` | `v0.4.7` | pending: hosted `TestMigrations` timed out and standalone Working retention needs a newer root |
 | `adapter/redis` | `v0.4.1` | `v0.4.1` | eligible |
 
 A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.

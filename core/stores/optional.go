@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -51,18 +52,26 @@ type memoryRecord struct {
 	version int64
 }
 
-// Entries lists the memory entries stored under the key.
-func (s *MemoryNotes) Entries(ctx context.Context, key NotesKey) ([]MemoryEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (r memoryRecord) expired(cutoff time.Time) bool {
+	return r.entry.StoredAt.IsZero() || !r.entry.StoredAt.After(cutoff)
+}
+
+func (s *MemoryNotes) memoryCutoff(now time.Time) time.Time {
 	ttl := s.memPolicy.TTL
 	if ttl <= 0 {
 		ttl = DefaultMemoryTTL
 	}
-	now := s.memoryClock()
+	return now.Add(-ttl)
+}
+
+// Entries lists the memory entries stored under the key.
+func (s *MemoryNotes) Entries(ctx context.Context, key NotesKey) ([]MemoryEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := s.memoryCutoff(s.memoryClock())
 	out := make([]MemoryEntry, 0, len(s.memory[key]))
 	for _, rec := range s.memory[key] {
-		if rec.entry.StoredAt.IsZero() || now.Sub(rec.entry.StoredAt) >= ttl {
+		if rec.expired(cutoff) {
 			continue
 		}
 		e := rec.entry
@@ -87,8 +96,7 @@ func NewMemoryNotes(opts ...MemoryNotesOption) *MemoryNotes {
 	return s
 }
 
-// WithMemoryNotesClock replaces the store clock for subject memory. The
-// stamp and the TTL are judged against it, so tests drive time through it.
+// WithMemoryNotesClock sets the write clock for notes and subject memory.
 func WithMemoryNotesClock(now func() time.Time) MemoryNotesOption {
 	return func(s *MemoryNotes) { s.memNow = now }
 }
@@ -110,9 +118,6 @@ func (s *MemoryNotes) Put(ctx context.Context, key NotesKey, e MemoryEntry) erro
 	if policy.MaxEntries <= 0 {
 		policy.MaxEntries = DefaultMemoryMaxEntries
 	}
-	if policy.TTL <= 0 {
-		policy.TTL = DefaultMemoryTTL
-	}
 	if len(policy.Schema) > 0 {
 		if err := validateMemoryValue(policy.Schema, e.Value); err != nil {
 			return fmt.Errorf("put memory %v: %w", key, err)
@@ -122,12 +127,12 @@ func (s *MemoryNotes) Put(ctx context.Context, key NotesKey, e MemoryEntry) erro
 		s.memory = make(map[NotesKey][]memoryRecord)
 	}
 	now := s.memoryClock()
+	cutoff := s.memoryCutoff(now)
 	recs := s.memory[key]
 	kept := recs[:0:0]
 	for _, rec := range recs {
-		expired := rec.entry.StoredAt.IsZero() || now.Sub(rec.entry.StoredAt) >= policy.TTL
-		if expired {
-			countMemoryEviction(ctx, key)
+		if rec.expired(cutoff) {
+			countMemoryEviction(ctx, key.Tenant, 1)
 			continue
 		}
 		kept = append(kept, rec)
@@ -140,7 +145,7 @@ func (s *MemoryNotes) Put(ctx context.Context, key NotesKey, e MemoryEntry) erro
 			}
 		}
 		kept = append(kept[:oldest], kept[oldest+1:]...)
-		countMemoryEviction(ctx, key)
+		countMemoryEviction(ctx, key.Tenant, 1)
 	}
 	version := int64(1)
 	if len(kept) > 0 {
@@ -161,9 +166,38 @@ func (s *MemoryNotes) memoryClock() time.Time {
 	return time.Now()
 }
 
-func countMemoryEviction(ctx context.Context, key NotesKey) {
-	if tel := types.TelemetryFrom(ctx); tel != nil {
-		tel.Count(ctx, "gohan.memory.evicted", 1, types.String("tenant", key.Tenant))
+// PurgeMemory expires subject entries when either Working retention or the store TTL elapses.
+func (s *MemoryNotes) PurgeMemory(ctx context.Context, tenant string, cutoff time.Time) (int, error) {
+	removed := 0
+	defer func() { countMemoryEviction(ctx, tenant, removed) }()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if ttl := s.memoryCutoff(s.memoryClock()); ttl.After(cutoff) {
+		cutoff = ttl
+	}
+	for key, records := range s.memory {
+		if key.Tenant != tenant || key.Scope != ScopeSubject {
+			continue
+		}
+		kept := slices.DeleteFunc(records, func(rec memoryRecord) bool {
+			return rec.expired(cutoff)
+		})
+		removed += len(records) - len(kept)
+		if len(kept) == 0 {
+			delete(s.memory, key)
+		} else {
+			s.memory[key] = kept
+		}
+	}
+	return removed, nil
+}
+
+func countMemoryEviction(ctx context.Context, tenant string, n int) {
+	if tel := types.TelemetryFrom(ctx); tel != nil && n > 0 {
+		tel.Count(ctx, "gohan.memory.evicted", int64(n), types.String("tenant", tenant))
 	}
 }
 

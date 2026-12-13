@@ -248,7 +248,7 @@ func (s *SessionLog) EraseSessions(ctx context.Context, tenant, subject string) 
 		erasing[id] = true
 	}
 	for _, id := range live {
-		if err := s.removeSession(ctx, tx, id, erasing); err != nil {
+		if err := s.removeSession(ctx, tx, id, erasing, false); err != nil {
 			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
 		}
 	}
@@ -500,41 +500,42 @@ func (j *Journal) EraseSessions(ctx context.Context, sessionIDs []string) (int, 
 	return int(tag.RowsAffected()), nil
 }
 
-// EraseSubject drops the subject-scope notes and the erased sessions'
-// session-scope notes.
-func (s *Notes) EraseSubject(ctx context.Context, tenant, subject string, sessions []string) ([]string, error) {
+// EraseSubject also removes the subject's orphaned notes after a retention purge.
+func (s *Notes) EraseSubject(ctx context.Context, tenant, subject string, _ []string) ([]string, error) {
 	if _, err := s.db.pool.Exec(ctx,
-		`DELETE FROM notes_record WHERE (scope = $1 AND tenant = $2 AND subject = $3)
-		 OR (scope = $4 AND session = ANY($5))`,
-		int(stores.ScopeSubject), tenant, subject, int(stores.ScopeSession), sessions); err != nil {
+		`DELETE FROM notes_record n WHERE n.tenant = $1 AND n.subject = $2 AND (
+		    n.scope = $3
+		    OR (n.scope = $4 AND NOT EXISTS (
+			SELECT 1 FROM session_record s
+			WHERE s.session_id = n.session
+			  AND s.owner->>'Tenant' = n.tenant AND s.owner->>'Subject' = n.subject
+		    ))
+		)`,
+		tenant, subject, int(stores.ScopeSubject), int(stores.ScopeSession)); err != nil {
 		return nil, fmt.Errorf("erase notes: %w", err)
 	}
 	return nil, nil
 }
 
-// deleteNotesDependents removes the session-scope notes of one session
-// through q. The pool and transaction entries share it.
-func deleteNotesDependents(ctx context.Context, q executor, sessionID string) error {
-	if _, err := q.Exec(ctx,
-		`DELETE FROM notes_record WHERE scope = $1 AND session = $2`,
+// DeleteSessionDependents drops notes owned by the session's current owner.
+func (s *Notes) DeleteSessionDependents(ctx context.Context, sessionID string) error {
+	if _, err := s.db.pool.Exec(ctx,
+		`DELETE FROM notes_record n USING session_record s
+		 WHERE n.scope = $1 AND n.session = $2 AND s.session_id = n.session
+		   AND s.owner->>'Tenant' = n.tenant AND s.owner->>'Subject' = n.subject`,
 		int(stores.ScopeSession), sessionID); err != nil {
 		return fmt.Errorf("delete notes of session %s: %w", sessionID, err)
 	}
 	return nil
 }
 
-// DeleteSessionDependents drops the session-scope notes of one session on
-// the pool, so registering the notes store as a session dependent carries
-// them through the delete cascade.
-func (s *Notes) DeleteSessionDependents(ctx context.Context, sessionID string) error {
-	return deleteNotesDependents(ctx, poolConn{s.db.pool}, sessionID)
-}
-
-// deleteSessionDependentsTx drops the session-scope notes of one session
-// inside the caller's transaction, so the session delete commits or rolls
-// back with them.
-func (s *Notes) deleteSessionDependentsTx(ctx context.Context, tx pgx.Tx, sessionID string) error {
-	return deleteNotesDependents(ctx, txConn{tx}, sessionID)
+func (s *Notes) deleteOwnedSessionNotes(ctx context.Context, tx pgx.Tx, sessionID string, owner types.SessionOwner) error {
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM notes_record WHERE scope = $1 AND session = $2 AND tenant = $3 AND subject = $4`,
+		int(stores.ScopeSession), sessionID, owner.Tenant, owner.Subject); err != nil {
+		return fmt.Errorf("delete notes of session %s: %w", sessionID, err)
+	}
+	return nil
 }
 
 // CopySessionDependents carries nothing: session-scope notes belong to the

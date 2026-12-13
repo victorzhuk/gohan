@@ -50,6 +50,28 @@ func (s *Stack) Maintain(ctx context.Context) (stores.MaintainReport, error) {
 	if purger, ok := s.stores.SessionLog.(stores.SessionRetentionPurger); ok {
 		deps.Session = []stores.NamedPurge{{Store: "sessions", Purge: s.sessionPurge(purger, runLister)}}
 	}
+	if notes, ok := s.stores.Notes.(stores.NotesRetentionPurger); ok {
+		deps.Working = []stores.TierPurge{{Store: "notes", Purge: func(ctx context.Context, tenant string, cutoff time.Time) (int, error) {
+			// Refresh protection after the conversation sweep. Notes can
+			// outlive their sessions, so absent sessions remain eligible.
+			rows, err := sessions.RetentionSessions(ctx, tenant)
+			if err != nil {
+				return 0, err
+			}
+			var protected []string
+			for _, m := range rows {
+				if m.Hold != "" || m.Pinned || m.Archived {
+					protected = append(protected, m.ID)
+				}
+			}
+			return notes.PurgeNotes(ctx, tenant, cutoff, protected)
+		}}}
+	}
+	if memory, ok := s.stores.Notes.(interface {
+		PurgeMemory(context.Context, string, time.Time) (int, error)
+	}); ok {
+		deps.Working = append(deps.Working, stores.TierPurge{Store: "memory", Purge: memory.PurgeMemory})
+	}
 	if runLister != nil {
 		if evictor, ok := s.stores.Runs.(stores.RunEvictor); ok {
 			if eraser, ok := s.stores.EventLog.(stores.EventEraser); ok {
