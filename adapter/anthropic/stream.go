@@ -478,36 +478,29 @@ func messageDelta(st *streamState, data []byte, yield func(types.ModelChunk, err
 	return true
 }
 
-// flushOpenBlocks surfaces pending bytes of still-open tool blocks as
-// identity-only previews with empty Args, so truncation by max_tokens,
-// message end or EOF never completes a call.
+// Ordinary tool fragments have already been exposed as previews. Forced
+// output is buffered until the block closes or the stream truncates it.
 func flushOpenBlocks(st *streamState, yield func(types.ModelChunk, error) bool) bool {
 	// The truncation signal is sticky: the flush below marks the open blocks
 	// emitted, so a later recomputation over the same blocks would lose it.
-	if len(openBlocks(st)) > 0 {
+	blocks := openBlocks(st)
+	if len(blocks) > 0 {
 		st.truncated = true
 	}
-	for _, b := range openBlocks(st) {
-		args := b.args.String()
-		if args == "" {
+	for _, b := range blocks {
+		if b.args.Len() == 0 {
+			continue
+		}
+		b.emitted = true
+		if !b.forced {
 			continue
 		}
 		if st.canceled() {
 			return st.reportCancel(yield)
 		}
-		b.emitted = true
-		if b.forced {
-			st.streamed.add(args)
-			if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: args}, nil) {
-				return false
-			}
-			continue
-		}
-		if !yield(types.ModelChunk{
-			Kind:    types.DeltaToolArgs,
-			Delta:   args,
-			ToolUse: &types.ToolUse{ID: b.id, Name: b.name},
-		}, nil) {
+		args := b.args.String()
+		st.streamed.add(args)
+		if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: args}, nil) {
 			return false
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,13 +287,16 @@ func TestInvalidToolArgsRefuseBatch(t *testing.T) {
 		})
 
 		t.Run("incomplete block stays non executable", func(t *testing.T) {
+			fragments := []string{`{"q":`, `"go`}
+			frames := []string{
+				compMsgStart(),
+				compToolStart(0, "toolu_1", "search"),
+				compArgsDelta(0, fragments[0]),
+				compArgsDelta(0, fragments[1]),
+			}
 			for name, body := range map[string][]byte{
-				"message stop after max tokens": Fixtures()["truncated tool call"].Body,
-				"eof without message events": sse(
-					event("message_start", `{"type":"message_start","message":{"model":"served-1","usage":{"input_tokens":12}}}`),
-					compToolStart(0, "toolu_1", "search"),
-					compArgsDelta(0, `{"q":"go`),
-				),
+				"message stop after max tokens": sse(append(slices.Clone(frames), compMsgDelta("max_tokens"), compStop())...),
+				"eof without message events":    sse(frames...),
 			} {
 				t.Run(name, func(t *testing.T) {
 					tr := &captureTransport{status: 200, body: body}
@@ -302,6 +306,15 @@ func TestInvalidToolArgsRefuseBatch(t *testing.T) {
 					}
 					if got := executableArgs(chunks); len(got) != 0 {
 						t.Errorf("open block emitted executable calls %v, want none", got)
+					}
+					var previews []string
+					for _, chunk := range chunks {
+						if chunk.Kind == types.DeltaToolArgs {
+							previews = append(previews, chunk.Delta)
+						}
+					}
+					if !slices.Equal(previews, fragments) {
+						t.Errorf("previews %q, want %q", previews, fragments)
 					}
 					finishes := fbFinishes(chunks)
 					if len(finishes) != 1 || finishes[0] != types.FinishMaxTokens {
@@ -368,6 +381,34 @@ func TestInvalidToolArgsRefuseBatch(t *testing.T) {
 			}
 			if got := executableArgs(chunks); len(got) != 0 {
 				t.Errorf("forced block emitted executable calls %v, want none", got)
+			}
+		})
+
+		t.Run("truncated forced text output", func(t *testing.T) {
+			tr := &captureTransport{status: 200, body: sse(
+				compMsgStart(),
+				compToolStart(0, "toolu_f", forcedToolName),
+				compArgsDelta(0, `{"answer":`),
+				compMsgDelta("max_tokens"),
+				compStop(),
+			)}
+			req := probeReq()
+			req.Options.ResponseSchema = json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}`)
+			chunks, errs := drainAll(newTestModel(t, tr, nil), req)
+			if len(errs) != 0 {
+				t.Fatalf("forced stream surfaced errors %v, want none", errs)
+			}
+			var text string
+			for _, c := range chunks {
+				if c.Kind == types.DeltaText {
+					text += c.Delta
+				}
+				if c.ToolUse != nil {
+					t.Errorf("forced block emitted a tool chunk %+v", c)
+				}
+			}
+			if text != `{"answer":` {
+				t.Errorf("forced text %q, want the partial arguments once", text)
 			}
 		})
 	})
