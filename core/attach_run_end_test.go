@@ -6,7 +6,53 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/stores"
+	"github.com/victorzhuk/gohan/core/types"
 )
+
+func TestFinishedRunFeedbackReplay(t *testing.T) {
+	conv := streamSetup(t, &detRT{})
+	ctx := WithIdempotencyKey(principalCtx(t.Context()), "feedback-replay")
+	conv.stack.stores.Runs = conv.runs
+	conv.stack.stores.EventLog = conv.events
+	conv.stack.stores.Feedback = stores.NewMemoryFeedback(
+		stores.WithMemoryFeedbackPrincipals(types.PrincipalFrom),
+		stores.WithFeedbackSessionOwner(sessionOwnerReader(conv.log).Owner),
+	)
+	first := collectStream(conv.Send(ctx, "s1", userMsg("hi")))
+	if first.err != nil {
+		t.Fatal(first.err)
+	}
+	run, err := conv.runs.ByOperation(ctx, "t-a", "feedback-replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signal := feedbackSignal()
+	signal.Target = types.FeedbackTarget{RunID: run.RunID}
+	if err := conv.stack.Feedback(ctx, "s1", signal); err != nil {
+		t.Fatal(err)
+	}
+	log := eventRecords(t, conv.events, run.RunID)
+	if len(log) < 2 {
+		t.Fatalf("expected Done and feedback, got %v", log)
+	}
+	if _, ok := log[len(log)-1].Payload.(types.FeedbackRecorded); !ok {
+		t.Fatal("feedback absent from event log")
+	}
+	done := log[len(log)-2]
+	if _, ok := done.Payload.(Done); !ok {
+		t.Fatalf("event before feedback = %T, want Done", done.Payload)
+	}
+	retry := collectStream(conv.Send(ctx, "s1", userMsg("hi")))
+	if retry.err != nil || len(retry.evs) != len(first.evs) {
+		t.Errorf("retry = %v, %v, want original stream", retry.evs, retry.err)
+	}
+	late, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	evs, errs := drain(t, conv.AttachStream(late, run.RunID, done.Meta.Seq))
+	if len(evs) != 0 || len(errs) != 0 {
+		t.Fatalf("attach after Done = %v, %v, want empty stream", evs, errs)
+	}
+}
 
 // TestAttachRunEnd proves flow.run-end-marker-released: once a run's last
 // event is delivered and every attacher has stopped, the run leaves no

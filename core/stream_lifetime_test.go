@@ -103,9 +103,7 @@ func streamSetup(t *testing.T, rt runtime.Runtime, opts ...ConversationOption) *
 }
 
 func liveRunID(c *conversation, sessionID string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.live[sessionID]
+	return c.trackedRun(sessionID)
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {

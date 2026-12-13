@@ -60,7 +60,7 @@ func NewNativeConversationWithTools(stack *Stack, name string, tools []types.Too
 }
 
 func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNativeConfig, opts ...ConversationOption) (Conversation, error) {
-	c := &conversation{spec: name, live: map[string]string{}}
+	c := &conversation{spec: name, live: map[string]*string{}}
 	c.bindStack(stack)
 	c.log = stack.stores.SessionLog
 	c.cps = stack.stores.Checkpoints

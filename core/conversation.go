@@ -136,7 +136,7 @@ type conversation struct {
 	shadow        bool
 
 	mu      sync.Mutex
-	live    map[string]string
+	live    map[string]*string
 	waiters map[string]map[chan struct{}]struct{}
 }
 
@@ -223,7 +223,7 @@ func (c *conversation) verifyOptions(opts []LifecycleOption) []LifecycleOption {
 // The flow spec names this constructor agent.NewConversation; no agent
 // package exists in the M0 package table, so the driver freezes the name.
 func NewConversation(stack *Stack, spec string, rt runtime.Runtime, opts ...ConversationOption) (Conversation, error) {
-	c := &conversation{spec: spec, rt: rt, live: map[string]string{}}
+	c := &conversation{spec: spec, rt: rt, live: map[string]*string{}}
 	if stack != nil {
 		if stack.shadow {
 			return nil, errShadowRequiresNative
@@ -368,12 +368,12 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 				return
 			}
 		}
-		c.track(sessionID, runID)
+		untrack := c.track(sessionID, runID)
 		ctx = c.runIdentityCtx(ctx, runID, sessionID)
 		if cr != nil {
 			ctx = types.WithSink(withAdoptedRun(ctx, cr), dropSink{})
 		}
-		if !c.appendInput(ctx, lease, sessionID, msg, yield) {
+		if !c.appendInput(ctx, lease, sessionID, msg, untrack, yield) {
 			c.dropRun(runID)
 			return
 		}
@@ -381,12 +381,12 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			runCtx, cancel := detachedContext(c.detachedDriveCtx(ctx), c.wall)
 			go func() {
 				defer cancel()
-				defer c.untrack(sessionID)
+				defer untrack()
 				c.stream(runCtx, lease, sessionID, []Message{msg}, pre, func(Event, error) bool { return true })
 			}()
 			return
 		}
-		defer c.untrack(sessionID)
+		defer untrack()
 		c.stream(ctx, lease, sessionID, []Message{msg}, pre, yield)
 	}
 }
@@ -557,7 +557,14 @@ func (c *conversation) shadowSession(sessionID, runID string) string {
 // once the terminal error tuple is delivered. The session's live entry is
 // cleared before either error returns, so the next send is gated only by
 // the durable run lease.
-func (c *conversation) appendInput(ctx context.Context, lease stores.Lease, sessionID string, msg Message, yield func(Event, error) bool) bool {
+func (c *conversation) appendInput(
+	ctx context.Context,
+	lease stores.Lease,
+	sessionID string,
+	msg Message,
+	untrack func(),
+	yield func(Event, error) bool,
+) bool {
 	appendSession := c.shadowSession(sessionID, lease.RunID)
 	hist, err := c.load(ctx, appendSession)
 	if err == nil {
@@ -578,11 +585,9 @@ func (c *conversation) appendInput(ctx context.Context, lease stores.Lease, sess
 	if err != nil {
 		lc := NewLifecycle(c.verifyOptions([]LifecycleOption{lifecycleRuns(ctx, c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 		if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
-			c.untrack(sessionID)
-			yield(nil, ferr)
-			return false
+			err = ferr
 		}
-		c.untrack(sessionID)
+		untrack()
 		yield(nil, err)
 		return false
 	}
@@ -698,10 +703,7 @@ func (c *conversation) ActiveRun(ctx context.Context, sessionID string) (string,
 		}
 		return r.RunID, nil
 	}
-	c.mu.Lock()
-	runID, ok := c.live[sessionID]
-	c.mu.Unlock()
-	if ok && c.runActive(ctx, runID) {
+	if runID := c.trackedRun(sessionID); runID != "" && c.runActive(ctx, runID) {
 		return runID, nil
 	}
 	return "", types.ErrRunNotActive
@@ -725,10 +727,7 @@ func (c *conversation) runActive(ctx context.Context, runID string) bool {
 // find resolves the session's live run: one this process started first,
 // then one the runs store can name for another pod.
 func (c *conversation) find(ctx context.Context, sessionID string) (stores.Run, bool) {
-	c.mu.Lock()
-	runID, ok := c.live[sessionID]
-	c.mu.Unlock()
-	if ok {
+	if runID := c.trackedRun(sessionID); runID != "" {
 		// The live entry has no stored row, so the mode comes from this
 		// conversation: a shadow cancel must not wait on the primary
 		// session's lease.
@@ -834,6 +833,10 @@ func (c *conversation) reattach(ctx context.Context, runID string, yield func(Ev
 		if !yield(e.Payload, nil) {
 			return
 		}
+		switch e.Payload.(type) {
+		case Done, TerminalError:
+			return
+		}
 	}
 }
 
@@ -850,23 +853,33 @@ func (c *conversation) load(ctx context.Context, sessionID string) (stores.Histo
 	return h, err
 }
 
-func (c *conversation) track(sessionID, runID string) {
+func (c *conversation) track(sessionID, runID string) func() {
 	c.mu.Lock()
-	c.live[sessionID] = runID
+	c.live[sessionID] = &runID
 	c.mu.Unlock()
-}
 
-func (c *conversation) untrack(sessionID string) {
-	c.mu.Lock()
-	delete(c.live, sessionID)
-	c.mu.Unlock()
+	// A resumed run can reuse the ID while the previous iterator unwinds.
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.live[sessionID] == &runID {
+			delete(c.live, sessionID)
+		}
+	}
 }
 
 // tracks reports whether the session's live entry still names the run.
 func (c *conversation) tracks(sessionID, runID string) bool {
+	return runID != "" && c.trackedRun(sessionID) == runID
+}
+
+func (c *conversation) trackedRun(sessionID string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.live[sessionID] == runID
+	if runID := c.live[sessionID]; runID != nil {
+		return *runID
+	}
+	return ""
 }
 
 // spillInput writes oversized blob bytes into the content store before the

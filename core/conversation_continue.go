@@ -63,7 +63,7 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			yield(nil, serr)
 			return
 		}
-		c.track(sessionID, runID)
+		untrack := c.track(sessionID, runID)
 		ctx = c.runIdentityCtx(ctx, runID, sessionID)
 		hist, err := c.load(ctx, sessionID)
 		if err == nil && len(hist.Messages) == 0 {
@@ -72,17 +72,14 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 		if err != nil {
 			lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 			if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
-				c.untrack(sessionID)
-				c.dropRun(runID)
-				yield(nil, ferr)
-				return
+				err = ferr
 			}
-			c.untrack(sessionID)
+			untrack()
 			c.dropRun(runID)
 			yield(nil, err)
 			return
 		}
-		defer c.untrack(sessionID)
+		defer untrack()
 		c.stream(ctx, lease, sessionID, nil, pre, yield)
 	}
 }

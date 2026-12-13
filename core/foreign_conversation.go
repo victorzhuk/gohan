@@ -384,7 +384,7 @@ func NewForeignConversation(stack *Stack, name string, opts ...ConversationOptio
 		return nil, errShadowRequiresNative
 	}
 	newRT, _ := stack.resolvedForeign(name)
-	c := &conversation{spec: name, rt: newRT(), live: map[string]string{}}
+	c := &conversation{spec: name, rt: newRT(), live: map[string]*string{}}
 	c.bindStack(stack)
 	c.log = stack.stores.SessionLog
 	c.cps = stack.stores.Checkpoints

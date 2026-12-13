@@ -31,35 +31,23 @@ func (c *conversation) AttachStream(ctx context.Context, runID string, afterSeq 
 			yield(stores.Event{}, err)
 			return
 		}
-		c.mu.Lock()
-		local := c.live[run.SessionID] == run.RunID
-		c.mu.Unlock()
+		local := c.tracks(run.SessionID, run.RunID)
 		seq := afterSeq
 		// Local wakeups only reach same-instance waiters; the ticker makes
 		// a second conversation over the shared event log catch up too.
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
-		for first := true; ; first = false {
+		for {
 			wake, stop := c.subscribe(runID)
-			terminal, advanced, ok := c.replayStream(ctx, runID, &seq, yield)
-			if !ok || terminal {
+			terminal, advanced, ok := c.replayStream(ctx, run, &seq, yield)
+			if !ok || terminal || runBoundary(run.State) {
 				stop()
 				return
 			}
-			if !advanced {
-				// Nothing replayed, so the run's boundary comes from its
-				// stored row instead of a marker: the attach-time row on the
-				// first pass, and once the driver here has untracked the
-				// run, a fresh read of that row.
-				if first && runBoundary(run.State) {
+			if !advanced && local && !c.tracks(run.SessionID, runID) {
+				if fresh, ferr := c.runByID(ctx, runID); ferr == nil && runBoundary(fresh.State) {
 					stop()
 					return
-				}
-				if local && !c.tracks(run.SessionID, run.RunID) {
-					if fresh, ferr := c.runByID(ctx, runID); ferr == nil && runBoundary(fresh.State) {
-						stop()
-						return
-					}
 				}
 			}
 			if advanced {
@@ -131,11 +119,15 @@ func runBoundary(state stores.RunState) bool {
 // replayStream delivers the events the log holds past *seq, advancing it. It
 // reports whether a terminal record went out, whether anything was delivered
 // at all, and whether the consumer kept taking events.
-func (c *conversation) replayStream(ctx context.Context, runID string, seq *int64, yield func(stores.Event, error) bool) (terminal, advanced, live bool) {
-	for e, err := range c.events.Read(ctx, runID, *seq) {
+func (c *conversation) replayStream(ctx context.Context, run stores.Run, seq *int64, yield func(stores.Event, error) bool) (terminal, advanced, live bool) {
+	for e, err := range c.events.Read(ctx, run.RunID, *seq) {
 		if err != nil {
 			yield(stores.Event{}, err)
 			return false, advanced, false
+		}
+		// A cursor at or beyond Done can still see log-only feedback.
+		if _, feedback := e.Payload.(types.FeedbackRecorded); feedback && runBoundary(run.State) {
+			continue
 		}
 		if !yield(e, nil) {
 			return false, advanced, false
