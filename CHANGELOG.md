@@ -4,19 +4,6 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
-### Root module
-
-#### Fixed
-
-- `Stack.Maintain` expires notes by last write under each tenant's Working policy. Notes survive conversation expiry and remain subject to holds and explicit erasure.
-- In-memory subject entries expire at the earlier of the tenant's Working deadline and the store TTL.
-- Conversation cleanup preserves later runs on the same session, including resumes. A retry or late attach stops at the run boundary even when feedback follows it in the log.
-- Model streams enforce first-chunk and idle timeouts independently. Hedge delays use the primary profile's P90.
-- `Build` rejects nonfinite cost and sandbox limits and warning ratios.
-- API checks allow additive methods on the two core handles and detect changes to generic and nested field types.
-- The scenario ledger rejects unregistered spec IDs. Scheduled engine checks require a passing result for each named scenario.
-- Updated the install, compatibility and adapter release docs for root `v0.4.7` and the published adapter releases.
-
 ### Integrations (separate modules)
 
 #### Breaking
@@ -66,6 +53,25 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
 - `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
 - `adapter/postgres`: retention sweeps preserve protected rows during partition upkeep. Run eviction and session cascades remove run events in the same transaction.
+
+## [0.4.8] - 2026-12-13
+
+### Root module
+
+#### Added
+
+- `stores.NotesRetentionPurger` optional interface for Working-tier note expiry; `MemoryNotes` adds `PurgeNotes`, `PurgeMemory` and `EraseNotes`.
+
+#### Fixed
+
+- `Stack.Maintain` expires notes by last write under each tenant's Working policy. Notes survive conversation expiry and remain subject to holds and explicit erasure.
+- In-memory subject entries expire at the earlier of the tenant's Working deadline and the store TTL.
+- Conversation cleanup preserves later runs on the same session, including resumes. A retry or late attach stops at the run boundary even when feedback follows it in the log.
+- Model streams enforce first-chunk and idle timeouts independently. Hedge delays use the primary profile's P90.
+- `Build` rejects nonfinite cost and sandbox limits and warning ratios.
+- API checks allow additive methods on the two core handles and detect changes to generic and nested field types.
+- The scenario ledger rejects unregistered spec IDs. Scheduled engine checks require a passing result for each named scenario.
+- Updated the install, compatibility and adapter release docs for root `v0.4.7` and the published adapter releases.
 
 ## [0.4.7] - 2026-12-11
 
@@ -598,7 +604,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.7...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.8...HEAD
+[0.4.8]: https://github.com/victorzhuk/gohan/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/victorzhuk/gohan/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/victorzhuk/gohan/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/victorzhuk/gohan/compare/v0.4.4...v0.4.5
