@@ -271,6 +271,24 @@ class CoverageTest(unittest.TestCase):
         out = self.provenance({"flow": FLOW_SPEC}, {"flow.extra": "deferred requirement not specified yet"})
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
+    def test_provenance_unregistered_block_fails(self):
+        spec = FLOW_SPEC + "\n#### Scenario: new behavior\nID: `flow.unregistered`\n"
+        out = self.provenance({"flow": spec}, {"flow.extra": "deferred requirement not specified yet"})
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("provenance_unregistered flow.unregistered (flow)", out.stdout)
+
+    def test_require_test_needs_exact_pass(self):
+        required = "TestFlow/flow.plain-invoke"
+        lines = [{"Action": "output", "Test": required, "Output": "live dependency unavailable\n"}]
+        for other in ([], [ev("skip", required)], ran("TestOther/flow.plain-invoke")):
+            with self.subTest(other=other):
+                out = self.stream(lines + other, ["--require-test", required])
+                self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+                self.assertIn(f"blocked: {required} did not pass", out.stderr)
+                self.assertEqual(out.stdout, "live dependency unavailable\n")
+        out = self.stream(ran(required), ["--require-test", required])
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
     def test_provenance_wrong_capability_fails(self):
         out = self.provenance({"stores": FLOW_SPEC}, {})
         self.assertEqual(out.returncode, 1)

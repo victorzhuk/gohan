@@ -52,7 +52,7 @@ def load_bindings(path):
     return load_json_object(path, "bindings")
 
 
-def parse_test_events(stream):
+def parse_test_events(stream, *, show_output=False):
     # A test counts only when its terminal event arrived: a "run" whose
     # stream ends in "skip" or "fail", or that never terminates, must not
     # register the scenario it is named after. A pass is a (package, full
@@ -71,6 +71,8 @@ def parse_test_events(stream):
             raise UsageError(f"malformed JSON in test stream: {e}")
         if not isinstance(event, dict):
             continue
+        if show_output and isinstance(event.get("Output"), str):
+            print(event["Output"], end="", flush=True)
         if "Test" in event:
             if event.get("Action") == "pass":
                 bindings[(event.get("Package", ""), event["Test"])] = None
@@ -154,6 +156,10 @@ def check_provenance(registry, specs_dir, exceptions):
     """Return the provenance failure lines, sorted."""
     owners = scan_specs(specs_dir)
     failures = []
+    for sid, blocks in owners.items():
+        if sid not in registry:
+            capabilities = ", ".join(sorted(blocks))
+            failures.append(f"provenance_unregistered {sid} ({capabilities})")
     for sid, entry in registry.items():
         cap = entry.get("capability", "")
         blocks = owners.get(sid, {})
@@ -347,6 +353,7 @@ def run(argv):
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY))
     parser.add_argument("--gate", default=None)
     parser.add_argument("--test-json", default=None)
+    parser.add_argument("--require-test", metavar="TEST", help="Require a pass for this full test path")
     parser.add_argument("--specs", default=str(DEFAULT_SPECS))
     parser.add_argument("--exceptions", default=str(DEFAULT_EXCEPTIONS))
     parser.add_argument("--bindings", default=str(DEFAULT_BINDINGS))
@@ -364,7 +371,7 @@ def run(argv):
     if (args.write_overview or args.check_overview) and not args.overview:
         raise UsageError("--write-overview/--check-overview require --overview FILE")
 
-    registry = load_registry(args.registry)
+    registry = load_registry(args.registry) if args.require_test is None else None
 
     # Provenance and ledger checks read no test stream, so a bare
     # `--check-provenance/--check-overview` run must not block on stdin.
@@ -374,6 +381,7 @@ def run(argv):
         and not args.check_bindings
         and rank is None
         and not args.binding_candidates
+        and args.require_test is None
     )
     if offline_only:
         observed, failed = [], set()
@@ -383,9 +391,15 @@ def run(argv):
         except OSError as e:
             raise UsageError(f"cannot read test json {args.test_json}: {e}")
         with stream:
-            observed, failed = parse_test_events(stream)
+            observed, failed = parse_test_events(stream, show_output=args.require_test is not None)
     else:
-        observed, failed = parse_test_events(sys.stdin)
+        observed, failed = parse_test_events(sys.stdin, show_output=args.require_test is not None)
+
+    if args.require_test is not None:
+        if not any(test == args.require_test for _, test in observed):
+            print(f"blocked: {args.require_test} did not pass", file=sys.stderr)
+            return 1
+        return int(bool(failed))
 
     funcs, segments = discovered_subtests([test for _, test in observed])
 

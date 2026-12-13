@@ -164,6 +164,54 @@ func TestDiffTreesUnexportedChangeCompatible(t *testing.T) {
 	}
 }
 
+func TestDiffTreesExportedFieldIdentity(t *testing.T) {
+	const base = "type Options struct { Value Box[int] }\n"
+	tree := func(t *testing.T, importPath, declaration string) string {
+		t.Helper()
+		return writeTree(t, map[string]string{
+			"go.mod":       "module example.com/m\n\ngo 1.27\n",
+			"api.go":       "package m\n\nimport \"" + importPath + "\"\n\nvar _ dep.Value\n\ntype Box[T any] struct{ value T }\n\ntype count = int\n\n" + declaration,
+			"a/dep/dep.go": "package dep\n\ntype Value struct{}\n",
+			"b/dep/dep.go": "package dep\n\ntype Value struct{}\n",
+		})
+	}
+
+	for _, tc := range []struct {
+		name         string
+		base, head   string
+		changeImport bool
+		wantBreak    bool
+	}{
+		{name: "generic argument changed", base: base, head: "type Options struct { Value Box[string] }\n", wantBreak: true},
+		{name: "nested slice element changed", base: "type Options struct { Value map[string][]int }\n", head: "type Options struct { Value map[string][]string }\n", wantBreak: true},
+		{name: "imported generic argument changed", base: "type Options struct { Value Box[dep.Value] }\n", head: "type Options struct { Value Box[dep.Value] }\n", changeImport: true, wantBreak: true},
+		{name: "alias preserves identity", base: base, head: "type Options struct { Value Box[count] }\n"},
+		{name: "additive keyed growth", base: base, head: "type Options struct { Value Box[int]; Name string }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const baseImport = "example.com/m/a/dep"
+			headImport := baseImport
+			if tc.changeImport {
+				headImport = "example.com/m/b/dep"
+			}
+			got, err := diffTrees(tree(t, baseImport, tc.base), tree(t, headImport, tc.head))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantBreak {
+				if len(got) != 1 || !mentionsBreak(got, "type Options") {
+					t.Fatalf("diffTrees() = %v, want one break for type Options", got)
+				}
+				if tc.changeImport && (!mentionsBreak(got, baseImport+".Value") || !mentionsBreak(got, headImport+".Value")) {
+					t.Fatalf("diffTrees() = %v, want both imported type paths", got)
+				}
+			} else if len(got) != 0 {
+				t.Fatalf("diffTrees() = %v, want no breaks", got)
+			}
+		})
+	}
+}
+
 func TestReportBreaks(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -252,12 +300,12 @@ func TestGohanHandleAdditiveGrowth(t *testing.T) {
 
 	t.Run("handle gains method is compatible", func(t *testing.T) {
 		base := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
 		})
 		head := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n\tReply(text string) (string, error)\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n\tReply(text string) (string, error)\n}\n",
 		})
 		compileTree(t, base)
 		compileTree(t, head)
@@ -272,12 +320,12 @@ func TestGohanHandleAdditiveGrowth(t *testing.T) {
 
 	t.Run("generic Flow handle gains method is compatible", func(t *testing.T) {
 		base := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Flow[In, Out any] interface {\n\tInvoke(in In) (Out, error)\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Flow[In, Out any] interface {\n\tInvoke(in In) (Out, error)\n}\n",
 		})
 		head := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Flow[In, Out any] interface {\n\tInvoke(in In) (Out, error)\n\tComplete(in In) Out\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Flow[In, Out any] interface {\n\tInvoke(in In) (Out, error)\n\tComplete(in In) Out\n}\n",
 		})
 		compileTree(t, base)
 		compileTree(t, head)
@@ -292,12 +340,12 @@ func TestGohanHandleAdditiveGrowth(t *testing.T) {
 
 	t.Run("handle loses method is breaking", func(t *testing.T) {
 		base := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n\tCancel() error\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n\tCancel() error\n}\n",
 		})
 		head := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
 		})
 		compileTree(t, base)
 		compileTree(t, head)
@@ -312,12 +360,12 @@ func TestGohanHandleAdditiveGrowth(t *testing.T) {
 
 	t.Run("handle method parameter type change is breaking", func(t *testing.T) {
 		base := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text string) error\n}\n",
 		})
 		head := writeTree(t, map[string]string{
-			"go.mod": mod,
-			"api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text int) error\n}\n",
+			"go.mod":      mod,
+			"core/api.go": "package gohan\n\ntype Conversation interface {\n\tSend(text int) error\n}\n",
 		})
 		compileTree(t, base)
 		compileTree(t, head)
@@ -333,13 +381,13 @@ func TestGohanHandleAdditiveGrowth(t *testing.T) {
 	t.Run("handle method imported type identity change is breaking", func(t *testing.T) {
 		base := writeTree(t, map[string]string{
 			"go.mod":       mod,
-			"api.go":       "package gohan\n\nimport \"github.com/victorzhuk/gohan/a/dep\"\n\ntype Conversation interface {\n\tSend(e dep.Event) error\n}\n",
+			"core/api.go":  "package gohan\n\nimport \"github.com/victorzhuk/gohan/a/dep\"\n\ntype Conversation interface {\n\tSend(e dep.Event) error\n}\n",
 			"a/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
 			"b/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
 		})
 		head := writeTree(t, map[string]string{
 			"go.mod":       mod,
-			"api.go":       "package gohan\n\nimport \"github.com/victorzhuk/gohan/b/dep\"\n\ntype Conversation interface {\n\tSend(e dep.Event) error\n}\n",
+			"core/api.go":  "package gohan\n\nimport \"github.com/victorzhuk/gohan/b/dep\"\n\ntype Conversation interface {\n\tSend(e dep.Event) error\n}\n",
 			"a/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
 			"b/dep/dep.go": "package dep\n\ntype Event struct {\n\tID string\n}\n",
 		})
@@ -359,23 +407,30 @@ func TestGohanHandleAdditiveGrowth(t *testing.T) {
 		}
 	})
 
-	t.Run("same-named foreign interface gains method is breaking", func(t *testing.T) {
-		base := writeTree(t, map[string]string{
-			"go.mod": foreign,
-			"api.go": "package m\n\ntype Conversation interface {\n\tPing() error\n}\n",
+	for _, tc := range []struct {
+		name, manifest, file string
+	}{
+		{name: "root interface gains method is breaking", manifest: mod, file: "api.go"},
+		{name: "foreign interface gains method is breaking", manifest: foreign, file: "core/api.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := writeTree(t, map[string]string{
+				"go.mod": tc.manifest,
+				tc.file:  "package gohan\n\ntype Conversation interface {\n\tPing() error\n}\n",
+			})
+			head := writeTree(t, map[string]string{
+				"go.mod": tc.manifest,
+				tc.file:  "package gohan\n\ntype Conversation interface {\n\tPing() error\n\tPong() error\n}\n",
+			})
+			compileTree(t, base)
+			compileTree(t, head)
+			got, err := diffTrees(base, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || !mentionsBreak(got, "type Conversation") {
+				t.Fatalf("growth of the same-named non-handle interface not reported; got %v", got)
+			}
 		})
-		head := writeTree(t, map[string]string{
-			"go.mod": foreign,
-			"api.go": "package m\n\ntype Conversation interface {\n\tPing() error\n\tPong() error\n}\n",
-		})
-		compileTree(t, base)
-		compileTree(t, head)
-		got, err := diffTrees(base, head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) != 1 || !mentionsBreak(got, "type Conversation") {
-			t.Fatalf("growth of the same-named non-handle interface not reported; got %v", got)
-		}
-	})
+	}
 }

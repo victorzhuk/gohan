@@ -251,13 +251,22 @@ jobs:
         run: python3 tools/live_engines.py up --env "$GITHUB_ENV"
       - name: kafka-refunds under load
         timeout-minutes: 6
-        run: go -C examples test -short -p 1 -count=1 -timeout 4m -run '^TestKafkaRefundsLive$' -v ./kafka-refunds
+        run: |
+          set -o pipefail
+          go -C examples test -short -p 1 -parallel 1 -count=1 -timeout 4m -run '^TestKafkaRefundsLive$' -json ./kafka-refunds |
+            python3 tools/spec_coverage.py --require-test 'TestKafkaRefundsLive/performance.live-kafka-refunds-under-load'
       - name: temporal-travel under load
         timeout-minutes: 6
-        run: go -C examples test -short -p 1 -count=1 -timeout 4m -run '^TestTemporalTravelLive$' -v ./temporal-travel
+        run: |
+          set -o pipefail
+          go -C examples test -short -p 1 -parallel 1 -count=1 -timeout 4m -run '^TestTemporalTravelLive$' -json ./temporal-travel |
+            python3 tools/spec_coverage.py --require-test 'TestTemporalTravelLive/performance.live-temporal-travel-under-load'
       - name: camunda-invoice under load
         timeout-minutes: 6
-        run: go -C examples test -short -p 1 -count=1 -timeout 4m -run '^TestCamundaInvoiceLive$' -v ./camunda-invoice
+        run: |
+          set -o pipefail
+          go -C examples test -short -p 1 -parallel 1 -count=1 -timeout 4m -run '^TestCamundaInvoiceLive$' -json ./camunda-invoice |
+            python3 tools/spec_coverage.py --require-test 'TestCamundaInvoiceLive/performance.live-camunda-invoice-under-load'
       - name: teardown disposable engines
         if: always()
         run: python3 tools/live_engines.py down

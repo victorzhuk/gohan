@@ -301,7 +301,7 @@ func compareTrees(baseDir, baseModMode, headDir, headModMode string) ([]breakage
 				// Identical renders hide an alias retarget: name both
 				// canonical identities so the break names the real change.
 				// A visible render change already names the difference.
-				if base[p][name].render == got.render && base[p][name].identity != "" && got.identity != "" {
+				if base[p][name].render == got.render && base[p][name].identity != got.identity {
 					text += fmt.Sprintf(" (identity changed from %s to %s)", base[p][name].identity, got.identity)
 				}
 				out = append(out, breakage(text))
@@ -335,11 +335,10 @@ func callableIdentity(identity string) string {
 
 // gohanHandles names the package-qualified gohan handles whose completed
 // method sets may grow additively across releases: the Conversation handle
-// and the generic Flow handle, both at import path github.com/victorzhuk/gohan.
-// A same-named interface in any other package is a port and stays frozen.
+// and the generic Flow handle in core.
 var gohanHandles = map[string]bool{
-	"github.com/victorzhuk/gohan.Conversation": true,
-	"github.com/victorzhuk/gohan.Flow":         true,
+	"github.com/victorzhuk/gohan/core.Conversation": true,
+	"github.com/victorzhuk/gohan/core.Flow":         true,
 }
 
 // handleGrowsCompatibly reports whether the handle's completed method set
@@ -788,13 +787,11 @@ func shapeSymbol(shape types.Type, q types.Qualifier, self *types.TypeName) *sym
 	typeName := ""
 	if self != nil && !self.IsAlias() {
 		typeName = canonicalName(self)
-		if identity != "" {
-			identity = typeName
-		}
+		identity = typeName
 	}
 	switch t := shape.(type) {
 	case *types.Struct:
-		render, fields := structShape(t, q)
+		render, fields := structShape(t)
 		return &symbol{render: render, identity: identity, fields: fields, isStruct: true}
 	case *types.Interface:
 		render, id, methods := interfaceShape(t, q)
@@ -804,19 +801,28 @@ func shapeSymbol(shape types.Type, q types.Qualifier, self *types.TypeName) *sym
 	}
 }
 
-// canonicalType renders the package-path-qualified canonical form of a type
-// for cross-graph identity comparison. Named types contribute
-// "path/to/pkg.Name", so two same-named types from different packages never
-// collide; structural wrappers preserve their element types; shapes with no
-// named type reduce to the empty string and fall back to the rendered
-// comparison. Strings are graph-independent, so baseline and candidate
-// sessions compare by value, never by pointer.
+// canonicalType uses package paths because baseline and candidate types
+// come from separate type-checker graphs.
 func canonicalType(t types.Type) string {
 	switch u := t.(type) {
 	case *types.Named:
-		return canonicalName(u.Obj())
+		name := canonicalName(u.Obj())
+		if name == "" {
+			name = u.Obj().Name()
+		}
+		args := u.TypeArgs()
+		if args.Len() == 0 {
+			return name
+		}
+		parts := make([]string, 0, args.Len())
+		for i := range args.Len() {
+			parts = append(parts, canonicalType(args.At(i)))
+		}
+		return name + "[" + strings.Join(parts, ",") + "]"
 	case *types.Alias:
 		return canonicalType(types.Unalias(u))
+	case *types.Basic:
+		return types.TypeString(types.Typ[u.Kind()], nil)
 	case *types.Pointer:
 		return "*" + canonicalType(u.Elem())
 	case *types.Slice:
@@ -835,9 +841,9 @@ func canonicalType(t types.Type) string {
 		}
 		return dir + canonicalType(u.Elem())
 	case *types.Signature:
-		return signatureIdentity(u, "")
+		return "func" + signatureIdentity(u, "")
 	}
-	return ""
+	return types.TypeString(t, nil)
 }
 
 // canonicalName renders the package-path-qualified name of a named type or
@@ -852,8 +858,7 @@ func canonicalName(obj *types.TypeName) string {
 }
 
 // signatureIdentity renders the canonical parameter and result sequence of a
-// signature, prefixed by the canonical receiver. A signature that mentions
-// no named type has the empty identity and is compared by its render alone.
+// signature, prefixed by the canonical receiver.
 func signatureIdentity(sig *types.Signature, recv string) string {
 	if recv == "" && sig.Params().Len() == 0 && sig.Results().Len() == 0 {
 		return ""
@@ -920,16 +925,13 @@ func tparamNames(list *types.TypeParamList) string {
 // structShape renders an exported-field shape sorted by field text and
 // returns the per-field canonical type map used for the compatible-growth
 // comparison.
-func structShape(st *types.Struct, q types.Qualifier) (string, map[string]string) {
+func structShape(st *types.Struct) (string, map[string]string) {
 	parts := make([]string, 0, st.NumFields())
 	fields := make(map[string]string, st.NumFields())
 	for i := range st.NumFields() {
 		f := st.Field(i)
-		rendered := types.TypeString(f.Type(), q)
+		rendered := types.TypeString(f.Type(), nil)
 		canonical := canonicalType(f.Type())
-		if canonical == "" {
-			canonical = rendered
-		}
 		if f.Embedded() {
 			fields[rendered] = canonical
 		} else {
