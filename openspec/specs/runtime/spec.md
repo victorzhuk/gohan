@@ -21,7 +21,9 @@ type AgentSpec struct {
 	Context     []ContextProvider
 	Limits      RunLimits
 }
+```
 
+```go
 type Status int
 
 const (
@@ -33,12 +35,19 @@ const (
 type State struct {
 	Turn           int
 	HistoryVersion int64
-	Pending     []ToolUse
-	ActiveTools []string
-	Flags       FlagSnapshot
-	Usage       Usage
-	Calibration map[string]float64
-	Backend     []byte
+	Pending        []ToolUse
+	ActiveTools    []string
+	Flags          FlagSnapshot
+	Usage          Usage
+	Calibration    map[string]float64
+	Backend        []byte
+	Foreign        *ForeignProgress
+}
+
+type ForeignProgress struct {
+	Version       int      `json:"version"`
+	AdmittedTotal int      `json:"admitted_total"`
+	ReplayCallIDs []string `json:"replay_call_ids"`
 }
 
 type Stepper interface {
@@ -57,21 +66,27 @@ type StepGranularity int
 const (
 	GranularityEffect StepGranularity = iota
 	GranularityTurn
-}
+)
+
+type EffectFunc func(ctx context.Context, st State) (State, []Event, Status, error)
 
 func Drive(ctx context.Context, rt Runtime, r AgentRun) iter.Seq2[Event, error]
 func DriveResume(ctx context.Context, rt Runtime, r AgentRun, st State, in ResumeInput) iter.Seq2[Event, error]
 
 type AgentRun struct {
-	Model    Model
-	Tools    []Tool
-	Assemble func(ctx context.Context, in AssembleInput) (ModelRequest, error)
-	History  History
-	Input    []Message
-	Save     func(ctx context.Context, cp Checkpoint) (ResumeToken, error)
-	Mode     RunMode
+	Model       Model
+	Tools       []Tool
+	Assemble    func(ctx context.Context, in AssembleInput) (ModelRequest, error)
+	History     History
+	Input       []Message
+	Save        func(ctx context.Context, cp Checkpoint) (ResumeToken, error)
+	ModelEffect EffectFunc
+	BatchEffect EffectFunc
+	Mode        RunMode
 }
 ```
+
+`State.Foreign` carries the core-owned durable foreign-admission accounting (`Version`, `AdmittedTotal`, `ReplayCallIDs`), serialized in the checkpoint JSON state. `ReplayCallIDs` records distinct admitted call IDs for replay without granting permission; `Pending` remains the sole approval queue. `AgentRun.ModelEffect` and `AgentRun.BatchEffect` are the driver-supplied effect boundaries invoked for governed model and tool phases.
 
 `State.HistoryVersion` is the `SessionLog` version the state was taken at; `Replay` loads history at that version. `State` is serializable and is what a checkpoint carries for agent flows. One `Step` is one effect boundary: for `native`, one model call or one tool batch (`StepGranularity: Effect`); for `eino` and `adkgo`, one turn (`StepGranularity: Turn`, declared and printed by `Explain`). `Drive` is the only loop: it applies `RunLimits`, emits events, persists per ADR-0048, runs `Replay` as re-execution of `Step` over recorded results, and re-drives `Resuming` runs from the stored `ResumeInput`. No engine-backed adapter drives `Step` in v1 (ADR-0075); the seam exists for that mode.
 
@@ -344,7 +359,7 @@ ID: `runtime.close-refuses-incomplete`
 
 ### Requirement: Tool batch protocol
 
-The batch protocol is the native runtime's governed turn path. A foreign runtime schedules its own calls, and this change MUST NOT require native scheduling inside `eino`; every governed component a foreign runtime invokes MUST still pass the gate per call, and `Drive` MUST still apply `RunLimits` after every effect.
+The batch protocol is the native runtime's governed turn path. A foreign runtime schedules its own calls, and the runtime contract MUST NOT require native scheduling inside `eino`; every governed component a foreign runtime invokes MUST still pass the gate per call, and `Drive` MUST still apply `RunLimits` after every effect.
 
 #### Scenario: gate all before execution
 ID: `runtime.batch-gate-first`
@@ -429,6 +444,11 @@ ID: `runtime.max-turns`
 ID: `runtime.cancellation`
 - WHEN ctx is cancelled mid-stream
 - THEN the iterator yields `context.Canceled` and no further components run
+
+#### Scenario: Runtime execution leaks no goroutines
+ID: `runtime.no-goroutine-leak`
+- **WHEN** `conformance.Runtime` completes, cancels, or breaks early from a governed run
+- **THEN** no runtime-started goroutine survives past iterator teardown
 
 ### Requirement: Component mixing
 
@@ -733,53 +753,14 @@ ID: `runtime.eino-governed-call-identity`
 - WHEN a registered Eino flow invokes a tool through its foreign conversation
 - THEN its backend call ID reaches the gate and journal and the tool executes once when authorized
 
-### Requirement: Shipped adapter compatibility uses declared published dependencies
+### Requirement: Foreign progress, effect callbacks, and unfenced runtime ports
 
-Independent adapter verification MUST disable the workspace with `GOWORK=off`.
-It MUST reject manifest replacements and verify published dependency availability, checksums, independent compilation, tidy cleanliness and conformance.
-Landed adapters MUST use the published root `v0.2.0` without third-party upgrades.
-Examples MUST remain a development workspace consumer and pass their existing acceptance wrapper.
-Verification MUST NOT create tags or publications.
+`Runtime` and `Stepper` MUST reside in normative Go code blocks without `(illustrative)` markers. Normative `State` MUST declare `Foreign *ForeignProgress` (ownership, serialization, version handling, and replay semantics), and `AgentRun` MUST declare `ModelEffect` and `BatchEffect` callbacks with their invocation requirements. The misplaced `v0.2.0` release/apicheck requirements and their 6 ID-less scenarios move to `release`.
 
-#### Scenario: A workspace replacement hides an incompatible adapter dependency
-- WHEN workspace compilation succeeds but the declared published dependency cannot compile the adapter
-- THEN independent adapter verification fails rather than accepting the workspace result
-
-#### Scenario: A manifest contains a local replacement
-- WHEN the verification-only adapter release task receives a manifest replacement
-- THEN it refuses a passing release verdict without publishing or tagging anything
-
-### Requirement: Public API compatibility comparison preserves semantic type identity
-
-API comparison MUST use standard-library type information and module-aware dependency/export loading.
-Baseline and candidate graphs MUST remain separate.
-The comparison MUST detect generic method removal, inferred variable type changes and imported type identity changes.
-It MUST accept documented additive keyed-struct growth and retain existing v0/v1 reporting behavior.
-Unrelated load errors MUST fail comparison.
-
-#### Scenario: Public generic methods or variable types change incompatibly
-- WHEN a candidate removes a generic method or changes an inferred variable type or imported type identity
-- THEN the checker reports the semantic incompatibility
-
-#### Scenario: A keyed public struct gains a permitted additive field
-- WHEN the candidate adds a field under the documented keyed-struct compatibility rule
-- THEN the checker accepts that additive growth
-
-### Requirement: Historical baseline correction remains narrowly bounded
-
-Only the verified published adapter baseline `adapter/otel/v0.1.0` MAY receive the approved root-requirement correction in a temporary copy.
-Verification MUST establish that it and root `v0.1.0` share the same release commit.
-The correction MUST change only the declared root requirement and its workspace replacement.
-All other dependencies MUST remain unchanged.
-This exception MUST NOT modify tags, hide the published defect or substitute a local root in independent release verification.
-
-#### Scenario: A verified published adapter baseline declares an unresolvable root requirement
-- WHEN the comparison verifies `adapter/otel/v0.1.0` and the matching root `v0.1.0` release commit
-- THEN its temporary baseline copy changes only the root requirement `v0.0.0` and its workspace replacement to published root `v0.1.0`, prints the original requirement, corrected requirement and the applied exception, and reports that exception
-
-#### Scenario: Another dependency or unrelated load fails
-- WHEN a baseline needs a different correction or has an unrelated load error
-- THEN comparison fails without applying the historical exception
+#### Scenario: Runtime ports and state fields match shipped code
+ID: `runtime.ports-and-foreign-state-parity`
+- **WHEN** `task spec:types` compares `openspec/specs/runtime/spec.md` with `core/runtime/runtime.go`
+- **THEN** `Runtime` and `Stepper` report `match`, `State.Foreign` is declared, and `AgentRun` declares `ModelEffect` and `BatchEffect`
 
 ### Requirement: Shadow cancellation does not wait on the primary lease
 

@@ -94,6 +94,10 @@ ID: `limits.wall-clock-monotonic`
 
 A ledger reservation exceeding the remaining `MaxToolCalls` MUST refuse the whole batch before any call executes, without charging it, and the native driver MUST return the error matching `types.ErrBatchOverrun` directly.
 
+```go
+var ErrBatchOverrun = errors.New("gohan: tool batch exceeds MaxToolCalls")
+```
+
 #### Scenario: provider calls count
 ID: `limits.provider-calls-count`
 - WHEN `MaxToolCalls` is 3 and one model response performs three provider searches

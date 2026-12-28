@@ -37,13 +37,11 @@ type AssembleInput struct {
 	Providers map[ContextSlot][]ContextProvider
 }
 
-type Assembler interface {
-	Assemble(ctx context.Context, in AssembleInput) (ModelRequest, error)
-}
-
 type ToolFilter func(ctx context.Context, ri RunInfo, specs []ToolSpec) []ToolSpec
 
 ```
+
+The assembly seam is the function value `func(ctx context.Context, in AssembleInput) (ModelRequest, error)` carried by `NativeSpec.Assemble` and `runtime.AgentRun.Assemble`; there is no `Assembler` interface port.
 
 Canonical layout (prefix-stable):
 
@@ -82,3 +80,12 @@ ID: `assembly.tool-order`
 ID: `assembly.truncate-policy`
 - WHEN history exceeds `TokenBudget.Limit` (`model`)
 - THEN the `Truncate` projection (`context`) drops the oldest turns whole (never splitting a tool call from its result) before `Assemble`, the prefix is unchanged and `SessionLog` keeps every turn
+
+### Requirement: Assembler function seam
+
+The normative assembly seam SHALL be the function type `func(context.Context, AssembleInput) (ModelRequest, error)` carried by `NativeSpec.Assemble` and `runtime.AgentRun.Assemble`, matching the shipped registration and runtime APIs rather than an unshipped `Assembler` interface.
+
+#### Scenario: Assembler function seam matches shipped registration
+ID: `assembly.function-seam-contract`
+- **WHEN** `task spec:types` compares `openspec/specs/assembly/spec.md` with `core/`
+- **THEN** no unshipped `Assembler` interface port is declared and `NativeSpec.Assemble` / `AgentRun.Assemble` share the normative function signature

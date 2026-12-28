@@ -89,13 +89,15 @@ var ErrToolDescription = errors.New("gohan: tool description carries an instruct
 // Retryable marks err as retryable for the model-visible result of a tool call.
 func Retryable(err error) error
 
-// (illustrative) functional options for NewTool
-type ToolOption func(*ToolSpec)
-
 type Tool interface {
 	Spec() ToolSpec
 	Call(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
+```
+
+```go
+// (illustrative) functional options for NewTool
+type ToolOption func(*ToolSpec)
 
 func NewTool[In, Out any](name, desc string, fn func(context.Context, In) (Out, error), opts ...ToolOption) Tool
 ```
@@ -443,11 +445,13 @@ ID: `tools.not-assembled-until-discovered`
 
 #### Scenario: activation persists across resume
 ID: `tools.activation-persists-across-resume`
+*(deferred to `post-v1` in `openspec/scenarios.json`)*
 - WHEN the model discovers `render_voucher`, the run suspends and resumes via `Replay`
 - THEN `render_voucher` is in the active set after resume; a mismatch fails with `ErrToolSetDrift`
 
 #### Scenario: governed while deferred
 ID: `tools.governed-while-deferred`
+*(deferred to `post-v1` in `openspec/scenarios.json`)*
 - WHEN the model calls a deferred tool without discovering it
 - THEN the call is an unknown-tool error; WHEN it calls it after discovery without the required scope
 - THEN the scope check denies it
@@ -654,3 +658,12 @@ ID: `tools.egress-host-wildcard-single-label`
 - THEN `a.example.com` is allowed and `a.b.example.com` is refused
 - WHEN a pattern contains an unsupported metacharacter or a partial-label wildcard
 - THEN the pattern is rejected and cannot grant access
+
+### Requirement: Unfenced Tool port and post-v1 deferral markers
+
+`Tool`, `ToolSpec`, `Effect`, `EgressPolicy`, and `ErrToolName` MUST reside in normative Go code blocks without `(illustrative)` markers so `task spec:types` verifies `Tool`'s method set continuously. `tools.activation-persists-across-resume` and `tools.governed-while-deferred` MUST carry explicit `post-v1` deferral notes matching `openspec/scenarios.json`.
+
+#### Scenario: Tool port verified by types index
+ID: `tools.port-unfenced`
+- **WHEN** `task spec:types` parses `openspec/specs/tools/spec.md`
+- **THEN** `Tool` reports status `match` against `core/types`, and the two deferred scenarios state their `post-v1` deferral status

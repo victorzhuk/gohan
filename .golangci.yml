@@ -50,14 +50,31 @@ linters:
           deny:
             - pkg: "github.com/victorzhuk/gohan/"
               desc: the types floor imports no project package
-        # desc: the root internal, tools and testkit trees import only the standard library and this module's core, std, internal and testkit trees.
-        root-stdlib-only:
+        # desc: root internal packages are reachable from core and import only the standard library, core, and internal trees.
+        root-internal-core-only:
           files:
             - "**/internal/**"
+            - "!**/adapter/**"
+            - "!**/std/internal/**"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/victorzhuk/gohan/core$"
+            - "github.com/victorzhuk/gohan/core/"
+            - "github.com/victorzhuk/gohan/internal/"
+          deny:
+            - pkg: "github.com/victorzhuk/gohan/std"
+              desc: root internal packages never import std
+            - pkg: "github.com/victorzhuk/gohan/testkit"
+              desc: root internal packages never import testkit
+            - pkg: "github.com/victorzhuk/gohan/adapter"
+              desc: root internal packages never import adapter
+        # desc: tools and testkit import only the standard library and this module's core, std, internal and testkit trees.
+        root-stdlib-only:
+          files:
             - "**/tools/**"
             - "**/testkit/**"
             - "!**/adapter/**"
-            - "!**/std/internal/**"
             - "!$test"
           allow:
             - "$gostd"

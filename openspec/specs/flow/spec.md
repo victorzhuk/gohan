@@ -36,7 +36,9 @@ type Conversation interface {
 	ActiveRun(ctx context.Context, sessionID string) (string, error)
 }
 
-func FlowFunc[In, Out any](name string, fn func(context.Context, In) (Out, error)) Flow[In, Out]
+type FlowOption func(*flowOptions)
+
+func FlowFunc[In, Out any](name string, fn func(context.Context, In) (Out, error), opts ...FlowOption) Flow[In, Out]
 
 type FeedbackTarget struct {
 	SessionID string
@@ -67,6 +69,10 @@ type HandoffContext struct {
 	Reason string
 	Skill  string
 	Fields map[string]string
+}
+
+type HandoffError struct {
+	Context HandoffContext
 }
 
 var ErrSessionHandedOff = errors.New("gohan: session is under human control")
@@ -129,7 +135,7 @@ Streams returned by `Send`, `Resume` and `Attach` follow the error-tuple protoco
 
 The driver's handoff request records `handoff_requested` with the principal when an audit sink is available.
 
-While `ControlHuman`, `Send` appends the user message, emits `Done{Reason: StopHandedOff}` at once, runs nothing and costs nothing. `Continue` and `Resume` fail with `ErrSessionHandedOff`. `Resume` reads control after ownership and before run admission or token consumption, leaving the token pending. Notes and shared state are untouched. `OperatorSend` appends an assistant message with `OriginOperator{Subject}` and streams `AssistantMessage{Operator: true}`. A flow or tool requests a human with `gohan.SuspendTool(HumanHandoff, HandoffContext{…})`: the run ends handed off and control becomes `ControlHandoffRequested`. `HandBack` sets `ControlAgent`. Operator turns enter later history through `PromptSet.OperatorTurn`. `evals.Import` excludes them unless `evals.IncludeOperator()` is set.
+While `ControlHuman`, `Send` appends the user message, emits `Done{Reason: StopHandedOff}` at once, runs nothing and costs nothing. `Continue` and `Resume` fail with `ErrSessionHandedOff`. `Resume` reads control after ownership and before run admission or token consumption, leaving the token pending. Notes and shared state are untouched. `OperatorSend` appends an assistant message with `OriginOperator{Subject}` and streams `AssistantMessage{Operator: true}`. A flow or tool requests a human by returning `*types.HandoffError` (via `request_human`): the run ends handed off and control becomes `ControlHandoffRequested`. `HandBack` sets `ControlAgent`. Operator turns enter later history through `PromptSet.OperatorTurn`. `evals.Import` excludes them unless `evals.IncludeOperator()` is set.
 
 **Titles.** `std/flow.Title` is an `Extract[string]` recipe (at most six words, no tools) run by the harness after the first `Done` of a session's first primary run, as its own governed run of `Kind: SessionChild` with cost tag `title`, on the profile from `agent.WithTitleProfile` (default: the cheapest profile in the stack); the result is written with `UpdateSession`. A session whose `TitleLocked` is set is never retitled; a fork inherits the parent's title with the suffix `(edited)` and is not titled again. Until a title exists the index holds an empty `Title`.
 
@@ -621,3 +627,12 @@ ID: `flow.recipe-scope`
 ID: `flow.recipe-profile-only`
 - **WHEN** an existing recipe constructor is called with no new options
 - **THEN** it composes the stack middleware and admission exactly as before, with no flow chain and no recorder requirement
+
+### Requirement: Handoff error and FlowFunc signature parity
+
+A tool requesting human handoff MUST return `*types.HandoffError` (retiring conflicting prose that cites `SuspendTool(HumanHandoff, ...)`). The normative `FlowFunc` signature MUST include variadic `...FlowOption` parameters matching `core/flow.go`.
+
+#### Scenario: FlowFunc and handoff declarations match shipped API
+ID: `flow.handoff-and-flowfunc-parity`
+- **WHEN** `flow` contracts are compared against `core/flow.go`, `core/types/errors.go`, and `core/tool_request_human.go`
+- **THEN** `FlowFunc` accepts `...FlowOption` and human handoff is expressed exclusively via `*types.HandoffError`

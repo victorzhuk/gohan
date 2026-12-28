@@ -127,7 +127,7 @@ func TestConstructorBindings(t *testing.T) {
 		}
 	})
 
-	t.Run("smoke.send-through-each-constructor", func(t *testing.T) {
+	t.Run("streams.send-through-each-constructor", func(t *testing.T) {
 		stack := lifecycleStack(t)
 		runs := stores.NewMemoryRuns()
 		native, err := NewNativeConversation(stack, "chat",

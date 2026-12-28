@@ -9,10 +9,10 @@ import (
 )
 
 // TranscribeFunc is one transcribe call.
-type TranscribeFunc func(ctx context.Context, req types.TranscribeRequest) (types.Transcript, error)
+type TranscribeFunc = chains.TranscribeFunc
 
 // TranscribeMiddleware wraps one transcribe call.
-type TranscribeMiddleware func(next TranscribeFunc) TranscribeFunc
+type TranscribeMiddleware = chains.TranscribeMiddleware
 
 // TranscribeTelemetry opens one transcribe span per wrapped call. The
 // adapter emits nothing, so every wrapped call reports exactly one span.

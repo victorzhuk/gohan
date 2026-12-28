@@ -36,7 +36,6 @@ var (
 
 type Approval struct {
 	Approver Principal
-	Verdict  ApprovalVerdict
 	At       time.Time
 }
 
@@ -96,7 +95,7 @@ Rules:
 5. Approval enters the system only through `Resume`; the harness sets `ResumeInput.Approver` from the verified transport principal in `ctx` and checks it against the `ApprovalPolicy` for the request's risk tier (`permission`) — `Approve()`, `Reject()`, `EditArgs()` and `ApproveScope()` take no principal. `Resume` fails with `ErrResumeInsideRun` when `ctx` carries a `RunInfo` (a tool, sub-flow, provider or decider cannot resume anything). No tool, model output, sub-flow or context provider can produce an approval; `ResumeInput` is not constructible from `ctx` inside a run.
 6. **Session ownership.** `SessionLog` records `SessionOwner{Tenant, Subject}` at the first append. `Attach`, `AttachStream`, `Inspect` and `Feedback` require an actual principal, anonymous invocation included, and MAY read only the run row when needed and the session owner metadata before authorization; they admit the owner or a same-tenant principal with `session:read` (`Attach`, `AttachStream`, `Inspect`) or `session:write` (`Feedback`) and fail closed when ownership metadata is missing. `Send`, `Resume`, `Sessions`/`UpdateSession`, `SharedState`/`SetSharedState` and `evals.Import` require `PrincipalFrom(ctx)` to match the owner's tenant and either the subject or a `session:read` (read paths) / `session:write` (`Send`, `Resume`) scope; otherwise `ErrSessionForbidden` is returned before any store read. `SessionLog.Owner` (session metadata read by control and takeover paths) follows the same tenant rule and admits the owner or a session read, write or control scope — it is metadata and never grants history access. Child sessions (`subflows`) and shadow sessions (`release`) inherit the owner. `Recover` and the reaper are harness-internal and exempt.
 7. Tool code reads identity from `PrincipalFrom(ctx)` only. `NewTool` accepts `ExcludeFields(names...)` to keep identity-like fields out of the schema, and `Build` warns when a tool schema contains fields matching a configurable identity pattern (`user_id`, `tenant`, `customer_id`, …).
-8. **Context values.** The values gohan carries in `ctx` are a closed set: `Principal`, `Credential`, `Approval`, `RunInfo`, the idempotency key and shared state. Keys are unexported and defined only in `core`; no other package can set or shadow them. Setters (`WithPrincipal`, `WithCredential`, `WithIdempotencyKey`) are called by transport and harness code only, never by tools, flows or `std`; `examples/` ships a depguard rule forbidding `context.WithValue` outside `core` and `adapter/*`. Every accessor returns an `ok` and never panics; outside a run all return `ok == false`. Required values are checked once at the seam: `Send`, `Invoke` and `Resume` return `ErrNoPrincipal` before `RunStarted` and before any store access, so downstream code assumes presence. Anything else a tool or flow needs (config, clients, tenant settings) is a constructor argument captured by the tool's `fn` (`tools` *Names and identity*), never a context value.
+8. **Context values.** Identity values carried in `ctx` (`Principal`, `Credential`, `Approval`, `RunInfo`, idempotency key, shared state) are distinct from internal harness execution state (such as `chains.LimitsState`, `chains.RunLimits`, attempt tracking, and routing/admission context). The exported identity setters (`WithPrincipal`, `WithCredential`, `WithIdempotencyKey`, `WithRunInfo`, `WithToolUse`, `WithApproval`) are supported extension points for trusted in-process callers (transport, harness, and targeted `std` propagation such as `std/assembly.go` cache-key assembly and `std/journal.go` key pinning); untrusted input MUST never set them, and `examples/` ships a forbidigo rule blocking raw `context.WithValue`. Authorization MUST be enforced at each protected operation rather than inferred from unexported context keys alone. Every accessor returns an `ok` and never panics; outside a run all return `ok == false`. Required values are checked once at the seam: `Send`, `Invoke` and `Resume` return `ErrNoPrincipal` before `RunStarted` and before any store access, so downstream code assumes presence. Anything else a tool or flow needs (config, clients, tenant settings) is a constructor argument captured by the tool's `fn` (`tools` *Names and identity*), never a context value.
 
    Propagation across ctx boundaries:
 
@@ -337,3 +336,12 @@ ID: `identity.feedback-requires-owner`
 - THEN feedback fails before storage, audit, event publication or telemetry
 - WHEN required wiring or session ID is missing, or a run or owner lookup fails
 - THEN feedback fails before storage, audit, event publication or telemetry
+
+### Requirement: Approval record ownership and context trust boundary
+
+`types.Approval` MUST expose only the approver and timestamp, matching `core/types/identity.go`; approval verdict and grant duration live on `stores.ResumeInput`. The context contract MUST distinguish internal execution state (`chains.LimitsState`, attempt tracking) from identity values, state which setters are supported extension points for trusted in-process callers, and state that authorization is enforced at each protected operation rather than inferred from unexported context keys alone.
+
+#### Scenario: Approval shape and context model match implementation
+ID: `identity.approval-and-context-parity`
+- **WHEN** `openspec/specs/identity/spec.md` is checked against `core/types/identity.go` and `core/stores/checkpoint.go`
+- **THEN** `types.Approval` omits `Verdict`, `stores.ResumeInput` owns `Verdict` and `ScopeTTL`, and trusted in-process setters are documented separately from untrusted input

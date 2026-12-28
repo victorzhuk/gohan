@@ -461,3 +461,26 @@ func TestProductionInventoryListsCoherently(t *testing.T) {
 		t.Errorf("e2b status = %q, want a blocked status with its reason", got)
 	}
 }
+
+func TestAdapterIsolationContract(t *testing.T) {
+	t.Run("release.adapter-isolation-required", func(t *testing.T) {
+		repo := newRepo(t)
+		writeGoWork(t, repo, ".", "./adapter/jev")
+		pin := rootPin("jev")
+		writeFixtureModule(t, repo, "jev", pin)
+		modPath := filepath.Join(repo, "adapter", "jev", "go.mod")
+		data, err := os.ReadFile(modPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(modPath, append(data, []byte("\nreplace "+rootRequire+" => ../..\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeGo(t, rootListJSON(pin), `{"Action":"pass","Package":"x","Test":"TestJevDecider"}`+"\n")
+		var out, errBuf bytes.Buffer
+		err = runIn(repo, []string{"-mod", "adapter/jev"}, map[string]moduleStatus{"jev": {}}, &out, &errBuf)
+		if err == nil || !strings.Contains(out.String(), "replace directive") {
+			t.Fatalf("replace directive not refused: err=%v out=%q", err, out.String())
+		}
+	})
+}

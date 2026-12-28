@@ -84,7 +84,7 @@ Canonical attribute keys (core emits these; the `Convention` layer maps them to 
 | `gohan.approver`, `gohan.suspend.reason` | suspend/resume spans | — |
 | `gohan.notice.kind` | notice delivery span | — |
 
-Metric labels are an allow-list enforced by `std/telemetry` at registration **and at emission**: `flow`, `tool`, `profile`, `class`, `release`, `variant`, `mode`, `stage`, `reason`, `kind`, `limit`, `lifecycle`, `source`, `judge`, `name`, `target`, `provider`, `notes`, `from`, `to`; `tenant` only with `WithTenantLabel()`; `session_id`, `run_id`, `subject`, `approver` never. A metric registered with any other label fails `Build`. Emission is filtered by the registration: an unregistered metric is not emitted, a label that is not registered for that metric is omitted, a forbidden identity attribute is omitted even when a caller passes a canonical `gohan.*` spelling, `tenant` is forwarded only with `WithTenantLabel()`, duplicate normalized labels keep the last admissible caller value, and the harness's own release/variant stamps override caller spellings. Emission methods stay void and never panic for an invalid attribute.
+Metric labels are an allow-list enforced by `std/telemetry` at registration **and at emission**: `flow`, `tool`, `profile`, `class`, `release`, `variant`, `mode`, `stage`, `reason`, `kind`, `limit`, `lifecycle`, `source`, `judge`, `name`, `target`, `provider`, `notes`, `from`, `to`, `successor`; `tenant` only with `WithTenantLabel()`; `session_id`, `run_id`, `subject`, `approver` never. `target` carries a bounded profile or endpoint key for router, hedge, and failover metrics (never a raw URL or identity label) per ADR-0252. A metric registered with any other label fails `Build`. Emission is filtered by the registration: an unregistered metric is not emitted, a label that is not registered for that metric is omitted, a forbidden identity attribute is omitted even when a caller passes a canonical `gohan.*` spelling, `tenant` is forwarded only with `WithTenantLabel()`, duplicate normalized labels keep the last admissible caller value, and the harness's own release/variant stamps override caller spellings. Emission methods stay void and never panic for an invalid attribute.
 
 Logging contract: core takes `WithLogger(*slog.Logger)` (default `slog.Default()`) and derives a per-run logger with the attribute keys above as `slog.Attr`s. Levels: run start, finish, suspend, resume and `Recover` actions at `Info`; per-step and per-tool records at `Debug`; `Build` warnings at `Warn`; model and tool errors at `Debug` (they are events, metrics and spans, not log noise); nothing at `Error` except store failures that abort a run. Message content, tool arguments and results, prompts, credentials and `Raw` values are never logged at any level; the only content-bearing sink is span content capture behind the `Redactor`.
 
@@ -129,7 +129,8 @@ Metrics:
 | `gohan.cache.hit`, `gohan.cache.miss` | cache effectiveness under the contract |
 | `gohan.operation.duplicate`, `gohan.run.resuming_recovered`, `gohan.flag.denied`, `gohan.flag.stale_suspended`, `gohan.definition.version` attr | engine composition, dedup, flags, definitions |
 | `gohan.redact.entities{kind}`, `gohan.redact.unknown_token`, `gohan.erasure.completed` | PII pipeline health |
-| `gohan.model.deprecated`, `gohan.model.sunset_days` gauge | retirement readiness |
+| `gohan.model.deprecated_calls{profile}`, `gohan.model.deprecated_routed{profile,successor}`, `gohan.model.sunset_warning{profile}` | retirement readiness |
+| `gohan.hedge.fired{target}`, `gohan.hedge.won{target}`, `gohan.hedge.budget_exhausted`, `gohan.hedge.refused{reason,class}`, `gohan.model.failover{class,target}` | hedging and failover outcomes |
 | `gohan.cost.per_run{flow}` histogram, `gohan.cost.cache_write`, `gohan.cost.batch_item` | unit cost and shared-cost attribution |
 | `gohan.schema.upcast{from,to}` | stored-data evolution |
 | `gohan.model.refusal_as_json`, `gohan.tool.truncated_args`, `gohan.structured.validation_failed` | structured output health |
@@ -152,6 +153,7 @@ type ExportSignalKind string
 const (
 	SignalSpan   ExportSignalKind = "span"
 	SignalMetric ExportSignalKind = "metric"
+	SignalEval   ExportSignalKind = "eval"
 )
 
 type RecordID string
@@ -237,6 +239,80 @@ type MetricRecord struct {
 	Value       MetricValue `json:"value"`
 }
 
+type EvalStatus string
+
+const (
+	EvalScored   EvalStatus = "scored"
+	EvalUnscored EvalStatus = "unscored"
+	EvalSkipped  EvalStatus = "skipped"
+)
+
+type EvalErrorCategory string
+
+const (
+	EvalErrTimeout         EvalErrorCategory = "timeout"
+	EvalErrMissingEvidence EvalErrorCategory = "missing_evidence"
+	EvalErrAbsentReference EvalErrorCategory = "absent_reference"
+	EvalErrJudgeFailed     EvalErrorCategory = "judge_failed"
+	EvalErrRedaction       EvalErrorCategory = "redaction_failed"
+	EvalErrQueueFull       EvalErrorCategory = "queue_full"
+	EvalErrBudgetExhausted EvalErrorCategory = "budget_exhausted"
+	EvalErrNotSelected     EvalErrorCategory = "not_selected"
+	EvalErrDisabled        EvalErrorCategory = "disabled"
+	EvalErrDrained         EvalErrorCategory = "drained"
+)
+
+type EvalJudgement struct {
+	Judge   string  `json:"judge"`
+	Version string  `json:"version,omitempty"`
+	Score   float64 `json:"score"`
+}
+
+type EvalDimensionResult struct {
+	Dimension     string            `json:"dimension"`
+	Status        EvalStatus        `json:"status"`
+	Score         float64           `json:"score,omitempty"`
+	Scale         string            `json:"scale,omitempty"`
+	Median        float64           `json:"median,omitempty"`
+	Unstable      bool              `json:"unstable,omitempty"`
+	Judgements    []EvalJudgement   `json:"judgements,omitempty"`
+	Evaluator     string            `json:"evaluator,omitempty"`
+	Rubric        string            `json:"rubric,omitempty"`
+	Model         string            `json:"model,omitempty"`
+	Reason        string            `json:"reason,omitempty"`
+	ErrorCategory EvalErrorCategory `json:"error_category,omitempty"`
+	Cost          float64           `json:"cost,omitempty"`
+	Tokens        int64             `json:"tokens,omitempty"`
+	DurationMs    int64             `json:"duration_ms,omitempty"`
+}
+
+type EvalSampling struct {
+	Probability float64 `json:"probability"`
+	Reason      string  `json:"reason"`
+	Policy      string  `json:"policy"`
+}
+
+type EvidenceRef struct {
+	Kind string `json:"kind"`
+	Ref  string `json:"ref"`
+}
+
+type EvalRecord struct {
+	EvaluationID string                `json:"evaluation_id"`
+	RunID        string                `json:"run_id"`
+	SessionID    string                `json:"session_id,omitempty"`
+	Flow         string                `json:"flow,omitempty"`
+	ReleaseID    string                `json:"release_id,omitempty"`
+	Variant      string                `json:"variant,omitempty"`
+	Results      []EvalDimensionResult `json:"results"`
+	Sampling     EvalSampling          `json:"sampling"`
+	Evidence     []EvidenceRef         `json:"evidence,omitempty"`
+	StartedAt    time.Time             `json:"started_at"`
+	CompletedAt  time.Time             `json:"completed_at"`
+	Cost         float64               `json:"cost,omitempty"`
+	Tokens       int64                 `json:"tokens,omitempty"`
+}
+
 type ExportRecord struct {
 	SchemaVersion int              `json:"schema_version"`
 	ID            RecordID         `json:"id"`
@@ -244,11 +320,14 @@ type ExportRecord struct {
 	Signal        ExportSignalKind `json:"signal"`
 	Span          *SpanRecord      `json:"span,omitempty"`
 	Metric        *MetricRecord    `json:"metric,omitempty"`
+	Eval          *EvalRecord      `json:"eval,omitempty"`
 }
 
 func (a Attr) MarshalJSON() ([]byte, error)
 func (a *Attr) UnmarshalJSON(data []byte) error
 ```
+
+`SignalEval` is an additive extension under `CurrentExportSchemaVersion = 1`. Payload exclusivity applies: exactly one of `Span`, `Metric`, or `Eval` is non-nil and matches `Signal`. Older readers that do not recognize a signal kind MUST reject it explicitly with `ErrExportUnsupportedSignal` rather than crashing or silently dropping the record. Exported `EvalRecord` payloads carry redacted content or evidence references only.
 
 `Attr` serializes as `{"key":...,"kind":...,"value":...}` with frozen kind literals `string`, `int64`, `float64`, `bool`; decoding validates kind against the value's JSON type. Wire field names are snake_case; times are RFC 3339 with nanoseconds; readers reject unknown `schema_version` values.
 
@@ -804,3 +883,17 @@ ID: `telemetry.identity-wrapper-forwards-gauge`
 - **WHEN** a run decorates a gauge-capable sink with release identity and a bulkhead reports occupancy with a conflicting caller `release` attribute
 - **THEN** the gauge observation reaches the sink exactly once carrying the run's release and variant attributes
 - **AND** the run identity wins over the caller spelling
+
+### Requirement: Eval export signal and label allow-list parity
+
+The authoritative `telemetry` schema MUST declare `SignalEval` and `ExportRecord.Eval` under schema version `1`, specifying payload exclusivity across `Span`, `Metric`, and `Eval`, mixed-version reader behavior for unknown signals, and erasure treatment. The normative telemetry label allow-list MUST include `successor` (for `gohan.model.deprecated_routed`) and the bounded hedge/failover label chosen in ADR-0252.
+
+#### Scenario: Eval signal matches core/types/telemetry_export.go
+ID: `telemetry.eval-export-contract-parity`
+- **WHEN** `task spec:types` checks `openspec/specs/telemetry/spec.md` against `core/types/telemetry_export.go` and `core/types/eval.go`
+- **THEN** `SignalEval` and `ExportRecord.Eval` are declared with explicit exclusivity, compatibility, and erasure rules
+
+#### Scenario: Label allow-list includes successor and hedge label
+ID: `telemetry.label-allowlist-aligned`
+- **WHEN** `std/telemetry/metrics.go` registers deprecation, hedge, and failover metrics
+- **THEN** every emitted label is listed in the normative `telemetry` allow-list

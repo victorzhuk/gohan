@@ -312,3 +312,38 @@ func TestDefaultMetricsSkillRegistrations(t *testing.T) {
 		t.Fatalf("Build refused DefaultMetrics: %v", err)
 	}
 }
+
+func TestMetricLabelAllowlistParity(t *testing.T) {
+	t.Run("chains.metric-labels-aligned", func(t *testing.T) {
+		_, err := Build(&recordingSink{}, []Metric{
+			{Name: "gohan.hedge.fired", Labels: []string{"target"}},
+			{Name: "gohan.hedge.won", Labels: []string{"target"}},
+			{Name: "gohan.model.failover", Labels: []string{"class", "target"}},
+		})
+		if err != nil {
+			t.Fatalf("Build refused aligned hedge/failover labels: %v", err)
+		}
+		if _, err := Build(&recordingSink{}, []Metric{
+			{Name: "gohan.hedge.fired", Labels: []string{"endpoint"}},
+		}); err == nil {
+			t.Fatal("Build accepted unallowlisted endpoint label")
+		}
+	})
+
+	t.Run("telemetry.label-allowlist-aligned", func(t *testing.T) {
+		_, err := Build(&recordingSink{}, []Metric{
+			{Name: MetricModelDeprecatedRouted, Labels: []string{"profile", "successor"}},
+			{Name: "gohan.hedge.fired", Labels: []string{"target"}},
+			{Name: "gohan.hedge.won", Labels: []string{"target"}},
+			{Name: "gohan.model.failover", Labels: []string{"class", "target"}},
+		})
+		if err != nil {
+			t.Fatalf("Build refused successor/target labels: %v", err)
+		}
+		if _, err := Build(&recordingSink{}, []Metric{
+			{Name: MetricModelDeprecatedRouted, Labels: []string{"session_id"}},
+		}); err == nil {
+			t.Fatal("Build accepted forbidden session_id label")
+		}
+	})
+}

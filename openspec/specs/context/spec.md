@@ -45,7 +45,7 @@ type ClearToolResults struct {
 }
 ```
 
-**Projection** is an assembly-time view over `History`. It is deterministic for identical `(History.Version, ModelProfile)`, is applied in declared order before `Assembler.Assemble`, and is never written to `SessionLog`. Implementations in `std/context`: `Truncate` (drop oldest turns; the projection scenario `assembly.truncate-policy` requires, a view only and never persisted), `ClearToolResults` (replace `ToolResult.Content` older than the last `Keep` tool uses with a placeholder and keep the `ToolUse`; clears at least `ClearAtLeast` tokens per firing so the cache prefix is invalidated in batches, not per turn; tools in `Exclude`, always including `notes_read`/`notes_write`, are never cleared).
+**Projection** is an assembly-time view over `History`. It is deterministic for identical `(History.Version, ModelProfile)`, is applied in declared order before `Assemble`, and is never written to `SessionLog`. Implementations in `std/context`: `Truncate` (drop oldest turns; the projection scenario `assembly.truncate-policy` requires, a view only and never persisted), `ClearToolResults` (replace `ToolResult.Content` older than the last `Keep` tool uses with a placeholder and keep the `ToolUse`; clears at least `ClearAtLeast` tokens per firing so the cache prefix is invalidated in batches, not per turn; tools in `Exclude`, always including `notes_read`/`notes_write`, are never cleared).
 
 **Compaction** is persisted. `Compactor.Compact` runs when the assembled request would overflow `ModelProfile.ContextWindow` after projections, or when `ContextPolicy` declares a token trigger; the result is appended to `SessionLog` as a `Compaction` block (a `Message` with `Role: RoleSystem` and a single block) whose `CoversUpTo` names the last history version it replaces. Assembly hides every message with version ≤ `CoversUpTo` and renders the `Compaction` block in their place. Implementations: `Summarize` (harness-side, instruction from `PromptSet.Compaction`, produces `CompactionText`) and `ProviderCompact` (adapter-side, produces `CompactionText` or `CompactionOpaque` according to `Caps.Compaction`).
 
@@ -243,6 +243,11 @@ ID: `context.compaction-publication-persisted`
 - WHEN the process stops after the compaction message is appended
 - THEN loading the session yields the payload and the publishing run the appender recorded, not the reconciling run
 
+#### Scenario: Compaction stage publishes once
+ID: `context.compaction-stage-publishes`
+- **WHEN** the compaction stage accepts a summary under a publication identity
+- **THEN** the publication record is persisted once before the session append completes
+
 ### Requirement: The publication identity is known before the append
 
 The publication identity MUST be derivable from the session, the publishing run and the loaded version before the append. The append MUST assign that identity to the stored message. An ordinary history append MUST keep its current identity behaviour.
@@ -260,6 +265,11 @@ The session append MUST be the commit point. The harness MUST publish to the ori
 ID: `context.compaction-publication-reconciled`
 - WHEN a process appends a `Compaction` block and stops before the audit record or the event lands
 - THEN the next run completes only the missing sink under the publishing run and appends no second block
+
+#### Scenario: Compaction publication survives crash
+ID: `context.compaction-publication-survives-crash`
+- **WHEN** a compaction publication is recorded durably and the process restarts before append completion
+- **THEN** reconciliation preserves the publication identity and does not duplicate the compaction record
 
 ### Requirement: Every durable publication is reconciled at every provider invocation
 
@@ -342,6 +352,16 @@ ID: `context.compaction-fallback-required`
 - WHEN a flow declares a compactor with a fallback that cannot reduce the request for the profile
 - THEN `Build` returns an error naming the flow and the profile
 
+#### Scenario: Fallback requires non-nil estimator
+ID: `context.compaction-fallback-required-nil-estimator`
+- **WHEN** active compaction configures a fallback with a nil token estimator
+- **THEN** construction or invocation fails closed
+
+#### Scenario: Fallback requires positive budget
+ID: `context.compaction-fallback-required-no-budget`
+- **WHEN** active compaction configures a fallback with no resolvable token budget
+- **THEN** construction or invocation fails closed
+
 ### Requirement: A guard rejection applies the fallback once and fails closed
 
 A summary the guard rejects MUST NOT be persisted. The harness MUST apply the fallback once, reassemble once and count the rejection once. The harness MUST refuse the provider call when the request still exceeds its budget after the fallback.
@@ -350,6 +370,11 @@ A summary the guard rejects MUST NOT be persisted. The harness MUST apply the fa
 ID: `context.compaction-fallback-fails-closed`
 - WHEN the guard rejects the summary and the fallback leaves the request above its budget
 - THEN no provider invocation happens and the rejected count increments once
+
+#### Scenario: Oversized fallback fails closed
+ID: `context.compaction-fallback-oversized`
+- **WHEN** the compaction fallback result still exceeds the resolved context budget
+- **THEN** compaction fails closed without publishing an oversized summary
 
 ### Requirement: One trigger, two measurements
 
@@ -377,6 +402,11 @@ A measured size that differs from the durable `TokensAfter` MUST prevent the pro
 ID: `context.compaction-measurement-fails-closed`
 - WHEN assembly produces a different size for the same durable history than the prospective measurement
 - THEN no provider call happens and the published record carries no corrected value
+
+#### Scenario: Measurement mismatch fails closed
+ID: `context.compaction-measure-mismatch-failclosed`
+- **WHEN** pre-compaction and post-compaction token measurements disagree on the active estimator
+- **THEN** compaction fails closed without issuing a provider call or publishing audit or event records
 
 ### Requirement: Example composition: research report
 
@@ -455,6 +485,10 @@ ID: `context.publication-reconciled-once-per-run`
 ### Requirement: Publication refusals share two sentinels
 
 Stores SHALL use the shared compaction refusal sentinels.
+
+```go
+var ErrCompactionPayload = errors.New("gohan: invalid compaction publication")
+```
 
 #### Scenario: Match publication refusal across stores
 ID: `context.compaction-refusal-sentinels`

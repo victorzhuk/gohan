@@ -80,6 +80,10 @@ func (Done) isEvent()
 
 Every event travels with `EventMeta{SessionID, RunID, RootRunID, ParentRunID, ChildRunID, Depth, Flow, Seq, Time}`: the harness pairs a payload with its meta when it appends the event to the `EventLog` and when it delivers it on a stream, so the payload structs above stay bare and carry no run identity of their own. `Seq` is monotonic per run, starting at 1, assigned by the harness; transports expose it as the SSE `id:` field. A `FeedbackRecorded` written for a finished run extends that run's `Seq` in its `EventLog` only, so `Done` stays the last event of the run's stream. `TextDelta` is advisory; `AssistantMessage` is authoritative. With `Windowed` output, deltas are released only after their window passes the output guard. `ReasoningDelta` is emitted only when `Caps.ReasoningVisible` is set (`agui`). `Message.ID` is assigned by `SessionLog.Append`.
 
+`types.AssistantMessage` MUST include `MessageID string` alongside `Turn`, `Message`, `Usage` and `Operator`. Its `MessageID` MUST equal the ID assigned to `Message` by `SessionLog.Append`. It MUST remain stable across replay and compaction: when a session is replayed on another pod after compaction, every surviving message keeps its appended ID and each `AssistantMessage.MessageID` equals its appended message ID. The event remains authoritative over advisory text deltas. Executable coverage is `agui.message-id-stable`.
+
+`EventMeta` MUST carry `ChildRunID` for a sink-forwarded event from a nested run, alongside `ParentRunID` and `Depth`; `RunID` remains the `EventLog` partition key. When a nested run emits an event through the parent's stream, a parent relay MUST record the event on the parent's partition with `ChildRunID` equal to the child run ID and `ParentRunID` and `Depth` set. Executable coverage is `subflows.child-events` and `agui.subagent-events`.
+
 `std/notify.Only(kinds...)` filters. `std/notify/webhook` is the HTTP `Notifier`: `Endpoint func(tenant string) (url, secret string, ok bool)` gives each tenant its own destination (no endpoint → the notice is acknowledged and `gohan.notice.unrouted` increments); requests follow Standard Webhooks — JSON body of the notice, `webhook-id`, `webhook-timestamp`, `webhook-signature` (HMAC-SHA256, `v1,` prefix), receivers reject timestamps older than five minutes; only a 2xx acknowledges, 3xx/4xx/5xx retry; the URL passes the stack's `EgressPolicy` (`tools`). A Go host passes any `Notifier`. `Detached()` without a `Notifier` is allowed (`Attach` polling stays valid) and logs a warning at `Build`. A webhook delivery refused by the stack's `EgressPolicy` is a permanent delivery failure: it carries no HTTP response, and `std/notify` MUST record it as `egress_denied` with the resolved host and the refusal reason only — no URL, path, query, secret or body — and MUST count `gohan.egress.requests{tool: "notice", host, decision}`. The refused notice MUST be acknowledged as undeliverable without a retry: only the `egress_denied` record is written for it, and `notice_dead` is reserved for the 72 h budget. The dead-letter audit record for the 72 h budget MUST be the `notice_dead` kind (`stores`).
 
 ### Notice delivery metrics
@@ -283,6 +287,15 @@ ID: `streams.handle-native-foreign-share-stack`
 - WHEN `Shutdown` begins after either constructor returned
 - THEN a `Send` on either handle is refused with `types.ErrShuttingDown`
 
+### Requirement: Constructor smoke check and scenario ID completeness
+
+Every `#### Scenario:` block in `openspec/specs/streams/spec.md` MUST carry an explicit `ID:` line. The constructor smoke invariant previously tracked under the phantom capability `smoke` in `openspec/scenario_exceptions.json` SHALL be owned by `streams` under `streams.send-through-each-constructor`.
+
+#### Scenario: Every conversation constructor delivers a send stream
+ID: `streams.send-through-each-constructor`
+- **WHEN** a caller constructs a `Conversation` through any shipped constructor and calls `Send`
+- **THEN** the returned stream executes the governed turn and terminates with `Done` or an explicit error
+
 ### Requirement: Active-run discovery
 
 The handle MUST expose
@@ -323,22 +336,6 @@ ID: `streams.active-run-cross-instance`
 ID: `streams.detached-run-discoverable`
 - WHEN a detached run is `Running` or `Resuming` with a live lease
 - THEN `ActiveRun` returns its run ID
-
-### Requirement: Assistant event message identity
-
-`types.AssistantMessage` MUST include `MessageID string` alongside `Turn`, `Message`, `Usage` and `Operator`. Its `MessageID` MUST equal the ID assigned to `Message` by `SessionLog.Append`. It MUST remain stable across replay and compaction. The event remains authoritative over advisory text deltas. The executable coverage is `agui.message-id-stable`.
-
-#### Scenario: assistant message carries the appended id
-- WHEN a session is replayed on another pod after compaction
-- THEN every surviving message keeps its appended ID and each `AssistantMessage.MessageID` equals its appended message ID
-
-### Requirement: Nested run event attribution
-
-`EventMeta` MUST carry `ChildRunID` for a sink-forwarded event from a nested run, alongside `ParentRunID` and `Depth`; `RunID` remains the `EventLog` partition key. A parent relay MUST record the event with those fields on the parent's partition. Executable coverage is `subflows.child-events` and `agui.subagent-events`.
-
-#### Scenario: nested event carries its child run
-- WHEN a nested run emits an event through the parent's stream
-- THEN the parent's log record carries `ChildRunID` equal to the child run ID, with `ParentRunID` and `Depth` set
 
 ### Requirement: Stream capacity admission
 

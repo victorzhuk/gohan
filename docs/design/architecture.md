@@ -76,6 +76,8 @@ The canonical chain is the `chains` requirement *Canonical chain* (`openspec/spe
 > | `waitInflight` poll interval | `core/shutdown.go` | 1 ms | none | exception: internal shutdown polling interval |
 > | `maxExactNumberDigits` | `core/types/exact_json.go` | 4096 digits | none | exception: bound on exact JSON number expansion |
 > | `cheapestProfile` definition fallback | `core/definition_options.go` | lowest uncached input plus output price; ties go to the lexicographically smaller name | none | compatibility exception: implicit profile selection for definitions |
+> | `permission.MinConfidence` default | `core/permission/gate.go` | `1` | none | exception: fail-closed certainty threshold not prescribed by spec |
+> | `types.ClassifyProviderError` (deprecated) | `core/types/model_profile.go` | legacy provider error-code tables | none | temporary compatibility exception per ADR-0220; no shipped adapter callers, retained through its two-minor v0 deprecation window |
 >
 > Contract constants a spec prescribes directly (`stores.LeaseTTL`, `HeartbeatEvery`, `ReaperEvery`, `MaxPendingSignals`, `InlineBlobBytes`, `types.MaxToolArgsBytes`, the session-index page bounds) belong to their ports and are not policy defaults.
 

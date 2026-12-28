@@ -384,3 +384,32 @@ func TestHistoricalBaselineCLI(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoricalBaselineBounded(t *testing.T) {
+	t.Run("release.historical-baseline-bounded", func(t *testing.T) {
+		repoDir, _, _ := writeFixtureRepo(t, true)
+		baseDir := filepath.Join(repoDir, "adapter", "otel")
+		if _, _, cleanup, err := correctBaseline(repoDir, baseDir, fixtureAdapterTag); err == nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatal("mismatched commit pair accepted")
+		}
+		if _, _, cleanup, err := correctBaseline(repoDir, baseDir, "adapter/otel/v0.2.0"); err == nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatal("non-historical tag accepted")
+		}
+		otherRepo, _, _ := writeFixtureRepo(t, false)
+		otherBase := filepath.Join(otherRepo, "adapter", "otel")
+		_, fixup, cleanup, err := correctBaseline(otherRepo, otherBase, fixtureAdapterTag)
+		if err != nil {
+			t.Fatalf("verified historical pair refused: %v", err)
+		}
+		defer cleanup()
+		if fixup == nil || fixup.from != fixtureDefectiveRequirement || fixup.to != fixtureCorrectedRequirement {
+			t.Fatalf("unexpected fixup: %+v", fixup)
+		}
+	})
+}

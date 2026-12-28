@@ -60,41 +60,40 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | Capability | Title | Scenarios |
 |---|---|---|
 | `agui` | Client transport: AG-UI | 18 |
-| `assembly` | Context assembly | 3 |
+| `assembly` | Context assembly | 4 |
 | `build` | Strategies and Build | 9 |
 | `cache` | Cache contract | 9 |
-| `chains` | Chains, prompts and Explain | 35 |
+| `chains` | Chains, prompts and Explain | 36 |
 | `context` | Context management | 49 |
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
-| `flags` | Feature flags | 7 |
-| `flow` | Flow and Conversation | 62 |
+| `flags` | Feature flags | 8 |
+| `flow` | Flow and Conversation | 63 |
 | `guards` | Guards and provenance | 11 |
-| `identity` | Identity, approval and run trees | 32 |
+| `identity` | Identity, approval and run trees | 33 |
 | `interop` | Interop: MCP client and server | 23 |
 | `languages` | Embedded languages and definitions | 10 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
 | `limits` | Run limits and uncertainty | 30 |
 | `messages` | Messages and blocks | 18 |
-| `model` | Model and profiles | 113 |
+| `model` | Model and profiles | 114 |
 | `performance` | Harness performance budgets | 9 |
-| `permission` | Permission gate and approvals | 27 |
+| `permission` | Permission gate and approvals | 28 |
 | `recovery` | Crash recovery | 26 |
 | `redaction` | Redaction, erasure and residency | 20 |
-| `release` | Release safety: shadow runs, release identity, evals | 41 |
-| `routing` | routing | 9 |
-| `runtime` | Runtimes and stepper | 82 |
+| `release` | Release safety: shadow runs, release identity, evals | 44 |
+| `routing` | Routing | 9 |
+| `runtime` | Runtimes and stepper | 83 |
 | `sandbox` | Sandboxed execution | 64 |
 | `skills` | Skills | 18 |
-| `smoke` | No spec dir: send through each constructor | 1 |
-| `stores` | Store ports | 136 |
-| `streams` | Events, cancellation and streams | 30 |
+| `stores` | Store ports | 137 |
+| `streams` | Events, cancellation and streams | 31 |
 | `structured-output` | Structured output | 23 |
-| `subflows` | Sub-flows | 31 |
-| `suspension` | Suspension and resume | 9 |
+| `subflows` | Sub-flows | 32 |
+| `suspension` | Suspension and resume | 10 |
 | `taint` | Information-flow control (taint) | 21 |
-| `telemetry` | Telemetry and prompt sources | 27 |
-| `tools` | Tools | 65 |
+| `telemetry` | Telemetry and prompt sources | 29 |
+| `tools` | Tools | 66 |
 | `working-state` | Durable working state | 15 |
 <!-- scenario-counts:end -->
 
@@ -103,19 +102,9 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 New capability specs require an approved proposal. Record candidates in the [backlog](backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](adr/0244-embedding-port.md)).
 
 <!-- scenario-exceptions:begin -->
-Total: 1114 scenarios in `openspec/scenarios.json`.
+Total: 1131 scenarios in `openspec/scenarios.json`.
 
-9 registered IDs have no scenario block in their owning capability spec; each carries a reviewed exception in `openspec/scenario_exceptions.json`:
-
-- `context.compaction-fallback-oversized`: fallback added by a later change without a spec edit
-- `context.compaction-fallback-required-nil-estimator`: fallback added by a later change without a spec edit
-- `context.compaction-fallback-required-no-budget`: fallback added by a later change without a spec edit
-- `context.compaction-measure-mismatch-failclosed`: fallback added by a later change without a spec edit
-- `context.compaction-publication-survives-crash`: fallback added by a later change without a spec edit
-- `context.compaction-stage-publishes`: fallback added by a later change without a spec edit
-- `runtime.no-goroutine-leak`: conformance leak check bound to the runtime spec's leak requirement prose, not a Scenario: block
-- `smoke.send-through-each-constructor`: constructor smoke check, never specified
-- `stores.run-for-session-expired`: added by a later change without a spec edit
+Every registered ID has a scenario block in its owning capability spec.
 <!-- scenario-exceptions:end -->
 
 <!-- scenario-deferred:begin -->

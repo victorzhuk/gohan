@@ -1,4 +1,4 @@
-# routing Specification
+# Routing
 
 Capability: `routing` · Spec v1.0 · Source of truth for this capability.
 

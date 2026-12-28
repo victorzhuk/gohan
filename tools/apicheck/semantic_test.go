@@ -158,4 +158,22 @@ func TestSemanticCompatibility(t *testing.T) {
 			t.Fatalf("addition of keyed field At to struct Event reported as breaking: %v; want keyed additive field growth accepted", got)
 		}
 	})
+
+	t.Run("release.api-check-policy-current", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\ntype Event struct {\n\tKind string\n}\n\nfunc floor() int { return 1 }\n\nvar Threshold = floor()\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\ntype Event struct {\n\tKind string\n\tAt   string\n}\n\nfunc floor() int64 { return 1 }\n\nvar Threshold = floor()\n",
+		})
+		got, err := diffTrees(base, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !mentionsBreak(got, "Threshold") {
+			t.Fatalf("diffTrees = %v, want only Threshold inferred-type break (additive Event.At allowed)", got)
+		}
+	})
 }

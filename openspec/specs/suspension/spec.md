@@ -40,6 +40,7 @@ type SuspendError struct {
 type ResumeInput struct {
 	Approver *Principal
 	Verdict  ApprovalVerdict
+	ScopeTTL time.Duration
 	Args     json.RawMessage
 	Data     json.RawMessage
 	Reason   string
@@ -80,11 +81,11 @@ type Waker interface {
 Sources of suspension:
 
 - Gate `Ask` → `HumanApproval`, payload = the `ApprovalRequest` built from the pending `ToolUse` (`permission`), which carries that `ToolUse` in its `Call` field and is what the approver's client fetches through `Inspect(runID)`.
-- A tool returns `gohan.SuspendTool(reason, payload)` for a resumable reason → e.g. `AwaitingTool` with a job handle; `Resume(Deliver(result))` becomes the tool result. `HumanHandoff` is the one non-resumable reason (next bullet).
+- A tool returns `gohan.SuspendTool(reason, payload)` for a resumable reason → e.g. `AwaitingTool` with a job handle; `Resume(Deliver(result))` becomes the tool result. `HumanHandoff` is non-resumable (`ErrNotSuspendable`) and handoff is raised via `*types.HandoffError` (next bullet).
 - A tool or flow asking the user for structured data → `AwaitingInput` with `InputRequest{Prompt, Schema}`; `Resume(Deliver(data))` is validated against the schema (`interop`).
 - A provider batch submission → `AwaitingBatch`.
 - `Scheduled` → gohan calls `Waker.Schedule(token, WakeAt)`; the user's scheduler calls `Resume(token, Deliver(nil))`.
-- `HumanHandoff` → a tool or flow returned `gohan.SuspendTool(HumanHandoff, HandoffContext{…})`; the run is not suspended but ends `Done{Reason: StopHandedOff}` and the session's `Control` becomes `ControlHandoffRequested` (`flow` *Takeover*); there is no token to resume.
+- `HumanHandoff` → a tool or flow returned `*types.HandoffError` (via `request_human`); the run is not suspended but ends `Done{Reason: StopHandedOff}` and the session's `Control` becomes `ControlHandoffRequested` (`flow` *Takeover*); there is no token to resume (`HumanHandoff` passed to `SuspendTool` fails with `ErrNotSuspendable`).
 - `Preempted` → the harness suspended the run during `Stack.Shutdown` (`runtime`); the client or `Recover` calls `Resume(token, Continue())`; `Continue()` is valid only for this reason.
 - Emergency-control state stale or unavailable before a new effect → `AwaitingControl` (ADR-0079); resumed automatically by the flags provider's freshness watcher or by `Waker` at the maximum wait, after which the effect is denied.
 
@@ -155,3 +156,12 @@ Direct `Resume` SHALL require conditional token operations on checkpoints and fe
 ID: `suspension.resume-needs-token-operations-only`
 - WHEN the checkpoints store implements `CheckpointResumer` without `ResumeReadyLister` and the runs store implements `CheckpointRuns`
 - THEN `Resume` proceeds with conditional token consumption
+
+### Requirement: ResumeInput ScopeTTL and HandoffError parity
+
+Normative `suspension` contracts MUST declare `ResumeInput.ScopeTTL` alongside `Verdict` and `Approver`, and MUST specify tool-raised human handoff via `*types.HandoffError` (retiring conflicting prose that cites `SuspendTool(HumanHandoff, ...)`).
+
+#### Scenario: Suspension contract matches ResumeInput and HandoffError
+ID: `suspension.resume-input-and-handoff-parity`
+- **WHEN** `openspec/specs/suspension/spec.md` is checked against `core/stores/checkpoint.go` and `core/tool_request_human.go`
+- **THEN** `ResumeInput.ScopeTTL` is declared and human handoff uses `*types.HandoffError`

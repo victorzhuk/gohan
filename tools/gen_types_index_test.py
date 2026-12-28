@@ -447,6 +447,20 @@ type Block interface {
         self.assertNotIn('| `Block` |', section)
         self.assertNotIn('| `Event` |', section)
 
+    def test_exported_non_err_var_and_string_literal_not_undefined(self):
+        spec = """```go
+var ErrFoo = errors.New("gohan: exceeds MaxToolCalls")
+var ShadowSuppressed = &ToolError{Message: "shadow run: call suppressed"}
+type ToolError struct {
+	Message string
+}
+```
+"""
+        make_tree(self.tmp, stores=spec)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('undefined: []', r.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

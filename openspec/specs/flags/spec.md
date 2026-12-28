@@ -14,7 +14,6 @@ See `docs/overview.md` for how `flags` fits the architecture. Out of scope for t
 ### 6.8c Flags
 
 ```go
-// (illustrative) names may change during M0; see contract tiers
 type FlagContext struct {
 	Tenant  string
 	Subject string
@@ -33,7 +32,7 @@ type Freshness struct {
 	FromDefault bool
 }
 
-type FlagSnapshot map[string]string
+type FlagSnapshot map[string]any
 ```
 
 Two flag classes, declared in wiring:
@@ -118,3 +117,12 @@ ID: `flags.openfeature-default-suspends`
 - THEN the suspension resumes through the empty wake
 - WHEN no fresh state arrives within `MaxControlWait`
 - THEN the effect is denied and the run continues with a `Failed(Permanent)` tool result
+
+### Requirement: Unfenced Flags port and FlagSnapshot type parity
+
+`Flags` MUST be declared outside any `(illustrative)` code fence so `task spec:types` verifies its method set. `FlagSnapshot` MUST match `runtime.FlagSnapshot` (`map[string]any`).
+
+#### Scenario: FlagSnapshot matches runtime carrier
+ID: `flags.snapshot-type-parity`
+- **WHEN** `task spec:types` checks `openspec/specs/flags/spec.md` against `core/runtime/runtime.go`
+- **THEN** `Flags` matches its shipped method set and `FlagSnapshot` is `map[string]any`

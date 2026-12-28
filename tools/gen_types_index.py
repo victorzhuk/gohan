@@ -182,6 +182,7 @@ rows = collections.defaultdict(list)
 dups = collections.defaultdict(list)
 decls = []
 iface_methods = set()
+exported_vars = set()
 for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
     cap = p.parent.name
     s = p.read_text()
@@ -198,6 +199,9 @@ for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
             rows['func'].append((m.group(1), cap, tier)); decls.append((m.group(1), cap, 'func', 'func'))
         for m in re.finditer(r'^(?:\t|var )(Err\w+)\s*=', block, re.M):
             rows['error'].append((m.group(1), cap, tier)); decls.append((m.group(1), cap, 'var', 'var'))
+        for m in re.finditer(r'^var ([A-Z]\w*)\s*=', block, re.M):
+            if not m.group(1).startswith('Err'):
+                exported_vars.add(m.group(1)); decls.append((m.group(1), cap, 'var', 'var'))
         for m in re.finditer(r'^\t(\w+)\s+\w+ = (?:iota|"\w+")', block, re.M):
             rows['const'].append((m.group(1), cap, tier)); decls.append((m.group(1), cap, 'const', 'const'))
         for m in re.finditer(r'^const (\w+) ', block, re.M):
@@ -337,7 +341,7 @@ for line in catalog_body.splitlines():
 empty_source = sorted(cells[0] for cells in catalog_rows if len(cells) < 4 or not cells[-1])
 undeclared_source = []
 d = {k: v for k, v in dups.items() if len(set(v)) > 1}
-defined = {n for n, _, _ in rows['type']} | {n for n, _, _ in rows['func']} | {n for n, _, _ in rows['const']} | {n for n, _, _ in rows['error']} | iface_methods
+defined = {n for n, _, _ in rows['type']} | {n for n, _, _ in rows['func']} | {n for n, _, _ in rows['const']} | {n for n, _, _ in rows['error']} | exported_vars | iface_methods
 for cells in catalog_rows:
     if len(cells) < 4:
         continue
@@ -357,6 +361,7 @@ for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
             if 'struct{' in body:
                 inner = body[body.index('struct{')+7:body.rfind('}')]
                 body = ' '.join(f.strip().split()[-1] for f in inner.split(';') if f.strip())
+            body = re.sub(r'"(?:\\.|[^"\\])*"|`[^`]*`', '""', body)
             for w in re.findall(r'\b([A-Z][A-Za-z0-9]+)\b', body):
                 if w not in builtin and w not in defined and not re.match(r'^(Err|Kind|Stop|Finish|Slot|Stage|Origin|Awaiting|Entity|Verdict|Affinity|Granularity|Content|Compaction|Share|Fail|Collect|Per|Reject|Escalate|ToolChoice)', w):
                     undefined[w].add(cap)

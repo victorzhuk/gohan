@@ -3673,8 +3673,8 @@
     "origin": "repair-conversation-lifecycle",
     "title": "finish notice cancelled"
   },
-  "smoke.send-through-each-constructor": {
-    "capability": "smoke",
+  "streams.send-through-each-constructor": {
+    "capability": "streams",
     "origin": "repair-conversation-lifecycle",
     "title": "send through each constructor"
   },
@@ -4985,5 +4985,22 @@
   "model.transcribe-cost-run-ledger": {"capability": "model", "origin": "add-speech-ports", "title": "cost charged to the run"},
   "model.transcribe-openai-wire": {"capability": "model", "origin": "add-speech-ports", "title": "wire mapping"},
   "model.transcribe-openai-error-classes": {"capability": "model", "origin": "add-speech-ports", "title": "wire errors classified"},
-  "model.transcribe-openai-construction": {"capability": "model", "origin": "add-speech-ports", "title": "transcription-only construction"}
+  "model.transcribe-openai-construction": {"capability": "model", "origin": "add-speech-ports", "title": "transcription-only construction"},
+  "assembly.function-seam-contract": {"capability": "assembly", "origin": "reconcile-normative-contracts", "title": "Assembler function seam matches shipped registration"},
+  "chains.metric-labels-aligned": {"capability": "chains", "origin": "reconcile-normative-contracts", "title": "Hedge and failover metric labels pass telemetry validation"},
+  "flags.snapshot-type-parity": {"capability": "flags", "origin": "reconcile-normative-contracts", "title": "FlagSnapshot matches runtime carrier"},
+  "flow.handoff-and-flowfunc-parity": {"capability": "flow", "origin": "reconcile-normative-contracts", "title": "FlowFunc and handoff declarations match shipped API"},
+  "identity.approval-and-context-parity": {"capability": "identity", "origin": "reconcile-normative-contracts", "title": "Approval shape and context model match implementation"},
+  "model.retry-exception-and-chains-ownership": {"capability": "model", "origin": "reconcile-normative-contracts", "title": "Model retry and middleware ownership match chains and std"},
+  "permission.grantstore-unfenced": {"capability": "permission", "origin": "reconcile-normative-contracts", "title": "GrantStore verified by types index"},
+  "release.adapter-isolation-required": {"capability": "release", "origin": "reconcile-normative-contracts", "title": "Workspace success cannot mask standalone failure"},
+  "release.api-check-policy-current": {"capability": "release", "origin": "reconcile-normative-contracts", "title": "Release compatibility policy matches current multi-module pins"},
+  "release.historical-baseline-bounded": {"capability": "release", "origin": "reconcile-normative-contracts", "title": "Historical baseline exception stays bounded"},
+  "runtime.ports-and-foreign-state-parity": {"capability": "runtime", "origin": "reconcile-normative-contracts", "title": "Runtime ports and state fields match shipped code"},
+  "stores.spend-and-checkpoint-contract-parity": {"capability": "stores", "origin": "reconcile-normative-contracts", "title": "RunSpendRecorder and Checkpoint identity match core/stores"},
+  "subflows.max-total-tokens-per-tree": {"capability": "subflows", "origin": "reconcile-normative-contracts", "title": "Subflow scope table includes MaxTotalTokens"},
+  "suspension.resume-input-and-handoff-parity": {"capability": "suspension", "origin": "reconcile-normative-contracts", "title": "Suspension contract matches ResumeInput and HandoffError"},
+  "telemetry.eval-export-contract-parity": {"capability": "telemetry", "origin": "reconcile-normative-contracts", "title": "Eval signal matches core/types/telemetry_export.go"},
+  "telemetry.label-allowlist-aligned": {"capability": "telemetry", "origin": "reconcile-normative-contracts", "title": "Label allow-list includes successor and hedge label"},
+  "tools.port-unfenced": {"capability": "tools", "origin": "reconcile-normative-contracts", "title": "Tool port verified by types index"}
 }

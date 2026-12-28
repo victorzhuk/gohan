@@ -4,12 +4,12 @@ import (
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/internal/compat"
-	"github.com/victorzhuk/gohan/std"
-	"github.com/victorzhuk/gohan/std/limit"
-	"github.com/victorzhuk/gohan/testkit/gohantest"
+	"github.com/victorzhuk/gohan/std"               // want: denied root-internal-core-only
+	"github.com/victorzhuk/gohan/std/limit"         // want: denied root-internal-core-only
+	"github.com/victorzhuk/gohan/testkit/gohantest" // want: denied root-internal-core-only
 
-	"example.com/thirdparty/p"                   // want: denied root-stdlib-only
-	"github.com/victorzhuk/gohan/adapter/openai" // want: denied root-stdlib-only
+	"example.com/thirdparty/p"                   // want: denied root-internal-core-only
+	"github.com/victorzhuk/gohan/adapter/openai" // want: denied root-internal-core-only
 )
 
 var _ = gohan.Name

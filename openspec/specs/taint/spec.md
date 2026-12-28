@@ -82,7 +82,7 @@ ID: `taint.window-since-user-turn`
 
 ### Requirement: Enforcement
 
-The permission gate MUST apply hard and live denies before the taint hook, then apply session grants and the decider (`openspec/changes/m1/design.md:239`, D6). A taint denial MUST prevent tool execution. A taint Ask MUST preserve matched argument origins for approval. A tainted input into an `Exfil` provider tool MUST fail the run `Permanent` and MUST increment `gohan.taint.post_hoc{tool}`.
+The permission gate MUST apply hard and live denies before the taint hook, then apply session grants and the decider. A taint denial MUST prevent tool execution. A taint Ask MUST preserve matched argument origins for approval. A tainted input into an `Exfil` provider tool MUST fail the run `Permanent` and MUST increment `gohan.taint.post_hoc{tool}`.
 
 #### Scenario: tainted to exfil denied
 ID: `taint.exfil-denied`

@@ -282,7 +282,7 @@ Text and reasoning stream as typed deltas; `ToolUse` blocks are emitted complete
 
 `Budget` has scopes: `run` and `tenant` (hard abort), `flow` (hard abort), `pool/day` (breaker across services, backed by the same store as the limiter). `gohan.cost.anomaly` fires when spend rate exceeds a rolling baseline by a configurable factor.
 
-`Sunset` is the provider's announced retirement date; `Successor` names the profile that replaces it. `Build` fails (or warns with `SunsetWarnOnly()`) when `now > Sunset − NoticeWindow` (default 30 days) and validates every flow's `ModelOptions` against the successor's `Caps` so the migration is a profile edit gated by evals, not a discovery on shutdown day. The manifest lists pinned versions with their sunsets for a CI check. Providers normalize deprecation headers and errors into `ModelError{Class: Deprecated}`, which routes to `Successor` when declared and otherwise surfaces; it is never rendered as a fallback message.
+`Sunset` is the provider's announced retirement date; `Successor` names the profile that replaces it. `Build` fails (or warns with `SunsetWarnOnly()`) when `now > Sunset − NoticeWindow` (default 30 days) and validates every flow's `ModelOptions` against the successor's `Caps` so the migration is a profile edit gated by evals, not a discovery on shutdown day. The manifest lists pinned versions with their sunsets for a CI check. Providers normalize deprecation headers and errors into `ModelError{Class: ClassDeprecated}`, which routes to `Successor` when declared and otherwise surfaces; it is never rendered as a fallback message.
 
 `Pricing` is per token; `SocializeCacheWrites` folds cache-write cost into an overhead rate on cached reads instead of charging the run that repopulated the cache; `BatchDiscount` is applied pro rata per item by token share when a batch completes.
 
@@ -957,7 +957,7 @@ ID: `model.sse-frame-decoding`
 
 ### Requirement: Retry and failover follow the chain error table
 
-Retry and failover SHALL follow the `chains` error table. A rate limit SHALL NOT retry the same endpoint. A transient error SHALL retry only before the first chunk. Version drift SHALL allow failover without retry. Other error classes retain their existing policies.
+Retry and failover SHALL follow the `chains` error table. By default, a rate limit SHALL NOT retry the same endpoint; same-endpoint retry of HTTP 429 applies only when explicitly enabled via `retry.WithHTTP429Retry` (`chains`). A transient error SHALL retry only before the first chunk. Version drift SHALL allow failover without retry. Other error classes retain their existing policies.
 
 #### Scenario: Retry and failover honor the chain contract
 ID: `model.retry-and-failover-obey-error-table`
@@ -1019,7 +1019,7 @@ ID: `model.embed-partial-batch-usage`
 
 ### Requirement: Embedding telemetry and cost
 
-`std` MUST ship `EmbedFunc` and `EmbedMiddleware` with telemetry and cost steps; adapters MUST NOT embed retry, breaker or bulkhead policy. A bare adapter call emits no span; a wrapped call emits exactly one `embeddings` span with `gohan.usage.input` and `gohan.cost` priced from `Pricing.Input`. The cost step resolves the run ledger through `chains.LimitsStateFrom(ctx)`; a call under a run context charges it once. `Metadata.CostTags` MUST follow the provider-metadata rule.
+`core/chains` MUST declare `EmbedFunc` and `EmbedMiddleware`, and `std` MUST alias them and ship telemetry, retry and cost middleware constructors; adapters MUST NOT embed retry, breaker or bulkhead policy. A bare adapter call emits no span; a wrapped call emits exactly one `embeddings` span with `gohan.usage.input` and `gohan.cost` priced from `Pricing.Input`. The cost step resolves the run ledger through `chains.LimitsStateFrom(ctx)`; a call under a run context charges it once. `Metadata.CostTags` MUST follow the provider-metadata rule.
 
 #### Scenario: span carries usage and cost
 ID: `model.embed-span-usage`
@@ -1101,7 +1101,7 @@ ID: `model.embed-openai-construction`
 
 ### Requirement: Transcriber port
 
-`core/types` MUST declare the unary `Transcriber` port as declared in the change design's Contract. `Audio` is the `messages` audio block: a `Blob` ref resolves through the adapter's configured byte reader; any `URL` MUST fail `ClassPermanent` before transport and before any blob read. A profile naming a transcription model outside the adapter's declared support MUST fail `ClassPermanent` before transport. `Duration` and `Usage` MUST be filled when the provider reports them.
+`core/types` MUST declare the unary `Transcriber` port as declared in this spec's Contract. `Audio` is the `messages` audio block: a `Blob` ref resolves through the adapter's configured byte reader; any `URL` MUST fail `ClassPermanent` before transport and before any blob read. A profile naming a transcription model outside the adapter's declared support MUST fail `ClassPermanent` before transport. `Duration` and `Usage` MUST be filled when the provider reports them.
 
 #### Scenario: blob ref resolved
 ID: `model.transcribe-blob-resolved`
@@ -1157,7 +1157,7 @@ ID: `model.transcribe-version-evidence`
 
 ### Requirement: Transcription telemetry and cost
 
-`std` MUST ship `TranscribeFunc` and `TranscribeMiddleware` with telemetry and cost steps; adapters MUST NOT embed retry, breaker or bulkhead policy. One transcription emits exactly one `transcribe` span through `types.TelemetryFrom(ctx)`, with `gohan.usage.audio_seconds` and `gohan.cost`; a bare adapter call emits no span.
+`core/chains` MUST declare `TranscribeFunc` and `TranscribeMiddleware`, and `std` MUST alias them and ship telemetry and cost middleware constructors; adapters MUST NOT embed retry, breaker or bulkhead policy. One transcription emits exactly one `transcribe` span through `types.TelemetryFrom(ctx)`, with `gohan.usage.audio_seconds` and `gohan.cost`; a bare adapter call emits no span.
 
 #### Scenario: span carries usage and cost
 ID: `model.transcribe-span-usage`
@@ -1173,6 +1173,15 @@ The cost step MUST resolve the run ledger through `chains.LimitsStateFrom(ctx)`.
 ID: `model.transcribe-cost-run-ledger`
 - **WHEN** a 12-second transcription runs inside a run context
 - **THEN** the operation charges the ledger exactly once, priced from `Pricing.AudioSecond`
+
+### Requirement: HTTP 429 retry exception and media middleware ownership
+
+The model retry requirement MUST state the explicit opt-in exception for same-endpoint HTTP 429 retries (`chains` `WithHTTP429Retry`), while keeping the default policy fail-over-only on `ClassRateLimited`. `model` MUST state that `EmbedFunc`, `EmbedMiddleware`, `TranscribeFunc`, and `TranscribeMiddleware` types are owned by `core/chains`, while `std` keeps compatibility aliases and ships the middleware constructors.
+
+#### Scenario: Model retry and middleware ownership match chains and std
+ID: `model.retry-exception-and-chains-ownership`
+- **WHEN** `openspec/specs/model/spec.md` is read alongside `openspec/specs/chains/spec.md` and `core/chains`
+- **THEN** the opt-in HTTP 429 retry exception matches `WithHTTP429Retry` and embedding/transcription middleware type ownership matches `core/chains`
 - **AND** the ledger snapshot read from the actual run exposes the accumulated audio seconds alongside the cost
 - **AND** a call without a run context charges nothing
 

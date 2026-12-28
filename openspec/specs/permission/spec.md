@@ -24,10 +24,9 @@ const (
 func permission.Gate(d gohan.Decider[*gohan.ToolInvocation, Verdict], opts ...permission.Option) gohan.ToolMiddleware
 ```
 
-Defaults without a decider: `ReadOnly` → Allow, `Idempotent` → Allow, `SideEffect` → Ask. `MinConfidence(x)`: below threshold → Ask. Scope check always runs first and cannot be overridden.
+Defaults without a decider: `ReadOnly` → Allow, `Idempotent` → Allow, `SideEffect` → Ask. `MinConfidence(x)` (default `1`, recorded exception in `docs/design/architecture.md` §4.2a): below threshold → Ask. Scope check always runs first and cannot be overridden.
 
 ```go
-// (illustrative) names may change during M0; see contract tiers
 type ApprovalRequest struct {
 	Tool          ToolSpec
 	Call          ToolUse
@@ -71,6 +70,9 @@ const (
 	EscalateOnExpiry
 )
 
+```
+
+```go
 // (illustrative) the gate decider's input
 type ToolInvocation struct {
 	Spec   ToolSpec
@@ -78,7 +80,9 @@ type ToolInvocation struct {
 	Run    RunInfo
 	Taints []ArgTaint
 }
+```
 
+```go
 type Grant struct {
 	Tool        string
 	Fingerprint Fingerprint
@@ -89,7 +93,7 @@ type Grant struct {
 
 type GrantStore interface {
 	Put(ctx context.Context, sessionID string, g Grant) error
-	Find(ctx context.Context, sessionID, tool string, fp Fingerprint, subject string) (Grant, bool, error)
+	Find(ctx context.Context, sessionID string, tool string, fp Fingerprint, subject string) (Grant, bool, error)
 }
 
 func ApprovalGrants(store permission.GrantStore) Option
@@ -283,3 +287,12 @@ Grant storage SHALL cap the TTL without refusing a grant solely because of the r
 ID: `permission.grant-ttl-capped`
 - WHEN a grant is stored with a TTL above the policy cap
 - THEN the stored TTL equals the cap and no error is returned
+
+### Requirement: Unfenced GrantStore port
+
+`GrantStore` and its associated approval policy types MUST reside in a normative Go code block without an `(illustrative)` marker so `task spec:types` verifies `GrantStore`'s method set continuously.
+
+#### Scenario: GrantStore verified by types index
+ID: `permission.grantstore-unfenced`
+- **WHEN** `task spec:types` parses `openspec/specs/permission/spec.md`
+- **THEN** `GrantStore` is reported with status `match` against `core/permission`

@@ -12,10 +12,10 @@ import (
 )
 
 // EmbedFunc is one embed call.
-type EmbedFunc func(ctx context.Context, req types.EmbedRequest) (types.EmbedResponse, error)
+type EmbedFunc = chains.EmbedFunc
 
 // EmbedMiddleware wraps one embed call.
-type EmbedMiddleware func(next EmbedFunc) EmbedFunc
+type EmbedMiddleware = chains.EmbedMiddleware
 
 // EmbedTelemetry opens one embeddings span per wrapped call. The adapter
 // emits nothing, so a call the adapter splits into sub-batches still

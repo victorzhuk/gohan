@@ -4,6 +4,12 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+### Root module
+
+#### Changed
+
+- `core/chains`: moved `EmbedFunc`, `EmbedMiddleware`, `TranscribeFunc`, and `TranscribeMiddleware` from `std` into `core/chains`; `std` keeps type aliases for source compatibility.
+
 ### Integrations (separate modules)
 
 #### Breaking

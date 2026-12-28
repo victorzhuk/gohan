@@ -221,7 +221,7 @@ Rules:
 - **URLs are never forwarded on the model's behalf.** A `URL` in a block whose origin is `OriginUser` or `OriginSystem` may be passed to a provider that fetches URLs. A `URL` in a block with any other origin is fetched by the harness with `std/egress.Client` under the flow's `EgressPolicy` (`tools` *Egress*) and stored as a blob; it is never sent to the provider as a URL.
 - **Limits.** `Caps.Blobs{MaxBytes, MaxPerRequest, MaxPixels, Formats}` per profile; the harness constant `InlineBlobBytes` (64 KiB) is the spill threshold and `MaxBytes` the hard per-block cap, so a block between the two is stored by ref and only a block over `MaxBytes` is rejected; `Send` and tool results reject a block over `MaxBytes` or outside `Formats` with `ErrBlobTooLarge` (`Permanent`); `Build` fails when a flow's declared block kinds exceed the profile; `RunLimits.MaxBlobBytes` caps a session's total (default 256 MiB, `*LimitExceededError`).
 - Every adapter declares a **fidelity matrix**: for each block type, `Preserved`, `Degraded` (e.g. `File` sent as extracted text) or `Dropped`. `Explain` prints it per profile; the round-trip suite asserts it. `Build` fails when a flow can emit a block its model would `Drop` unless the flow opts in (`AllowDrop(File)`). The opt-in is the `std/flow` option `AllowDrop(kinds ...BlockKind)`, resolved like every other flow option (`build` §Strategies); the gate is scenario `messages.fidelity-gate-at-build`.
-- `ModelChunk` streams typed deltas (`DeltaText`, `DeltaReasoning`, `DeltaToolArgs` as preview only — `streams`); `ToolUse` blocks are emitted complete. A `ToolUse` produced under `Finish == max_tokens` is marked truncated and is never executed: the model receives a `Failed(Permanent)` result naming truncation and the turn is retried once with a larger `MaxTokens` (metric `gohan.tool.truncated_args`). Schema-valid free-text fields carrying refusal signatures are classified `ModelError{Class: ContentPolicy}` (`gohan.model.refusal_as_json`).
+- `ModelChunk` streams typed deltas (`DeltaText`, `DeltaReasoning`, `DeltaToolArgs` as preview only — `streams`); `ToolUse` blocks are emitted complete. A `ToolUse` produced under `Finish == max_tokens` is marked truncated and is never executed: the model receives a `Failed(Permanent)` result naming truncation and the turn is retried once with a larger `MaxTokens` (metric `gohan.tool.truncated_args`). Schema-valid free-text fields carrying refusal signatures are classified `ModelError{Class: ClassContentPolicy}` (`gohan.model.refusal_as_json`).
 
 
 ### Blob ids across providers
@@ -232,7 +232,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 
 ### Requirement: Error catalog
 
-`ProblemOf` MUST be the only place a Go error becomes client-facing. The catalog is closed and versioned with the spec; every sentinel and typed error a spec defines has a row, and `spec:types` fails when one does not — except the three that never reach a transport: `*SuspendError`, the suspension signal, `ToolError`, tool-result data the model reads, and `ToolArgsError`, which becomes the same model-visible `Failed`/`Permanent` result. `Explain` prints the catalog.
+`ProblemOf` MUST be the only place a Go error becomes client-facing. The catalog is closed and versioned with the spec; every sentinel and typed error a spec defines has a row, and `spec:types` fails when one does not — except the 13 waived errors that never reach `ProblemOf`: `*SuspendError` (the suspension signal), `ToolError` and `ToolArgsError` (model-visible `Failed`/`Permanent` tool results), and the 10 telemetry delivery-path errors (`ExportError`, `ErrExportUnsupportedSignal`, `ErrIncompatibleReplay`, `ErrUnknownDestination`, `ErrExportQueueFull`, `ErrInstrumentLimit`, `ErrInstrumentConflict`, `ErrDimensionLimit`, `ErrSeriesLimit`, `ErrExportShutdown`), matching `tools/gen_types_index.py`. `Explain` prints the catalog.
 
 ```
 | Code | Kind | HTTP | Source |
@@ -245,7 +245,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 | `gohan.session_held` | Permanent | 409 | `ErrSessionHeld` |
 | `gohan.mailbox_full` | Retryable (`RetryAfter` 1 s) | 429 | `ErrMailboxFull` |
 | `gohan.resume_inside_run` | Permanent | 409 | `ErrResumeInsideRun` |
-| `gohan.operation_exists` | Permanent (carries `run_id`) | 409 | `ErrOperationExists` |
+| `gohan.operation_exists` | Permanent (carries `run_id`) | 409 | `ErrOperationExists`, `OperationExistsError` |
 | `gohan.token_consumed` | Permanent | 410 | `ErrTokenConsumed` |
 | `gohan.token_expired` | Permanent | 410 | `ErrTokenExpired` |
 | `gohan.token_mismatch` | Permanent | 422 | `ErrTokenMismatch` |
@@ -267,7 +267,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 | `gohan.content_policy` | Permanent | 422 | `ModelError{ClassContentPolicy}` |
 | `gohan.aborted` | Permanent (carries `reason`) | 422 | `*AbortError` |
 | `gohan.stream_interrupted` | Retryable | — (client-side) | stream closed without `done` or `error` |
-| `gohan.configuration` | Permanent | 500 | build- and startup-time errors that reach a request only through misconfiguration: `ErrToolName`, `ErrToolCollision`, `ErrToolDescription`, `ErrManifestDrift`, `ErrToolSetDrift`, `ErrMemoryStoreRequired`, `ErrNoTokenEstimator`, `ErrSessionIndexRequired`, `ErrSchemaTooOld`, `ErrPartitionMissing`, `ErrShutdownIncomplete`, `ErrEgressPolicyRequired`, `ErrLangNotAdmitted` |
+| `gohan.configuration` | Permanent | 500 | build- and startup-time errors that reach a request only through misconfiguration: `ErrToolName`, `ErrToolCollision`, `ErrToolDescription`, `ErrManifestDrift`, `ErrToolSetDrift`, `ErrMemoryStoreRequired`, `ErrNoTokenEstimator`, `ErrSessionIndexRequired`, `ErrSchemaTooOld`, `ErrPartitionMissing`, `ErrShutdownIncomplete`, `ErrEgressPolicyRequired`, `ErrLangNotAdmitted`, `ErrShadowConfig`, `CaseLineError` |
 | `gohan.version_conflict` | Permanent | 409 | `ErrVersionConflict` |
 | `gohan.structured_output` | Permanent | 422 | `ErrStructuredOutput` |
 | `gohan.chain_step` | Permanent | 500 | `StepError` |
@@ -275,7 +275,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 | `gohan.outcome_unknown` | Retryable | 409 | `UncertainOutcomeError` |
 | `gohan.export_refused` | Permanent (delivery-path diagnostic; surfaces through export diagnostics, never `ProblemOf`) | 500 | `ErrExportUnsupportedSignal`, `ErrIncompatibleReplay`, `ErrUnknownDestination`, `ErrExportQueueFull`, `ErrInstrumentLimit`, `ErrInstrumentConflict`, `ErrDimensionLimit`, `ErrSeriesLimit`, `ErrExportShutdown` |
 | `gohan.spool_refused` | Permanent (delivery-path diagnostic; surfaces through spool diagnostics and returned errors, never `ProblemOf`) | 500 | `ErrSpoolLocked`, `ErrSpoolConfig`, `ErrSpoolQuota`, `ErrSpoolDiskFull`, `CorruptionError` |
-| `gohan.internal` | Permanent | 500 | any other error, including `ErrSignalsPending` escaping the runtime (a bug) |
+| `gohan.internal` | Permanent | 500 | any other error, including `ErrSignalsPending` escaping the runtime (a bug), `HandoffError`, `ErrBatchOverrun`, `ErrJournalFingerprintMismatch`, `ErrRunNotFound`, `ErrCompactionPayload` |
 ```
 
 #### Scenario: every sentinel has a code

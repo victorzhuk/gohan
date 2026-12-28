@@ -39,12 +39,12 @@ ID: `lifecycle.historical-fixtures`
 
 ### Requirement: Deprecated call routing
 
-A provider response classified `ClassDeprecated` MUST NOT be silent. The run MUST route the call to `Successor` when the profile declares one and MUST otherwise return `*ModelError{Class: Deprecated}` to the flow. The implementation MUST NOT synthesise a fallback assistant message for a deprecated call.
+A provider response classified `ClassDeprecated` MUST NOT be silent. The run MUST route the call to `Successor` when the profile declares one and MUST otherwise return `*ModelError{Class: ClassDeprecated}` to the flow. The implementation MUST NOT synthesise a fallback assistant message for a deprecated call.
 
 #### Scenario: deprecated never silent
 ID: `lifecycle.deprecated-never-silent`
 - WHEN a provider returns a deprecation error
-- THEN the call routes to `Successor` if declared, otherwise the flow returns `*ModelError{Class: Deprecated}`; no fallback message is produced
+- THEN the call routes to `Successor` if declared, otherwise the flow returns `*ModelError{Class: ClassDeprecated}`; no fallback message is produced
 
 ### Requirement: Deprecation metrics and successor checks
 

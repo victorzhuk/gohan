@@ -93,6 +93,7 @@ func (s Stores) ForkSession(ctx context.Context, from string, upTo string) (stri
 type SchemaVersion int
 
 type Checkpoint struct {
+	RunID string
 	// SchemaVersion is store-owned and records the checkpoint schema version.
 	SchemaVersion       SchemaVersion
 	SessionID           string
@@ -106,20 +107,28 @@ type Checkpoint struct {
 	Workspace           WorkspaceRef
 	WorkspaceGeneration int64
 	ExpiresAt           time.Time
+	// Token is populated by discovery reads only; a stored checkpoint never names its own token.
+	Token ResumeToken
+}
+
+type OperationExistsError struct {
+	RunID string
 }
 
 var (
-	ErrSessionIndexRequired   = errors.New("gohan: session listing needs a SessionIndex")
-	ErrSchemaTooOld           = errors.New("gohan: postgres schema older than this release supports")
-	ErrPartitionMissing       = errors.New("gohan: no partition for this row's time")
-	ErrRunActive              = errors.New("gohan: session has an active run lease")
-	ErrRunNotActive           = errors.New("gohan: session has no active run")
-	ErrSessionHeld            = errors.New("gohan: session is under legal hold")
-	ErrMailboxFull            = errors.New("gohan: run mailbox is full")
-	ErrSignalsPending         = errors.New("gohan: steer signals arrived after the last drain")
-	ErrOperationExists        = errors.New("gohan: operation id already recorded")
-	ErrCheckpointIncompatible = errors.New("gohan: checkpoint schema or backend version incompatible")
-	ErrVersionConflict        = errors.New("gohan: append with a stale version")
+	ErrSessionIndexRequired       = errors.New("gohan: session listing needs a SessionIndex")
+	ErrSchemaTooOld               = errors.New("gohan: postgres schema older than this release supports")
+	ErrPartitionMissing           = errors.New("gohan: no partition for this row's time")
+	ErrRunActive                  = errors.New("gohan: session has an active run lease")
+	ErrRunNotActive               = errors.New("gohan: session has no active run")
+	ErrRunNotFound                = errors.New("gohan: run not found")
+	ErrSessionHeld                = errors.New("gohan: session is under legal hold")
+	ErrMailboxFull                = errors.New("gohan: run mailbox is full")
+	ErrSignalsPending             = errors.New("gohan: steer signals arrived after the last drain")
+	ErrOperationExists            = errors.New("gohan: operation id already recorded")
+	ErrCheckpointIncompatible     = errors.New("gohan: checkpoint schema or backend version incompatible")
+	ErrVersionConflict            = errors.New("gohan: append with a stale version")
+	ErrJournalFingerprintMismatch = errors.New("gohan: journal call key reused with a different fingerprint")
 )
 
 type Checkpoints interface {
@@ -214,6 +223,7 @@ type Run struct {
 	Seq            int64
 	Pending        []ToolUse
 	Cost           float64
+	Tokens         int64
 	ResultRef      string
 	StartedAt      time.Time
 	Heartbeat      time.Time
@@ -1255,8 +1265,13 @@ ID: `stores.run-for-session-absent`
 
 #### Scenario: finder refuses an inactive run
 ID: `stores.run-for-session-terminal`
-- WHEN the session's run is `Suspended`, terminal, or its lease expired
+- WHEN the session's run is `Suspended` or reached a terminal state
 - THEN `RunForSession` returns `stores.ErrRunNotFound`
+
+#### Scenario: Expired run excluded from active session discovery
+ID: `stores.run-for-session-expired`
+- **WHEN** a session's stored `Running` or `Resuming` run has an expired lease
+- **THEN** `RunForSession` treats the session as having no active run
 
 ### Requirement: A failed lease probe refuses
 
@@ -1400,12 +1415,25 @@ ID: `stores.preempted-rank-before-decode`
 type RunCostRecorder interface {
 	RecordCost(ctx context.Context, l Lease, cost float64) error
 }
+
+type RunSpendRecorder interface {
+	RecordSpend(ctx context.Context, l Lease, cost float64, tokens int64) error
+}
 ```
 
 #### Scenario: run cost recorded when the store supports it
 ID: `stores.run-cost-optional`
 - WHEN one run finishes on a store implementing `RunCostRecorder` and another on a store without it
 - THEN the first run's row reports the recorded spend and the second row keeps zero without an error
+
+### Requirement: RunSpendRecorder and Checkpoint recovery identity
+
+Normative `stores` contracts MUST declare `RunSpendRecorder.RecordSpend`, `Run.Tokens`, `Checkpoint.RunID`, and discovery-only `Checkpoint.Token`. `RecordSpend` is lease-fenced, sets cumulative `Cost` and `Tokens` absolutely before suspension, takes precedence over `RunCostRecorder` when present, and leaves the row's spend at zero without failing when absent. `Checkpoint.Token` is populated by discovery reads (`ResumeReady` and `Peek`) and never persisted as a self-referential field inside the checkpoint record.
+
+#### Scenario: RunSpendRecorder and Checkpoint identity match core/stores
+ID: `stores.spend-and-checkpoint-contract-parity`
+- **WHEN** `task spec:types` checks `openspec/specs/stores/spec.md` against `core/stores`
+- **THEN** `RunSpendRecorder` reports `match`, `Run.Tokens` and `Checkpoint.RunID` are declared, and discovery-only `Checkpoint.Token` ownership is documented
 
 ### Requirement: Redis contract
 

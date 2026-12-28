@@ -57,12 +57,18 @@ type CostEstimate struct {
 	Bytes int
 }
 
+```
+
+```go
 // (illustrative) the flowdef data model; step vocabulary is prose below
 type Definition struct {
 	Name    string
 	Version string
 	Steps   []map[string]any
 }
+```
+
+```go
 
 type ExprBudget struct {
 	Steps    int
@@ -144,7 +150,7 @@ ID: `languages.approval-on-a-definition-step`
 
 ### Requirement: CEL expression language
 
-`adapter/cel` MUST implement the `ExprLang` port over `github.com/cel-expr/cel-go v0.33.2` and declare exactly `Deterministic|StepLimit|TypeCheck`. `Compile` MUST reject any reference outside the declared `ExprEnv`.
+`adapter/cel` MUST implement the `ExprLang` port over `cel.dev/cel-go v0.33.2` and declare exactly `Deterministic|StepLimit|TypeCheck`. `Compile` MUST reject any reference outside the declared `ExprEnv`.
 
 #### Scenario: expression cannot escape
 ID: `languages.expression-cannot-escape`

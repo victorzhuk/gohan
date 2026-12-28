@@ -22,6 +22,7 @@ type EmbedMiddleware func(next EmbedFunc) EmbedFunc
 
 type TranscribeFunc func(ctx context.Context, req TranscribeRequest) (Transcript, error)
 type TranscribeMiddleware func(next TranscribeFunc) TranscribeFunc
+// EmbedFunc, EmbedMiddleware, TranscribeFunc, and TranscribeMiddleware are owned by core/chains; std keeps type aliases and ships the middleware constructors.
 
 type ToolFunc func(ctx context.Context, call ToolUse) (ToolResult, error)
 type ToolMiddleware func(next ToolFunc) ToolFunc
@@ -63,7 +64,7 @@ type StepError struct {
 
 Core defines chains as **data** and validates ordering constraints (declared per `StepKind`, e.g. `Journal` must be inside `Gate`; `Retry` must be inside `Fallback`; `Hedge` must be outside `Fallback` and inside `Router`; `Budget` must be outside `Hooks`). Core ships **no steps**. The definition's `ModelChain` and `ToolChain` fields carry chains explicitly; a flow built with empty chains calls the raw model and tools. Every step is named; a panic or error inside a step is wrapped as `StepError{Step}` so stack traces and logs name the step. `Applies` lets a step skip tools by spec (used by `std` to exempt `ReadOnly` tools from journaling and shielding).
 
-**Hedging.** `std/hedge.New(HedgePolicy{After, Targets, Budget, MaxExtra})` is a `KindHedge` step. When the primary attempt has produced no body chunk within `After` (default: the endpoint's rolling P90 time-to-first-chunk from `std/telemetry`, never below 800 ms; a fixed `time.Duration` may be given), it starts at most `MaxExtra` (default 1) further attempts on the router's next targets — never the same endpoint — and the first attempt to deliver a body chunk wins; the others are cancelled through their ctx. `Budget` (default 0.05) is a token bucket of hedges per base call; when empty no hedge fires and `gohan.hedge.budget_exhausted` increments. A hedge is refused when the target's breaker is open or half-open, when the call declares provider-executed tools (`tools`), when `Caps.Streaming` is false, or when the profile's `LatencyClass` is `Batch`. The losing attempt's `Usage` is added to the run's usage and cost as `gohan.usage.hedge_loser`, counted against `RunLimits.MaxCost` and quota pools; the journal records one model step with `Attempts` and the winner's endpoint; `Usage.ModelVersion` is the winner's; cassettes record and replay the winner only. `Retry` applies per attempt, `Fallback` when every attempt fails, and shutdown, cancellation and `ConsumerStall` cancel all attempts. Metrics: `gohan.hedge.fired{endpoint}`, `gohan.hedge.won{endpoint}`, `gohan.hedge.budget_exhausted`.
+**Hedging.** `std/hedge.New(HedgePolicy{After, Targets, Budget, MaxExtra})` is a `KindHedge` step. When the primary attempt has produced no body chunk within `After` (default: the endpoint's rolling P90 time-to-first-chunk from `std/telemetry`, never below 800 ms; a fixed `time.Duration` may be given), it starts at most `MaxExtra` (default 1) further attempts on the router's next targets — never the same endpoint — and the first attempt to deliver a body chunk wins; the others are cancelled through their ctx. `Budget` (default 0.05) is a token bucket of hedges per base call; when empty no hedge fires and `gohan.hedge.budget_exhausted` increments. A hedge is refused when the target's breaker is open or half-open, when the call declares provider-executed tools (`tools`), when `Caps.Streaming` is false, or when the profile's `LatencyClass` is `Batch`. The losing attempt's `Usage` is added to the run's usage and cost as `gohan.usage.hedge_loser`, counted against `RunLimits.MaxCost` and quota pools; the journal records one model step with `Attempts` and the winner's endpoint; `Usage.ModelVersion` is the winner's; cassettes record and replay the winner only. `Retry` applies per attempt, `Fallback` when every attempt fails, and shutdown, cancellation and `ConsumerStall` cancel all attempts. Metrics: `gohan.hedge.fired{target}`, `gohan.hedge.won{target}`, `gohan.hedge.budget_exhausted`, `gohan.hedge.refused{reason,class}` (where `target` is the bounded profile or endpoint key per ADR-0252).
 
 `gohan/std` provides the recommended chains as short exported functions. `std.ToolChain(opts)` and `std.ModelChain(opts)` return the orders below; `std.Interactive()`, `std.Agentic()`, `std.Batch()` bundle chains, prompts, guards and limits for a latency class. They are meant to be read and, when needed, copied into a service and edited. User middleware goes into the named slots or anywhere ordering validation allows.
 
@@ -105,7 +106,7 @@ Model error classes and default policy (`errors.go`):
 
 | `ModelError.Class` | Retry (same endpoint) | Fallback (next endpoint) | Surface |
 |---|---|---|---|
-| `ClassRateLimited` | never | immediately | if all endpoints exhausted |
+| `ClassRateLimited` | never (except opt-in HTTP 429 retry) | immediately | if all endpoints exhausted |
 | `ClassTransient` (5xx, `Connect`/`FirstChunk` timeouts, connection) | yes, bounded, backoff | after retries | if exhausted; an `Idle` expiry after the first chunk is `Permanent` for that call (`model`) |
 | `ClassContextOverflow` | once, after `ContextPolicy` (projections, then compaction) against the same profile | yes, re-fit against target | if still overflowing |
 | `ClassContentPolicy` | never | never | always, as the `gohan.content_policy` problem from `ModelError{Class: ClassContentPolicy}` |
@@ -446,3 +447,12 @@ ID: `chains.hedge-cancel-surfaces-error`
 ID: `chains.hedge-cancel-after-selection`
 - **WHEN** the caller cancels after the winner was selected while its stream is open, or the consumer stops iterating the winner
 - **THEN** the consumer observes the context error where applicable, the loser's pump has completed, the winner's stream is cancelled and drained, and both admission slots are released
+
+### Requirement: Hedge and failover metric names match telemetry allow-list
+
+Every metric name and label required by `chains` for hedging and failover (`gohan.hedge.fired`, `gohan.hedge.won`, `gohan.model.failover`) MUST use only labels permitted by the `telemetry` allow-list (`profile`, `target` or bounded endpoint key), with cardinality bounds documented under ADR-0252.
+
+#### Scenario: Hedge and failover metric labels pass telemetry validation
+ID: `chains.metric-labels-aligned`
+- **WHEN** a hedged or failed-over model call emits `gohan.hedge.fired`, `gohan.hedge.won`, or `gohan.model.failover`
+- **THEN** every attached attribute key appears in the normative `telemetry` label allow-list and `std/telemetry/metrics.go`

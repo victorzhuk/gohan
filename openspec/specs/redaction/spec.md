@@ -13,7 +13,6 @@ See `docs/overview.md` for how `redaction` fits the architecture. Out of scope f
 ### 6.8d Redaction, erasure and residency
 
 ```go
-// (illustrative) names may change during M0; see contract tiers
 type RedactionPolicy struct {
 	Detectors []Detector
 	Mode      TokenMode
