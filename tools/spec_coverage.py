@@ -137,8 +137,9 @@ def scenario_blocks(text):
 
 
 def scan_specs(specs_dir):
-    """Return {scenario id: {capability: block count}} across the specs."""
+    """Return ({scenario id: {capability: block count}}, [(capability, heading)]) across the specs."""
     owners = {}
+    idless = []
     for path in sorted(Path(specs_dir).glob("*/spec.md")):
         cap = path.parent.name
         try:
@@ -146,16 +147,38 @@ def scan_specs(specs_dir):
         except OSError as e:
             raise UsageError(f"cannot read spec {path}: {e}")
         for block in scenario_blocks(text):
-            for sid in set(ID_DECL.findall(block)):
+            ids = set(ID_DECL.findall(block))
+            if not ids:
+                heading = block.splitlines()[0].removeprefix("#### Scenario:").strip()
+                idless.append((cap, heading))
+                continue
+            for sid in ids:
                 owners.setdefault(sid, {})
                 owners[sid][cap] = owners[sid].get(cap, 0) + 1
-    return owners
+    return owners, idless
 
 
-def check_provenance(registry, specs_dir, exceptions):
-    """Return the provenance failure lines, sorted."""
-    owners = scan_specs(specs_dir)
+def check_binding_hygiene(registry, bindings):
+    """Return failure lines for unknown keys or single-owner binding entries."""
     failures = []
+    for sid in sorted(bindings):
+        entry = bindings[sid]
+        if not isinstance(entry, dict):
+            raise UsageError(f"bindings entry is not an object: {sid}")
+        require_binding_objects(entry, "bindings", sid)
+        require_binding_objects(entry, "full_lane", sid)
+        if sid not in registry:
+            failures.append(f"binding_unknown {sid}")
+            continue
+        if "bindings" in entry and len(entry.get("bindings") or []) < 2:
+            failures.append(f"binding_single_owner {sid}")
+    return failures
+
+
+def check_provenance(registry, specs_dir, exceptions, bindings=None):
+    """Return the provenance failure lines, sorted."""
+    owners, idless = scan_specs(specs_dir)
+    failures = [f"provenance_missing_id {cap} ({heading})" for cap, heading in idless]
     for sid, blocks in owners.items():
         if sid not in registry:
             capabilities = ", ".join(sorted(blocks))
@@ -167,7 +190,7 @@ def check_provenance(registry, specs_dir, exceptions):
         excepted = sid in exceptions
         if own and excepted:
             failures.append(f"provenance_stale {sid}")
-        if own > 1:
+        if own > 1 or len(blocks) > 1:
             failures.append(f"provenance_duplicate {sid}")
         if not own and not excepted:
             if blocks:
@@ -178,6 +201,8 @@ def check_provenance(registry, specs_dir, exceptions):
     for sid in sorted(exceptions):
         if sid not in registry:
             failures.append(f"provenance_stale {sid}")
+    if bindings is not None:
+        failures.extend(check_binding_hygiene(registry, bindings))
     return sorted(failures)
 
 
@@ -202,7 +227,7 @@ def check_bindings(registry, observed, bindings):
     """Return (failure lines, review lines, unexecuted full-lane candidates).
     A contested ID (more than one owner) additionally lists each owner and the
     binding count so the gate report names both paths."""
-    failures = []
+    failures = check_binding_hygiene(registry, bindings)
     review = []
     unexecuted = []
     by_segment = {}
@@ -422,21 +447,29 @@ def run(argv):
     exceptions = None
     if args.check_provenance or args.write_overview or args.check_overview:
         exceptions = load_exceptions(args.exceptions)
+    bindings_path = Path(args.bindings)
+    loaded_bindings = None
+    if args.check_bindings or rank is not None or (args.check_provenance and bindings_path.exists()):
+        if args.check_bindings or bindings_path.exists():
+            loaded_bindings = load_bindings(args.bindings)
+        else:
+            loaded_bindings = {}
     provenance_failures = []
     if args.check_provenance:
-        provenance_failures = check_provenance(registry, Path(args.specs), exceptions)
+        provenance_failures = check_provenance(registry, Path(args.specs), exceptions, bindings=loaded_bindings)
 
     binding_failures = []
     owner_lines = []
     unexecuted = []
     if args.check_bindings or rank is not None:
-        bindings_path = Path(args.bindings)
-        if args.check_bindings or bindings_path.exists():
-            bindings = load_bindings(args.bindings)
-        else:
-            # Before the first full-lane inventory lands there is nothing to enforce.
-            bindings = {}
-        binding_failures, owner_lines, unexecuted = check_bindings(registry, set(observed), bindings)
+        binding_failures, owner_lines, unexecuted = check_bindings(registry, set(observed), loaded_bindings)
+
+    stale_deferred = []
+    if rank is not None:
+        for sid in sorted(covered):
+            if "deferred_to" in registry[sid] and scenario_rank(sid, registry[sid]) <= rank:
+                dt = registry[sid]["deferred_to"]
+                stale_deferred.append(f"stale_deferred {sid} (deferred_to {dt}, passed under gate {args.gate})")
 
     if args.binding_candidates:
         try:
@@ -489,6 +522,8 @@ def run(argv):
         print(line)
     for line in owner_lines:
         print(line)
+    for line in stale_deferred:
+        print(line)
     for sid, pkg, test in unexecuted:
         print(f"unexecuted_full {sid} ({pkg} {test})")
     for pkg in sorted(failed):
@@ -507,6 +542,8 @@ def run(argv):
     if provenance_failures:
         return 1
     if binding_failures:
+        return 1
+    if stale_deferred:
         return 1
     if drift_regions:
         return 1

@@ -1,50 +1,114 @@
 {
   "stores.maintain-evicts-finished-runs": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestRetentionEviction/stores.maintain-evicts-finished-runs", "reason": "memory run indexes and event state"},
-      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.maintain-evicts-finished-runs", "reason": "PostgreSQL transactional eviction and audit"}
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRetentionEviction/stores.maintain-evicts-finished-runs",
+        "reason": "memory run indexes and event state"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRetention/stores.maintain-evicts-finished-runs",
+        "reason": "PostgreSQL transactional eviction and audit"
+      }
     ]
   },
   "stores.eviction-rechecks-at-mutation": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestRetentionEviction/stores.eviction-rechecks-at-mutation", "reason": "memory mutation-time lease and generation checks"},
-      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.eviction-rechecks-at-mutation", "reason": "PostgreSQL mutation-time lease and checkpoint checks"}
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRetentionEviction/stores.eviction-rechecks-at-mutation",
+        "reason": "memory mutation-time lease and generation checks"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRetention/stores.eviction-rechecks-at-mutation",
+        "reason": "PostgreSQL mutation-time lease and checkpoint checks"
+      }
     ]
   },
   "stores.eviction-requires-event-cleanup": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestRetentionEviction/stores.eviction-requires-event-cleanup", "reason": "memory retry after failed event cleanup"},
-      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.eviction-requires-event-cleanup", "reason": "PostgreSQL runs survive when the eraser is absent"}
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestRetentionEviction/stores.eviction-requires-event-cleanup",
+        "reason": "memory retry after failed event cleanup"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRetention/stores.eviction-requires-event-cleanup",
+        "reason": "PostgreSQL runs survive when the eraser is absent"
+      }
     ]
   },
   "stores.purge-cascades-events": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestSessionCascade/stores.purge-cascades-events", "reason": "memory cascade removes event state"},
-      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.purge-cascades-events", "reason": "PostgreSQL cascade removes event rows"}
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionCascade/stores.purge-cascades-events",
+        "reason": "memory cascade removes event state"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRetention/stores.purge-cascades-events",
+        "reason": "PostgreSQL cascade removes event rows"
+      }
     ]
   },
   "stores.notices-purged-with-session": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestSessionCascade/stores.notices-purged-with-session", "reason": "memory cascade removes pending and claimed notices"},
-      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRetention/stores.notices-purged-with-session", "reason": "PostgreSQL cascade removes pending and claimed notices"}
+      {
+        "package": "github.com/victorzhuk/gohan/core/stores",
+        "test": "TestSessionCascade/stores.notices-purged-with-session",
+        "reason": "memory cascade removes pending and claimed notices"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/postgres",
+        "test": "TestRetention/stores.notices-purged-with-session",
+        "reason": "PostgreSQL cascade removes pending and claimed notices"
+      }
     ]
   },
   "model.tool-args-stream-cap": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestStreamTermination/model.tool-args-stream-cap", "reason": "adapter backend or parity witness"},
-      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestStreamTermination/model.tool-args-stream-cap", "reason": "adapter backend or parity witness"}
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestStreamTermination/model.tool-args-stream-cap",
+        "reason": "adapter backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestStreamTermination/model.tool-args-stream-cap",
+        "reason": "adapter backend or parity witness"
+      }
     ]
   },
   "model.caller-cancel-not-retryable": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestCallerCancel/model.caller-cancel-not-retryable", "reason": "adapter/anthropic backend or parity witness"},
-      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestCallerCancel/model.caller-cancel-not-retryable", "reason": "adapter/openai backend or parity witness"}
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestCallerCancel/model.caller-cancel-not-retryable",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestCallerCancel/model.caller-cancel-not-retryable",
+        "reason": "adapter/openai backend or parity witness"
+      }
     ]
   },
   "model.caller-cancel-entry-and-cause": {
     "bindings": [
-      {"package": "github.com/victorzhuk/gohan/adapter/anthropic", "test": "TestCallerCancel/model.caller-cancel-entry-and-cause", "reason": "adapter/anthropic backend or parity witness"},
-      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestCallerCancel/model.caller-cancel-entry-and-cause", "reason": "adapter/openai backend or parity witness"}
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/anthropic",
+        "test": "TestCallerCancel/model.caller-cancel-entry-and-cause",
+        "reason": "adapter/anthropic backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestCallerCancel/model.caller-cancel-entry-and-cause",
+        "reason": "adapter/openai backend or parity witness"
+      }
     ]
   },
   "cache.key-includes-manifest": {
@@ -805,33 +869,6 @@
         "package": "github.com/victorzhuk/gohan/core/permission",
         "test": "TestApprovalContract/permission.rich-request",
         "reason": "driver-side permission contract witness"
-      }
-    ]
-  },
-  "performance.live-camunda-invoice-under-load": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/examples/camunda-invoice",
-        "test": "TestCamundaInvoiceLive/performance.live-camunda-invoice-under-load",
-        "reason": "live zeebe invoice acceptance witness under bounded background load"
-      }
-    ]
-  },
-  "performance.live-kafka-refunds-under-load": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/examples/kafka-refunds",
-        "test": "TestKafkaRefundsLive/performance.live-kafka-refunds-under-load",
-        "reason": "live kafka refunds acceptance witness under bounded background load"
-      }
-    ]
-  },
-  "performance.live-temporal-travel-under-load": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/examples/temporal-travel",
-        "test": "TestTemporalTravelLive/performance.live-temporal-travel-under-load",
-        "reason": "live temporal travel acceptance witness under bounded background load"
       }
     ]
   },
@@ -2662,258 +2699,6 @@
         "package": "github.com/victorzhuk/gohan/core",
         "test": "TestActiveRun/streams.detached-run-discoverable",
         "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "taint.per-request-tools-trifecta-checked": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestTaintPerRequestScenarios/taint.per-request-tools-trifecta-checked",
-        "reason": "constructor admission owns the combined tool set"
-      }
-    ]
-  },
-  "taint.per-request-tools-policy-admitted": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestTaintPerRequestScenarios/taint.per-request-tools-policy-admitted",
-        "reason": "constructor admission owns the combined tool set"
-      }
-    ]
-  },
-  "taint.per-request-tools-exfil-disabled": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestTaintPerRequestScenarios/taint.per-request-tools-exfil-disabled",
-        "reason": "constructor admission owns the combined tool set"
-      }
-    ]
-  },
-  "agui.host-authentication-boundary": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/adapter/agui",
-        "test": "TestScenariosBoundary/agui.host-authentication-boundary",
-        "reason": "host middleware sits in front of the adapter handler"
-      }
-    ]
-  },
-  "agui.server-principal-scope": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/adapter/agui",
-        "test": "TestScenariosBoundary/agui.server-principal-scope",
-        "reason": "one configured principal per server instance"
-      }
-    ]
-  },
-  "suspension.token-absent-from-store-errors": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core/stores",
-        "test": "TestCheckpointErrors/suspension.token-absent-from-store-errors",
-        "reason": "memory store witness for the shared token contract; PostgreSQL keeps its own test without the ID"
-      }
-    ]
-  },
-  "identity.attach-requires-session-read": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestAttachAdmission/identity.attach-requires-session-read",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "identity.feedback-requires-owner": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestFeedbackAdmission/identity.feedback-requires-owner",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "flow.feedback-target-session-consistent": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestFeedbackAdmission/flow.feedback-target-session-consistent",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "sandbox.e2b-drain-bounded": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/adapter/e2b",
-        "test": "TestDrainBounded/sandbox.e2b-drain-bounded",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "sandbox.docker-cgnat-private-range": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/adapter/docker",
-        "test": "TestEgressRulesRanges/sandbox.docker-cgnat-private-range",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "sandbox.docker-link-local-denied": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/adapter/docker",
-        "test": "TestEgressRulesRanges/sandbox.docker-link-local-denied",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "tools.egress-host-wildcard-single-label": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/std/egress",
-        "test": "TestHostAllowed/tools.egress-host-wildcard-single-label",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "runtime.foreign-checkpoint-records-backend-version": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestForeignRunConstruction/runtime.foreign-checkpoint-records-backend-version",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "runtime.foreign-resume-same-version-native": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestResumePlanWiring/runtime.foreign-resume-same-version-native",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "runtime.foreign-done-reports-cost": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestForeignRunConstruction/runtime.foreign-done-reports-cost",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "runtime.suspended-batch-encode-error-surfaces": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestSuspendedBatchEncodeError/runtime.suspended-batch-encode-error-surfaces",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "flow.native-constructor-refuses-foreign": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestForeignRunConstruction/flow.native-constructor-refuses-foreign",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "recovery.abandoned-run-records-stop-reason": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestAbandonedRunStopReason/recovery.abandoned-run-records-stop-reason",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "subflows.heartbeat-failure-recorded": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestSubflowHeartbeatFailure/subflows.heartbeat-failure-recorded",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "subflows.opaque-child-requires-effect": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestSubflowsLimits/subflows.opaque-child-requires-effect",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "context.publication-reconciled-once-per-run": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core",
-        "test": "TestCompactionPublicationMemo/context.publication-reconciled-once-per-run",
-        "reason": "driver public path for the contract"
-      }
-    ]
-  },
-  "chains.hedge-loser-charged-from-run-ledger": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/std",
-        "test": "TestModelChainHedgeLedger/chains.hedge-loser-charged-from-run-ledger",
-        "reason": "std policy witness for the same contract"
-      }
-    ]
-  },
-  "chains.two-user-slots-validate": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/core/chains",
-        "test": "TestChain/chains.two-user-slots-validate",
-        "reason": "core/chains package witness for the same contract"
-      }
-    ]
-  },
-  "model.retry-and-failover-obey-error-table": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/std/route",
-        "test": "TestRetryFailoverTable/model.retry-and-failover-obey-error-table",
-        "reason": "std/route package witness for the same contract"
-      }
-    ]
-  },
-  "redaction.token-collision-is-error": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/std/redact",
-        "test": "TestTokenCollision/redaction.token-collision-is-error",
-        "reason": "std/redact package witness for the same contract"
-      }
-    ]
-  },
-  "permission.grant-ttl-capped": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/std/permission",
-        "test": "TestSessionGrant/permission.grant-ttl-capped",
-        "reason": "std/permission package witness for the same contract"
-      }
-    ]
-  },
-  "release.judge-cost-matches-ledger": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/std/evals",
-        "test": "TestJudgeLedgerPricing/release.judge-cost-matches-ledger",
-        "reason": "std/evals package witness for the same contract"
       }
     ]
   }

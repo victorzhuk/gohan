@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -677,6 +678,122 @@ func TestAPIBaseline(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if err := apiBaseline("adapter/x/y", "", &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "must be . or adapter/<name>") {
 			t.Fatalf("nested dir accepted: %v", err)
+		}
+	})
+
+	t.Run("lightweight local tag is skipped unless present on origin", func(t *testing.T) {
+		stub := func(remoteOut string, remoteErr error) runner {
+			return func(argv []string) (string, string, error) {
+				switch argv[0] {
+				case "rev-parse":
+					if argv[2] == "HEAD" {
+						return shaFlagTest + "\n", "", nil
+					}
+					return prev + "\n", "", nil
+				case "rev-list":
+					return prev + "\n" + shaFlagTest + "\n", "", nil
+				case "tag":
+					return "adapter/x/v0.1.0\tcommit\n", "", nil
+				case "ls-remote":
+					return remoteOut, "", remoteErr
+				}
+				return "", "", nil
+			}
+		}
+		stubRunners(t, stub("", nil), nil, nil, nil)
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "" {
+			t.Fatalf("unpushed lightweight tag selected: stdout=%q", stdout.String())
+		}
+		stubRunners(t, stub("", errors.New("offline")), nil, nil, nil)
+		stdout.Reset()
+		stderr.Reset()
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline offline: %v", err)
+		}
+		if stdout.String() != "" {
+			t.Fatalf("offline lightweight tag selected: stdout=%q", stdout.String())
+		}
+		stubRunners(t, stub(prev+"\trefs/tags/adapter/x/v0.1.0\n", nil), nil, nil, nil)
+		stdout.Reset()
+		stderr.Reset()
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline remote lightweight: %v", err)
+		}
+		if stdout.String() != "adapter/x/v0.1.0\n" {
+			t.Fatalf("pushed lightweight tag skipped: stdout=%q", stdout.String())
+		}
+	})
+
+	t.Run("disposable git repo ignores unpushed local lightweight tag", func(t *testing.T) {
+		tmp := t.TempDir()
+		origin := filepath.Join(tmp, "origin.git")
+		repo := filepath.Join(tmp, "repo")
+		gitExec := func(dir string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=test",
+				"GIT_AUTHOR_EMAIL=test@example.invalid",
+				"GIT_COMMITTER_NAME=test",
+				"GIT_COMMITTER_EMAIL=test@example.invalid",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		gitExec(tmp, "init", "--bare", origin)
+		gitExec(tmp, "clone", origin, repo)
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitExec(repo, "add", "a.txt")
+		gitExec(repo, "commit", "-m", "init")
+		gitExec(repo, "tag", "adapter/x/v0.1.0")
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitExec(repo, "add", "a.txt")
+		gitExec(repo, "commit", "-m", "next")
+		gitExec(repo, "push", "origin", "HEAD")
+
+		before := gitExec(repo, "for-each-ref", "refs/tags")
+		t.Chdir(repo)
+		stubRunners(t, execRunner("git"), nil, nil, nil)
+
+		var stdout, stderr bytes.Buffer
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline: %v", err)
+		}
+		if stdout.String() != "" {
+			t.Fatalf("unpushed lightweight tag affected baseline: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		if after := gitExec(repo, "for-each-ref", "refs/tags"); after != before {
+			t.Fatalf("local refs changed: before=%q after=%q", before, after)
+		}
+		gitExec(repo, "push", "origin", "refs/tags/adapter/x/v0.1.0")
+		stdout.Reset()
+		stderr.Reset()
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline after push: %v", err)
+		}
+		if stdout.String() != "adapter/x/v0.1.0\n" {
+			t.Fatalf("pushed lightweight tag not selected: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		gitExec(repo, "tag", "-a", "-m", "annotated", "adapter/x/v0.2.0", "HEAD~1")
+		stdout.Reset()
+		stderr.Reset()
+		if err := apiBaseline("adapter/x", "", &stdout, &stderr); err != nil {
+			t.Fatalf("apiBaseline annotated: %v", err)
+		}
+		if stdout.String() != "adapter/x/v0.2.0\n" {
+			t.Fatalf("local annotated tag not selected: stdout=%q stderr=%q", stdout.String(), stderr.String())
 		}
 	})
 }

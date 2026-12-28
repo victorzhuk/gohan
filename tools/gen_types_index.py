@@ -99,8 +99,21 @@ def declared_ports(root):
                     if not line or line.startswith('//'):
                         pass
                     elif mm:
+                        first_clean = re.sub(r'\s*//.*$', '', line).strip()
+                        sig_lines = [first_clean]
+                        paren_bal = first_clean.count('(') - first_clean.count(')')
+                        brace_bal = first_clean.count('{') - first_clean.count('}')
+                        while i < len(lines) and (paren_bal > 0 or brace_bal > 0):
+                            cont = re.sub(r'\s*//.*$', '', lines[i]).strip()
+                            i += 1
+                            if cont:
+                                sig_lines.append(cont)
+                            paren_bal += cont.count('(') - cont.count(')')
+                            brace_bal += cont.count('{') - cont.count('}')
                         methods.append(mm.group(1))
-                        sigs[mm.group(1)] = line
+                        sigs[mm.group(1)] = ' '.join(sig_lines)
+                        depth += brace_bal
+                        continue
                     elif re.match(r'^\w+(\.\w+)?$', line):
                         pass
                     else:
@@ -141,15 +154,56 @@ def split_params(params):
     return parts
 
 
+def strip_param_names(param_str):
+    raw = [p.strip() for p in split_params(param_str) if p.strip()]
+    if not raw:
+        return []
+
+    def split_name_type(item):
+        m = re.match(r'^(?!(?:chan|func|map|interface|struct)\b)([A-Za-z_]\w*)\s+(.+)$', item)
+        if m:
+            return m.group(1), m.group(2).strip()
+        return None, item
+
+    parsed = [split_name_type(p) for p in raw]
+    if not any(n is not None for n, _ in parsed):
+        return [t for _, t in parsed]
+    types_out = [None] * len(parsed)
+    cur_type = None
+    for idx in range(len(parsed) - 1, -1, -1):
+        n, t = parsed[idx]
+        if n is not None:
+            cur_type = t
+            types_out[idx] = t
+        elif re.match(r'^[A-Za-z_]\w*$', t) and cur_type is not None:
+            types_out[idx] = cur_type
+        else:
+            types_out[idx] = t
+            cur_type = None
+    return types_out
+
+
+def normalize_type(typ):
+    typ = re.sub(r'\s+', ' ', typ.strip())
+    typ = re.sub(r'struct \{\s*', 'struct{', typ)
+    typ = re.sub(r';\s*', ';', typ)
+    typ = re.sub(r'\s*\}', '}', typ)
+    typ = re.sub(r'\bfunc\(([^)]*)\)', lambda m: 'func(' + ', '.join(normalize_type(p) for p in strip_param_names(m.group(1))) + ')', typ)
+    typ = typ.replace('encoding/json.', 'json.')
+    typ = re.sub(r'github\.com/victorzhuk/gohan/(?:[\w/-]+/)?[\w]+\.', '', typ)
+    typ = re.sub(r'\b(?:types|stores|chains|runtime|permission|flowdef|guards|gohan|redact|evals|skills)\.', '', typ)
+    return typ
+
+
 def declared_signature(line):
-    """Normalise a declared method line to the shipped "Name(params) (results)" shape."""
+    """Normalise a declared or shipped method line to "Name(params) (results)"."""
     line = line.strip()
     open_paren = line.find('(')
     if open_paren < 0:
         return line
     name = line[:open_paren]
     depth = 0
-    params, results = '', '()'
+    params, results = '', ''
     for i, ch in enumerate(line[open_paren:], start=open_paren):
         if ch in '([{':
             depth += 1
@@ -161,17 +215,14 @@ def declared_signature(line):
                 break
     else:
         return line
-    if results and not results.startswith('('):
-        results = f'({results})'
-    elif not results:
+    parts = [normalize_type(t) for t in strip_param_names(params)]
+    if not results or results == '()':
         results = '()'
-    parts = []
-    for param in split_params(params):
-        param = param.strip()
-        if not param:
-            continue
-        param = re.sub(r'^[A-Za-z_]\w*\s+(?!(?:chan|func|map|interface|struct)\b)', '', param)
-        parts.append(param)
+    elif results.startswith('(') and results.endswith(')'):
+        res_parts = [normalize_type(t) for t in strip_param_names(results[1:-1])]
+        results = f'({", ".join(res_parts)})'
+    else:
+        results = f'({normalize_type(results)})'
     rendered = f'{name}({", ".join(parts)})'
     if results == '()':
         return rendered + '()'
@@ -193,9 +244,9 @@ for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
             shape = 'interface' if 'interface' in m.group(2) else 'struct' if 'struct' in m.group(2) else 'decl'
             rows['type'].append((m.group(1), cap, tier)); dups[m.group(1)].append(cap)
             decls.append((m.group(1), cap, 'type', shape))
-        for m in re.finditer(r'^func \([^)]*?(\w+)\) (\w+)', block, re.M):
+        for m in re.finditer(r'^func \([^)]*?(\w+)\) ([A-Z]\w*)\b', block, re.M):
             rows['func'].append((m.group(2), cap, tier)); decls.append((m.group(2), cap, 'method', m.group(1)))
-        for m in re.finditer(r'^func (\w+)', block, re.M):
+        for m in re.finditer(r'^func ([A-Z]\w*)(?:\[[^\]]*\])?\(', block, re.M):
             rows['func'].append((m.group(1), cap, tier)); decls.append((m.group(1), cap, 'func', 'func'))
         for m in re.finditer(r'^(?:\t|var )(Err\w+)\s*=', block, re.M):
             rows['error'].append((m.group(1), cap, tier)); decls.append((m.group(1), cap, 'var', 'var'))
@@ -283,17 +334,19 @@ for name in sorted(ports_declared.keys() | shipped_only.keys()):
                     kept = cands
             ipath, shipped, sigs = pick_candidate(kept, pkg_of.get(info['capability'], ''))
             status = 'match' if set(shipped) == spec_set else 'drift'
-            if owner and owner_ok:
+            if owner_ok:
                 for method in sorted(info.get('sigs', {})):
+                    if method not in sigs:
+                        continue
                     want = declared_signature(info['sigs'][method])
-                    got = sigs.get(method)
+                    got = declared_signature(sigs[method])
                     if got != want:
                         status = 'drift'
                         sig_drift.append(
                             f'port signature drift: {name}.{method} '
                             f'(capability {info["capability"]})\n'
                             f'  spec    {want}\n'
-                            f'  shipped {got if got else "(none)"}')
+                            f'  shipped {got}')
         spec_cell = ', '.join(f'`{m}`' for m in spec_methods) or '-'
         capability = info['capability']
     else:
@@ -365,7 +418,7 @@ for p in sorted((root / 'openspec/specs').glob('*/spec.md')):
             for w in re.findall(r'\b([A-Z][A-Za-z0-9]+)\b', body):
                 if w not in builtin and w not in defined and not re.match(r'^(Err|Kind|Stop|Finish|Slot|Stage|Origin|Awaiting|Entity|Verdict|Affinity|Granularity|Content|Compaction|Share|Fail|Collect|Per|Reject|Escalate|ToolChoice)', w):
                     undefined[w].add(cap)
-undefined = {k: v for k, v in undefined.items() if not re.match(r'^(New|Read|Write|Put|Get|List|Load|Open|Close|Exec|Snapshot|Call|Spec|Decide|Generate|Profile|Compile|Eval|Cost|Export|Project|Compact|Schedule|Redact|Rehydrate|Detect|Bool|String|Int|Assemble|Provide|Reserve|Complete|Append|Consume|Start|Step|Heartbeat|Suspend|Resuming|Finish|ByOperation|Stale|Reclaim|Purge|PendingInput|ConsumeIf|UpdatePending|Peek|ResumeReady|ByFingerprint|Emit||Invoke|Resume|Send|Name|Granularity|Version|ID|Verify|Explain|EraseSubject|Parse|Resource|Credentials|Expire|Key|Cmd|Option|Gate|Cancel|Delete|Entries|Forget|AllowUntrustedMemory|Count|Estimate|Upload|PutFeedback|Feedback|ProviderKey|Validate|Signal|Drain|Steer|Retention|Maintain|Notify|Notices|AckNotice|StartSpan|Record|Health|NewHandler|Request|Handler|ActiveRun|AppendCompaction|AppendCompactionAudit|AppendCompactionEvent|Find|RunForSession|ValidateCompactionFallback|Acquire|Publish|Release|Report|Sweep|SetWorkspaceMeta|WithWorkspaceOwner)$', k)}
+undefined = {k: v for k, v in undefined.items() if not re.match(r'^(New|Read|Write|Put|Get|List|Load|Open|Close|Exec|Snapshot|Call|Spec|Decide|Generate|Profile|Compile|Eval|Cost|Export|Project|Compact|Schedule|Redact|Rehydrate|Detect|Bool|String|Int|Assemble|Provide|Reserve|Complete|Append|Consume|Start|Step|Heartbeat|Suspend|Resuming|Finish|ByOperation|Stale|Reclaim|Purge|PendingInput|ConsumeIf|UpdatePending|Peek|ResumeReady|ByFingerprint|Emit|Invoke|Resume|Send|Name|Granularity|Version|ID|Verify|Explain|EraseSubject|Parse|Resource|Credentials|Expire|Key|Cmd|Option|Gate|Cancel|Delete|Entries|Forget|AllowUntrustedMemory|Count|Estimate|Upload|PutFeedback|Feedback|ProviderKey|Validate|Signal|Drain|Steer|Retention|Maintain|Notify|Notices|AckNotice|StartSpan|Record|Health|NewHandler|Request|Handler|ActiveRun|AppendCompaction|AppendCompactionAudit|AppendCompactionEvent|Find|RunForSession|ValidateCompactionFallback|Acquire|Publish|Release|Report|Sweep|SetWorkspaceMeta|WithWorkspaceOwner)$', k)}
 out_undef = ['## Undefined identifiers', '', ('none' if not undefined else '\n'.join(f'- `{k}`: used in {", ".join(sorted(v))}' for k, v in sorted(undefined.items()))), '']
 out += ['## Duplicate definitions', '', ('none' if not d else '\n'.join(f'- `{k}`: {", ".join(sorted(set(v)))}' for k, v in sorted(d.items()))), '']
 out += out_undef

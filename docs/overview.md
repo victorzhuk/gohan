@@ -108,9 +108,6 @@ Every registered ID has a scenario block in its owning capability spec.
 <!-- scenario-exceptions:end -->
 
 <!-- scenario-deferred:begin -->
-- `performance.live-camunda-invoice-under-load` deferred to `M3`
-- `performance.live-kafka-refunds-under-load` deferred to `M3`
-- `performance.live-temporal-travel-under-load` deferred to `M3`
 - `tools.activation-persists-across-resume` deferred to `post-v1`
 - `tools.governed-while-deferred` deferred to `post-v1`
 <!-- scenario-deferred:end -->

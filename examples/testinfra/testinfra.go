@@ -23,10 +23,9 @@ import (
 )
 
 var (
-	once      sync.Once
-	container *tcpostgres.PostgresContainer
-	dsnCache  string
-	startErr  error
+	once     sync.Once
+	dsnCache string
+	startErr error
 )
 
 func waitReady(ctx context.Context, dsn string) error {
@@ -102,7 +101,6 @@ func DSN(t *testing.T) string {
 			return
 		}
 		startErr = waitReady(ctx, dsnCache)
-		container = ctr
 		// ryuk reaps the container when the test process exits; a
 		// per-test cleanup would kill it for later tests.
 	})

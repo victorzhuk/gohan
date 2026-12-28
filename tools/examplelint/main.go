@@ -70,9 +70,10 @@ func collect(root string) (names []string, violations []violation, err error) {
 	}
 	fset := token.NewFileSet()
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == sharedPath {
+		if !entry.IsDir() {
 			continue
 		}
+		isShared := entry.Name() == sharedPath
 		dir := filepath.Join(root, entry.Name())
 		found := false
 		walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -105,7 +106,7 @@ func collect(root string) (names []string, violations []violation, err error) {
 		if walkErr != nil {
 			return names, violations, fmt.Errorf("walk %q: %w", dir, walkErr)
 		}
-		if found {
+		if found && !isShared {
 			names = append(names, entry.Name())
 		}
 	}

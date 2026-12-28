@@ -568,6 +568,40 @@ ID: `flow.plain-invoke`
         rows = [l for l in text[start:end].splitlines() if l.startswith("| `")]
         self.assertEqual(sum(int(r.rsplit("|", 2)[-2].strip()) for r in rows), len(reg))
 
+    def test_idless_scenario_fails_provenance(self):
+        spec = FLOW_SPEC + "\n#### Scenario: missing identifier\n- WHEN run\n- THEN fail\n"
+        out = self.provenance({"flow": spec}, {"flow.extra": "deferred"})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_missing_id flow (missing identifier)", out.stdout)
+
+    def test_cross_spec_duplicate_id_fails_provenance(self):
+        other = "#### Scenario: dup\nID: `flow.plain-invoke`\n- WHEN dup\n- THEN fail\n"
+        out = self.provenance({"flow": FLOW_SPEC, "stores": other}, {"flow.extra": "deferred"})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("provenance_duplicate flow.plain-invoke", out.stdout)
+
+    def test_binding_hygiene_rejects_unknown_and_single_owner_keys(self):
+        b = self.bindings_file({
+            "flow.ghost": {"bindings": [
+                {"package": "a", "test": "T/flow.ghost", "reason": "x"},
+                {"package": "b", "test": "T/flow.ghost", "reason": "y"},
+            ]},
+            "flow.plain-invoke": {"bindings": [
+                {"package": "a", "test": "T/flow.plain-invoke", "reason": "only one"},
+            ]},
+        })
+        specs = self.write_specs({"flow": FLOW_SPEC})
+        exc = self.exceptions_file({"flow.extra": "deferred"})
+        out = run_script(self.registry, ["--check-provenance", "--specs", str(specs), "--exceptions", str(exc), "--bindings", str(b)])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("binding_unknown flow.ghost", out.stdout)
+        self.assertIn("binding_single_owner flow.plain-invoke", out.stdout)
+
+    def test_stale_deferred_passing_under_gate_fails(self):
+        out = self.stream(ran("TestFlow/flow.plain-invoke") + ran("TestFlow/flow.backend-swap"), ["--gate", "M1"])
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("stale_deferred flow.backend-swap (deferred_to M1, passed under gate M1)", out.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

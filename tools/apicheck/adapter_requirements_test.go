@@ -5,35 +5,99 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 )
-
-// adapterModules lists the seven adapter modules by name. Each module pins
-// its expected published root module version; the test fails when a manifest
-// drifts back to an unpublished or retired version.
-var adapterModules = []string{"adkgo", "anthropic", "docker", "eino", "openai", "otel", "postgres"}
 
 var (
 	requireLineRe = regexp.MustCompile(`^\s*(?:require\s+)?github\.com/victorzhuk/gohan (v\S+)$`)
 	replaceRe     = regexp.MustCompile(`^\s*replace\s`)
 )
 
-// PostgreSQL needs the store retention interfaces from the published root.
 var expectedRootVersions = map[string]string{
-	"adkgo":     "v0.4.6",
-	"anthropic": "v0.4.6",
-	"docker":    "v0.4.1",
-	"eino":      "v0.4.6",
-	"openai":    "v0.4.6",
-	"otel":      "v0.4.1",
-	"postgres":  "v0.4.8",
+	"adkgo":       "v0.4.6",
+	"agui":        "v0.4.1",
+	"anthropic":   "v0.4.6",
+	"cel":         "v0.4.1",
+	"docker":      "v0.4.1",
+	"e2b":         "v0.2.0",
+	"eino":        "v0.4.6",
+	"httpapi":     "v0.4.1",
+	"jev":         "v0.4.1",
+	"langfuse":    "v0.4.1",
+	"lispico":     "v0.4.1",
+	"mcp":         "v0.4.1",
+	"openai":      "v0.4.6",
+	"openfeature": "v0.4.1",
+	"otel":        "v0.4.1",
+	"postgres":    "v0.4.8",
+	"redis":       "v0.4.1",
+}
+
+func goWorkAdapters(t *testing.T, root string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, "go.work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	inBlock := false
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		switch {
+		case inBlock && trimmed == ")":
+			inBlock = false
+		case strings.HasPrefix(trimmed, "use"):
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "use"))
+			if rest == "(" {
+				inBlock = true
+				continue
+			}
+			for _, u := range strings.Fields(rest) {
+				if base, ok := strings.CutPrefix(strings.TrimPrefix(u, "./"), "adapter/"); ok && base != "" && !strings.Contains(base, "/") {
+					out = append(out, base)
+				}
+			}
+		case inBlock:
+			if base, ok := strings.CutPrefix(strings.TrimPrefix(trimmed, "./"), "adapter/"); ok && base != "" && !strings.Contains(base, "/") {
+				out = append(out, base)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func TestAdapterPublishedRequirements(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
+	}
+	adapterModules := goWorkAdapters(t, root)
+	if len(adapterModules) == 0 {
+		t.Fatal("go.work declares no adapter modules")
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "adapter"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, "adapter", e.Name(), "go.mod")); err == nil {
+			disk = append(disk, e.Name())
+		}
+	}
+	sort.Strings(disk)
+	if !slices.Equal(adapterModules, disk) {
+		t.Fatalf("go.work adapters %v != adapter/ modules %v", adapterModules, disk)
 	}
 	for _, mod := range adapterModules {
 		t.Run(mod, func(t *testing.T) {

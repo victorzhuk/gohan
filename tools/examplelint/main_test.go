@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -109,5 +110,47 @@ func TestRealExamplesTreeClean(t *testing.T) {
 	}
 	if names := inventoryNames(t, out.String()); !slices.Equal(names, shipped) {
 		t.Fatalf("inventory mismatch:\n got %v\nwant %v", names, shipped)
+	}
+}
+
+func TestTestinfraCheckedForForbiddenImports(t *testing.T) {
+	root := t.TempDir()
+	exDir := filepath.Join(root, "alpha")
+	tiDir := filepath.Join(root, "testinfra")
+	if err := os.MkdirAll(exDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(tiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(exDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tiDir, "helper.go"), []byte("package testinfra\nimport _ \"github.com/victorzhuk/gohan/internal/compat\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := checkImports(root, &out); err == nil {
+		t.Fatalf("testinfra root internal import passed:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "root internal package") {
+		t.Fatalf("expected root internal package violation:\n%s", out.String())
+	}
+	if err := os.WriteFile(filepath.Join(tiDir, "helper.go"), []byte("package testinfra\nimport _ \"github.com/victorzhuk/gohan/examples/alpha\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := checkImports(root, &out); err == nil || !strings.Contains(out.String(), "sibling example package") {
+		t.Fatalf("testinfra sibling import passed or wrong reason:\n%s", out.String())
+	}
+	if err := os.WriteFile(filepath.Join(tiDir, "helper.go"), []byte("package testinfra\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := checkImports(root, &out); err != nil {
+		t.Fatalf("clean testinfra failed: %v\n%s", err, out.String())
+	}
+	if names := inventoryNames(t, out.String()); !slices.Equal(names, []string{"alpha"}) {
+		t.Fatalf("inventory = %v, want [alpha]", names)
 	}
 }

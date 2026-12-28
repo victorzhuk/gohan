@@ -58,7 +58,7 @@ jobs:
         timeout-minutes: 10
         run: GOWORK=off go build -p 2 ./...
       - name: provision docker fixtures
-        if: steps.kind.outputs.kind == 'adapter'
+        if: steps.kind.outputs.kind == 'root' || startsWith(env.TAG, 'adapter/docker/')
         timeout-minutes: 10
         run: |
           sh adapter/docker/scripts/fetch-apk-cache.sh

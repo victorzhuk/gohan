@@ -198,8 +198,12 @@ class WorkflowsTest(unittest.TestCase):
         stripped = [line.strip() for line in block.splitlines()]
         self.assertIn("- run: task bench", stripped)
         self.assertIn(
-            "run: task bench:gate BASE=${{ github.event.pull_request.base.sha }}"
-            " HEAD=${{ github.event.pull_request.head.sha }}",
+            'run: echo "base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"',
+            stripped,
+        )
+        self.assertIn(
+            "run: task bench:gate BASE=${{ steps.mergebase.outputs.base }}"
+            " HEAD=${{ github.sha }}",
             stripped,
         )
         self.assertNotIn("--latency", block)
@@ -361,6 +365,26 @@ class WorkflowsTest(unittest.TestCase):
                 f"ci.yml job {job} lacks a job deadline",
             )
 
+    def test_live_jobs_have_deadlines(self):
+        jobs_section = self.live.split("\njobs:\n", 1)[1]
+        jobs = workflow_jobs(jobs_section)
+        self.assertTrue(jobs)
+        for job in jobs:
+            self.assertRegex(
+                raw_block(jobs_section, job),
+                r"(?m)^    timeout-minutes: \d+$",
+                f"live.yml job {job} lacks a job deadline",
+            )
+
+    def test_taskfile_full_and_lint_flags(self):
+        full = taskfile_tasks(self.taskfile)["test:full"]
+        self.assertIn("- go -C examples test -timeout 10m -tags full -p 2 ./...", full)
+        self.assertNotIn("- go test -timeout 10m -tags full -p 2 ./...", full)
+        lint_redis = taskfile_tasks(self.taskfile)["lint:redis"]
+        self.assertIn("- golangci-lint run -c ../../.golangci.yml ./... {{.CLI_ARGS}}", lint_redis)
+        lint = taskfile_tasks(self.taskfile)["lint"]
+        self.assertIn("- (cd examples && golangci-lint run -c .golangci.yml --build-tags full ./... {{.CLI_ARGS}})", lint)
+
     def test_performance_is_read_only_and_bounded(self):
         head = self.perf.split("jobs:", 1)[0]
         self.assertIn("permissions:", head)
@@ -481,6 +505,13 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
     def test_release_steps_bound_one_budget_each(self):
         steps = workflow_jobs(self.text)["verify"]
+
+        docker_steps = [s for s in steps if "fetch-apk-cache.sh" in s]
+        self.assertEqual(len(docker_steps), 1, steps)
+        self.assertIn(
+            "if: steps.kind.outputs.kind == 'root' || startsWith(env.TAG, 'adapter/docker/')",
+            docker_steps[0],
+        )
 
         def budget(marker):
             found = [s for s in steps if marker in s]
@@ -698,6 +729,18 @@ class LiveEnginesTest(unittest.TestCase):
                 mock.patch.object(live_engines, "ready", fake_ready):
             live_engines.wait_ready(["kafka", "temporal"], deadline=30)
         self.assertEqual(sleeps, [2])
+
+    def test_all_engine_images_pinned_by_digest(self):
+        for name, pin in live_engines.PINS.items():
+            self.assertRegex(pin["image"], r"@sha256:[0-9a-f]{64}$", f"{name} image not pinned by digest")
+
+    def test_write_env_appends_and_separates_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = pathlib.Path(tmp) / "github_env"
+            env_file.write_text("PRIOR_KEY=value", encoding="utf-8")
+            live_engines.write_env(str(env_file))
+            content = env_file.read_text(encoding="utf-8")
+            self.assertTrue(content.startswith("PRIOR_KEY=value\nLIVE_KAFKA_BROKER="), content)
 
 
 class SpecLegsTest(unittest.TestCase):

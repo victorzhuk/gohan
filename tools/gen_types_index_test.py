@@ -375,7 +375,7 @@ type Port interface {
 ```
 """
         make_tree(self.tmp, stores=STORES + spec,
-                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Write\tRead(context.Context) (string, error);Write(context.Context) error\n')
+                  dump='github.com/victorzhuk/gohan/stores\tPort\tRead,Write\tRead(context.Context, struct{N int}) (string, error);Write(context.Context) error\n')
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn('port parse:', r.stdout)
@@ -460,6 +460,41 @@ type ToolError struct {
         r = run_tree(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('undefined: []', r.stdout)
+
+    def test_unexported_and_pseudo_funcs_excluded(self):
+        spec = """```go
+type Done struct{}
+type Event interface{ isEvent() }
+func (Done) isEvent()
+func exec.Read()
+func RealFunc(a string) error
+```
+"""
+        make_tree(self.tmp, stores=STORES + spec)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = (self.tmp / 'docs/design/types.md').read_text()
+        funcs = doc[doc.index('## Functions'):doc.index('## Constants')]
+        self.assertIn('| `RealFunc` |', funcs)
+        self.assertNotIn('| `isEvent` |', funcs)
+        self.assertNotIn('| `exec` |', funcs)
+
+    def test_grouped_params_named_returns_and_unqualified_sig_drift(self):
+        spec = """```go
+type Port interface {
+	Put(sessionID, tool string) (ok bool, err error)
+}
+```
+"""
+        ok_dump = 'github.com/victorzhuk/gohan/stores\tPort\tPut\tPut(string, string) (bool, error)\n'
+        make_tree(self.tmp, stores=STORES + spec, dump=ok_dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        bad_dump = 'github.com/victorzhuk/gohan/stores\tPort\tPut\tPut(string, int) (bool, error)\n'
+        make_tree(self.tmp, stores=STORES + spec, dump=bad_dump)
+        r = run_tree(self.tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('port signature drift: Port.Put (capability stores)', r.stdout)
 
 
 if __name__ == '__main__':

@@ -38,12 +38,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 )
 
 const (
@@ -208,12 +210,31 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(work) }()
-	baseWT, err := worktree(root, "base", baseSHA, work)
+	wtMgr := newWorktreeCleaner(root, work)
+	defer wtMgr.cleanup()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	stopSig := make(chan struct{})
+	defer func() {
+		signal.Stop(sigCh)
+		close(stopSig)
+	}()
+	go func() {
+		select {
+		case sig := <-sigCh:
+			wtMgr.cleanup()
+			if s, ok := sig.(syscall.Signal); ok {
+				os.Exit(128 + int(s))
+			}
+			os.Exit(130)
+		case <-stopSig:
+		}
+	}()
+	baseWT, err := wtMgr.add("base", baseSHA)
 	if err != nil {
 		return err
 	}
-	headWT, err := worktree(root, "head", headSHA, work)
+	headWT, err := wtMgr.add("head", headSHA)
 	if err != nil {
 		return err
 	}
@@ -260,17 +281,34 @@ func defaultCacheDir() string {
 	return filepath.Join(os.TempDir(), "gohan-performance-gate")
 }
 
+var detectCPUModel = readCPUModel
+
+func readCPUModel() string {
+	data, err := os.ReadFile("/proc/cpuinfo")
+	if err != nil {
+		return "unknown"
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(k) == "model name" {
+			model := strings.Join(strings.Fields(v), " ")
+			if model != "" {
+				return model
+			}
+		}
+	}
+	return "unknown"
+}
+
 func buildIdentity(baseSHA, headSHA, selector, benchtime, timeout string, tolerance float64, latency bool, baselinesSHA string) gateIdentity {
-	runner, err := os.Hostname()
-	if err != nil || runner == "" {
-		runner = "unknown"
-	}
-	if r := os.Getenv("RUNNER_NAME"); r != "" {
-		runner = r
-	}
+	parts := []string{runtime.GOOS, runtime.GOARCH}
 	if img := os.Getenv("ImageOS"); img != "" {
-		runner += "/" + img
+		parts = append(parts, img)
 	}
+	parts = append(parts, detectCPUModel(), strconv.Itoa(runtime.NumCPU()))
 	return gateIdentity{
 		Schema:          identitySchema,
 		Base:            baseSHA,
@@ -286,7 +324,7 @@ func buildIdentity(baseSHA, headSHA, selector, benchtime, timeout string, tolera
 		GOOS:            runtime.GOOS,
 		GOARCH:          runtime.GOARCH,
 		GOMAXPROCS:      runtime.GOMAXPROCS(0),
-		Runner:          runner,
+		Runner:          strings.Join(parts, "/"),
 	}
 }
 
@@ -350,6 +388,50 @@ func loadBaselines(path string) (*baselines, string, error) {
 	return &bl, hex.EncodeToString(sum[:]), nil
 }
 
+type worktreeCleaner struct {
+	root string
+	work string
+	mu   sync.Mutex
+	dirs []string
+	done bool
+}
+
+func newWorktreeCleaner(root, work string) *worktreeCleaner {
+	return &worktreeCleaner{root: root, work: filepath.Clean(work)}
+}
+
+func (w *worktreeCleaner) add(label, sha string) (string, error) {
+	dir, err := worktree(w.root, label, sha, w.work)
+	if err != nil {
+		return "", err
+	}
+	w.mu.Lock()
+	w.dirs = append(w.dirs, filepath.Clean(dir))
+	w.mu.Unlock()
+	return dir, nil
+}
+
+func (w *worktreeCleaner) cleanup() {
+	w.mu.Lock()
+	if w.done {
+		w.mu.Unlock()
+		return
+	}
+	w.done = true
+	dirs := append([]string(nil), w.dirs...)
+	w.mu.Unlock()
+	prefix := w.work + string(filepath.Separator)
+	for _, dir := range dirs {
+		if !strings.HasPrefix(dir, prefix) {
+			continue
+		}
+		if _, err := gitOut(w.root, "worktree", "remove", "--force", dir); err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	_ = os.RemoveAll(w.work)
+}
+
 func worktree(root, label, sha, work string) (string, error) {
 	dir := filepath.Join(work, label+"-"+sha[:12])
 	if _, err := gitOut(root, "worktree", "add", "--detach", dir, sha); err != nil {
@@ -381,32 +463,70 @@ func measureRound(dir, pattern, benchtime, timeout string, acc benchResult) erro
 	return nil
 }
 
-var benchLine = regexp.MustCompile(`^(Benchmark\S+?)-\d+\s+\d+\s+([\d.]+) ns/op(?:\s+([\d.]+) B/op)?(?:\s+(\d+) allocs/op)?`)
+func stripBenchProcs(name string) string {
+	idx := strings.LastIndexByte(name, '-')
+	if idx <= len("Benchmark") || idx == len(name)-1 {
+		return name
+	}
+	for _, ch := range name[idx+1:] {
+		if ch < '0' || ch > '9' {
+			return name
+		}
+	}
+	return name[:idx]
+}
 
 func parseBench(out string) (benchResult, error) {
 	res := benchResult{}
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
-		m := benchLine.FindStringSubmatch(sc.Text())
-		if m == nil {
+		line := sc.Text()
+		fields := strings.Fields(line)
+		if len(fields) < 4 || !strings.HasPrefix(fields[0], "Benchmark") {
 			continue
 		}
-		s := sample{}
-		var err error
-		if s.ns, err = strconv.ParseFloat(m[2], 64); err != nil {
-			return nil, fmt.Errorf("parse %q: %w", m[0], err)
+		if _, err := strconv.ParseInt(fields[1], 10, 64); err != nil {
+			continue
 		}
-		if m[3] == "" || m[4] == "" {
-			return nil, fmt.Errorf("benchmark line %q: missing B/op or allocs/op measurement; gated lines must come from a -benchmem run", m[0])
+		var (
+			s         sample
+			hasNS     bool
+			hasBytes  bool
+			hasAllocs bool
+		)
+		for i := 2; i+1 < len(fields); i += 2 {
+			unit := fields[i+1]
+			valStr := fields[i]
+			switch unit {
+			case "ns/op":
+				val, err := strconv.ParseFloat(valStr, 64)
+				if err != nil {
+					return nil, fmt.Errorf("parse %q: %w", line, err)
+				}
+				s.ns, hasNS = val, true
+			case "B/op":
+				val, err := strconv.ParseFloat(valStr, 64)
+				if err != nil {
+					return nil, fmt.Errorf("parse %q: %w", line, err)
+				}
+				s.bytes, hasBytes = val, true
+			case "allocs/op":
+				val, err := strconv.ParseFloat(valStr, 64)
+				if err != nil {
+					return nil, fmt.Errorf("parse %q: %w", line, err)
+				}
+				s.allocs, hasAllocs = val, true
+			}
 		}
-		if s.bytes, err = strconv.ParseFloat(m[3], 64); err != nil {
-			return nil, fmt.Errorf("parse %q: %w", m[0], err)
+		if !hasNS {
+			continue
 		}
-		if s.allocs, err = strconv.ParseFloat(m[4], 64); err != nil {
-			return nil, fmt.Errorf("parse %q: %w", m[0], err)
+		if !hasBytes || !hasAllocs {
+			return nil, fmt.Errorf("benchmark line %q: missing B/op or allocs/op measurement; gated lines must come from a -benchmem run", line)
 		}
-		res[m[1]] = append(res[m[1]], s)
+		name := stripBenchProcs(fields[0])
+		res[name] = append(res[name], s)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err

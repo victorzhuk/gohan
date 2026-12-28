@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -234,13 +235,15 @@ type breakage string
 // a string, so baseline and candidate graphs compare without pointer
 // equality.
 type symbol struct {
-	render      string
-	identity    string
-	fields      map[string]string
-	isStruct    bool
-	methods     map[string]methodShape
-	isInterface bool
-	typeName    string
+	render       string
+	identity     string
+	fields       map[string]string
+	isStruct     bool
+	methods      map[string]methodShape
+	isInterface  bool
+	isFunc       bool
+	typeName     string
+	typeParamsID string
 }
 
 // methodShape is one entry of an interface's completed method set: its
@@ -327,7 +330,7 @@ func methodSurvivesOnPointer(name string, base *symbol, head map[string]*symbol)
 }
 
 func callableIdentity(identity string) string {
-	if i := strings.Index(identity, " ("); i >= 0 {
+	if i := strings.Index(identity, " "); i >= 0 {
 		return identity[i:]
 	}
 	return identity
@@ -346,6 +349,9 @@ var gohanHandles = map[string]bool{
 // and identity in head. A removal or any signature change breaks, and an
 // imported parameter type change breaks through its identity.
 func handleGrowsCompatibly(base, head *symbol) bool {
+	if base.typeParamsID != head.typeParamsID {
+		return false
+	}
 	for name, m := range base.methods {
 		if head.methods[name] != m {
 			return false
@@ -375,6 +381,9 @@ func breaking(base, head *symbol) bool {
 				return true
 			}
 		}
+		return false
+	}
+	if base.isFunc && head.isFunc {
 		return false
 	}
 	return base.render != head.render
@@ -457,12 +466,12 @@ func methodSignature(m *types.Func, q types.Qualifier) string {
 	sig := m.Type().(*types.Signature)
 	var b strings.Builder
 	b.WriteString(m.Name())
-	b.WriteString(tupleString(sig.Params(), q))
+	b.WriteString(tupleString(sig.Params(), sig.Variadic(), q))
 	if sig.Results().Len() == 0 {
 		b.WriteString("()")
 	} else {
 		b.WriteString(" ")
-		b.WriteString(tupleString(sig.Results(), q))
+		b.WriteString(tupleString(sig.Results(), false, q))
 	}
 	return b.String()
 }
@@ -560,6 +569,13 @@ func parseUnits(fset *token.FileSet, dir string) (map[string]*unit, error) {
 			return nil
 		}
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		match, err := build.Default.MatchFile(filepath.Dir(d), name)
+		if err != nil {
+			return fmt.Errorf("match build constraints %s: %w", d, err)
+		}
+		if !match {
 			return nil
 		}
 		rel, err := filepath.Rel(dir, filepath.Dir(d))
@@ -748,10 +764,16 @@ func packageSymbols(pkg *types.Package) map[string]*symbol {
 			if !ok || sig.Recv() != nil {
 				continue
 			}
-			syms["func "+name] = &symbol{render: signatureString(sig, types.RelativeTo(pkg)), identity: signatureIdentity(sig, "")}
+			syms["func "+name] = &symbol{
+				render:   signatureString(sig, types.RelativeTo(pkg)),
+				identity: signatureIdentity(sig, ""),
+				isFunc:   true,
+			}
 		case *types.TypeName:
 			t := o.Type()
-			if named, ok := t.(*types.Named); ok && !o.IsAlias() {
+			var named *types.Named
+			if n, ok := t.(*types.Named); ok && !o.IsAlias() {
+				named = n
 				for m := range named.Methods() {
 					if !m.Exported() {
 						continue
@@ -761,11 +783,17 @@ func packageSymbols(pkg *types.Package) map[string]*symbol {
 						continue
 					}
 					key := "method (" + recvString(sig.Recv().Type(), pkg) + ") " + m.Name()
-					syms[key] = &symbol{render: signatureString(sig, types.RelativeTo(pkg)), identity: signatureIdentity(sig, canonicalType(sig.Recv().Type()))}
+					recvTP := map[*types.TypeParam]string{}
+					buildTypeParamMap(sig.RecvTypeParams(), "r", recvTP)
+					syms[key] = &symbol{
+						render:   signatureString(sig, types.RelativeTo(pkg)),
+						identity: signatureIdentity(sig, canonicalTypeWith(sig.Recv().Type(), recvTP)),
+						isFunc:   true,
+					}
 				}
 				t = named.Underlying()
 			}
-			syms["type "+name] = shapeSymbol(t, types.RelativeTo(pkg), o)
+			syms["type "+name] = shapeSymbol(t, types.RelativeTo(pkg), o, named)
 		case *types.Const:
 			syms["const "+name] = &symbol{render: types.TypeString(o.Type(), types.RelativeTo(pkg)), identity: canonicalType(o.Type())}
 		case *types.Var:
@@ -782,29 +810,76 @@ func packageSymbols(pkg *types.Package) map[string]*symbol {
 // its own package-path-qualified name, so a change of the imported type a
 // symbol refers to breaks even when the two shapes are field-for-field
 // equal.
-func shapeSymbol(shape types.Type, q types.Qualifier, self *types.TypeName) *symbol {
-	identity := canonicalType(shape)
+func shapeSymbol(shape types.Type, q types.Qualifier, self *types.TypeName, named *types.Named) *symbol {
+	tpMap := map[*types.TypeParam]string{}
+	tpID := ""
+	if named != nil && named.TypeParams().Len() > 0 {
+		buildTypeParamMap(named.TypeParams(), "", tpMap)
+		tpID = typeParamsIdentity(named.TypeParams(), tpMap)
+	}
+	identity := canonicalTypeWith(shape, tpMap)
 	typeName := ""
 	if self != nil && !self.IsAlias() {
 		typeName = canonicalName(self)
-		identity = typeName
+		identity = typeName + tpID
 	}
 	switch t := shape.(type) {
 	case *types.Struct:
-		render, fields := structShape(t)
-		return &symbol{render: render, identity: identity, fields: fields, isStruct: true}
+		render, fields := structShape(t, tpMap)
+		return &symbol{render: render, identity: identity, fields: fields, isStruct: true, typeParamsID: tpID}
 	case *types.Interface:
-		render, id, methods := interfaceShape(t, q)
-		return &symbol{render: render, identity: identity + id, methods: methods, isInterface: true, typeName: typeName}
+		render, id, methods := interfaceShape(t, q, tpMap)
+		return &symbol{render: render, identity: identity + id, methods: methods, isInterface: true, typeName: typeName, typeParamsID: tpID}
 	default:
-		return &symbol{render: types.TypeString(shape, q), identity: identity}
+		return &symbol{render: types.TypeString(shape, q), identity: identity, typeParamsID: tpID}
 	}
+}
+
+func buildTypeParamMap(list *types.TypeParamList, prefix string, out map[*types.TypeParam]string) {
+	if list == nil {
+		return
+	}
+	for i := range list.Len() {
+		out[list.At(i)] = fmt.Sprintf("$%s%d", prefix, i)
+	}
+}
+
+func typeParamsIdentity(list *types.TypeParamList, tpMap map[*types.TypeParam]string) string {
+	if list == nil || list.Len() == 0 {
+		return ""
+	}
+	parts := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		parts = append(parts, canonicalTypeWith(list.At(i).Constraint(), tpMap))
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+func typeParamsString(list *types.TypeParamList, q types.Qualifier) string {
+	if list == nil || list.Len() == 0 {
+		return ""
+	}
+	parts := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		tp := list.At(i)
+		parts = append(parts, tp.Obj().Name()+" "+types.TypeString(tp.Constraint(), q))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // canonicalType uses package paths because baseline and candidate types
 // come from separate type-checker graphs.
 func canonicalType(t types.Type) string {
+	return canonicalTypeWith(t, nil)
+}
+
+func canonicalTypeWith(t types.Type, tpMap map[*types.TypeParam]string) string {
 	switch u := t.(type) {
+	case *types.TypeParam:
+		if id, ok := tpMap[u]; ok {
+			return id
+		}
+		return fmt.Sprintf("$%d", u.Index())
 	case *types.Named:
 		name := canonicalName(u.Obj())
 		if name == "" {
@@ -816,21 +891,21 @@ func canonicalType(t types.Type) string {
 		}
 		parts := make([]string, 0, args.Len())
 		for i := range args.Len() {
-			parts = append(parts, canonicalType(args.At(i)))
+			parts = append(parts, canonicalTypeWith(args.At(i), tpMap))
 		}
 		return name + "[" + strings.Join(parts, ",") + "]"
 	case *types.Alias:
-		return canonicalType(types.Unalias(u))
+		return canonicalTypeWith(types.Unalias(u), tpMap)
 	case *types.Basic:
 		return types.TypeString(types.Typ[u.Kind()], nil)
 	case *types.Pointer:
-		return "*" + canonicalType(u.Elem())
+		return "*" + canonicalTypeWith(u.Elem(), tpMap)
 	case *types.Slice:
-		return "[]" + canonicalType(u.Elem())
+		return "[]" + canonicalTypeWith(u.Elem(), tpMap)
 	case *types.Array:
-		return fmt.Sprintf("[%d]%s", u.Len(), canonicalType(u.Elem()))
+		return fmt.Sprintf("[%d]%s", u.Len(), canonicalTypeWith(u.Elem(), tpMap))
 	case *types.Map:
-		return "map[" + canonicalType(u.Key()) + "]" + canonicalType(u.Elem())
+		return "map[" + canonicalTypeWith(u.Key(), tpMap) + "]" + canonicalTypeWith(u.Elem(), tpMap)
 	case *types.Chan:
 		dir := "chan "
 		switch u.Dir() {
@@ -839,9 +914,37 @@ func canonicalType(t types.Type) string {
 		case types.RecvOnly:
 			dir = "<-chan "
 		}
-		return dir + canonicalType(u.Elem())
+		return dir + canonicalTypeWith(u.Elem(), tpMap)
+	case *types.Union:
+		terms := make([]string, 0, u.Len())
+		for i := range u.Len() {
+			term := u.Term(i)
+			s := canonicalTypeWith(term.Type(), tpMap)
+			if term.Tilde() {
+				s = "~" + s
+			}
+			terms = append(terms, s)
+		}
+		sort.Strings(terms)
+		return strings.Join(terms, "|")
+	case *types.Interface:
+		if u.Empty() {
+			return "any"
+		}
+		parts := make([]string, 0, u.NumExplicitMethods()+u.NumEmbeddeds())
+		for i := range u.NumExplicitMethods() {
+			m := u.ExplicitMethod(i)
+			if sig, ok := m.Type().(*types.Signature); ok {
+				parts = append(parts, m.Name()+" "+signatureIdentityWith(sig, "", tpMap))
+			}
+		}
+		for i := range u.NumEmbeddeds() {
+			parts = append(parts, canonicalTypeWith(u.EmbeddedType(i), tpMap))
+		}
+		sort.Strings(parts)
+		return "interface{" + strings.Join(parts, ";") + "}"
 	case *types.Signature:
-		return "func" + signatureIdentity(u, "")
+		return "func" + signatureIdentityWith(u, "", tpMap)
 	}
 	return types.TypeString(t, nil)
 }
@@ -860,16 +963,41 @@ func canonicalName(obj *types.TypeName) string {
 // signatureIdentity renders the canonical parameter and result sequence of a
 // signature, prefixed by the canonical receiver.
 func signatureIdentity(sig *types.Signature, recv string) string {
-	if recv == "" && sig.Params().Len() == 0 && sig.Results().Len() == 0 {
-		return ""
-	}
-	return recv + " (" + tupleIdentity(sig.Params()) + ")(" + tupleIdentity(sig.Results()) + ")"
+	return signatureIdentityWith(sig, recv, nil)
 }
 
-func tupleIdentity(t *types.Tuple) string {
+func signatureIdentityWith(sig *types.Signature, recv string, outerTP map[*types.TypeParam]string) string {
+	tpMap := make(map[*types.TypeParam]string, len(outerTP)+sig.RecvTypeParams().Len()+sig.TypeParams().Len())
+	for k, v := range outerTP {
+		tpMap[k] = v
+	}
+	recvTP := ""
+	if sig.RecvTypeParams().Len() > 0 {
+		buildTypeParamMap(sig.RecvTypeParams(), "r", tpMap)
+		recvTP = typeParamsIdentity(sig.RecvTypeParams(), tpMap)
+	}
+	funcTP := ""
+	if sig.TypeParams().Len() > 0 {
+		buildTypeParamMap(sig.TypeParams(), "", tpMap)
+		funcTP = typeParamsIdentity(sig.TypeParams(), tpMap)
+	}
+	if recv == "" && recvTP == "" && funcTP == "" && sig.Params().Len() == 0 && sig.Results().Len() == 0 {
+		return ""
+	}
+	return recv + recvTP + " " + funcTP + "(" + tupleIdentity(sig.Params(), sig.Variadic(), tpMap) + ")(" + tupleIdentity(sig.Results(), false, tpMap) + ")"
+}
+
+func tupleIdentity(t *types.Tuple, variadic bool, tpMap map[*types.TypeParam]string) string {
 	parts := make([]string, 0, t.Len())
 	for i := range t.Len() {
-		parts = append(parts, canonicalType(t.At(i).Type()))
+		typ := t.At(i).Type()
+		if variadic && i == t.Len()-1 {
+			if sl, ok := typ.(*types.Slice); ok {
+				parts = append(parts, "..."+canonicalTypeWith(sl.Elem(), tpMap))
+				continue
+			}
+		}
+		parts = append(parts, canonicalTypeWith(typ, tpMap))
 	}
 	return strings.Join(parts, ",")
 }
@@ -880,17 +1008,24 @@ func signatureString(sig *types.Signature, q types.Qualifier) string {
 	var b strings.Builder
 	b.WriteString("func")
 	if sig.TypeParams().Len() > 0 {
-		b.WriteString("[" + tparamNames(sig.TypeParams()) + "]")
+		b.WriteString("[" + typeParamsString(sig.TypeParams(), q) + "]")
 	}
-	b.WriteString(tupleString(sig.Params(), q))
-	b.WriteString(tupleString(sig.Results(), q))
+	b.WriteString(tupleString(sig.Params(), sig.Variadic(), q))
+	b.WriteString(tupleString(sig.Results(), false, q))
 	return b.String()
 }
 
-func tupleString(t *types.Tuple, q types.Qualifier) string {
+func tupleString(t *types.Tuple, variadic bool, q types.Qualifier) string {
 	parts := make([]string, 0, t.Len())
 	for i := range t.Len() {
-		parts = append(parts, types.TypeString(t.At(i).Type(), q))
+		typ := t.At(i).Type()
+		if variadic && i == t.Len()-1 {
+			if sl, ok := typ.(*types.Slice); ok {
+				parts = append(parts, "..."+types.TypeString(sl.Elem(), q))
+				continue
+			}
+		}
+		parts = append(parts, types.TypeString(typ, q))
 	}
 	return "(" + strings.Join(parts, ", ") + ")"
 }
@@ -925,13 +1060,13 @@ func tparamNames(list *types.TypeParamList) string {
 // structShape renders an exported-field shape sorted by field text and
 // returns the per-field canonical type map used for the compatible-growth
 // comparison.
-func structShape(st *types.Struct) (string, map[string]string) {
+func structShape(st *types.Struct, tpMap map[*types.TypeParam]string) (string, map[string]string) {
 	parts := make([]string, 0, st.NumFields())
 	fields := make(map[string]string, st.NumFields())
 	for i := range st.NumFields() {
 		f := st.Field(i)
 		rendered := types.TypeString(f.Type(), nil)
-		canonical := canonicalType(f.Type())
+		canonical := canonicalTypeWith(f.Type(), tpMap)
 		if f.Embedded() {
 			fields[rendered] = canonical
 		} else {
@@ -947,14 +1082,7 @@ func structShape(st *types.Struct) (string, map[string]string) {
 	return "struct{" + strings.Join(parts, ";") + "}", fields
 }
 
-// interfaceShape renders the completed method set sorted by name and the
-// matching canonical identity sequence. The completed set resolves embedded
-// interfaces recursively, so a method added anywhere in the embed chain is
-// reported as an addition to the embedding interface, and a method that
-// only moves between an interface and its embeds keeps the set identical
-// and stays compatible. Identities compare package-qualified signatures, so
-// equal method shapes from different packages never collide.
-func interfaceShape(it *types.Interface, q types.Qualifier) (string, string, map[string]methodShape) {
+func interfaceShape(it *types.Interface, q types.Qualifier, tpMap map[*types.TypeParam]string) (string, string, map[string]methodShape) {
 	parts := make([]string, 0, it.NumMethods())
 	ids := make([]string, 0, it.NumMethods())
 	methods := make(map[string]methodShape, it.NumMethods())
@@ -965,7 +1093,7 @@ func interfaceShape(it *types.Interface, q types.Qualifier) (string, string, map
 			continue
 		}
 		render := signatureString(sig, q)
-		identity := signatureIdentity(sig, "")
+		identity := signatureIdentityWith(sig, "", tpMap)
 		parts = append(parts, m.Name()+" "+render)
 		ids = append(ids, m.Name()+" "+identity)
 		methods[m.Name()] = methodShape{render: render, identity: identity}

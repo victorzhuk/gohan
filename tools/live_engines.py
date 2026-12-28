@@ -54,8 +54,8 @@ PINS = {
     },
     "temporal": {
         "container": "gohan-live-temporal",
-        # temporalio/temporal:1.10.1, tag verified 2026-11-26; no verified digest yet.
-        "image": "temporalio/temporal:1.10.1",
+        # temporalio/temporal:1.10.1, multi-arch digest verified 2026-12-29.
+        "image": "temporalio/temporal@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225",
         "version": "1.10.1",
         "ports": (7233,),
         "command": ("server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/home/temporal/temporal.db"),
@@ -226,8 +226,16 @@ def write_env(path):
     if path is None:
         sys.stdout.write(text)
     else:
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        prefix = ""
+        try:
+            with open(path, "rb") as existing:
+                data = existing.read()
+                if data and not data.endswith(b"\n"):
+                    prefix = "\n"
+        except FileNotFoundError:
+            pass
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(prefix + text)
 
 
 def discard_timed_out_start(container, invocation):

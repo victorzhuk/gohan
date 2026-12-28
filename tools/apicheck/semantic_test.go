@@ -176,4 +176,100 @@ func TestSemanticCompatibility(t *testing.T) {
 			t.Fatalf("diffTrees = %v, want only Threshold inferred-type break (additive Event.At allowed)", got)
 		}
 	})
+
+	t.Run("variadic to slice and reverse are breaking", func(t *testing.T) {
+		variadic := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\nfunc Sum(xs ...int) int { return len(xs) }\n",
+		})
+		sliced := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\nfunc Sum(xs []int) int { return len(xs) }\n",
+		})
+		compileTree(t, variadic)
+		compileTree(t, sliced)
+		if got, err := diffTrees(variadic, variadic); err != nil || len(got) != 0 {
+			t.Fatalf("identical variadic: got %v, err %v", got, err)
+		}
+		if got, err := diffTrees(variadic, sliced); err != nil || !mentionsBreak(got, "Sum") {
+			t.Fatalf("variadic -> slice: got %v, err %v", got, err)
+		}
+		if got, err := diffTrees(sliced, variadic); err != nil || !mentionsBreak(got, "Sum") {
+			t.Fatalf("slice -> variadic: got %v, err %v", got, err)
+		}
+	})
+
+	t.Run("type parameter constraints, counts, and renames", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\nfunc Id[T any](v T) T { return v }\n\ntype Box[T any] struct { Value T }\n",
+		})
+		renamed := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\nfunc Id[U any](v U) U { return v }\n\ntype Box[U any] struct { Value U }\n",
+		})
+		tighter := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\nfunc Id[T comparable](v T) T { return v }\n\ntype Box[T comparable] struct { Value T }\n",
+		})
+		arity := writeTree(t, map[string]string{
+			"go.mod": mod,
+			"api.go": "package m\n\nfunc Id[T any, U any](v T, _ U) T { return v }\n\ntype Box[T any, U any] struct { Value T; Extra U }\n",
+		})
+		for _, dir := range []string{base, renamed, tighter, arity} {
+			compileTree(t, dir)
+		}
+		if got, err := diffTrees(base, renamed); err != nil || len(got) != 0 {
+			t.Fatalf("pure type-param rename reported breaking: %v (err=%v)", got, err)
+		}
+		got, err := diffTrees(base, tighter)
+		if err != nil || !mentionsBreak(got, "Id") || !mentionsBreak(got, "Box") {
+			t.Fatalf("constraint tightening: got %v, err %v", got, err)
+		}
+		got, err = diffTrees(base, arity)
+		if err != nil || !mentionsBreak(got, "Id") || !mentionsBreak(got, "Box") {
+			t.Fatalf("type-param count change: got %v, err %v", got, err)
+		}
+	})
+
+	t.Run("generic handle growth and constraint tightening", func(t *testing.T) {
+		const gohanMod = "module github.com/victorzhuk/gohan\n\ngo 1.27\n"
+		base := writeTree(t, map[string]string{
+			"go.mod":       gohanMod,
+			"core/flow.go": "package gohan\n\ntype Flow[In, Out any] interface { Invoke(In) (Out, error) }\n",
+		})
+		grown := writeTree(t, map[string]string{
+			"go.mod":       gohanMod,
+			"core/flow.go": "package gohan\n\ntype Flow[In, Out any] interface { Invoke(In) (Out, error); Resume(string) (Out, error) }\n",
+		})
+		tighter := writeTree(t, map[string]string{
+			"go.mod":       gohanMod,
+			"core/flow.go": "package gohan\n\ntype Flow[In comparable, Out any] interface { Invoke(In) (Out, error) }\n",
+		})
+		for _, dir := range []string{base, grown, tighter} {
+			compileTree(t, dir)
+		}
+		if got, err := diffTrees(base, grown); err != nil || len(got) != 0 {
+			t.Fatalf("additive Flow growth reported breaking: %v (err=%v)", got, err)
+		}
+		if got, err := diffTrees(base, tighter); err != nil || !mentionsBreak(got, "Flow") {
+			t.Fatalf("Flow constraint tightening not reported: %v (err=%v)", got, err)
+		}
+	})
+
+	t.Run("build tags filter inactive files", func(t *testing.T) {
+		base := writeTree(t, map[string]string{
+			"go.mod":    mod,
+			"active.go": "package m\n\nfunc Value() int { return 1 }\n",
+			"ignore.go": "//go:build ignore\n\npackage m\n\nfunc Value() string { return \"x\" }\n",
+		})
+		head := writeTree(t, map[string]string{
+			"go.mod":    mod,
+			"active.go": "package m\n\nfunc Value() int { return 2 }\n",
+		})
+		compileTree(t, head)
+		if got, err := diffTrees(base, head); err != nil || len(got) != 0 {
+			t.Fatalf("ignored build-tag file broke diffTrees: got %v, err %v", got, err)
+		}
+	})
 }

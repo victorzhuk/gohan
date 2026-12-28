@@ -99,7 +99,7 @@ tasks:
           echo "lint: $dir"
           (cd "$dir" && golangci-lint run -c "$root/.golangci.yml" ./... {{.CLI_ARGS}}) || exit $?
         done
-      - golangci-lint run -c examples/.golangci.yml ./examples/... {{.CLI_ARGS}}
+      - (cd examples && golangci-lint run -c .golangci.yml --build-tags full ./... {{.CLI_ARGS}})
       - go run ./tools/examplelint
       - go -C adapter/postgres run ./internal/lint/cmd/pgtxlint ../../examples/...
       - task: lint:redis
@@ -108,7 +108,7 @@ tasks:
     internal: true
     dir: adapter/redis
     cmds:
-      - golangci-lint run -c ../../.golangci.yml ./...
+      - golangci-lint run -c ../../.golangci.yml ./... {{.CLI_ARGS}}
 
   test:
     desc: Run short unit tests
@@ -138,7 +138,7 @@ tasks:
     cmds:
       - go -C adapter/postgres test -timeout 30m -tags full -p 2 ./...
       - go -C adapter/redis test -timeout 30m -tags full -p 2 ./...
-      - go test -timeout 10m -tags full -p 2 ./...
+      - go -C examples test -timeout 10m -tags full -p 2 ./...
 
   # test:properties runs every rapid property with a deep draw count.
   # -run selects the properties across ./...; packages without one only compile.

@@ -7,8 +7,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const rootRequire = "github.com/victorzhuk/gohan"
@@ -481,6 +483,45 @@ func TestAdapterIsolationContract(t *testing.T) {
 		err = runIn(repo, []string{"-mod", "adapter/jev"}, map[string]moduleStatus{"jev": {}}, &out, &errBuf)
 		if err == nil || !strings.Contains(out.String(), "replace directive") {
 			t.Fatalf("replace directive not refused: err=%v out=%q", err, out.String())
+		}
+	})
+
+	t.Run("indirect comment rejected", func(t *testing.T) {
+		_, err := requireLine(rootRequire+" v0.4.6 // indirect", 3, "adapter/x", rootRequire+"/adapter/x", "v0.4.6")
+		if err == nil || !strings.Contains(err.Error(), "indirect requirement") {
+			t.Fatalf("indirect requirement accepted: %v", err)
+		}
+	})
+
+	t.Run("per-module timeouts and aggregate deadline", func(t *testing.T) {
+		if got := conformanceTimeout("postgres"); got != 30*time.Minute {
+			t.Fatalf("postgres timeout = %v, want 30m", got)
+		}
+		if got := conformanceTimeout("redis"); got != 30*time.Minute {
+			t.Fatalf("redis timeout = %v, want 30m", got)
+		}
+		if got := conformanceTimeout("otel"); got != 10*time.Minute {
+			t.Fatalf("otel timeout = %v, want 10m", got)
+		}
+		dl := defaultAggregateDeadline([]string{"postgres", "redis", "otel"}, map[string]moduleStatus{
+			"postgres": {},
+			"redis":    {},
+			"otel":     {},
+		})
+		if dl != 76*time.Minute {
+			t.Fatalf("defaultAggregateDeadline = %v, want 76m", dl)
+		}
+	})
+
+	t.Run("postgres requires migrations and retention while staying pending", func(t *testing.T) {
+		req := requiredConformance["postgres"]
+		for _, want := range []string{"TestMigrations", "TestRetention"} {
+			if !slices.Contains(req, want) {
+				t.Fatalf("requiredConformance[postgres] missing %s: %v", want, req)
+			}
+		}
+		if moduleStatuses["postgres"].kind != statusPending {
+			t.Fatalf("postgres status = %v, want pending", moduleStatuses["postgres"])
 		}
 	})
 }

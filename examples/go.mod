@@ -7,7 +7,7 @@ require (
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/segmentio/kafka-go v0.4.51
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0
-	github.com/victorzhuk/gohan v0.2.0
+	github.com/victorzhuk/gohan v0.4.8
 	github.com/victorzhuk/gohan/adapter/postgres v0.0.0
 	go.temporal.io/api v1.64.3
 	go.temporal.io/sdk v1.52.0

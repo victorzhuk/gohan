@@ -126,15 +126,22 @@ func apiBaseline(dir, release string, stdout, stderr io.Writer) error {
 			ancestors[line] = true
 		}
 	}
-	tagsOut, tagsErr, err := runGit([]string{"tag", "--list", "--sort=-v:refname"})
+	tagsOut, tagsErr, err := runGit([]string{"tag", "--list", "--sort=-v:refname", "--format=%(refname:short)\t%(objecttype)"})
 	if err != nil {
 		return fmt.Errorf("list tags: %w: %s", err, strings.TrimSpace(tagsErr))
 	}
 	var candidates []taggedCommit
 	var moduleTags []string
-	for _, tag := range strings.Split(tagsOut, "\n") {
+	for _, line := range strings.Split(tagsOut, "\n") {
+		if line == "" {
+			continue
+		}
+		tag, objType, hasType := strings.Cut(line, "\t")
 		t, err := parseTag(tag)
 		if err != nil || !tagInModule(t, dir, base) {
+			continue
+		}
+		if hasType && objType != "tag" && !remoteTagExists(tag) {
 			continue
 		}
 		moduleTags = append(moduleTags, tag)
@@ -165,6 +172,21 @@ func apiBaseline(dir, release string, stdout, stderr io.Writer) error {
 		return err
 	}
 	return fmt.Errorf("%s: no stable tag precedes HEAD; releasing %s without a baseline is refused", mod, release)
+}
+
+func remoteTagExists(tag string) bool {
+	stdout, _, err := runGit([]string{"ls-remote", "--tags", "origin", "refs/tags/" + tag})
+	if err != nil {
+		return false
+	}
+	want := "refs/tags/" + tag
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == want {
+			return true
+		}
+	}
+	return false
 }
 
 // tagInModule reports whether the tag names the module in dir.

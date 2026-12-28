@@ -108,6 +108,8 @@ var requiredConformance = map[string][]string{
 		"TestOutputsForkCascade",
 		"TestNotes",
 		"TestRedaction",
+		"TestMigrations",
+		"TestRetention",
 	},
 	"redis": {
 		"TestEventLog",
@@ -193,15 +195,45 @@ func run(args []string, stdout, stderr io.Writer) error {
 // directory agree on; -mod narrows it. The default sweep lists pending and
 // blocked modules as SKIP and reports the result incomplete without
 // failing; an explicit -mod request for one reports UNVERIFIED and fails.
+func conformanceTimeout(base string) time.Duration {
+	switch base {
+	case "postgres", "redis":
+		return 30 * time.Minute
+	default:
+		return 10 * time.Minute
+	}
+}
+
+func defaultAggregateDeadline(subjects []string, statuses map[string]moduleStatus) time.Duration {
+	const setupPerModule = 2 * time.Minute
+	var total time.Duration
+	for _, base := range subjects {
+		if statuses[base].kind != statusEligible {
+			continue
+		}
+		total += conformanceTimeout(base) + setupPerModule
+	}
+	if total < 20*time.Minute {
+		return 20 * time.Minute
+	}
+	return total
+}
+
 func runIn(root string, args []string, statuses map[string]moduleStatus, stdout, stderr io.Writer) error {
 	var mods moduleList
 	set := flag.NewFlagSet("adapterverify", flag.ContinueOnError)
 	set.Var(&mods, "mod", "adapter module directory to verify (repeatable; defaults to all adapter modules)")
-	deadline := set.Duration("deadline", 20*time.Minute, "aggregate deadline for the whole verification run")
+	deadline := set.Duration("deadline", 0, "aggregate deadline for the whole verification run (defaults to sum of selected lanes plus setup)")
 	printList := set.Bool("list", false, "print one inventory line per module (module, status, witnesses) and exit without verifying")
 	if err := set.Parse(args); err != nil {
 		return err
 	}
+	deadlineSet := false
+	set.Visit(func(f *flag.Flag) {
+		if f.Name == "deadline" {
+			deadlineSet = true
+		}
+	})
 
 	subjects, err := resolveSubjects(root, statuses)
 	if err != nil {
@@ -249,7 +281,11 @@ func runIn(root string, args []string, statuses map[string]moduleStatus, stdout,
 		return nil
 	}
 
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(*deadline))
+	effDeadline := *deadline
+	if !deadlineSet {
+		effDeadline = defaultAggregateDeadline(subjects, statuses)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(effDeadline))
 	defer cancel()
 
 	explicit := len(mods) > 0
@@ -532,8 +568,9 @@ func compareManifests(dir, copyGoMod, copyGoSum string, srcMod, srcSum []byte) e
 // runConformance runs the module's tests non-short with JSON events and
 // returns the top-level tests observed passing and skipped.
 func runConformance(ctx context.Context, copyDir, dir string, env []string, stdout, stderr io.Writer) (map[string]bool, map[string]bool, error) {
-	argv := []string{"test", "-json", "-timeout", "10m", "-p", "2", "-parallel", "2"}
-	switch filepath.Base(dir) {
+	base := filepath.Base(dir)
+	argv := []string{"test", "-json", "-timeout", conformanceTimeout(base).String(), "-p", "2", "-parallel", "2"}
+	switch base {
 	case "postgres", "redis":
 		argv = append(argv, "-tags", "full")
 	}
@@ -675,16 +712,16 @@ func requireRoot(path, dir, mod, want string) error {
 // requireLine reports whether the require line names the root module and
 // refuses an indirect annotation or a version other than the expected one.
 func requireLine(trimmed string, i int, dir, mod, want string) (bool, error) {
-	fields := strings.Fields(trimmed)
+	before, comment, hasComment := strings.Cut(trimmed, "//")
+	fields := strings.Fields(before)
 	if len(fields) < 2 || fields[0] != rootModulePath {
 		return false, nil
 	}
-	for _, f := range fields[2:] {
-		if f == "//" {
-			break
-		}
-		if f == "indirect" {
-			return false, fmt.Errorf("%s (%s): %s is an indirect requirement at line %d; release verification requires a direct %s requirement", dir, mod, rootModulePath, i+1, want)
+	if hasComment {
+		for _, f := range strings.Fields(comment) {
+			if f == "indirect" {
+				return false, fmt.Errorf("%s (%s): %s is an indirect requirement at line %d; release verification requires a direct %s requirement", dir, mod, rootModulePath, i+1, want)
+			}
 		}
 	}
 	if fields[1] != want {

@@ -1,26 +1,114 @@
 {
-  "model.openai-negative-usage-estimated": {"capability": "model", "origin": "ADR-0251", "title": "negative OpenAI usage falls back to estimated accounting"},
-  "chains.http-429-retry-opt-in": {"capability": "chains", "origin": "ADR-0251", "title": "configured HTTP 429 retry preserves other retry decisions"},
-  "model.openai-unary-completion": {"capability": "model", "origin": "ADR-0251", "title": "unary completion carries ordinary provider text and usage"},
-  "model.openai-unary-refusal": {"capability": "model", "origin": "ADR-0251", "title": "unary refusal withholds assistant text"},
-  "stores.eviction-requires-session-read": {"capability": "stores", "origin": "ADR-0249", "title": "eviction requires the session read"},
-  "stores.maintain-covers-runs-and-events": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "maintain covers runs and events"},
-  "stores.maintain-isolates-retention": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "maintenance respects tenant cutoffs and holds"},
-  "stores.maintain-evicts-finished-runs": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "finished runs evicted"},
-  "stores.expire-keeps-live-run-sequence": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "live run sequence survives expiry"},
-  "stores.eviction-rechecks-at-mutation": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "eviction rechecks eligibility at mutation"},
-  "stores.eviction-requires-event-cleanup": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "failed event cleanup stays retryable"},
-  "stores.eviction-bounds-notices-and-aliases": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "eviction bounds notices and aliases under churn"},
-  "stores.cascade-refuses-on-descendant": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "cascade refuses on a protected descendant"},
-  "stores.purge-cascades-events": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "purge cascades to events"},
-  "stores.notices-purged-with-session": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "notices purged with the session"},
-  "stores.maintain-partition-upkeep-tenant-safe": {"capability": "stores", "origin": "repair-long-lived-retention", "title": "partition upkeep never drops protected rows"},
-  "runtime.close-releases-stack-state": {"capability": "runtime", "origin": "repair-long-lived-retention", "title": "close releases stack state"},
-  "runtime.close-refuses-incomplete": {"capability": "runtime", "origin": "repair-long-lived-retention", "title": "close refuses an incomplete shutdown"},
-  "flow.run-end-marker-released": {"capability": "flow", "origin": "repair-long-lived-retention", "title": "run-end marker released"},
-  "flow.send-input-failure-untracks": {"capability": "flow", "origin": "repair-long-lived-retention", "title": "failed input append untracks"},
-  "flow.title-claim-released": {"capability": "flow", "origin": "repair-long-lived-retention", "title": "title claim released"},
-  "model.bulkhead-shared-across-presets": {"capability": "model", "origin": "repair-long-lived-retention", "title": "preset installs share the bound"},
+  "model.openai-negative-usage-estimated": {
+    "capability": "model",
+    "origin": "ADR-0251",
+    "title": "negative OpenAI usage falls back to estimated accounting"
+  },
+  "chains.http-429-retry-opt-in": {
+    "capability": "chains",
+    "origin": "ADR-0251",
+    "title": "configured HTTP 429 retry preserves other retry decisions"
+  },
+  "model.openai-unary-completion": {
+    "capability": "model",
+    "origin": "ADR-0251",
+    "title": "unary completion carries ordinary provider text and usage"
+  },
+  "model.openai-unary-refusal": {
+    "capability": "model",
+    "origin": "ADR-0251",
+    "title": "unary refusal withholds assistant text"
+  },
+  "stores.eviction-requires-session-read": {
+    "capability": "stores",
+    "origin": "ADR-0249",
+    "title": "eviction requires the session read"
+  },
+  "stores.maintain-covers-runs-and-events": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "maintain covers runs and events"
+  },
+  "stores.maintain-isolates-retention": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "maintenance respects tenant cutoffs and holds"
+  },
+  "stores.maintain-evicts-finished-runs": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "finished runs evicted"
+  },
+  "stores.expire-keeps-live-run-sequence": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "live run sequence survives expiry"
+  },
+  "stores.eviction-rechecks-at-mutation": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "eviction rechecks eligibility at mutation"
+  },
+  "stores.eviction-requires-event-cleanup": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "failed event cleanup stays retryable"
+  },
+  "stores.eviction-bounds-notices-and-aliases": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "eviction bounds notices and aliases under churn"
+  },
+  "stores.cascade-refuses-on-descendant": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "cascade refuses on a protected descendant"
+  },
+  "stores.purge-cascades-events": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "purge cascades to events"
+  },
+  "stores.notices-purged-with-session": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "notices purged with the session"
+  },
+  "stores.maintain-partition-upkeep-tenant-safe": {
+    "capability": "stores",
+    "origin": "repair-long-lived-retention",
+    "title": "partition upkeep never drops protected rows"
+  },
+  "runtime.close-releases-stack-state": {
+    "capability": "runtime",
+    "origin": "repair-long-lived-retention",
+    "title": "close releases stack state"
+  },
+  "runtime.close-refuses-incomplete": {
+    "capability": "runtime",
+    "origin": "repair-long-lived-retention",
+    "title": "close refuses an incomplete shutdown"
+  },
+  "flow.run-end-marker-released": {
+    "capability": "flow",
+    "origin": "repair-long-lived-retention",
+    "title": "run-end marker released"
+  },
+  "flow.send-input-failure-untracks": {
+    "capability": "flow",
+    "origin": "repair-long-lived-retention",
+    "title": "failed input append untracks"
+  },
+  "flow.title-claim-released": {
+    "capability": "flow",
+    "origin": "repair-long-lived-retention",
+    "title": "title claim released"
+  },
+  "model.bulkhead-shared-across-presets": {
+    "capability": "model",
+    "origin": "repair-long-lived-retention",
+    "title": "preset installs share the bound"
+  },
   "model.openai-unresolved-blob-refused": {
     "capability": "model",
     "origin": "repair-transport-fidelity",
@@ -1201,20 +1289,17 @@
   "performance.live-kafka-refunds-under-load": {
     "capability": "performance",
     "origin": "m3-s3-loadtest",
-    "title": "live kafka refunds under load",
-    "deferred_to": "M3"
+    "title": "live kafka refunds under load"
   },
   "performance.live-temporal-travel-under-load": {
     "capability": "performance",
     "origin": "m3-s3-loadtest",
-    "title": "live temporal travel under load",
-    "deferred_to": "M3"
+    "title": "live temporal travel under load"
   },
   "performance.live-camunda-invoice-under-load": {
     "capability": "performance",
     "origin": "m3-s3-loadtest",
-    "title": "live camunda invoice under load",
-    "deferred_to": "M3"
+    "title": "live camunda invoice under load"
   },
   "context.summarize-prompt-from-promptset": {
     "capability": "context",
@@ -4860,147 +4945,719 @@
     "origin": "ADR-0220",
     "title": "Pseudonyms use the active tenant's key"
   },
-  "redaction.erasure-resumes-after-failure": {"capability": "redaction", "origin": "ADR-0228", "title": "erasure resumes after failure"},
-  "redaction.erasure-resumes-after-events-failure": {"capability": "redaction", "origin": "ADR-0228", "title": "erasure resumes after events failure"},
-  "stores.run-erasure-record": {"capability": "stores", "origin": "ADR-0228", "title": "run erasure record"},
-  "stores.erasure-cascade-records-runs": {"capability": "stores", "origin": "ADR-0228", "title": "erasure cascade records runs"},
-  "redaction.erasure-refuses-unerasable-grants": {"capability": "redaction", "origin": "ADR-0228", "title": "erasure refuses unerasable grants"},
-  "redaction.erasure-reports-archived-blobs": {"capability": "redaction", "origin": "ADR-0228", "title": "erasure reports archived blobs"},
-  "redaction.erasure-reports-grants": {"capability": "redaction", "origin": "ADR-0228", "title": "erasure reports grants"},
-  "permission.expired-grants-pruned": {"capability": "permission", "origin": "ADR-0228", "title": "expired grants pruned"},
-  "skills.body-pinned-at-load": {"capability": "skills", "origin": "ADR-0231", "title": "pinned body served only under its pin"},
-  "sandbox.empty-allow-denies-under-allow-private": {"capability": "sandbox", "origin": "ADR-0232", "title": "empty allow denies under allow private"},
-  "sandbox.mapped-range-entry-stripped": {"capability": "sandbox", "origin": "ADR-0232", "title": "mapped range entry stripped"},
-  "sandbox.docker-ipv6-default-deny": {"capability": "sandbox", "origin": "ADR-0232", "title": "Docker IPv6 default deny"},
-  "sandbox.docker-resolver-link-local-refused": {"capability": "sandbox", "origin": "ADR-0232", "title": "Docker resolver link-local refused"},
-  "flow.resume-under-human-control-refused": {"capability": "flow", "origin": "review-fixes-and-root-v0-4-3", "title": "resume under human control refused"},
-  "flow.takeover-refused-before-effect": {"capability": "flow", "origin": "review-fixes-and-root-v0-4-3", "title": "takeover refused before effect"},
-  "flow.handoff-request-needs-session-write": {"capability": "flow", "origin": "review-fixes-and-root-v0-4-3", "title": "handoff request needs session write"},
-  "model.tool-args-stream-cap": {"capability": "model", "origin": "ADR-0230", "title": "streamed arguments above the byte cap refuse the stream"},
-  "runtime.adkflow-tool-use-block-identity": {"capability": "runtime", "origin": "ADR-0233", "title": "ADK tool-use block identity"},
-  "runtime.adkflow-check-entry-input": {"capability": "runtime", "origin": "ADR-0233", "title": "ADK check entry input"},
-  "runtime.adkflow-check-probe-deadline": {"capability": "runtime", "origin": "ADR-0233", "title": "ADK check probe deadline"},
-  "runtime.eino-seed-keeps-empty-turn": {"capability": "runtime", "origin": "ADR-0233", "title": "Eino seed keeps empty turn"},
-  "agui.websocket-delivery-bounded": {"capability": "agui", "origin": "ADR-0233", "title": "WebSocket delivery bounded"},
-  "languages.negative-budget-refused": {"capability": "languages", "origin": "ADR-0233", "title": "negative budget refused"},
-  "languages.budget-overrun-classified": {"capability": "languages", "origin": "ADR-0233", "title": "budget overrun classified"},
-  "chains.model-step-declares-applies": {"capability": "chains", "origin": "ADR-0235", "title": "model step declares applies"},
-  "model.caller-cancel-not-retryable": {"capability": "model", "origin": "ADR-0237", "title": "caller cancellation is not a provider failure"},
-  "model.caller-cancel-entry-and-cause": {"capability": "model", "origin": "ADR-0237", "title": "cancellation keeps the caller cause"},
-  "model.openai-stream-request-fields": {"capability": "model", "origin": "ADR-0237", "title": "request asks for a stream with usage"},
-  "model.openai-stream-wire-witness": {"capability": "model", "origin": "ADR-0237", "title": "request-sensitive endpoint proves the switch"},
-  "model.openai-stream-usage-reported": {"capability": "model", "origin": "ADR-0237", "title": "wire usage wins over the estimate"},
-  "model.openai-stream-usage-zero": {"capability": "model", "origin": "ADR-0237", "title": "usage totals are authoritative only when reported"},
-  "model.openai-in-stream-error": {"capability": "model", "origin": "ADR-0237", "title": "in-stream error frame keeps its class"},
-  "model.openai-in-stream-error-classes": {"capability": "model", "origin": "ADR-0237", "title": "in-stream error codes keep their classes"},
-  "model.openai-refusal-finish": {"capability": "model", "origin": "ADR-0237", "title": "refusal delta ends the stream"},
-  "model.openai-token-limit-field": {"capability": "model", "origin": "ADR-0237", "title": "token limit field is selectable"},
-  "model.openai-token-limit-collisions": {"capability": "model", "origin": "ADR-0237", "title": "token limit collisions refuse once"},
-  "routing.candidates-preserve-probe": {"capability": "routing", "origin": "repair-routing-breaker-hedge", "title": "candidates preserve the half-open probe"},
-  "routing.denied-candidate-keeps-probe": {"capability": "routing", "origin": "repair-routing-breaker-hedge", "title": "denied candidate consumes no probe"},
-  "routing.all-candidates-denied-terminal": {"capability": "routing", "origin": "repair-routing-breaker-hedge", "title": "all candidates denied ends the call without probes"},
-  "routing.cancellation-preserves-breaker": {"capability": "routing", "origin": "repair-routing-breaker-hedge", "title": "caller cancellation preserves the breaker"},
-  "chains.standard-chain-canonical-order": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "standard chain assembles the canonical order"},
-  "chains.retry-backoff-releases-admission": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "retry backoff releases admission"},
-  "chains.admission-cap-one-single-slot": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "cap one admits a single holder"},
-  "chains.hedge-disabled": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "hedge disabled by policy"},
-  "chains.hedge-requires-run-identity": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "hedge requires run identity"},
-  "chains.hedge-zero-tag-refusal": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "per-run zero rate refuses only that run"},
-  "chains.hedge-budget-bookkeeping-bounded": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "hedge bucket bookkeeping is bounded"},
-  "chains.hedge-skips-live-primary-endpoint": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "fallback races the hedge timer"},
-  "chains.hedge-secondary-pipeline": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "hedge secondary enters the endpoint pipeline"},
-  "chains.hedge-cancel-surfaces-error": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "cancelled hedge surfaces the context error"},
-  "chains.hedge-cancel-after-selection": {"capability": "chains", "origin": "repair-routing-breaker-hedge", "title": "cancellation after winner selection"},
-  "model.retry-after-capped": {"capability": "model", "origin": "repair-routing-breaker-hedge", "title": "honoured retry-after is capped"},
-  "model.extra-metadata-collision": {"capability": "model", "origin": "ADR-0237", "title": "extra cannot override cost-tag metadata"},
-  "telemetry.chat-span-closes-on-error": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "chat span closes on every exit path"},
-  "telemetry.chat-span-closes-on-every-outcome": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "chat span closes on every outcome"},
-  "telemetry.gauge-forwarding-through-nested-wrappers": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "gauge forwarding crosses nested wrappers"},
-  "telemetry.gauge-dropped-without-support": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "gauge dropped without sink support"},
-  "telemetry.identity-wrapper-forwards-gauge": {"capability": "telemetry", "origin": "repair-telemetry-and-eval-bounds", "title": "identity wrapper forwards the gauge"},
-  "release.online-shutdown-bounded": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "shutdown is bounded by its context"},
-  "release.online-shutdown-closure-dispositions": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "closure policy disposes unfinished and unacknowledged work"},
-  "release.judge-score-ignores-list-numbering": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "list numbering is not a score"},
-  "release.judge-score-zero-is-valid": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "zero score is valid"},
-  "release.judge-score-missing-is-unscored": {"capability": "release", "origin": "repair-telemetry-and-eval-bounds", "title": "missing score is unscored"},
-  "flow.recipe-policy-path": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe policy path"},
-  "flow.recipe-policy-selection": {"capability": "flow", "origin": "govern-recipe-calls", "title": "invalid policy selection"},
-  "flow.recipe-request-settings": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe request settings"},
-  "flow.recipe-redirect-sequence": {"capability": "flow", "origin": "govern-recipe-calls", "title": "redirect sequence across a repair"},
-  "flow.recipe-successor-compat": {"capability": "flow", "origin": "govern-recipe-calls", "title": "successor cannot serve the request"},
-  "flow.recipe-settlement-once": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe repair settles once"},
-  "flow.recipe-shared-limits": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe shared limits"},
-  "flow.recipe-standalone-ledger": {"capability": "flow", "origin": "govern-recipe-calls", "title": "standalone recipe gets a fresh ledger"},
-  "flow.recipe-usage-scope": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe usage scope"},
-  "flow.recipe-recorder-record": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recorder reports absence and estimates"},
-  "flow.recipe-span-lifetime": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe span lifetime"},
-  "flow.recipe-scope": {"capability": "flow", "origin": "govern-recipe-calls", "title": "recipe scope"},
-  "flow.recipe-profile-only": {"capability": "flow", "origin": "govern-recipe-calls", "title": "profile-only construction unchanged"},
-  "runtime.eino-foreign-model-roundtrip": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "message round trip"},
-  "runtime.eino-foreign-model-stream": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "streamed response folds to deltas"},
-  "runtime.eino-foreign-model-usage-estimate": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "usage estimated when the eino model reports none"},
-  "runtime.eino-foreign-model-stream-teardown": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "stream teardown"},
-  "runtime.eino-foreign-model-error-class": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "error mapping"},
-  "runtime.eino-foreign-model-tool-binding": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "tool binding is per request"},
-  "runtime.eino-foreign-model-surface": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "unsupported request parts refuse"},
-  "runtime.eino-foreign-model-governed-chain": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "governed under the native chain"},
-  "runtime.eino-foreign-model-key-mode": {"capability": "runtime", "origin": "bump-eino-adapter", "title": "credential mode checked at construction"},
-  "model.foreign-model-no-key-lookup": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model serves without key lookup"},
-  "model.foreign-model-tenant-mode-rejected": {"capability": "model", "origin": "bump-eino-adapter", "title": "foreign model rejects tenant key modes"},
-  "release.cases-array-unbroken": {"capability": "release", "origin": "typed-eval-cases", "title": "array loading unchanged"},
-  "release.cases-jsonl-lines": {"capability": "release", "origin": "typed-eval-cases", "title": "JSONL loads one case per line"},
-  "release.cases-jsonl-line-error": {"capability": "release", "origin": "typed-eval-cases", "title": "malformed line named"},
-  "release.case-structured-fields": {"capability": "release", "origin": "typed-eval-cases", "title": "structured input decodes beside the string form"},
-  "release.case-text-flow": {"capability": "release", "origin": "typed-eval-cases", "title": "structured case drives the typed flow"},
-  "release.case-field-precedence": {"capability": "release", "origin": "typed-eval-cases", "title": "raw fields win on a hand-built case"},
-  "release.case-hash-stable": {"capability": "release", "origin": "typed-eval-cases", "title": "one hash across formats and round trips"},
-  "release.case-unhashable-refused": {"capability": "release", "origin": "typed-eval-cases", "title": "invalid raw JSON refused before any run"},
-  "model.embed-order-preserved": {"capability": "model", "origin": "add-embedding-port", "title": "batch order preserved"},
-  "model.embed-provenance": {"capability": "model", "origin": "add-embedding-port", "title": "vector provenance"},
-  "model.embed-empty-refused": {"capability": "model", "origin": "add-embedding-port", "title": "empty batch refused"},
-  "model.embed-error-classes": {"capability": "model", "origin": "add-embedding-port", "title": "status maps to class"},
-  "model.embed-retry-after": {"capability": "model", "origin": "add-embedding-port", "title": "retry-after parsed"},
-  "model.embed-tenant-key": {"capability": "model", "origin": "add-embedding-port", "title": "tenant key resolved"},
-  "model.embed-partial-batch-usage": {"capability": "model", "origin": "add-embedding-port", "title": "a later sub-batch fails"},
-  "model.embed-span-usage": {"capability": "model", "origin": "add-embedding-port", "title": "span carries usage and cost"},
-  "model.embed-cost-run-ledger": {"capability": "model", "origin": "add-embedding-port", "title": "cost charged to the run"},
-  "model.embed-metadata-unsent": {"capability": "model", "origin": "add-embedding-port", "title": "provider without a metadata channel"},
-  "model.embed-openai-dimensions-default": {"capability": "model", "origin": "add-embedding-port", "title": "dimensions default omitted"},
-  "model.embed-openai-dimensions-sent": {"capability": "model", "origin": "add-embedding-port", "title": "dimensions listed sent"},
-  "model.embed-openai-response-identity": {"capability": "model", "origin": "add-embedding-port", "title": "response identity held"},
-  "model.embed-usage-estimated": {"capability": "model", "origin": "add-embedding-port", "title": "estimated usage"},
-  "model.embed-openai-redirect-redaction": {"capability": "model", "origin": "add-embedding-port", "title": "redirect refused and token redacted"},
-  "model.embed-openai-batch-split": {"capability": "model", "origin": "add-embedding-port", "title": "batch split preserves order"},
-  "model.embed-openai-token-split": {"capability": "model", "origin": "add-embedding-port", "title": "aggregate token split"},
-  "model.embed-unsplittable-input": {"capability": "model", "origin": "add-embedding-port", "title": "unsplittable input refused"},
-  "model.embed-openai-construction": {"capability": "model", "origin": "add-embedding-port", "title": "embedding-only construction"},
-  "model.transcribe-blob-resolved": {"capability": "model", "origin": "add-speech-ports", "title": "blob ref resolved"},
-  "model.transcribe-url-refused": {"capability": "model", "origin": "add-speech-ports", "title": "url refused"},
-  "model.transcribe-audio-cap": {"capability": "model", "origin": "add-speech-ports", "title": "audio cap enforced"},
-  "model.transcribe-duration-usage": {"capability": "model", "origin": "add-speech-ports", "title": "duration and usage reported"},
-  "model.transcribe-error-classes": {"capability": "model", "origin": "add-speech-ports", "title": "status maps to class"},
-  "model.transcribe-tenant-key": {"capability": "model", "origin": "add-speech-ports", "title": "tenant key resolved"},
-  "model.transcribe-version-evidence": {"capability": "model", "origin": "add-speech-ports", "title": "version evidence"},
-  "model.transcribe-span-usage": {"capability": "model", "origin": "add-speech-ports", "title": "span carries usage and cost"},
-  "model.transcribe-cost-run-ledger": {"capability": "model", "origin": "add-speech-ports", "title": "cost charged to the run"},
-  "model.transcribe-openai-wire": {"capability": "model", "origin": "add-speech-ports", "title": "wire mapping"},
-  "model.transcribe-openai-error-classes": {"capability": "model", "origin": "add-speech-ports", "title": "wire errors classified"},
-  "model.transcribe-openai-construction": {"capability": "model", "origin": "add-speech-ports", "title": "transcription-only construction"},
-  "assembly.function-seam-contract": {"capability": "assembly", "origin": "reconcile-normative-contracts", "title": "Assembler function seam matches shipped registration"},
-  "chains.metric-labels-aligned": {"capability": "chains", "origin": "reconcile-normative-contracts", "title": "Hedge and failover metric labels pass telemetry validation"},
-  "flags.snapshot-type-parity": {"capability": "flags", "origin": "reconcile-normative-contracts", "title": "FlagSnapshot matches runtime carrier"},
-  "flow.handoff-and-flowfunc-parity": {"capability": "flow", "origin": "reconcile-normative-contracts", "title": "FlowFunc and handoff declarations match shipped API"},
-  "identity.approval-and-context-parity": {"capability": "identity", "origin": "reconcile-normative-contracts", "title": "Approval shape and context model match implementation"},
-  "model.retry-exception-and-chains-ownership": {"capability": "model", "origin": "reconcile-normative-contracts", "title": "Model retry and middleware ownership match chains and std"},
-  "permission.grantstore-unfenced": {"capability": "permission", "origin": "reconcile-normative-contracts", "title": "GrantStore verified by types index"},
-  "release.adapter-isolation-required": {"capability": "release", "origin": "reconcile-normative-contracts", "title": "Workspace success cannot mask standalone failure"},
-  "release.api-check-policy-current": {"capability": "release", "origin": "reconcile-normative-contracts", "title": "Release compatibility policy matches current multi-module pins"},
-  "release.historical-baseline-bounded": {"capability": "release", "origin": "reconcile-normative-contracts", "title": "Historical baseline exception stays bounded"},
-  "runtime.ports-and-foreign-state-parity": {"capability": "runtime", "origin": "reconcile-normative-contracts", "title": "Runtime ports and state fields match shipped code"},
-  "stores.spend-and-checkpoint-contract-parity": {"capability": "stores", "origin": "reconcile-normative-contracts", "title": "RunSpendRecorder and Checkpoint identity match core/stores"},
-  "subflows.max-total-tokens-per-tree": {"capability": "subflows", "origin": "reconcile-normative-contracts", "title": "Subflow scope table includes MaxTotalTokens"},
-  "suspension.resume-input-and-handoff-parity": {"capability": "suspension", "origin": "reconcile-normative-contracts", "title": "Suspension contract matches ResumeInput and HandoffError"},
-  "telemetry.eval-export-contract-parity": {"capability": "telemetry", "origin": "reconcile-normative-contracts", "title": "Eval signal matches core/types/telemetry_export.go"},
-  "telemetry.label-allowlist-aligned": {"capability": "telemetry", "origin": "reconcile-normative-contracts", "title": "Label allow-list includes successor and hedge label"},
-  "tools.port-unfenced": {"capability": "tools", "origin": "reconcile-normative-contracts", "title": "Tool port verified by types index"}
+  "redaction.erasure-resumes-after-failure": {
+    "capability": "redaction",
+    "origin": "ADR-0228",
+    "title": "erasure resumes after failure"
+  },
+  "redaction.erasure-resumes-after-events-failure": {
+    "capability": "redaction",
+    "origin": "ADR-0228",
+    "title": "erasure resumes after events failure"
+  },
+  "stores.run-erasure-record": {
+    "capability": "stores",
+    "origin": "ADR-0228",
+    "title": "run erasure record"
+  },
+  "stores.erasure-cascade-records-runs": {
+    "capability": "stores",
+    "origin": "ADR-0228",
+    "title": "erasure cascade records runs"
+  },
+  "redaction.erasure-refuses-unerasable-grants": {
+    "capability": "redaction",
+    "origin": "ADR-0228",
+    "title": "erasure refuses unerasable grants"
+  },
+  "redaction.erasure-reports-archived-blobs": {
+    "capability": "redaction",
+    "origin": "ADR-0228",
+    "title": "erasure reports archived blobs"
+  },
+  "redaction.erasure-reports-grants": {
+    "capability": "redaction",
+    "origin": "ADR-0228",
+    "title": "erasure reports grants"
+  },
+  "permission.expired-grants-pruned": {
+    "capability": "permission",
+    "origin": "ADR-0228",
+    "title": "expired grants pruned"
+  },
+  "skills.body-pinned-at-load": {
+    "capability": "skills",
+    "origin": "ADR-0231",
+    "title": "pinned body served only under its pin"
+  },
+  "sandbox.empty-allow-denies-under-allow-private": {
+    "capability": "sandbox",
+    "origin": "ADR-0232",
+    "title": "empty allow denies under allow private"
+  },
+  "sandbox.mapped-range-entry-stripped": {
+    "capability": "sandbox",
+    "origin": "ADR-0232",
+    "title": "mapped range entry stripped"
+  },
+  "sandbox.docker-ipv6-default-deny": {
+    "capability": "sandbox",
+    "origin": "ADR-0232",
+    "title": "Docker IPv6 default deny"
+  },
+  "sandbox.docker-resolver-link-local-refused": {
+    "capability": "sandbox",
+    "origin": "ADR-0232",
+    "title": "Docker resolver link-local refused"
+  },
+  "flow.resume-under-human-control-refused": {
+    "capability": "flow",
+    "origin": "review-fixes-and-root-v0-4-3",
+    "title": "resume under human control refused"
+  },
+  "flow.takeover-refused-before-effect": {
+    "capability": "flow",
+    "origin": "review-fixes-and-root-v0-4-3",
+    "title": "takeover refused before effect"
+  },
+  "flow.handoff-request-needs-session-write": {
+    "capability": "flow",
+    "origin": "review-fixes-and-root-v0-4-3",
+    "title": "handoff request needs session write"
+  },
+  "model.tool-args-stream-cap": {
+    "capability": "model",
+    "origin": "ADR-0230",
+    "title": "streamed arguments above the byte cap refuse the stream"
+  },
+  "runtime.adkflow-tool-use-block-identity": {
+    "capability": "runtime",
+    "origin": "ADR-0233",
+    "title": "ADK tool-use block identity"
+  },
+  "runtime.adkflow-check-entry-input": {
+    "capability": "runtime",
+    "origin": "ADR-0233",
+    "title": "ADK check entry input"
+  },
+  "runtime.adkflow-check-probe-deadline": {
+    "capability": "runtime",
+    "origin": "ADR-0233",
+    "title": "ADK check probe deadline"
+  },
+  "runtime.eino-seed-keeps-empty-turn": {
+    "capability": "runtime",
+    "origin": "ADR-0233",
+    "title": "Eino seed keeps empty turn"
+  },
+  "agui.websocket-delivery-bounded": {
+    "capability": "agui",
+    "origin": "ADR-0233",
+    "title": "WebSocket delivery bounded"
+  },
+  "languages.negative-budget-refused": {
+    "capability": "languages",
+    "origin": "ADR-0233",
+    "title": "negative budget refused"
+  },
+  "languages.budget-overrun-classified": {
+    "capability": "languages",
+    "origin": "ADR-0233",
+    "title": "budget overrun classified"
+  },
+  "chains.model-step-declares-applies": {
+    "capability": "chains",
+    "origin": "ADR-0235",
+    "title": "model step declares applies"
+  },
+  "model.caller-cancel-not-retryable": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "caller cancellation is not a provider failure"
+  },
+  "model.caller-cancel-entry-and-cause": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "cancellation keeps the caller cause"
+  },
+  "model.openai-stream-request-fields": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "request asks for a stream with usage"
+  },
+  "model.openai-stream-wire-witness": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "request-sensitive endpoint proves the switch"
+  },
+  "model.openai-stream-usage-reported": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "wire usage wins over the estimate"
+  },
+  "model.openai-stream-usage-zero": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "usage totals are authoritative only when reported"
+  },
+  "model.openai-in-stream-error": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "in-stream error frame keeps its class"
+  },
+  "model.openai-in-stream-error-classes": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "in-stream error codes keep their classes"
+  },
+  "model.openai-refusal-finish": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "refusal delta ends the stream"
+  },
+  "model.openai-token-limit-field": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "token limit field is selectable"
+  },
+  "model.openai-token-limit-collisions": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "token limit collisions refuse once"
+  },
+  "routing.candidates-preserve-probe": {
+    "capability": "routing",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "candidates preserve the half-open probe"
+  },
+  "routing.denied-candidate-keeps-probe": {
+    "capability": "routing",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "denied candidate consumes no probe"
+  },
+  "routing.all-candidates-denied-terminal": {
+    "capability": "routing",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "all candidates denied ends the call without probes"
+  },
+  "routing.cancellation-preserves-breaker": {
+    "capability": "routing",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "caller cancellation preserves the breaker"
+  },
+  "chains.standard-chain-canonical-order": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "standard chain assembles the canonical order"
+  },
+  "chains.retry-backoff-releases-admission": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "retry backoff releases admission"
+  },
+  "chains.admission-cap-one-single-slot": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "cap one admits a single holder"
+  },
+  "chains.hedge-disabled": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "hedge disabled by policy"
+  },
+  "chains.hedge-requires-run-identity": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "hedge requires run identity"
+  },
+  "chains.hedge-zero-tag-refusal": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "per-run zero rate refuses only that run"
+  },
+  "chains.hedge-budget-bookkeeping-bounded": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "hedge bucket bookkeeping is bounded"
+  },
+  "chains.hedge-skips-live-primary-endpoint": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "fallback races the hedge timer"
+  },
+  "chains.hedge-secondary-pipeline": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "hedge secondary enters the endpoint pipeline"
+  },
+  "chains.hedge-cancel-surfaces-error": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "cancelled hedge surfaces the context error"
+  },
+  "chains.hedge-cancel-after-selection": {
+    "capability": "chains",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "cancellation after winner selection"
+  },
+  "model.retry-after-capped": {
+    "capability": "model",
+    "origin": "repair-routing-breaker-hedge",
+    "title": "honoured retry-after is capped"
+  },
+  "model.extra-metadata-collision": {
+    "capability": "model",
+    "origin": "ADR-0237",
+    "title": "extra cannot override cost-tag metadata"
+  },
+  "telemetry.chat-span-closes-on-error": {
+    "capability": "telemetry",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "chat span closes on every exit path"
+  },
+  "telemetry.chat-span-closes-on-every-outcome": {
+    "capability": "telemetry",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "chat span closes on every outcome"
+  },
+  "telemetry.gauge-forwarding-through-nested-wrappers": {
+    "capability": "telemetry",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "gauge forwarding crosses nested wrappers"
+  },
+  "telemetry.gauge-dropped-without-support": {
+    "capability": "telemetry",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "gauge dropped without sink support"
+  },
+  "telemetry.identity-wrapper-forwards-gauge": {
+    "capability": "telemetry",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "identity wrapper forwards the gauge"
+  },
+  "release.online-shutdown-bounded": {
+    "capability": "release",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "shutdown is bounded by its context"
+  },
+  "release.online-shutdown-closure-dispositions": {
+    "capability": "release",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "closure policy disposes unfinished and unacknowledged work"
+  },
+  "release.judge-score-ignores-list-numbering": {
+    "capability": "release",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "list numbering is not a score"
+  },
+  "release.judge-score-zero-is-valid": {
+    "capability": "release",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "zero score is valid"
+  },
+  "release.judge-score-missing-is-unscored": {
+    "capability": "release",
+    "origin": "repair-telemetry-and-eval-bounds",
+    "title": "missing score is unscored"
+  },
+  "flow.recipe-policy-path": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe policy path"
+  },
+  "flow.recipe-policy-selection": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "invalid policy selection"
+  },
+  "flow.recipe-request-settings": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe request settings"
+  },
+  "flow.recipe-redirect-sequence": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "redirect sequence across a repair"
+  },
+  "flow.recipe-successor-compat": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "successor cannot serve the request"
+  },
+  "flow.recipe-settlement-once": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe repair settles once"
+  },
+  "flow.recipe-shared-limits": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe shared limits"
+  },
+  "flow.recipe-standalone-ledger": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "standalone recipe gets a fresh ledger"
+  },
+  "flow.recipe-usage-scope": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe usage scope"
+  },
+  "flow.recipe-recorder-record": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recorder reports absence and estimates"
+  },
+  "flow.recipe-span-lifetime": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe span lifetime"
+  },
+  "flow.recipe-scope": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "recipe scope"
+  },
+  "flow.recipe-profile-only": {
+    "capability": "flow",
+    "origin": "govern-recipe-calls",
+    "title": "profile-only construction unchanged"
+  },
+  "runtime.eino-foreign-model-roundtrip": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "message round trip"
+  },
+  "runtime.eino-foreign-model-stream": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "streamed response folds to deltas"
+  },
+  "runtime.eino-foreign-model-usage-estimate": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "usage estimated when the eino model reports none"
+  },
+  "runtime.eino-foreign-model-stream-teardown": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "stream teardown"
+  },
+  "runtime.eino-foreign-model-error-class": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "error mapping"
+  },
+  "runtime.eino-foreign-model-tool-binding": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "tool binding is per request"
+  },
+  "runtime.eino-foreign-model-surface": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "unsupported request parts refuse"
+  },
+  "runtime.eino-foreign-model-governed-chain": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "governed under the native chain"
+  },
+  "runtime.eino-foreign-model-key-mode": {
+    "capability": "runtime",
+    "origin": "bump-eino-adapter",
+    "title": "credential mode checked at construction"
+  },
+  "model.foreign-model-no-key-lookup": {
+    "capability": "model",
+    "origin": "bump-eino-adapter",
+    "title": "foreign model serves without key lookup"
+  },
+  "model.foreign-model-tenant-mode-rejected": {
+    "capability": "model",
+    "origin": "bump-eino-adapter",
+    "title": "foreign model rejects tenant key modes"
+  },
+  "release.cases-array-unbroken": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "array loading unchanged"
+  },
+  "release.cases-jsonl-lines": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "JSONL loads one case per line"
+  },
+  "release.cases-jsonl-line-error": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "malformed line named"
+  },
+  "release.case-structured-fields": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "structured input decodes beside the string form"
+  },
+  "release.case-text-flow": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "structured case drives the typed flow"
+  },
+  "release.case-field-precedence": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "raw fields win on a hand-built case"
+  },
+  "release.case-hash-stable": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "one hash across formats and round trips"
+  },
+  "release.case-unhashable-refused": {
+    "capability": "release",
+    "origin": "typed-eval-cases",
+    "title": "invalid raw JSON refused before any run"
+  },
+  "model.embed-order-preserved": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "batch order preserved"
+  },
+  "model.embed-provenance": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "vector provenance"
+  },
+  "model.embed-empty-refused": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "empty batch refused"
+  },
+  "model.embed-error-classes": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "status maps to class"
+  },
+  "model.embed-retry-after": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "retry-after parsed"
+  },
+  "model.embed-tenant-key": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "tenant key resolved"
+  },
+  "model.embed-partial-batch-usage": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "a later sub-batch fails"
+  },
+  "model.embed-span-usage": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "span carries usage and cost"
+  },
+  "model.embed-cost-run-ledger": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "cost charged to the run"
+  },
+  "model.embed-metadata-unsent": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "provider without a metadata channel"
+  },
+  "model.embed-openai-dimensions-default": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "dimensions default omitted"
+  },
+  "model.embed-openai-dimensions-sent": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "dimensions listed sent"
+  },
+  "model.embed-openai-response-identity": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "response identity held"
+  },
+  "model.embed-usage-estimated": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "estimated usage"
+  },
+  "model.embed-openai-redirect-redaction": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "redirect refused and token redacted"
+  },
+  "model.embed-openai-batch-split": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "batch split preserves order"
+  },
+  "model.embed-openai-token-split": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "aggregate token split"
+  },
+  "model.embed-unsplittable-input": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "unsplittable input refused"
+  },
+  "model.embed-openai-construction": {
+    "capability": "model",
+    "origin": "add-embedding-port",
+    "title": "embedding-only construction"
+  },
+  "model.transcribe-blob-resolved": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "blob ref resolved"
+  },
+  "model.transcribe-url-refused": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "url refused"
+  },
+  "model.transcribe-audio-cap": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "audio cap enforced"
+  },
+  "model.transcribe-duration-usage": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "duration and usage reported"
+  },
+  "model.transcribe-error-classes": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "status maps to class"
+  },
+  "model.transcribe-tenant-key": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "tenant key resolved"
+  },
+  "model.transcribe-version-evidence": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "version evidence"
+  },
+  "model.transcribe-span-usage": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "span carries usage and cost"
+  },
+  "model.transcribe-cost-run-ledger": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "cost charged to the run"
+  },
+  "model.transcribe-openai-wire": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "wire mapping"
+  },
+  "model.transcribe-openai-error-classes": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "wire errors classified"
+  },
+  "model.transcribe-openai-construction": {
+    "capability": "model",
+    "origin": "add-speech-ports",
+    "title": "transcription-only construction"
+  },
+  "assembly.function-seam-contract": {
+    "capability": "assembly",
+    "origin": "reconcile-normative-contracts",
+    "title": "Assembler function seam matches shipped registration"
+  },
+  "chains.metric-labels-aligned": {
+    "capability": "chains",
+    "origin": "reconcile-normative-contracts",
+    "title": "Hedge and failover metric labels pass telemetry validation"
+  },
+  "flags.snapshot-type-parity": {
+    "capability": "flags",
+    "origin": "reconcile-normative-contracts",
+    "title": "FlagSnapshot matches runtime carrier"
+  },
+  "flow.handoff-and-flowfunc-parity": {
+    "capability": "flow",
+    "origin": "reconcile-normative-contracts",
+    "title": "FlowFunc and handoff declarations match shipped API"
+  },
+  "identity.approval-and-context-parity": {
+    "capability": "identity",
+    "origin": "reconcile-normative-contracts",
+    "title": "Approval shape and context model match implementation"
+  },
+  "model.retry-exception-and-chains-ownership": {
+    "capability": "model",
+    "origin": "reconcile-normative-contracts",
+    "title": "Model retry and middleware ownership match chains and std"
+  },
+  "permission.grantstore-unfenced": {
+    "capability": "permission",
+    "origin": "reconcile-normative-contracts",
+    "title": "GrantStore verified by types index"
+  },
+  "release.adapter-isolation-required": {
+    "capability": "release",
+    "origin": "reconcile-normative-contracts",
+    "title": "Workspace success cannot mask standalone failure"
+  },
+  "release.api-check-policy-current": {
+    "capability": "release",
+    "origin": "reconcile-normative-contracts",
+    "title": "Release compatibility policy matches current multi-module pins"
+  },
+  "release.historical-baseline-bounded": {
+    "capability": "release",
+    "origin": "reconcile-normative-contracts",
+    "title": "Historical baseline exception stays bounded"
+  },
+  "runtime.ports-and-foreign-state-parity": {
+    "capability": "runtime",
+    "origin": "reconcile-normative-contracts",
+    "title": "Runtime ports and state fields match shipped code"
+  },
+  "stores.spend-and-checkpoint-contract-parity": {
+    "capability": "stores",
+    "origin": "reconcile-normative-contracts",
+    "title": "RunSpendRecorder and Checkpoint identity match core/stores"
+  },
+  "subflows.max-total-tokens-per-tree": {
+    "capability": "subflows",
+    "origin": "reconcile-normative-contracts",
+    "title": "Subflow scope table includes MaxTotalTokens"
+  },
+  "suspension.resume-input-and-handoff-parity": {
+    "capability": "suspension",
+    "origin": "reconcile-normative-contracts",
+    "title": "Suspension contract matches ResumeInput and HandoffError"
+  },
+  "telemetry.eval-export-contract-parity": {
+    "capability": "telemetry",
+    "origin": "reconcile-normative-contracts",
+    "title": "Eval signal matches core/types/telemetry_export.go"
+  },
+  "telemetry.label-allowlist-aligned": {
+    "capability": "telemetry",
+    "origin": "reconcile-normative-contracts",
+    "title": "Label allow-list includes successor and hedge label"
+  },
+  "tools.port-unfenced": {
+    "capability": "tools",
+    "origin": "reconcile-normative-contracts",
+    "title": "Tool port verified by types index"
+  }
 }

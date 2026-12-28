@@ -24,6 +24,7 @@ jobs:
   provider-live-quickstart:
     name: provider-live quickstart (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -47,6 +48,7 @@ jobs:
   provider-live-excursions:
     name: provider-live excursions (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -70,6 +72,7 @@ jobs:
   provider-live-support-triage:
     name: provider-live support-triage (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -93,6 +96,7 @@ jobs:
   provider-live-invoice-extraction:
     name: provider-live invoice-extraction (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -116,6 +120,7 @@ jobs:
   provider-live-research-report:
     name: provider-live research-report (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -139,6 +144,7 @@ jobs:
   provider-live-ops-agent:
     name: provider-live ops-agent (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -162,6 +168,7 @@ jobs:
   provider-live-pr-review:
     name: provider-live pr-review (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -185,6 +192,7 @@ jobs:
   provider-live-data-analyst:
     name: provider-live data-analyst (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -208,6 +216,7 @@ jobs:
   provider-live-catalog-enrichment:
     name: provider-live catalog-enrichment (needs the PROVIDER_API_KEY secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       PROVIDER_API_KEY_SET: ${{ secrets.PROVIDER_API_KEY != '' }}
     steps:
@@ -238,6 +247,7 @@ jobs:
   live-engine:
     name: live engine legs (disposable pinned engines)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
