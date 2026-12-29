@@ -143,6 +143,22 @@ type Stack struct {
 	retentionMu      sync.Mutex
 	retentionPending map[string]map[string]struct{}
 
+	// admissionGates serialize per-session control transitions with run
+	// admission across every conversation built on this stack. Sessions
+	// hash onto one of sessionGateStripes mutexes.
+	admissionGates [sessionGateStripes]sync.Mutex
+
+	// liveMu guards liveRuns: the runs conversations on this stack
+	// admitted by session, so a sibling handle finds a live run without a
+	// runs-store lookup.
+	liveMu   sync.Mutex
+	liveRuns map[string]*stackLiveRun
+
+	// erasureMu serializes subject erasure on session logs without the
+	// generation-fenced completion ports, so one call's completion cannot
+	// interleave with another call's erasure.
+	erasureMu sync.Mutex
+
 	// encodeBackend overrides the driver-record encoder for every run of
 	// this stack. Tests inject a failing one.
 	encodeBackend func(nativeBackend) (json.RawMessage, error)
@@ -490,6 +506,11 @@ func checkResidency(t types.Tenant, st stores.Stores, profiles map[string]types.
 		{"session_log", st.SessionLog},
 		{"runs", st.Runs},
 		{"checkpoints", st.Checkpoints},
+		{"output_store", st.OutputStore},
+		{"event_log", st.EventLog},
+		{"notes", st.Notes},
+		{"feedback", st.Feedback},
+		{"audit", st.Audit},
 		{"journal", st.Journal},
 		{"redaction_maps", st.RedactionMaps},
 	}

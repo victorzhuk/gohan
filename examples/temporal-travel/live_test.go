@@ -25,6 +25,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -249,8 +250,8 @@ func (a *liveTravel) bookFor(marker string) func(context.Context, string) (strin
 // the recorded run through the real booking tool, and the store's own
 // decisions decide what a second arrival sees. The engine's redelivery
 // of this workflow's own attempt joins the recorded run's result; a
-// different workflow racing the operation is refused with the recorded
-// run named. Both keep the effect count at one.
+// different workflow racing the operation is refused before any event
+// is emitted. Both keep the effect count at one.
 func (a *liveTravel) book(ctx context.Context, key, marker string) (string, error) {
 	a.awaitRace(ctx, key)
 	session := activity.GetInfo(ctx).WorkflowExecution.ID
@@ -260,12 +261,12 @@ func (a *liveTravel) book(ctx context.Context, key, marker string) (string, erro
 		return "", err
 	}
 	if res.foreign != "" {
-		// A different execution recorded the operation: the typed
-		// admission attached this delivery to that run, and the
-		// persisted identity refuses the duplicate with the recorded
-		// run named.
+		// A different execution owns the operation: Send refused the
+		// foreign replay before emitting an event, and the trusted
+		// store lookup confirmed the winner. The wire refusal stays
+		// silent about the winner's run id.
 		a.observe(liveAttempt{key: key, session: session, worker: marker, refused: true, reason: reasonOperationExists, runID: res.foreign})
-		return "", liveRefusal(key, res.foreign)
+		return "", liveRefusal(key)
 	}
 	if res.done && !res.ask {
 		// The engine redelivered this workflow's own attempt: the
@@ -303,11 +304,13 @@ type liveDelivery struct {
 // deliver drives one governed booking delivery over fresh live wiring
 // and the witness's shared stores — the example's real run and approval
 // path: Send runs the scripted model and the journaled tools to the
-// booking ask, and the traveler's approval settles it. The store's
-// typed admission runs inside Send: a duplicate operation reattaches to
-// the recorded run's events, and the persisted run identity tells a
-// foreign execution's delivery from this one's before the ask is
-// settled.
+// booking ask, and the traveler's approval settles it. A duplicate
+// operation from this same execution reattaches to the recorded run's
+// events. A foreign replay's Send refuses with types.ErrSessionForbidden
+// before emitting any event, so the delivery resolves that refusal only
+// through the trusted store's ByOperation lookup: the exact key must be
+// recorded to a different session. A foreign delivery that succeeds, or
+// a refusal after any emitted event, fails the witness.
 func (a *liveTravel) deliver(ctx context.Context, session, key string) (liveDelivery, error) {
 	probe, err := a.trip.probe()
 	if err != nil {
@@ -315,13 +318,29 @@ func (a *liveTravel) deliver(ctx context.Context, session, key string) (liveDeli
 	}
 	res := liveDelivery{}
 	var token types.ResumeToken
+	emitted := 0
 	for ev, err := range probe.conv.Send(probe.ctx(ctx), session, types.Message{
 		Role:   types.RoleUser,
 		Blocks: []types.Block{types.Text{Text: "Book the Paris->Tokyo flight."}},
 	}) {
 		if err != nil {
-			return res, err
+			if !errors.Is(err, types.ErrSessionForbidden) {
+				return res, err
+			}
+			if emitted > 0 {
+				return res, fmt.Errorf("delivery on %s was refused after emitting %d events: %w", session, emitted, err)
+			}
+			rec, lerr := a.recordedRun(ctx, key)
+			if lerr != nil {
+				return res, fmt.Errorf("delivery on %s refused and recorded operation lookup failed: %w: %w", session, err, lerr)
+			}
+			if rec.OperationID != key || rec.SessionID == session {
+				return res, fmt.Errorf("delivery on %s refused but operation %s is not owned by a foreign session: %w", session, key, err)
+			}
+			res.foreign = rec.RunID
+			return res, nil
 		}
+		emitted++
 		switch e := ev.(type) {
 		case types.Suspended:
 			res.ask, token = true, e.Token
@@ -341,8 +360,7 @@ func (a *liveTravel) deliver(ctx context.Context, session, key string) (liveDeli
 	}
 	res.runID = rec.RunID
 	if rec.SessionID != session {
-		res.foreign = rec.RunID
-		return res, nil
+		return res, fmt.Errorf("delivery on %s succeeded for operation %s recorded to session %s, want a refusal", session, key, rec.SessionID)
 	}
 	if !res.ask {
 		return res, nil
@@ -383,13 +401,13 @@ func (a *liveTravel) recordedRun(ctx context.Context, key string) (stores.Run, e
 	return a.trip.runs.ByOperation(ctx, "", key)
 }
 
-// liveRefusal carries a governed refusal across the wire: the duplicate
-// admission's recorded run names the winner, and the non-retryable
-// application error's reason names the sentinel, so the loser fails
-// instead of retrying a refusal that cannot change.
-func liveRefusal(key, runID string) error {
+// liveRefusal carries a governed refusal across the wire: the
+// non-retryable application error's reason names the sentinel, so the
+// loser fails instead of retrying a refusal that cannot change. The
+// message stays silent about the winning run's id.
+func liveRefusal(key string) error {
 	return temporal.NewApplicationErrorWithOptions(
-		fmt.Sprintf("operation %s is recorded to run %s", key, runID),
+		fmt.Sprintf("operation %s is already recorded", key),
 		reasonOperationExists,
 		temporal.ApplicationErrorOptions{NonRetryable: true},
 	)
@@ -770,7 +788,8 @@ func TestTemporalTravelLive(t *testing.T) {
 			}
 			// The loser gets the governed refusal the store's typed
 			// admission delivered: the wire reason names the sentinel
-			// and the recorded run names the winner's run.
+			// and stays silent about the winner's run, while the
+			// trusted store lookup names it.
 			var app *temporal.ApplicationError
 			li := 1 - wi
 			if !errors.As(errs[li], &app) || app.Type() != reasonOperationExists {
@@ -785,6 +804,9 @@ func TestTemporalTravelLive(t *testing.T) {
 			}
 			if rec.SessionID != winnerID || refused.runID != rec.RunID {
 				t.Fatalf("refusal named run %q on session %q, want the winner %s recorded as %q", refused.runID, rec.SessionID, winnerID, rec.RunID)
+			}
+			if strings.Contains(errs[li].Error(), rec.RunID) {
+				t.Fatalf("refusal error %q discloses the winner run id %q", errs[li], rec.RunID)
 			}
 			if n := travel.bookedCount() - booked; n != 1 {
 				t.Fatalf("duplicate workers booked %d times, want exactly 1", n)

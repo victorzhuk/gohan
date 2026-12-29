@@ -43,8 +43,8 @@ func Deliver(data json.RawMessage) stores.ResumeInput {
 	return stores.ResumeInput{Data: data}
 }
 
-// Continue resumes a Preempted run without a decision; it is valid only
-// for that reason.
+// Continue resumes a Preempted, Scheduled or AwaitingControl run without
+// an approval decision; it is refused on a HumanApproval checkpoint.
 func Continue() stores.ResumeInput {
-	return stores.ResumeInput{}
+	return stores.ResumeInput{Verdict: stores.VerdictContinue}
 }

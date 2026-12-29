@@ -68,9 +68,9 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `decider` | Decider | 6 |
 | `engines` | External engines, dedup and run states | 18 |
 | `flags` | Feature flags | 8 |
-| `flow` | Flow and Conversation | 63 |
+| `flow` | Flow and Conversation | 69 |
 | `guards` | Guards and provenance | 11 |
-| `identity` | Identity, approval and run trees | 33 |
+| `identity` | Identity, approval and run trees | 34 |
 | `interop` | Interop: MCP client and server | 23 |
 | `languages` | Embedded languages and definitions | 10 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
@@ -78,19 +78,19 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `messages` | Messages and blocks | 18 |
 | `model` | Model and profiles | 114 |
 | `performance` | Harness performance budgets | 9 |
-| `permission` | Permission gate and approvals | 28 |
+| `permission` | Permission gate and approvals | 31 |
 | `recovery` | Crash recovery | 26 |
-| `redaction` | Redaction, erasure and residency | 20 |
+| `redaction` | Redaction, erasure and residency | 24 |
 | `release` | Release safety: shadow runs, release identity, evals | 44 |
 | `routing` | Routing | 9 |
 | `runtime` | Runtimes and stepper | 83 |
 | `sandbox` | Sandboxed execution | 64 |
 | `skills` | Skills | 18 |
-| `stores` | Store ports | 137 |
+| `stores` | Store ports | 138 |
 | `streams` | Events, cancellation and streams | 31 |
 | `structured-output` | Structured output | 23 |
 | `subflows` | Sub-flows | 32 |
-| `suspension` | Suspension and resume | 10 |
+| `suspension` | Suspension and resume | 11 |
 | `taint` | Information-flow control (taint) | 21 |
 | `telemetry` | Telemetry and prompt sources | 29 |
 | `tools` | Tools | 66 |
@@ -102,7 +102,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 New capability specs require an approved proposal. Record candidates in the [backlog](backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](adr/0244-embedding-port.md)).
 
 <!-- scenario-exceptions:begin -->
-Total: 1131 scenarios in `openspec/scenarios.json`.
+Total: 1147 scenarios in `openspec/scenarios.json`.
 
 Every registered ID has a scenario block in its owning capability spec.
 <!-- scenario-exceptions:end -->

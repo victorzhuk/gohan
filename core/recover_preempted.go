@@ -64,13 +64,39 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	if !ok {
 		return nil
 	}
+	// Control is checked under the session gate before consuming the
+	// token and held through lease acquisition: a session under human
+	// control keeps its token for a human resume, and a takeover racing
+	// this admission serializes on the same gate.
+	gate := s.sessionGate(run.SessionID)
+	gate.Lock()
+	if reader, ok := s.stores.SessionLog.(SessionControlReader); ok {
+		ctrl, cerr := reader.Control(ctx, run.SessionID)
+		if errors.Is(cerr, types.ErrSessionForbidden) && (cp.Originator.Tenant != "" || cp.Originator.Subject != "") {
+			// The reaper may run under a principal that does not own the
+			// session. The checkpoint originator is the session authority
+			// the suspension was recorded under; read control as that
+			// principal before deciding whether to admit.
+			ctrl, cerr = reader.Control(types.WithPrincipal(ctx, cp.Originator), run.SessionID)
+		}
+		if cerr != nil {
+			gate.Unlock()
+			return fmt.Errorf("recover preempted run %s: read control: %w", run.RunID, cerr)
+		}
+		if ctrl == stores.ControlHuman {
+			gate.Unlock()
+			return nil
+		}
+	}
 	if _, cerr := resumer.ConsumeIf(ctx, tok, cp, stores.ResumeInput{}); cerr != nil {
+		gate.Unlock()
 		// The decision is already recorded or the token expired: the
 		// consumed-token pass completes it exactly once.
 		return nil
 	}
 	lease, err := cr.ResumingCheckpoint(ctx, run.RunID, tok, stores.LeaseTTL)
 	if err != nil {
+		gate.Unlock()
 		if recoveryContention(err) {
 			// A racing reaper or client flipped the run, or a newer
 			// suspension replaced this token: the recorded consumption
@@ -79,6 +105,7 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 		}
 		return s.recoverStepFailed(ctx, opResumeLease, run, err)
 	}
+	gate.Unlock()
 	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
 		return s.abandonRun(ctx, lease, run)

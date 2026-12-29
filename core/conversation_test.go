@@ -2,6 +2,7 @@ package gohan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"strings"
@@ -96,10 +97,25 @@ func (l controlledLog) Control(context.Context, string) (stores.SessionControl, 
 
 type convFixture struct {
 	conv   Conversation
+	stack  *Stack
 	rt     *convRT
 	runs   *runsFixture
 	events *stores.MemoryEventLog
 	log    stores.SessionLog
+}
+
+// convWithFixtureRuns builds a second conversation over the fixture's
+// session log and event log with another runs store.
+func convWithFixtureRuns(t *testing.T, f *convFixture, runs stores.Runs) Conversation {
+	t.Helper()
+	conv, err := NewConversation(f.stack, "chat", f.rt,
+		WithConversationRuns(runs),
+		WithConversationEventLog(f.events),
+	)
+	if err != nil {
+		t.Fatalf("new conversation: %v", err)
+	}
+	return conv
 }
 
 func convSetup(t *testing.T, rt *convRT, log stores.SessionLog) *convFixture {
@@ -127,7 +143,7 @@ func convSetup(t *testing.T, rt *convRT, log stores.SessionLog) *convFixture {
 	if err != nil {
 		t.Fatalf("new conversation: %v", err)
 	}
-	return &convFixture{conv: conv, rt: rt, runs: runs, events: events, log: log}
+	return &convFixture{conv: conv, stack: stack, rt: rt, runs: runs, events: events, log: log}
 }
 
 func principalCtx(ctx context.Context) context.Context {
@@ -392,6 +408,133 @@ func TestConversationSend(t *testing.T) {
 		f.runs.mu.Unlock()
 		if starts != 1 {
 			t.Fatalf("got %d runs started, want 1", starts)
+		}
+	})
+
+	t.Run("flow.idempotency-replay-authorized", func(t *testing.T) {
+		rt := &convRT{}
+		f := convSetup(t, rt, stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)))
+		sendCtx := WithIdempotencyKey(ctx, "op-replay")
+		if res := collectStream(f.conv.Send(sendCtx, sid, userMsg("hi"))); res.err != nil {
+			t.Fatalf("first send: %v", res.err)
+		}
+		other := WithPrincipal(WithIdempotencyKey(context.Background(), "op-replay"),
+			types.Principal{Tenant: "t-a", Subject: "u2"})
+		res := collectStream(f.conv.Send(other, sid, userMsg("hi")))
+		if !errors.Is(res.err, types.ErrSessionForbidden) {
+			t.Fatalf("unauthorized send replay err = %v, want ErrSessionForbidden", res.err)
+		}
+		if len(res.evs) != 0 {
+			t.Fatalf("unauthorized send replay emitted %d events, want none", len(res.evs))
+		}
+		wrongSession := collectStream(f.conv.Send(sendCtx, "sess-other", userMsg("hi")))
+		if !errors.Is(wrongSession.err, types.ErrSessionForbidden) {
+			t.Fatalf("cross-session replay err = %v, want ErrSessionForbidden", wrongSession.err)
+		}
+		if len(wrongSession.evs) != 0 {
+			t.Fatalf("cross-session replay emitted %d events, want none", len(wrongSession.evs))
+		}
+
+		continueCtx := WithIdempotencyKey(ctx, "op-continue-replay")
+		firstContinue := collectStream(f.conv.Continue(continueCtx, sid))
+		if firstContinue.err != nil {
+			t.Fatalf("first continue: %v", firstContinue.err)
+		}
+		if len(firstContinue.evs) == 0 {
+			t.Fatal("first continue emitted no events")
+		}
+		before, err := f.log.Load(ctx, sid)
+		if err != nil {
+			t.Fatalf("load before replay: %v", err)
+		}
+		f.runs.mu.Lock()
+		startsBefore := f.runs.starts
+		f.runs.mu.Unlock()
+		rt.mu.Lock()
+		callsBefore := rt.calls
+		rt.mu.Unlock()
+
+		replayed := collectStream(f.conv.Continue(continueCtx, sid))
+		if replayed.err != nil {
+			t.Fatalf("valid continue replay: %v", replayed.err)
+		}
+		if len(replayed.evs) != len(firstContinue.evs) {
+			t.Fatalf("continue replay emitted %d events, want %d", len(replayed.evs), len(firstContinue.evs))
+		}
+		for i := range firstContinue.evs {
+			wantJSON, err := json.Marshal(firstContinue.evs[i])
+			if err != nil {
+				t.Fatalf("marshal prior event %d: %v", i, err)
+			}
+			gotJSON, err := json.Marshal(replayed.evs[i])
+			if err != nil {
+				t.Fatalf("marshal replayed event %d: %v", i, err)
+			}
+			if string(gotJSON) != string(wantJSON) {
+				t.Fatalf("replayed event %d = %s, want %s", i, gotJSON, wantJSON)
+			}
+		}
+
+		otherContinue := WithPrincipal(WithIdempotencyKey(context.Background(), "op-continue-replay"),
+			types.Principal{Tenant: "t-a", Subject: "u2"})
+		cres := collectStream(f.conv.Continue(otherContinue, sid))
+		if !errors.Is(cres.err, types.ErrSessionForbidden) {
+			t.Fatalf("unauthorized continue replay err = %v, want ErrSessionForbidden", cres.err)
+		}
+		if len(cres.evs) != 0 {
+			t.Fatalf("unauthorized continue replay emitted %d events, want none", len(cres.evs))
+		}
+
+		wrongContinue := collectStream(f.conv.Continue(continueCtx, "sess-other"))
+		if !errors.Is(wrongContinue.err, types.ErrSessionForbidden) {
+			t.Fatalf("cross-session continue replay err = %v, want ErrSessionForbidden", wrongContinue.err)
+		}
+		if len(wrongContinue.evs) != 0 {
+			t.Fatalf("cross-session continue replay emitted %d events, want none", len(wrongContinue.evs))
+		}
+
+		noLookup := convWithFixtureRuns(t, f, runsNoByID{f.runs})
+		absent := collectStream(noLookup.Continue(continueCtx, sid))
+		if !errors.Is(absent.err, types.ErrSessionForbidden) {
+			t.Fatalf("continue replay without run lookup err = %v, want ErrSessionForbidden", absent.err)
+		}
+		if len(absent.evs) != 0 {
+			t.Fatalf("continue replay without run lookup emitted %d events, want none", len(absent.evs))
+		}
+
+		failing := convWithFixtureRuns(t, f, runsByIDFunc{
+			Runs: f.runs,
+			byID: func(context.Context, string) (stores.Run, error) {
+				return stores.Run{}, errBoom
+			},
+		})
+		failed := collectStream(failing.Continue(continueCtx, sid))
+		if !errors.Is(failed.err, types.ErrSessionForbidden) {
+			t.Fatalf("continue replay with failed lookup err = %v, want ErrSessionForbidden", failed.err)
+		}
+		if len(failed.evs) != 0 {
+			t.Fatalf("continue replay with failed lookup emitted %d events, want none", len(failed.evs))
+		}
+
+		after, err := f.log.Load(ctx, sid)
+		if err != nil {
+			t.Fatalf("load after replay: %v", err)
+		}
+		if after.Version != before.Version || len(after.Messages) != len(before.Messages) {
+			t.Fatalf("replay changed history from version %d/%d messages to version %d/%d messages",
+				before.Version, len(before.Messages), after.Version, len(after.Messages))
+		}
+		f.runs.mu.Lock()
+		startsAfter := f.runs.starts
+		f.runs.mu.Unlock()
+		if startsAfter != startsBefore {
+			t.Fatalf("replay started %d runs, want none", startsAfter-startsBefore)
+		}
+		rt.mu.Lock()
+		callsAfter := rt.calls
+		rt.mu.Unlock()
+		if callsAfter != callsBefore {
+			t.Fatalf("replay drove %d runtime calls, want none", callsAfter-callsBefore)
 		}
 	})
 

@@ -80,8 +80,8 @@ func NewEvaluator(policy permission.ApprovalPolicy, tier types.RiskTier, owner, 
 
 // Approve records one approver under the policy. It refuses with
 // ErrApproverNotEligible when the approver holds neither the policy's scope
-// nor, outside the high tier, the session ownership, and for the high tier
-// when the approver is the originator or already counted toward the quorum.
+// nor, outside the high tier, the session ownership, and when the approver is
+// the excluded originator or already counted toward the quorum.
 func (e *Evaluator) Approve(approver types.Principal) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -105,13 +105,13 @@ func (e *Evaluator) Satisfied() bool {
 
 func (e *Evaluator) check(approver types.Principal) error {
 	eligible := has(approver.Scopes, e.policy.Scope)
-	if !eligible && e.tier != types.RiskHigh && approver.Subject == e.owner {
+	if !eligible && e.tier != types.RiskHigh && approver.Subject != "" && e.owner != "" && approver.Subject == e.owner {
 		eligible = true
 	}
 	if !eligible {
 		return fmt.Errorf("%w: missing scope %q", permission.ErrApproverNotEligible, e.policy.Scope)
 	}
-	if e.tier == types.RiskHigh && e.policy.SeparateFromOriginator && approver.Subject == e.originator {
+	if e.policy.SeparateFromOriginator && approver.Subject == e.originator {
 		return fmt.Errorf("%w: separate_from_originator", permission.ErrApproverNotEligible)
 	}
 	if e.approved[approver.Subject] {

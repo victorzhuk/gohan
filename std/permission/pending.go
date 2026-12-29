@@ -42,7 +42,9 @@ func (l *PendingLimiter) Release(subject, tenant string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := tenant + "\x00" + subject
-	if l.counts[key] > 0 {
+	if l.counts[key] > 1 {
 		l.counts[key]--
+		return
 	}
+	delete(l.counts, key)
 }

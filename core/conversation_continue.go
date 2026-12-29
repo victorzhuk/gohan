@@ -25,23 +25,31 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			yield(nil, err)
 			return
 		}
+		// The gate is held from the control read through track, so a
+		// takeover cannot interleave between the read and lease admission.
+		gate := c.sessionGate(sessionID)
+		gate.Lock()
 		ctrl, err := c.sessionControl(ctx, sessionID)
 		if err != nil {
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
 		if ctrl == stores.ControlHuman {
+			gate.Unlock()
 			yield(nil, types.ErrSessionHandedOff)
 			return
 		}
 		key, _ := IdempotencyKey(ctx)
 		runID, rerr := newRunID()
 		if rerr != nil {
+			gate.Unlock()
 			yield(nil, rerr)
 			return
 		}
 		pre := NewPreemptor()
 		if err := c.admitRun(runID, pre); err != nil {
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
@@ -55,8 +63,13 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 		}, stores.LeaseTTL)
 		if serr != nil {
 			c.dropRun(runID)
+			gate.Unlock()
 			var exists stores.OperationExistsError
 			if errors.As(serr, &exists) {
+				if aerr := c.authorizeReplay(ctx, sessionID, exists.RunID); aerr != nil {
+					yield(nil, aerr)
+					return
+				}
 				c.reattach(ctx, exists.RunID, yield)
 				return
 			}
@@ -64,6 +77,7 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			return
 		}
 		untrack := c.track(sessionID, runID)
+		gate.Unlock()
 		ctx = c.runIdentityCtx(ctx, runID, sessionID)
 		hist, err := c.load(ctx, sessionID)
 		if err == nil && len(hist.Messages) == 0 {

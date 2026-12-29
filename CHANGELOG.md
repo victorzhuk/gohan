@@ -10,6 +10,14 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 - `core/chains`: moved `EmbedFunc`, `EmbedMiddleware`, `TranscribeFunc`, and `TranscribeMiddleware` from `std` into `core/chains`; `std` keeps type aliases for source compatibility.
 
+#### Fixed
+
+- Permission gate rejects invalid decision confidence and does not let standing grants override a decider outage. Approver separation applies at every risk tier.
+- `Continue()` cannot approve a human-approval checkpoint. Chained resumes preserve the verified approver, and idempotent replay requires session write authority.
+- Takeover fences new work on the same Stack. Native conversation construction rejects duplicate tool names.
+- Subject erasure requires owner authority or `session:erase`. It checks store support before deleting sessions and fences stale completion on generation-aware stores.
+- Native history and checkpoints apply configured redaction. Residency checks include store overrides on native, foreign, and generic conversations.
+
 ### Integrations (separate modules)
 
 #### Breaking

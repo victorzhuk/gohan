@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -80,9 +81,16 @@ type gate struct {
 }
 
 // MinConfidence asks whenever the decider's confidence falls below x. The
-// default is 1, so only a certain decision lets a call through.
+// default is 1, so only a certain decision lets a call through. A threshold
+// outside [0, 1] or not finite falls back to the default.
 func MinConfidence(x float64) Option {
-	return func(g *gate) { g.minConfidence = x }
+	return func(g *gate) {
+		if math.IsNaN(x) || math.IsInf(x, 0) || x < 0 || x > 1 {
+			g.minConfidence = 1
+			return
+		}
+		g.minConfidence = x
+	}
 }
 
 // WithTaintHook installs the taint slot. The hook runs after the hard
@@ -130,9 +138,9 @@ func WithGrantCheck(check func(ctx context.Context, inv *ToolInvocation) bool) O
 }
 
 // WithReceiptCheck installs the approval-receipt slot. The check runs
-// before the required-step ask: a delivered approval receipt for this
-// exact call satisfies a step-declared approval, while a standing grant
-// still cannot.
+// before the required-step ask and when the decider fails: a delivered
+// approval receipt for this exact call satisfies a step-declared approval
+// and an outage ask, while a standing grant still cannot.
 func WithReceiptCheck(check func(ctx context.Context, inv *ToolInvocation) bool) Option {
 	return func(g *gate) { g.receiptCheck = check }
 }
@@ -240,19 +248,27 @@ func (g *gate) decideCall(ctx context.Context, inv *ToolInvocation) Decision {
 	// hard denies, taint denials and ControlWait above keep winning. A
 	// delivered approval receipt for this exact call satisfies the step;
 	// a standing scope grant does not.
-	if inv.Step != nil && inv.Step.Required && (g.receiptCheck == nil || !g.receiptCheck(ctx, inv)) {
+	receipt := func() bool {
+		return g.receiptCheck != nil && g.receiptCheck(ctx, inv)
+	}
+	if inv.Step != nil && inv.Step.Required && !receipt() {
 		return Decision{Verdict: Ask}
 	}
 
 	granted := g.grantCheck != nil && g.grantCheck(ctx, inv)
-	switch v := g.decide(ctx, inv); {
+	v, outage := g.decide(ctx, inv)
+	switch {
 	case v == DenyVerdict:
 		return Decision{Verdict: v, Reason: "denied by policy"}
 	case v == TaintDenied, v == ControlWait:
 		// A standing grant only satisfies an ask: a deny-class verdict or
 		// a live control wait keeps winning over the recorded grant.
 		return Decision{Verdict: v}
-	case granted && v == Ask:
+	case v == Ask && outage && receipt():
+		// A broken decider asks, but a delivered approval receipt for
+		// this exact invocation proves the human approved it.
+		return Decision{Verdict: Allow}
+	case granted && v == Ask && !outage:
 		return Decision{Verdict: Allow}
 	default:
 		return Decision{Verdict: v}
@@ -268,14 +284,16 @@ func taintReason(taints []types.ArgTaint) string {
 }
 
 // decide consults the decider. Without one the defaults are closed:
-// ReadOnly and Idempotent pass, SideEffect asks. A decider failure asks —
-// a broken decider must never widen permission.
-func (g *gate) decide(ctx context.Context, inv *ToolInvocation) Verdict {
+// ReadOnly and Idempotent pass, SideEffect asks. A decider failure asks and
+// reports an outage — a broken decider must never widen permission, even
+// under a standing grant. Non-finite or out-of-range confidence asks
+// without reporting an outage.
+func (g *gate) decide(ctx context.Context, inv *ToolInvocation) (Verdict, bool) {
 	if g.decider == nil {
 		if inv.Spec.Effect == types.SideEffect {
-			return Ask
+			return Ask, false
 		}
-		return Allow
+		return Allow, false
 	}
 	tel := telemetryFrom(ctx)
 	dctx, endDecide := startSpan(ctx, tel, "gohan.decide",
@@ -284,19 +302,22 @@ func (g *gate) decide(ctx context.Context, inv *ToolInvocation) Verdict {
 	d, err := g.decider.Decide(dctx, inv)
 	if err != nil {
 		endDecide(types.String(types.KeyRouterDecision, "ask"))
-		return Ask
+		return Ask, true
 	}
 	endDecide(types.String(types.KeyRouterDecision, verdictName(d.Value)), types.Float(types.KeyRouterConfidence, d.Confidence))
+	if math.IsNaN(d.Confidence) || math.IsInf(d.Confidence, 0) || d.Confidence < 0 || d.Confidence > 1 {
+		return Ask, false
+	}
 	if d.Confidence < g.minConfidence {
-		return Ask
+		return Ask, false
 	}
 	// The zero Verdict is Allow, so an unset decision would pass as an
 	// allow wherever the confidence floor admits zero: an allow without
 	// expressed confidence is undecided and asks.
 	if d.Value == Allow && d.Confidence <= 0 {
-		return Ask
+		return Ask, false
 	}
-	return d.Value
+	return d.Value, false
 }
 
 func verdictName(v Verdict) string {

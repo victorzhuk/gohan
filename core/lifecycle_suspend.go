@@ -120,6 +120,9 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 		return nil, err
 	}
 	env.State = redactedState
+	if err := lc.redactApprovals(ctx, r, env.Approvals); err != nil {
+		return nil, err
+	}
 	// The durable snapshot precedes the save: a snapshot or compare-and-set
 	// failure produces no checkpoint and no suspension. A run that acquired
 	// no workspace publishes nowhere.
@@ -265,7 +268,8 @@ func (lc *Lifecycle) handoffTerminal(ctx context.Context, st runtime.State, hctx
 		// Step order matches requestHandoff: control first, then the
 		// session context, then the audit record.
 		if cw, ok := lc.sessions.(SessionControlWriter); ok {
-			if err := cw.SetControl(ctx, lc.sessionID, stores.ControlHandoffRequested); err != nil {
+			reader, _ := lc.sessions.(SessionControlReader)
+			if err := setHandoffControl(ctx, lc.sessionID, cw, reader, sessionGateFrom(ctx)); err != nil {
 				stepErrs = append(stepErrs, fmt.Errorf("set control: %w", err))
 			}
 		}

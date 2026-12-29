@@ -920,7 +920,7 @@ func TestCompactionPublicPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("conversation: %v", err)
 		}
-		for ev, err := range conv2.Resume(rctx, susp.Token, Continue()) {
+		for ev, err := range conv2.Resume(rctx, susp.Token, Approve()) {
 			if err != nil {
 				t.Fatalf("resume: %v", err)
 			}

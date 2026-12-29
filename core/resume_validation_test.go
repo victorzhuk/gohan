@@ -136,6 +136,48 @@ func TestResumeValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("suspension.continue-cannot-approve", func(t *testing.T) {
+		h := newAuthHarness(t)
+		token := h.token(t, 1)
+		conv := h.conv(t, &authPolicySource{}, &authCreds{})
+		errs := h.errors(t, conv.Resume(types.WithPrincipal(ctx, authOp), token, Continue()))
+		if len(errs) != 1 || !errors.Is(errs[0], types.ErrInputInvalid) {
+			t.Fatalf("Resume with Continue on HumanApproval: got %v, want ErrInputInvalid", errs)
+		}
+		if h.rt.i != 0 {
+			t.Errorf("tool executions after refused Continue: got %d, want 0", h.rt.i)
+		}
+		if _, err := h.cps.Peek(ctx, token); err != nil {
+			t.Errorf("refused Continue consumed the token: %v", err)
+		}
+	})
+
+	t.Run("zero verdict wakes Scheduled and AwaitingControl", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			reason types.SuspendReason
+			in     stores.ResumeInput
+		}{
+			{"scheduled zero input", types.Scheduled, stores.ResumeInput{}},
+			{"scheduled continue", types.Scheduled, Continue()},
+			{"awaiting control zero input", types.AwaitingControl, stores.ResumeInput{}},
+			{"awaiting control continue", types.AwaitingControl, Continue()},
+		}
+		for _, tc := range cases {
+			h := newAuthHarness(t)
+			token := h.seed(t, "run-wake", tc.reason, runtime.State{Turn: 1, HistoryVersion: 1}, nil)
+			conv := h.conv(t, &authPolicySource{}, &authCreds{})
+			if errs := h.errors(t, conv.Resume(types.WithPrincipal(ctx, authOp), token, tc.in)); len(errs) != 0 {
+				t.Errorf("%s: Resume got %v, want no error", tc.name, errs)
+			}
+			for _, err := range conv.Resume(types.WithPrincipal(ctx, authOp), token, Approve()) {
+				if !errors.Is(err, types.ErrTokenConsumed) {
+					t.Errorf("%s: second Resume got %v, want ErrTokenConsumed", tc.name, err)
+				}
+			}
+		}
+	})
+
 	t.Run("identity.no-principal", func(t *testing.T) {
 		h := newAuthHarness(t)
 		token := h.token(t, 1)

@@ -2,6 +2,8 @@ package stores
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -34,6 +36,24 @@ type SessionEraser interface {
 // cannot clear another batch's unfinished erasure.
 type ErasureCompleter interface {
 	CompleteErasure(ctx context.Context, tenant, subject string, sessionIDs []string) error
+}
+
+// ErasureGeneration identifies one erasure attempt's pending session
+// record, so a completion for an earlier attempt cannot clear a newer
+// attempt's record for a recreated session.
+type ErasureGeneration string
+
+// GenerationSessionEraser is the optional generation-fenced session
+// erasure surface. It returns the generation stamped on every pending
+// entry the call reports, including entries an earlier attempt left.
+type GenerationSessionEraser interface {
+	EraseSessionsWithGeneration(ctx context.Context, tenant, subject string) (ErasedSessions, ErasureGeneration, error)
+}
+
+// GenerationErasureCompleter clears only the completed session entries
+// stamped with generation. An entry from another generation stays pending.
+type GenerationErasureCompleter interface {
+	CompleteErasureIf(ctx context.Context, tenant, subject string, generation ErasureGeneration, sessionIDs []string) error
 }
 
 // RunErasureCompleter clears the run-erasure record of the run ids one
@@ -252,25 +272,55 @@ func (s *MemoryNotes) CopySessionDependents(_ context.Context, _, _ string) erro
 	return nil
 }
 
-// EraseSessions implements SessionEraser on the memory session log. A live
-// lease refuses the erase with types.ErrRunActive; a failed probe aborts
-// with the probe error. Every named session the erasure removes writes
-// itself into the erasure record with its history blob refs, and the
-// record replays as Deleted until CompleteErasure clears the completed
-// ids, so an interrupted erasure resumes instead of stranding the
-// id-keyed records. A linked child the cascade removes under a named
-// session stays outside the record: the cascade's ordinary delete entries
-// carry it.
+// EraseSessions implements SessionEraser on the memory session log. Its
+// pending entries carry an empty generation, so the legacy CompleteErasure
+// clears them.
 func (s *MemorySessionLog) EraseSessions(ctx context.Context, tenant, subject string) (ErasedSessions, error) {
+	return s.eraseSessions(ctx, tenant, subject, "")
+}
+
+// EraseSessionsWithGeneration implements GenerationSessionEraser on the
+// memory session log. Every pending entry the call reports carries the
+// fresh generation it returns, so a completion for an earlier attempt
+// cannot clear a recreated session's newer erasure record.
+func (s *MemorySessionLog) EraseSessionsWithGeneration(ctx context.Context, tenant, subject string) (ErasedSessions, ErasureGeneration, error) {
+	generation, err := newErasureGeneration()
+	if err != nil {
+		return ErasedSessions{}, "", err
+	}
+	out, err := s.eraseSessions(ctx, tenant, subject, generation)
+	if err != nil {
+		return ErasedSessions{}, "", err
+	}
+	return out, generation, nil
+}
+
+func newErasureGeneration() (ErasureGeneration, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("erase generation: %w", err)
+	}
+	return ErasureGeneration(hex.EncodeToString(b[:])), nil
+}
+
+// eraseSessions is the shared erasure body. A live lease refuses the erase
+// with types.ErrRunActive; a failed probe aborts with the probe error.
+// Every named session the erasure removes writes itself into the erasure
+// record with its history blob refs, and the record replays as Deleted
+// until the matching completion clears the completed ids, so an
+// interrupted erasure resumes instead of stranding the id-keyed records.
+// A linked child the cascade removes under a named session stays outside
+// the record: the cascade's ordinary delete entries carry it.
+func (s *MemorySessionLog) eraseSessions(ctx context.Context, tenant, subject string, generation ErasureGeneration) (ErasedSessions, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner := types.SessionOwner{Tenant: tenant, Subject: subject}
 	out := ErasedSessions{}
 	seen := make(map[string]struct{}, len(s.erased[owner]))
-	for id, refs := range s.erased[owner] {
+	for id, entry := range s.erased[owner] {
 		out.Deleted = append(out.Deleted, id)
 		seen[id] = struct{}{}
-		out.BlobRefs = append(out.BlobRefs, refs...)
+		out.BlobRefs = append(out.BlobRefs, entry.refs...)
 	}
 	var live []string
 	for id, rec := range s.sessions {
@@ -310,8 +360,18 @@ func (s *MemorySessionLog) EraseSessions(ctx context.Context, tenant, subject st
 		}
 		refsOf[id] = refs
 	}
-	if s.erased[owner] == nil {
-		s.erased[owner] = make(map[string][]string, len(live))
+	if s.erased[owner] == nil && len(live) > 0 {
+		s.erased[owner] = make(map[string]erasureEntry, len(live))
+	}
+	// Entries an earlier attempt left ride in this call's batch, so stamp
+	// them with this call's generation too: its completion owns them,
+	// while a stale completion for the earlier generation cannot clear the
+	// record. A recreated session is recorded again during the removal
+	// walk with the same generation.
+	for id := range seen {
+		entry := s.erased[owner][id]
+		entry.generation = generation
+		s.erased[owner][id] = entry
 	}
 	// The record entry lands inside the removal walk, immediately before
 	// the session leaves the store, so a failure part-way replays exactly
@@ -321,12 +381,17 @@ func (s *MemorySessionLog) EraseSessions(ctx context.Context, tenant, subject st
 		if !erasing[id] {
 			return
 		}
-		s.erased[owner][id] = refsOf[id]
-		if _, done := seen[id]; done {
-			return
+		refs := refsOf[id]
+		if prev, ok := s.erased[owner][id]; ok {
+			refs = append(slices.Clone(prev.refs), refs...)
+			sort.Strings(refs)
+			refs = slices.Compact(refs)
 		}
-		seen[id] = struct{}{}
-		out.Deleted = append(out.Deleted, id)
+		s.erased[owner][id] = erasureEntry{refs: refs, generation: generation}
+		if _, done := seen[id]; !done {
+			seen[id] = struct{}{}
+			out.Deleted = append(out.Deleted, id)
+		}
 		out.BlobRefs = append(out.BlobRefs, refsOf[id]...)
 	}
 	for _, id := range live {
@@ -368,20 +433,33 @@ func (s *MemorySessionLog) erasureRefs(ctx context.Context, rec *sessionRecord) 
 // CompleteErasure clears the erasure record entries for the completed
 // session ids. Ids left out keep their entry, so one batch finishing its
 // own sessions cannot clear the record another batch still owes.
-func (s *MemorySessionLog) CompleteErasure(_ context.Context, tenant, subject string, sessionIDs []string) error {
+func (s *MemorySessionLog) CompleteErasure(ctx context.Context, tenant, subject string, sessionIDs []string) error {
+	return s.CompleteErasureIf(ctx, tenant, subject, "", sessionIDs)
+}
+
+// CompleteErasureIf clears the completed session entries stamped with
+// generation. An entry another generation stamped stays pending.
+func (s *MemorySessionLog) CompleteErasureIf(_ context.Context, tenant, subject string, generation ErasureGeneration, sessionIDs []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner := types.SessionOwner{Tenant: tenant, Subject: subject}
+	entries := s.erased[owner]
 	for _, id := range sessionIDs {
-		delete(s.erased[owner], id)
+		if entry, ok := entries[id]; ok && entry.generation == generation {
+			delete(entries, id)
+		}
 	}
-	if len(s.erased[owner]) == 0 {
+	if len(entries) == 0 {
 		delete(s.erased, owner)
 	}
 	return nil
 }
 
-var _ ErasureCompleter = (*MemorySessionLog)(nil)
+var (
+	_ ErasureCompleter           = (*MemorySessionLog)(nil)
+	_ GenerationSessionEraser    = (*MemorySessionLog)(nil)
+	_ GenerationErasureCompleter = (*MemorySessionLog)(nil)
+)
 
 // Delete removes one tenant/session map; a missing map is already erased.
 func (s *MemoryRedactionMaps) Delete(_ context.Context, tenant, session string) error {

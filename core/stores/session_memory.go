@@ -67,6 +67,14 @@ type sharedStateRow struct {
 	version int64
 }
 
+// erasureEntry is one pending session erasure: the history blob refs the
+// session held and the generation that stamped the entry, so a stale
+// completion cannot clear a recreated session's newer erasure.
+type erasureEntry struct {
+	refs       []string
+	generation ErasureGeneration
+}
+
 // MemorySessionLog is the in-memory SessionLog and SessionIndex reference
 // implementation.
 type MemorySessionLog struct {
@@ -83,7 +91,7 @@ type MemorySessionLog struct {
 	cleanupLocks map[string]map[cleanupKey]bool
 	blobIDs      map[string]map[string]blobIDRow
 	publications map[string]map[string]compactionPublicationRow
-	erased       map[types.SessionOwner]map[string][]string
+	erased       map[types.SessionOwner]map[string]erasureEntry
 	msgSeq       int64
 	idSeq        int64
 	schemas      *SchemaRegistry
@@ -297,7 +305,7 @@ func NewMemorySessionLog(opts ...MemorySessionOption) *MemorySessionLog {
 		cleanupLocks: make(map[string]map[cleanupKey]bool),
 		blobIDs:      make(map[string]map[string]blobIDRow),
 		publications: make(map[string]map[string]compactionPublicationRow),
-		erased:       make(map[types.SessionOwner]map[string][]string),
+		erased:       make(map[types.SessionOwner]map[string]erasureEntry),
 		schemas:      NewSchemaRegistry(),
 		raw:          NewMemoryRawRecords(),
 	}
@@ -1013,6 +1021,14 @@ func (s *MemorySessionLog) Sessions(ctx context.Context, owner types.SessionOwne
 	return out, cursor, nil
 }
 
+// ConditionalSessionControlWriter is the optional compare-and-set control
+// write on a session log. A log without it serializes the handoff read and
+// write under the stack's session gate; a store with it keeps the
+// transition atomic across processes.
+type ConditionalSessionControlWriter interface {
+	SetControlIf(ctx context.Context, sessionID string, from, to SessionControl) (bool, error)
+}
+
 // Control reports the session's control state. The conversation reads it
 // at the Send gate; no ownership check applies beyond the session lookup,
 // because the state only decides whether the agent or a human is in charge.
@@ -1049,6 +1065,29 @@ func (s *MemorySessionLog) SetControl(ctx context.Context, sessionID string, con
 	}
 	rec.meta.Control = control
 	return nil
+}
+
+// SetControlIf moves the control state from one value to another in one
+// atomic step: it reports false and writes nothing when the stored value is
+// not from. The admitted scope follows the target value, matching
+// SetControl: a handoff request admits the owner or session:write, every
+// other target admits the owner or session:control.
+func (s *MemorySessionLog) SetControlIf(ctx context.Context, sessionID string, from, to SessionControl) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scope := scopeSessionControl
+	if to == ControlHandoffRequested {
+		scope = scopeSessionWrite
+	}
+	rec, err := s.get(ctx, sessionID, scope)
+	if err != nil {
+		return false, err
+	}
+	if rec.meta.Control != from {
+		return false, nil
+	}
+	rec.meta.Control = to
+	return true, nil
 }
 
 // Owner reports the session owner to a principal authorized to access its metadata.
@@ -1129,6 +1168,7 @@ func (s *MemorySessionLog) SetGeneratedTitle(ctx context.Context, sessionID, tit
 }
 
 var _ SessionTitleSetter = (*MemorySessionLog)(nil)
+var _ ConditionalSessionControlWriter = (*MemorySessionLog)(nil)
 
 var _ SessionMetaReader = (*MemorySessionLog)(nil)
 

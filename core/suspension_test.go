@@ -22,8 +22,8 @@ func TestResumeInputConstructors(t *testing.T) {
 	if got := Deliver(json.RawMessage(`"done"`)); string(got.Data) != `"done"` {
 		t.Fatalf("Deliver: got data %s, want the delivered payload", got.Data)
 	}
-	if got := Continue(); got.Verdict != stores.VerdictApprove || len(got.Data) != 0 {
-		t.Fatalf("Continue: got %+v, want the zero decision", got)
+	if got := Continue(); got.Verdict != stores.VerdictContinue || len(got.Data) != 0 {
+		t.Fatalf("Continue: got %+v, want VerdictContinue", got)
 	}
 }
 

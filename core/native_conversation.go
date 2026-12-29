@@ -37,13 +37,16 @@ func NewNativeConversationWithTools(stack *Stack, name string, tools []types.Too
 	if err != nil {
 		return nil, err
 	}
+	seen := make(map[string]struct{}, len(base.specs)+len(tools))
+	for _, s := range base.specs {
+		seen[s.Name] = struct{}{}
+	}
 	for _, t := range tools {
 		spec := t.Spec()
-		for _, s := range base.specs {
-			if s.Name == spec.Name {
-				return nil, fmt.Errorf("gohan: flow %q already registers tool %q", name, spec.Name)
-			}
+		if _, dup := seen[spec.Name]; dup {
+			return nil, fmt.Errorf("gohan: flow %q already registers tool %q", name, spec.Name)
 		}
+		seen[spec.Name] = struct{}{}
 	}
 	cfg := *base
 	cfg.tools = append(slices.Clone(base.tools), tools...)
@@ -154,6 +157,9 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 	}
 	for _, opt := range opts {
 		opt(c)
+	}
+	if err := checkResidency(c.tenant, c.effectiveStores(), nil); err != nil {
+		return nil, err
 	}
 	if c.runs == nil {
 		return nil, errConversationRuns

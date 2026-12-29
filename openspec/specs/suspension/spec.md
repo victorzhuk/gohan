@@ -84,9 +84,9 @@ Sources of suspension:
 - A tool returns `gohan.SuspendTool(reason, payload)` for a resumable reason → e.g. `AwaitingTool` with a job handle; `Resume(Deliver(result))` becomes the tool result. `HumanHandoff` is non-resumable (`ErrNotSuspendable`) and handoff is raised via `*types.HandoffError` (next bullet).
 - A tool or flow asking the user for structured data → `AwaitingInput` with `InputRequest{Prompt, Schema}`; `Resume(Deliver(data))` is validated against the schema (`interop`).
 - A provider batch submission → `AwaitingBatch`.
-- `Scheduled` → gohan calls `Waker.Schedule(token, WakeAt)`; the user's scheduler calls `Resume(token, Deliver(nil))`.
+- `Scheduled` → gohan calls `Waker.Schedule(token, WakeAt)`; the user's scheduler calls `Resume(token, Continue())`. The legacy empty `Deliver(nil)` is also accepted.
 - `HumanHandoff` → a tool or flow returned `*types.HandoffError` (via `request_human`); the run is not suspended but ends `Done{Reason: StopHandedOff}` and the session's `Control` becomes `ControlHandoffRequested` (`flow` *Takeover*); there is no token to resume (`HumanHandoff` passed to `SuspendTool` fails with `ErrNotSuspendable`).
-- `Preempted` → the harness suspended the run during `Stack.Shutdown` (`runtime`); the client or `Recover` calls `Resume(token, Continue())`; `Continue()` is valid only for this reason.
+- `Preempted` → the harness suspended the run during `Stack.Shutdown` (`runtime`); the client or `Recover` resumes with an empty wake.
 - Emergency-control state stale or unavailable before a new effect → `AwaitingControl` (ADR-0079); resumed automatically by the flags provider's freshness watcher or by `Waker` at the maximum wait, after which the effect is denied.
 
 Rules: a token is single-use and is consumed by the first `Resume` that decides the suspension — `Approve` reaching quorum, `Reject`, `EditArgs`, `Deliver` or `Continue`; a `Resume` refused for approver eligibility or recorded as a partial approval while `Quorum > 1` does not consume it and the run stays suspended (`permission`); a suspension inside a sub-flow surfaces as the parent's suspension with a chained token (`subflows`); resume on another pod works; `Resume` with a token from a different flow or runtime returns `ErrTokenMismatch` before any component runs. A checkpoint consumption error carries the applicable token sentinel and never the supplied token or a substring of it.
@@ -95,6 +95,19 @@ Direct `Resume` requires `CheckpointResumer` on `Checkpoints` and `CheckpointRun
 
 
 ## Requirements
+
+### Requirement: Continue carries a non-approval discriminator
+
+`Continue()` MUST return a `stores.ResumeInput` with `VerdictContinue`, distinct from the zero-valued `VerdictApprove`. A `HumanApproval` checkpoint MUST refuse `VerdictContinue` even if the caller is eligible to approve. `Scheduled`, `AwaitingControl`, and `Preempted` checkpoints still accept a legacy empty wake with the zero verdict.
+
+```go
+const VerdictContinue ApprovalVerdict = 3
+```
+
+#### Scenario: Continue cannot approve a human-approval token
+ID: `suspension.continue-cannot-approve`
+- **WHEN** an eligible approver calls `Resume` on a `HumanApproval` checkpoint with `Continue()`
+- **THEN** `Resume` refuses the input and leaves the checkpoint pending
 
 ### Requirement: Suspension and resume
 

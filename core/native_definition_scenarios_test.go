@@ -89,6 +89,33 @@ func TestNativeDefinitionScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("flow.duplicate-tool-rejected", func(t *testing.T) {
+		model := &doubleCallModel{}
+		search := &countingExecTool{spec: types.ToolSpec{Name: "search", Effect: types.ReadOnly}}
+		spec := nativeSpec("chat", "primary")
+		spec.Tools = []types.Tool{search}
+		s, err := testBuild(
+			WithModels(model),
+			WithNativeAgent(spec),
+		)
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		dupA := &countingExecTool{spec: types.ToolSpec{Name: "dup", Effect: types.ReadOnly}}
+		dupB := &countingExecTool{spec: types.ToolSpec{Name: "dup", Effect: types.ReadOnly}}
+		if _, err := NewNativeConversationWithTools(s, "chat", []types.Tool{dupA, dupB}); err == nil {
+			t.Fatal("duplicate added tools were accepted")
+		} else if !strings.Contains(err.Error(), `flow "chat" already registers tool "dup"`) {
+			t.Fatalf("duplicate added tools err = %v, want the duplicate tool refusal", err)
+		}
+		baseDup := &countingExecTool{spec: types.ToolSpec{Name: "search", Effect: types.ReadOnly}}
+		if _, err := NewNativeConversationWithTools(s, "chat", []types.Tool{baseDup}); err == nil {
+			t.Fatal("added tool shadowing a base tool was accepted")
+		} else if !strings.Contains(err.Error(), `flow "chat" already registers tool "search"`) {
+			t.Fatalf("base duplicate err = %v, want the duplicate tool refusal", err)
+		}
+	})
+
 	t.Run("flow.native-tools-single-source", func(t *testing.T) {
 		model := &doubleCallModel{}
 		search := &countingExecTool{spec: types.ToolSpec{Name: "search", Effect: types.ReadOnly}}

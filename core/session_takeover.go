@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -72,6 +73,108 @@ const (
 	decisionControlHandoffRequested = "control_handoff_requested"
 )
 
+// sessionGateStripes is the number of admission gate stripes a stack
+// carries; sessions hash onto them by name.
+const sessionGateStripes = 64
+
+// sessionGateStripe maps a session id to its admission gate stripe with
+// FNV-1a, so every operation on one session serializes on the same mutex.
+func sessionGateStripe(id string) int {
+	const (
+		fnvOffset32 = 2166136261
+		fnvPrime32  = 16777619
+	)
+	h := uint32(fnvOffset32)
+	for i := range len(id) {
+		h ^= uint32(id[i])
+		h *= fnvPrime32
+	}
+	return int(h % sessionGateStripes)
+}
+
+// sessionGate returns the stripe mutex guarding admission and control
+// transitions for id on this stack.
+func (s *Stack) sessionGate(id string) *sync.Mutex {
+	return &s.admissionGates[sessionGateStripe(id)]
+}
+
+// sessionGate returns the stripe mutex guarding admission and control
+// transitions for id. A conversation without a stack keeps its own
+// stripes so nil-stack configurations still serialize.
+func (c *conversation) sessionGate(id string) *sync.Mutex {
+	if c.stack != nil {
+		return c.stack.sessionGate(id)
+	}
+	return &c.admissionGates[sessionGateStripe(id)]
+}
+
+type sessionGateCtxKey struct{}
+
+// withSessionGate binds the stack's per-session admission gate to ctx so a
+// recovered lifecycle's handoff transition serializes on the same gate
+// admissions and takeover use.
+func withSessionGate(ctx context.Context, gate *sync.Mutex) context.Context {
+	return context.WithValue(ctx, sessionGateCtxKey{}, gate)
+}
+
+func sessionGateFrom(ctx context.Context) *sync.Mutex {
+	gate, _ := ctx.Value(sessionGateCtxKey{}).(*sync.Mutex)
+	return gate
+}
+
+// setHandoffControl performs a model handoff's control transition: the
+// conditional write port swaps ControlAgent to ControlHandoffRequested
+// atomically, and a log without it reads the control under gate before
+// writing. A repeated handoff request succeeds and human control is never
+// overwritten.
+func setHandoffControl(ctx context.Context, sessionID string, writer SessionControlWriter, reader SessionControlReader, gate *sync.Mutex) error {
+	if cw, ok := writer.(stores.ConditionalSessionControlWriter); ok {
+		swapped, err := cw.SetControlIf(ctx, sessionID, stores.ControlAgent, stores.ControlHandoffRequested)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+		if reader == nil {
+			return errControlReaderMissing
+		}
+		ctrl, err := reader.Control(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		if ctrl == stores.ControlHandoffRequested {
+			return nil
+		}
+		return types.ErrSessionHandedOff
+	}
+	if reader == nil {
+		return writer.SetControl(ctx, sessionID, stores.ControlHandoffRequested)
+	}
+	if gate != nil {
+		gate.Lock()
+		defer gate.Unlock()
+	}
+	ctrl, err := reader.Control(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if ctrl == stores.ControlHandoffRequested {
+		return nil
+	}
+	if ctrl != stores.ControlAgent {
+		return types.ErrSessionHandedOff
+	}
+	return writer.SetControl(ctx, sessionID, stores.ControlHandoffRequested)
+}
+
+// handoffControl requests the model handoff transition for sessionID
+// through the conversation's log and session gate.
+func (c *conversation) handoffControl(ctx context.Context, sessionID string, writer SessionControlWriter) error {
+	reader, _ := c.log.(SessionControlReader)
+	return setHandoffControl(ctx, sessionID, writer, reader, c.sessionGate(sessionID))
+}
+
 // requireControlSeam refuses takeover before any store read: the control
 // write would otherwise fail after earlier effects already landed, and
 // the port-less log must leak nothing before the seam refuses.
@@ -108,18 +211,27 @@ func (c *conversation) TakeOver(ctx context.Context, sessionID string, token typ
 	if err := c.checkControlOperator(ctx, sessionID, operator); err != nil {
 		return err
 	}
+	// The gate serializes the human transition with run admission: an
+	// admission ordered before it is found and cancelled, and one ordered
+	// after it reads ControlHuman and starts no run.
+	gate := c.sessionGate(sessionID)
+	gate.Lock()
 	run, live := c.find(ctx, sessionID)
 	if err := c.auditControl(ctx, sessionID, run.RunID, operator, auditHandoffAccepted, decisionControlHuman); err != nil {
+		gate.Unlock()
 		return err
 	}
 	if err := c.setControl(ctx, sessionID, stores.ControlHuman); err != nil {
+		gate.Unlock()
 		return err
 	}
 	if live {
 		if err := c.runs.Signal(ctx, run.RunID, stores.Signal{Kind: stores.SignalCancel}); err != nil {
+			gate.Unlock()
 			return err
 		}
 	}
+	gate.Unlock()
 	if token != "" {
 		exp.Expire(token)
 	}

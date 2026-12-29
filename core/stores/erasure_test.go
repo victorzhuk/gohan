@@ -75,6 +75,91 @@ func TestSessionErasureRecord(t *testing.T) {
 	}
 }
 
+func TestErasureGenerationFenced(t *testing.T) {
+	t.Run("redaction.erasure-generation-fenced", func(t *testing.T) {
+		owner := types.Principal{Tenant: "t-a", Subject: "u1"}
+		ctx := types.WithPrincipal(context.Background(), owner)
+		audit := &failOnceAudit{AuditLog: NewMemoryAuditLog()}
+		s := NewMemorySessionLog(WithSessionPrincipals(func(ctx context.Context) (types.Principal, bool) {
+			return types.PrincipalFrom(ctx)
+		}), WithSessionAudit(audit))
+		seed := func(id, ref string) {
+			t.Helper()
+			if _, err := s.Append(ctx, id, 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{
+				types.Image{Blob: types.Blob{Ref: ref}},
+			}}); err != nil {
+				t.Fatalf("append %s: %v", id, err)
+			}
+		}
+		seed("s1", "b1")
+		first, gen1, err := s.EraseSessionsWithGeneration(ctx, "t-a", "u1")
+		if err != nil {
+			t.Fatalf("first erase: %v", err)
+		}
+		if !slices.Equal(first.Deleted, []string{"s1"}) || gen1 == "" {
+			t.Fatalf("first = %+v, generation = %q, want s1 with a generation", first, gen1)
+		}
+
+		seed("s1", "b2")
+		audit.armed = true
+		second, _, err := s.EraseSessionsWithGeneration(ctx, "t-a", "u1")
+		if err == nil || !strings.Contains(err.Error(), "audit erasure for session s1") {
+			t.Fatalf("second erase err = %v, want the failed audit of s1", err)
+		}
+		if len(second.Deleted) != 0 {
+			t.Fatalf("second = %+v, want an empty report when the audit fails", second)
+		}
+
+		if err := s.CompleteErasureIf(ctx, "t-a", "u1", gen1, []string{"s1"}); err != nil {
+			t.Fatalf("stale completion: %v", err)
+		}
+		third, gen3, err := s.EraseSessionsWithGeneration(ctx, "t-a", "u1")
+		if err != nil {
+			t.Fatalf("third erase: %v", err)
+		}
+		if !slices.Equal(third.Deleted, []string{"s1"}) || !slices.Equal(third.BlobRefs, []string{"b1", "b2"}) {
+			t.Fatalf("third = %+v, want s1 pending with both refs [b1 b2] after the failed attempt and stale completion", third)
+		}
+		if gen3 == "" || gen3 == gen1 {
+			t.Fatalf("third generation = %q, want a fresh non-empty generation", gen3)
+		}
+
+		if err := s.CompleteErasureIf(ctx, "t-a", "u1", gen1, third.Deleted); err != nil {
+			t.Fatalf("superseded completion: %v", err)
+		}
+		fourth, gen4, err := s.EraseSessionsWithGeneration(ctx, "t-a", "u1")
+		if err != nil {
+			t.Fatalf("fourth erase: %v", err)
+		}
+		if !slices.Equal(fourth.Deleted, []string{"s1"}) || !slices.Equal(fourth.BlobRefs, []string{"b1", "b2"}) {
+			t.Fatalf("fourth = %+v, want s1 with both refs after the superseded completion", fourth)
+		}
+		if gen4 == "" || gen4 == gen3 {
+			t.Fatalf("fourth generation = %q, want a fresh non-empty generation", gen4)
+		}
+		if err := s.CompleteErasureIf(ctx, "t-a", "u1", gen3, fourth.Deleted); err != nil {
+			t.Fatalf("superseded completion: %v", err)
+		}
+		fifth, gen5, err := s.EraseSessionsWithGeneration(ctx, "t-a", "u1")
+		if err != nil {
+			t.Fatalf("fifth erase: %v", err)
+		}
+		if !slices.Contains(fifth.Deleted, "s1") {
+			t.Fatalf("fifth = %+v, want s1 still pending after the superseded completion", fifth)
+		}
+		if err := s.CompleteErasureIf(ctx, "t-a", "u1", gen5, fifth.Deleted); err != nil {
+			t.Fatalf("current completion: %v", err)
+		}
+		sixth, _, err := s.EraseSessionsWithGeneration(ctx, "t-a", "u1")
+		if err != nil {
+			t.Fatalf("sixth erase: %v", err)
+		}
+		if len(sixth.Deleted) != 0 {
+			t.Fatalf("sixth = %+v, want the record cleared after the current completion", sixth)
+		}
+	})
+}
+
 // failOnceAudit refuses the first Append after it is armed and passes every
 // later record through, so a test can cut one erasure at its audit.
 type failOnceAudit struct {

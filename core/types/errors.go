@@ -23,6 +23,9 @@ var (
 	ErrSessionForbidden = errors.New("gohan: principal may not access this session")
 	ErrResumeInsideRun  = errors.New("gohan: resume called from inside a run")
 
+	// redaction
+	ErrErasureUnsupported = errors.New("gohan: store cannot erase subject data")
+
 	// permission
 	ErrApproverNotEligible = errors.New("gohan: principal may not approve this request")
 

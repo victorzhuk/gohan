@@ -132,11 +132,26 @@ func WithConversationApprovalPolicy(src permission.ApprovalPolicySource) Convers
 	return func(cv *conversation) { cv.policySrc = src }
 }
 
+// decisionApproverKey carries the verified decision approver from a parent
+// resume into a chained child resume, independently of the originator
+// principal the child executes under.
+type decisionApproverKey struct{}
+
+func withDecisionApprover(ctx context.Context, p types.Principal) context.Context {
+	return context.WithValue(ctx, decisionApproverKey{}, p)
+}
+
+func decisionApproverFrom(ctx context.Context) (types.Principal, bool) {
+	p, ok := ctx.Value(decisionApproverKey{}).(types.Principal)
+	return p, ok
+}
+
 // validateResume runs the seam guards of the resume entry: a verified
 // transport principal is required, a context that already carries a RunInfo
 // belongs to a running tool, sub-flow, provider or decider and may never
 // resume anything, and a caller-supplied approver is replaced by the
-// transport principal (identity.approver-from-transport-only).
+// verified decision approver a chained parent carries, or by the transport
+// principal otherwise (identity.approver-from-transport-only).
 func validateResume(ctx context.Context, in stores.ResumeInput) (context.Context, stores.ResumeInput, types.Principal, error) {
 	p, ok := PrincipalFrom(ctx)
 	if !ok {
@@ -145,14 +160,17 @@ func validateResume(ctx context.Context, in stores.ResumeInput) (context.Context
 	if _, running := RunInfoFrom(ctx); running {
 		return ctx, in, types.Principal{}, types.ErrResumeInsideRun
 	}
+	if decision, ok := decisionApproverFrom(ctx); ok {
+		p = decision
+	}
 	in.Approver = &p
 	return ctx, in, p, nil
 }
 
-// authorizeResume loads the session history and checks the transport
+// authorizeSessionWrite loads the session history and checks the transport
 // principal against the recorded owner: same tenant plus the owner subject
 // or session:write. A read scope or bare token possession is not authority.
-func authorizeResume(ctx context.Context, log stores.SessionLog, sessionID string, p types.Principal) (stores.History, error) {
+func authorizeSessionWrite(ctx context.Context, log stores.SessionLog, sessionID string, p types.Principal) (stores.History, error) {
 	if log == nil {
 		return stores.History{}, fmt.Errorf("resume session %s: ownership is not wired: %w", sessionID, types.ErrSessionForbidden)
 	}
@@ -191,6 +209,8 @@ func validateResumeInput(cp stores.Checkpoint, in stores.ResumeInput) error {
 			if len(in.Data) != 0 {
 				return fmt.Errorf("%w: edit carries no delivery payload", types.ErrInputInvalid)
 			}
+		case stores.VerdictContinue:
+			return fmt.Errorf("%w: continue cannot decide an approval", types.ErrInputInvalid)
 		default:
 			return fmt.Errorf("%w: unknown approval verdict", types.ErrInputInvalid)
 		}
@@ -202,7 +222,7 @@ func validateResumeInput(cp stores.Checkpoint, in stores.ResumeInput) error {
 			return fmt.Errorf("%w: %s resume without delivery data", types.ErrInputInvalid, cp.Reason)
 		}
 	case types.Scheduled, types.AwaitingControl, types.Preempted:
-		if in.Verdict != stores.VerdictApprove || len(in.Args) != 0 || len(in.Data) != 0 {
+		if (in.Verdict != stores.VerdictApprove && in.Verdict != stores.VerdictContinue) || len(in.Args) != 0 || len(in.Data) != 0 {
 			return fmt.Errorf("%w: %s resume accepts only the empty wake", types.ErrInputInvalid, cp.Reason)
 		}
 	case types.HumanHandoff:
@@ -407,7 +427,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			// journal instead of decoding them.
 			st.Backend = nil
 		}
-		h, err := authorizeResume(ctx, c.log, cp.SessionID, approver)
+		h, err := authorizeSessionWrite(ctx, c.log, cp.SessionID, approver)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -522,14 +542,32 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			yield(nil, fmt.Errorf("resume: read run spend: %w", serr))
 			return
 		}
+		// Control is re-read under the session gate before the admission
+		// side effects: a takeover between the earlier read and here
+		// leaves the token pending and acquires no lease.
+		gate := c.sessionGate(cp.SessionID)
+		gate.Lock()
+		ctrl, cerr := c.sessionControl(ctx, cp.SessionID)
+		if cerr != nil {
+			gate.Unlock()
+			yield(nil, cerr)
+			return
+		}
+		if ctrl == stores.ControlHuman {
+			gate.Unlock()
+			yield(nil, types.ErrSessionHandedOff)
+			return
+		}
 		pre := NewPreemptor()
 		if err := c.admitRun(cp.RunID, pre); err != nil {
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
 		consumed, err := resumer.ConsumeIf(ctx, t, cp, r)
 		if err != nil {
 			c.dropRun(cp.RunID)
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
@@ -541,6 +579,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			}
 			if rerr := markAskReady(&st); rerr != nil {
 				c.dropRun(cp.RunID)
+				gate.Unlock()
 				yield(nil, rerr)
 				return
 			}
@@ -552,6 +591,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		lease, err := fenced.ResumingCheckpoint(credCtx, consumed.RunID, t, stores.LeaseTTL)
 		if err != nil {
 			c.dropRun(cp.RunID)
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
@@ -559,6 +599,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		// the live map before the store, and every exit path — including
 		// a preparation failure past the lease — clears the entry.
 		untrack := c.track(cp.SessionID, consumed.RunID)
+		gate.Unlock()
 		defer untrack()
 		// A preparation failure past this point never reaches the drive, so
 		// nothing else will release the lease: the run finishes Failed
@@ -613,12 +654,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		}
 		chainResume := cp.Child != ""
 		if !chainResume {
-			if aerr := applyResume(credCtx, c.log, cp.SessionID, &st, r); aerr != nil {
+			if aerr := applyResume(credCtx, c.log, cp.SessionID, &st, r, c.lifecycleRedaction()); aerr != nil {
 				prepFail(aerr)
 				return
 			}
 		}
 		credCtx = types.WithApproval(credCtx, types.Approval{Approver: approver, At: time.Now().UTC()})
+		credCtx = withDecisionApprover(credCtx, approver)
 		if ownApproval && r.Verdict == stores.VerdictApprove {
 			credCtx = withApprovedCalls(credCtx, approvedCalls(env, approver))
 		}
@@ -633,7 +675,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		case c.foreignRun != nil:
 			// The drive's working history is reloaded after the decision,
 			// exactly as the native path reloads it.
-			hDrive, derr := authorizeResume(ctx, c.log, cp.SessionID, approver)
+			hDrive, derr := authorizeSessionWrite(ctx, c.log, cp.SessionID, approver)
 			if derr != nil {
 				prepFail(derr)
 				return
@@ -665,7 +707,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			// The drive's working history is reloaded after the decision:
 			// it must carry the results the decision appended, or the
 			// resumed model turn re-issues settled calls.
-			hDrive, derr := authorizeResume(ctx, c.log, cp.SessionID, approver)
+			hDrive, derr := authorizeSessionWrite(ctx, c.log, cp.SessionID, approver)
 			if derr != nil {
 				prepFail(derr)
 				return
@@ -736,7 +778,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 					Outcome: types.Succeeded,
 					Content: []types.Block{types.Text{Text: string(out)}},
 				}
-				if aerr := appendResumeResults(credCtx, c.log, cp.SessionID, &st, res); aerr != nil {
+				if aerr := appendResumeResults(credCtx, c.log, cp.SessionID, &st, res, c.lifecycleRedaction()); aerr != nil {
 					prepFail(aerr)
 					return
 				}
@@ -744,7 +786,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				// builders snapshotted the history: rebuild the drive so
 				// the model turn sees the settled call and never re-issues
 				// it.
-				hDrive, derr := authorizeResume(ctx, c.log, cp.SessionID, approver)
+				hDrive, derr := authorizeSessionWrite(ctx, c.log, cp.SessionID, approver)
 				if derr != nil {
 					prepFail(derr)
 					return
@@ -844,9 +886,10 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			opts = append(opts, WithLifecycleToolSpecs(c.toolSpecs))
 		}
 		if c.log != nil {
-			opts = append(opts, WithLifecycleAppender(AppendFunc(func(ctx context.Context, expected int64, msgs ...types.Message) (int64, error) {
-				return c.log.Append(ctx, cp.SessionID, expected, msgs...)
-			})))
+			opts = append(opts, WithLifecycleAppender(c.lifecycleRedaction().appender(c.log, cp.SessionID)))
+		}
+		if b := c.lifecycleRedaction(); b.redactor != nil {
+			opts = append(opts, WithLifecycleRedaction(b.redactor, b.policy, b.maps, cp.SessionID))
 		}
 		if c.cps != nil {
 			ag.Save = c.cps.Put
@@ -994,7 +1037,7 @@ func appendReceipts(ctx context.Context, log stores.SessionLog, h stores.History
 // arguments. An approval appends nothing — the approved call executes on
 // replay under the approval already in ctx, and every other reserved call
 // stays unexecuted (the batch protocol's reservation seam).
-func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, st *runtime.State, r stores.ResumeInput) error {
+func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, st *runtime.State, r stores.ResumeInput, redaction redactionBundle) error {
 	if log == nil {
 		return nil
 	}
@@ -1021,7 +1064,7 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 			res.ID = st.Pending[0].ID
 			if log != nil {
 				msg := types.Message{ID: resultID(st.Turn) + "-" + res.ID, Role: types.RoleUser, Blocks: []types.Block{res}}
-				ver, err := log.Append(ctx, sessionID, st.HistoryVersion, msg)
+				ver, err := redaction.appendMessages(ctx, log, sessionID, st.HistoryVersion, msg)
 				if err != nil {
 					return err
 				}
@@ -1029,7 +1072,7 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 			}
 			return settleNativePending(st, res)
 		}
-		return appendResumeResults(ctx, log, sessionID, st, res)
+		return appendResumeResults(ctx, log, sessionID, st, res, redaction)
 	case r.Verdict == stores.VerdictEdit && len(r.Args) > 0:
 		if len(st.Pending) == 0 {
 			return nil
@@ -1061,14 +1104,14 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 			Outcome: types.Succeeded,
 			Content: []types.Block{types.Text{Text: string(r.Data)}},
 		}
-		return appendResumeResults(ctx, log, sessionID, st, res)
+		return appendResumeResults(ctx, log, sessionID, st, res, redaction)
 	}
 	return nil
 }
 
 // appendResumeResults appends one result per pending call in call order and
 // advances the state's history version.
-func appendResumeResults(ctx context.Context, log stores.SessionLog, sessionID string, st *runtime.State, res types.ToolResult) error {
+func appendResumeResults(ctx context.Context, log stores.SessionLog, sessionID string, st *runtime.State, res types.ToolResult, redaction redactionBundle) error {
 	if len(st.Pending) == 0 {
 		return nil
 	}
@@ -1077,7 +1120,7 @@ func appendResumeResults(ctx context.Context, log stores.SessionLog, sessionID s
 		res.ID = use.ID
 		msg.Blocks = append(msg.Blocks, res)
 	}
-	ver, err := log.Append(ctx, sessionID, st.HistoryVersion, msg)
+	ver, err := redaction.appendMessages(ctx, log, sessionID, st.HistoryVersion, msg)
 	if err != nil {
 		return err
 	}

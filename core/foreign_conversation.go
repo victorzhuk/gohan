@@ -424,6 +424,9 @@ func NewForeignConversation(stack *Stack, name string, opts ...ConversationOptio
 	for _, opt := range opts {
 		opt(c)
 	}
+	if err := checkResidency(c.tenant, c.effectiveStores(), nil); err != nil {
+		return nil, err
+	}
 	if c.runs == nil {
 		return nil, errConversationRuns
 	}

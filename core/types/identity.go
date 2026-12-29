@@ -22,6 +22,7 @@ const (
 	ScopeSessionWrite   = "session:write"
 	ScopeSessionHold    = "session:hold"
 	ScopeSessionControl = "session:control"
+	ScopeSessionErase   = "session:erase"
 )
 
 // SessionOwner records which principal opened a session.

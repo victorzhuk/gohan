@@ -356,6 +356,7 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		}
 		if idx, ok := s.stores.SessionLog.(stores.SessionIndex); ok {
 			opts = append(opts, WithLifecycleSessions(idx))
+			ctx = withSessionGate(ctx, s.sessionGate(run.SessionID))
 		}
 	}
 	// The restore runs before any tool executes, so it cannot race a tool
@@ -380,6 +381,9 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 	}
 	if app := s.recoveryAppender(run); app != nil {
 		opts = append(opts, WithLifecycleAppender(app))
+	}
+	if redaction := s.flowRedactionBundle(run.Flow); redaction.redactor != nil {
+		opts = append(opts, WithLifecycleRedaction(redaction.redactor, redaction.policy, redaction.maps, run.SessionID))
 	}
 	lc := NewLifecycle(opts...)
 	// A registered native flow re-drives through the governed path built
@@ -659,6 +663,13 @@ func (s *Stack) flowRedaction(flow string) (types.Redactor, types.RedactionPolic
 	return nil, types.RedactionPolicy{}
 }
 
+// flowRedactionBundle binds the flow's resolved redaction seam to the
+// stack's effective map store.
+func (s *Stack) flowRedactionBundle(flow string) redactionBundle {
+	redactor, policy := s.flowRedaction(flow)
+	return redactionBundle{redactor: redactor, policy: policy, maps: s.stores.RedactionMaps}
+}
+
 // terminalRun reports the run's stored state when the store can answer it.
 // A store without a by-id reader cannot verify the transition; the
 // lifecycle's own ordering is trusted.
@@ -771,9 +782,7 @@ func (s *Stack) recoveryAppender(run stores.Run) HistoryAppender {
 	if s.stores.SessionLog == nil {
 		return nil
 	}
-	return AppendFunc(func(ctx context.Context, expected int64, msgs ...types.Message) (int64, error) {
-		return s.stores.SessionLog.Append(ctx, run.SessionID, expected, msgs...)
-	})
+	return s.flowRedactionBundle(run.Flow).appender(s.stores.SessionLog, run.SessionID)
 }
 
 // replayState reconstructs the state a crash left behind: a Resuming run
@@ -799,16 +808,30 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 		// The run continues as the originator before any history append
 		// touches the session.
 		ctx = WithPrincipal(ctx, cp.Originator)
+		if info, ok := types.RunInfoFrom(ctx); ok {
+			info.Principal = cp.Originator
+			info.SessionID = cp.SessionID
+			ctx = types.WithRunInfo(ctx, info)
+		}
 		// A chained checkpoint forwards its decision to the child flow
 		// that owns the ask: replaying it here would settle the parent's
 		// pending call from the raw delivery instead of the child's
 		// outcome. The decoded state and the recorded input stay
 		// untouched for the routing helper in driveRecovered.
 		if cp.Child == "" {
+			// A suspension checkpoint can carry a history version older
+			// than what the session log holds by then, so the replayed
+			// decision appends after the session head the way live resume
+			// does. Without the reconciliation a stale expected version
+			// refuses the append and the run is abandoned with its
+			// recorded decision undelivered.
+			if v := s.sessionVersion(ctx, cp.SessionID); v > st.HistoryVersion {
+				st.HistoryVersion = v
+			}
 			// A Resuming run consumed its token before the lease, so the
 			// recorded input replays even when it is an empty Continue(),
 			// which applies nothing.
-			if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in); aerr != nil {
+			if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in, s.flowRedactionBundle(run.Flow)); aerr != nil {
 				return st, nil, env, in, fmt.Errorf("recover run: %w", aerr)
 			}
 			// The consume that stranded the run is the decision the resume
@@ -907,6 +930,7 @@ func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Con
 	}
 	if in.Approver != nil {
 		childCtx = types.WithApproval(childCtx, types.Approval{Approver: *in.Approver, At: time.Now().UTC()})
+		childCtx = withDecisionApprover(childCtx, *in.Approver)
 	}
 	// The child flow resumes its own run: the recovery context keeps the
 	// caller's cancellation, principal and credential lineage but drops
@@ -934,7 +958,7 @@ func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Con
 			}
 		}
 	}
-	if aerr := appendResumeResults(ctx, s.stores.SessionLog, cp.SessionID, st, res); aerr != nil {
+	if aerr := appendResumeResults(ctx, s.stores.SessionLog, cp.SessionID, st, res, s.flowRedactionBundle(run.Flow)); aerr != nil {
 		return nil, aerr
 	}
 	return nil, nil

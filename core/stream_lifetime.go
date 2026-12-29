@@ -73,6 +73,12 @@ func (c *conversation) detachedDriveCtx(ctx context.Context) context.Context {
 	return det
 }
 
+// lifecycleRedaction returns the redaction wiring the conversation resolved
+// for its flow, over the effective map store.
+func (c *conversation) lifecycleRedaction() redactionBundle {
+	return redactionBundle{redactor: c.redactor, policy: c.redactionPolicy, maps: c.redactionMaps}
+}
+
 // lifecycleOptions lists the options every run lifecycle carries: the runs
 // store and lease, the session, the flow, the approval policy, the tool
 // specs, the session appender, the originator when one is known, and the
@@ -99,9 +105,7 @@ func (c *conversation) lifecycleOptions(ctx context.Context, sessionID string, l
 		// before SteerApplied acknowledges them; without the appender the
 		// signal path fails the step. A shadow run appends to its shadow
 		// session, so the primary history stays untouched.
-		opts = append(opts, WithLifecycleAppender(AppendFunc(func(ctx context.Context, expected int64, msgs ...types.Message) (int64, error) {
-			return c.log.Append(ctx, sessionID, expected, msgs...)
-		})))
+		opts = append(opts, WithLifecycleAppender(c.lifecycleRedaction().appender(c.log, sessionID)))
 		if !c.shadow {
 			if hw, ok := c.log.(SessionControlWriter); ok {
 				opts = append(opts, WithLifecycleHandoffSink(func(ctx context.Context, hc types.HandoffContext) error {
@@ -126,6 +130,9 @@ func (c *conversation) lifecycleOptions(ctx context.Context, sessionID string, l
 	}
 	if c.stack != nil && c.stack.sandboxHandles != nil {
 		opts = append(opts, WithLifecycleSandboxHandles(c.stack.sandboxHandles))
+	}
+	if b := c.lifecycleRedaction(); b.redactor != nil {
+		opts = append(opts, WithLifecycleRedaction(b.redactor, b.policy, b.maps, sessionID))
 	}
 	return c.verifyOptions(opts)
 }
@@ -156,7 +163,7 @@ func (c *conversation) evalHistoryLoader(sessionID string) HistoryLoader {
 // control moves to ControlHandoffRequested, the HandoffContext persists on
 // the session index and the transition lands in the audit trail.
 func (c *conversation) requestHandoff(ctx context.Context, sessionID string, hc types.HandoffContext, hw SessionControlWriter, originator types.Principal, hasOriginator bool) error {
-	if err := hw.SetControl(ctx, sessionID, stores.ControlHandoffRequested); err != nil {
+	if err := c.handoffControl(ctx, sessionID, hw); err != nil {
 		return fmt.Errorf("set control: %w", err)
 	}
 	if idx, ok := c.log.(stores.SessionIndex); ok {

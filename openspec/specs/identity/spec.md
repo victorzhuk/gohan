@@ -121,6 +121,23 @@ The harness `Credential` MUST NOT be exported into a sandbox workspace under any
 
 ## Requirements
 
+### Requirement: Dedicated cross-subject erasure scope
+
+Cross-subject `EraseSubject` MUST require the dedicated `types.ScopeSessionErase` scope (within the subject's tenant). Same-tenant `ScopeSessionRead` MUST NOT authorize destructive erasure of another subject's data. Owner self-erasure within the matching tenant remains permitted.
+
+```go
+const ScopeSessionErase = "session:erase"
+```
+
+#### Scenario: Cross-subject erasure rejects read scope and accepts erase scope
+ID: `identity.erase-requires-dedicated-scope`
+- **WHEN** a non-owner principal in the same tenant calls `EraseSubject` with only `ScopeSessionRead`
+- **THEN** the call fails with `ErrSessionForbidden` and deletes nothing
+- **WHEN** a non-owner principal in the same tenant calls `EraseSubject` with `ScopeSessionErase`
+- **THEN** the erasure proceeds if all other preconditions hold
+- **WHEN** a caller with `ScopeSessionErase` targets a different tenant
+- **THEN** the request fails before any deletion
+
 ### Requirement: Identity
 
 `RunInfo` MUST carry the run's frozen flag values in a `Flags` field of type `runtime.FlagSnapshot` so an in-run reader sees them from `ctx` (the `flags` *Frozen and live flags* requirement); `RunInfoFrom` MUST return them unchanged. The per-tenant notice destination (`streams` *Run notices*) MUST key on the notice's own tenant: `Endpoint` MUST be resolved with `notice.Tenant`, and a delivery MUST NOT consult, fall back to, or default to another tenant's URL or secret.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/stores"
@@ -208,6 +209,131 @@ func TestPermissionGate(t *testing.T) {
 		var ask *AskError
 		if !errors.As(err, &ask) {
 			t.Fatalf("err = %v, want AskError", err)
+		}
+	})
+
+	t.Run("permission.invalid-confidence-asks", func(t *testing.T) {
+		confidences := []struct {
+			name  string
+			value float64
+			// DenyVerdict marks a negative-confidence deny that must ask
+			// rather than deny.
+			verdict Verdict
+		}{
+			{name: "NaN", value: math.NaN()},
+			{name: "+Inf", value: math.Inf(1)},
+			{name: "-Inf", value: math.Inf(-1)},
+			{name: "below zero", value: -0.1},
+			{name: "above one", value: 1.5},
+			{name: "below zero Deny", value: -0.1, verdict: DenyVerdict},
+		}
+		for _, tc := range confidences {
+			decider := decideFunc(func(context.Context, *ToolInvocation) (types.Decision[Verdict], error) {
+				return types.Decision[Verdict]{Value: tc.verdict, Confidence: tc.value}, nil
+			})
+			gate := Gate(decider,
+				MinConfidence(0),
+				WithSpecLookup(gateSpec(read)),
+				WithRunInfo(gateRun("op")),
+			)
+			_, err := gate(func(context.Context, types.ToolUse) (types.ToolResult, error) {
+				t.Fatalf("confidence %s allowed the tool to run", tc.name)
+				return types.ToolResult{}, nil
+			})(ctx, types.ToolUse{ID: "c8", Name: "search"})
+			if !errors.Is(err, ErrApprovalRequired) {
+				t.Fatalf("confidence %s: err = %v, want %v", tc.name, err, ErrApprovalRequired)
+			}
+		}
+
+		thresholds := []struct {
+			name  string
+			value float64
+		}{
+			{"NaN", math.NaN()},
+			{"+Inf", math.Inf(1)},
+			{"-Inf", math.Inf(-1)},
+			{"below zero", -0.1},
+			{"above one", 1.5},
+		}
+		for _, tc := range thresholds {
+			witnesses := []struct {
+				name       string
+				confidence float64
+				wantAllow  bool
+			}{
+				{name: "0.5", confidence: 0.5},
+				{name: "just below one", confidence: math.Nextafter(1, 0)},
+				{name: "at one", confidence: 1, wantAllow: true},
+			}
+			for _, wc := range witnesses {
+				decider := decideFunc(func(context.Context, *ToolInvocation) (types.Decision[Verdict], error) {
+					return types.Decision[Verdict]{Value: Allow, Confidence: wc.confidence}, nil
+				})
+				gate := Gate(decider,
+					MinConfidence(tc.value),
+					WithSpecLookup(gateSpec(read)),
+					WithRunInfo(gateRun("op")),
+				)
+				ran := false
+				_, err := gate(func(context.Context, types.ToolUse) (types.ToolResult, error) {
+					ran = true
+					return types.ToolResult{Outcome: types.Succeeded}, nil
+				})(ctx, types.ToolUse{ID: "c9", Name: "search"})
+				if wc.wantAllow {
+					if err != nil || !ran {
+						t.Fatalf("threshold %s confidence %s: err = %v, ran = %v, want allow", tc.name, wc.name, err, ran)
+					}
+					continue
+				}
+				if ran {
+					t.Fatalf("threshold %s confidence %s allowed the tool to run", tc.name, wc.name)
+				}
+				if !errors.Is(err, ErrApprovalRequired) {
+					t.Fatalf("threshold %s confidence %s: err = %v, want %v", tc.name, wc.name, err, ErrApprovalRequired)
+				}
+			}
+		}
+	})
+
+	t.Run("permission.decider-error-beats-grant", func(t *testing.T) {
+		grant := func(context.Context, *ToolInvocation) bool { return true }
+		healthy := Gate(decideFunc(func(context.Context, *ToolInvocation) (types.Decision[Verdict], error) {
+			return types.Decision[Verdict]{Value: Ask, Confidence: 1}, nil
+		}),
+			WithGrantCheck(grant),
+			WithSpecLookup(gateSpec(read)),
+			WithRunInfo(gateRun("op")),
+		)
+		ran := false
+		res, err := healthy(func(context.Context, types.ToolUse) (types.ToolResult, error) {
+			ran = true
+			return types.ToolResult{Outcome: types.Succeeded}, nil
+		})(ctx, types.ToolUse{ID: "c10", Name: "search"})
+		if err != nil {
+			t.Fatalf("healthy ask under grant returned error: %v", err)
+		}
+		if !ran || res.Outcome != types.Succeeded {
+			t.Fatalf("healthy ask under grant: ran = %v, Outcome = %v, want allowed", ran, res.Outcome)
+		}
+
+		decider := decideFunc(func(context.Context, *ToolInvocation) (types.Decision[Verdict], error) {
+			return types.Decision[Verdict]{}, errors.New("decider offline")
+		})
+		gate := Gate(decider,
+			WithGrantCheck(grant),
+			WithSpecLookup(gateSpec(read)),
+			WithRunInfo(gateRun("op")),
+		)
+		_, err = gate(func(context.Context, types.ToolUse) (types.ToolResult, error) {
+			t.Fatal("decider error allowed the call under a standing grant")
+			return types.ToolResult{}, nil
+		})(ctx, types.ToolUse{ID: "c11", Name: "search"})
+		var ask *AskError
+		if !errors.As(err, &ask) {
+			t.Fatalf("err = %v, want AskError", err)
+		}
+		if !errors.Is(err, ErrApprovalRequired) {
+			t.Fatalf("err = %v, want %v in chain", err, ErrApprovalRequired)
 		}
 	})
 }

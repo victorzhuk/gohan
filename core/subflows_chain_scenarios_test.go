@@ -63,9 +63,12 @@ func (m *chainModel) Generate(_ context.Context, req types.ModelRequest) iter.Se
 // effect before the first execution, so a call without a recorded approval
 // parks the run and an approved replay completes it.
 type chainLeafTool struct {
-	mu      sync.Mutex
-	asks    []string
-	budgets []types.RunBudget
+	mu          sync.Mutex
+	asks        []string
+	budgets     []types.RunBudget
+	principals  []types.Principal
+	credentials []string
+	approvers   []string
 }
 
 func (l *chainLeafTool) Spec() types.ToolSpec {
@@ -81,6 +84,15 @@ func (l *chainLeafTool) Call(ctx context.Context, args jsontext.Value) (types.To
 	l.asks = append(l.asks, in.Ask)
 	if b, ok := types.RunBudgetFrom(ctx); ok {
 		l.budgets = append(l.budgets, b)
+	}
+	if p, ok := types.PrincipalFrom(ctx); ok {
+		l.principals = append(l.principals, p)
+	}
+	if c, ok := CredentialFrom(ctx); ok {
+		l.credentials = append(l.credentials, c.Token)
+	}
+	if a, ok := types.ApprovalFrom(ctx); ok {
+		l.approvers = append(l.approvers, a.Approver.Subject)
 	}
 	l.mu.Unlock()
 	if _, ok := types.ApprovalFrom(ctx); !ok {
@@ -102,15 +114,25 @@ type chainFlow struct {
 	stack  *Stack
 	spec   string
 	adopt  bool
+	policy permission.ApprovalPolicySource
+	creds  types.CredentialSource
 	sessID atomic.Int64
 }
 
 func (f *chainFlow) newConv() (Conversation, error) {
-	return NewNativeConversation(f.stack, f.spec,
+	pol := f.policy
+	if pol == nil {
+		pol = nrrAllowPolicy{}
+	}
+	opts := []ConversationOption{
 		WithConversationRuns(f.stack.stores.Runs),
 		WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
-		WithConversationApprovalPolicy(nrrAllowPolicy{}),
-	)
+		WithConversationApprovalPolicy(pol),
+	}
+	if f.creds != nil {
+		opts = append(opts, WithConversationCredentialSource(f.creds))
+	}
+	return NewNativeConversation(f.stack, f.spec, opts...)
 }
 
 func (f *chainFlow) nextSession() string {
@@ -196,6 +218,8 @@ type chainHarness struct {
 	leafFlow *chainFlow
 	midFlow  *chainFlow
 	rootFlow *chainFlow
+	policy   permission.ApprovalPolicySource
+	creds    types.CredentialSource
 }
 
 // chainHarnessOpts tunes one fixture build: the root level's limits, the
@@ -211,6 +235,8 @@ type chainHarnessOpts struct {
 	adopt       bool
 	singleAsk   bool
 	outerOpts   []Option
+	policy      permission.ApprovalPolicySource
+	creds       types.CredentialSource
 }
 
 func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *chainHarness {
@@ -219,7 +245,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 	for _, opt := range opts {
 		opt(&o)
 	}
-	h := &chainHarness{leaf: &chainLeafTool{}}
+	h := &chainHarness{leaf: &chainLeafTool{}, policy: o.policy, creds: o.creds}
 	var runs stores.Runs = stores.NewMemoryRuns(
 		stores.WithMemoryRunClock(time.Now),
 		stores.WithMemoryRunInfo(types.RunInfoFrom),
@@ -252,8 +278,8 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 	}
 	// The flows bind their conversation stack after Build: the sub-flow
 	// tools exist before the native definitions resolve.
-	h.leafFlow = &chainFlow{spec: "leaf", adopt: o.adopt}
-	h.midFlow = &chainFlow{spec: "mid", adopt: o.adopt}
+	h.leafFlow = &chainFlow{spec: "leaf", adopt: o.adopt, policy: o.policy, creds: o.creds}
+	h.midFlow = &chainFlow{spec: "mid", adopt: o.adopt, policy: o.policy, creds: o.creds}
 	leafOpts := []SubflowOption{WithDescription("leaf flow"), WithChildEffect(types.ReadOnly)}
 	if o.childLimits != nil {
 		leafOpts = append(leafOpts, WithChildLimits(*o.childLimits))
@@ -311,7 +337,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 				Assemble: chainAssemble,
 			}
 		}
-		h.rootFlow = &chainFlow{spec: "root", adopt: o.adopt}
+		h.rootFlow = &chainFlow{spec: "root", adopt: o.adopt, policy: o.policy, creds: o.creds}
 	}
 
 	if o.adopt {
@@ -389,11 +415,19 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 
 func (h *chainHarness) conv(t *testing.T, spec string) Conversation {
 	t.Helper()
-	conv, err := NewNativeConversation(h.convStack(), spec,
+	pol := h.policy
+	if pol == nil {
+		pol = nrrAllowPolicy{}
+	}
+	opts := []ConversationOption{
 		WithConversationRuns(h.stores.Runs),
 		WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
-		WithConversationApprovalPolicy(nrrAllowPolicy{}),
-	)
+		WithConversationApprovalPolicy(pol),
+	}
+	if h.creds != nil {
+		opts = append(opts, WithConversationCredentialSource(h.creds))
+	}
+	conv, err := NewNativeConversation(h.convStack(), spec, opts...)
 	if err != nil {
 		t.Fatalf("new %s conversation: %v", spec, err)
 	}
@@ -483,6 +517,21 @@ func (h *chainHarness) mustRefuseConsumed(t *testing.T, spec string, tok ResumeT
 	if !observed {
 		t.Fatalf("resume of consumed token %s succeeded: token was accepted instead of refused with ErrTokenConsumed", tok)
 	}
+}
+
+type chainApprovalPolicy struct {
+	scope    string
+	separate bool
+}
+
+func (p chainApprovalPolicy) ApprovalPolicy(context.Context, types.RiskTier, string, bool) (permission.ApprovalPolicy, error) {
+	return permission.ApprovalPolicy{Scope: p.scope, Quorum: 1, SeparateFromOriginator: p.separate}, nil
+}
+
+type chainCredentials struct{}
+
+func (chainCredentials) Credentials(_ context.Context, p types.Principal) (types.Credential, error) {
+	return types.Credential{Token: "cred-" + p.Subject}, nil
 }
 
 func TestSubflowsChain(t *testing.T) {
@@ -642,5 +691,121 @@ func TestSubflowsChain(t *testing.T) {
 				t.Fatalf("resumed leaf budget = %+v, want %+v", b, want)
 			}
 		}
+	})
+
+	t.Run("flow.chained-resume-keeps-approver", func(t *testing.T) {
+		policy := chainApprovalPolicy{scope: "approve:tool", separate: true}
+		checkLeaf := func(h *chainHarness, leafSession string, wantApprover types.Principal) {
+			t.Helper()
+			if ran := h.leaf.ran(); !slices.Equal(ran, []string{"book"}) {
+				t.Fatalf("leaf executions = %v, want [book]", ran)
+			}
+			h.leaf.mu.Lock()
+			principals := append([]types.Principal(nil), h.leaf.principals...)
+			credentials := append([]string(nil), h.leaf.credentials...)
+			approvers := append([]string(nil), h.leaf.approvers...)
+			h.leaf.mu.Unlock()
+			if len(principals) != 1 || !reflect.DeepEqual(principals[0], nrrOwner) {
+				t.Fatalf("leaf principals = %+v, want the originator %+v", principals, nrrOwner)
+			}
+			if len(credentials) != 1 || credentials[0] != "cred-"+nrrOwner.Subject {
+				t.Fatalf("leaf credentials = %v, want cred-%s", credentials, nrrOwner.Subject)
+			}
+			if len(approvers) != 1 || approvers[0] != wantApprover.Subject {
+				t.Fatalf("leaf approvers = %v, want [%s]", approvers, wantApprover.Subject)
+			}
+			hst, err := h.stores.SessionLog.Load(types.WithPrincipal(context.Background(), nrrOwner), leafSession)
+			if err != nil {
+				t.Fatalf("load leaf session %s: %v", leafSession, err)
+			}
+			receipts := 0
+			for _, msg := range hst.Messages {
+				raw, ok := msg.Meta[ApprovalReceiptKey]
+				if !ok {
+					continue
+				}
+				rc, err := decodeReceipt(raw)
+				if err != nil {
+					t.Fatalf("decode receipt: %v", err)
+				}
+				receipts++
+				if len(rc.Approvers) != 1 || rc.Approvers[0].Subject != wantApprover.Subject {
+					t.Fatalf("receipt approvers = %+v, want [%s]", rc.Approvers, wantApprover.Subject)
+				}
+			}
+			if receipts != 1 {
+				t.Fatalf("child session carries %d approval receipts, want 1", receipts)
+			}
+		}
+		h := newChainHarness(t, 1, func(o *chainHarnessOpts) {
+			o.policy = policy
+			o.creds = chainCredentials{}
+		})
+		_, err := h.midFlow.Invoke(ctx, chainReq{Ask: "book"})
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) {
+			t.Fatalf("invoke err = %v, want SuspendError", err)
+		}
+		leafToken := h.peek(t, susp.Token).Child
+		if leafToken == "" {
+			t.Fatal("parent checkpoint carries no child token")
+		}
+		leafSession := h.peek(t, leafToken).SessionID
+		approver := types.Principal{
+			Tenant:  nrrOwner.Tenant,
+			Subject: "reviewer",
+			Scopes:  []string{types.ScopeSessionRead, types.ScopeSessionWrite, "approve:tool"},
+		}
+		approverCtx := types.WithPrincipal(context.Background(), approver)
+		out, rSusp, done := chainStream(t, h.conv(t, "mid").Resume(approverCtx, susp.Token, Approve()))
+		if rSusp != nil {
+			t.Fatalf("resume surfaced a suspension with token %s", rSusp.Token)
+		}
+		if !done {
+			t.Fatal("resume ended without Done")
+		}
+		if out != "mid done" {
+			t.Fatalf("mid out = %q, want mid done", out)
+		}
+		checkLeaf(h, leafSession, approver)
+
+		// Crash window: the parent decision was recorded with its own
+		// approver, then the resume lease never landed. Recovery forwards
+		// that recorded approver to the child while the leaf still runs
+		// under the originator identity and records one receipt.
+		recordedApprover := types.Principal{
+			Tenant:  nrrOwner.Tenant,
+			Subject: "recovery-reviewer",
+			Scopes:  []string{types.ScopeSessionRead, types.ScopeSessionWrite, "approve:tool"},
+		}
+		rh := newChainHarness(t, 1, func(o *chainHarnessOpts) {
+			o.policy = policy
+			o.creds = chainCredentials{}
+		})
+		_, err = rh.midFlow.Invoke(ctx, chainReq{Ask: "book"})
+		var rsusp *types.SuspendError
+		if !errors.As(err, &rsusp) {
+			t.Fatalf("recovery invoke err = %v, want SuspendError", err)
+		}
+		parentCp := rh.peek(t, rsusp.Token)
+		if parentCp.Child == "" {
+			t.Fatal("recovered parent checkpoint carries no child token")
+		}
+		if parentCp.RunID == "" {
+			t.Fatal("recovered parent checkpoint carries no run id")
+		}
+		recLeafSession := rh.peek(t, parentCp.Child).SessionID
+		in := Approve()
+		in.Approver = &recordedApprover
+		if _, err := rh.stores.Checkpoints.Consume(context.Background(), rsusp.Token, in); err != nil {
+			t.Fatalf("record parent decision: %v", err)
+		}
+		if err := rh.convStack().Recover(context.Background(), 5); err != nil {
+			t.Fatalf("recover recorded parent decision: %v", err)
+		}
+		if row := rh.runRow(t, parentCp.RunID); row.State != stores.Finished {
+			t.Fatalf("recovered parent run state = %v, want Finished", row.State)
+		}
+		checkLeaf(rh, recLeafSession, recordedApprover)
 	})
 }

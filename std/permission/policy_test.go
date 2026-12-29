@@ -34,6 +34,25 @@ func TestApprovalPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("permission.separation-all-tiers", func(t *testing.T) {
+		for _, tier := range []types.RiskTier{types.RiskLow, types.RiskMedium, types.RiskHigh} {
+			p := corepermission.ApprovalPolicy{Scope: "approve:deploy", SeparateFromOriginator: true}
+			ev := NewEvaluator(p, tier, "owner", "requester")
+			err := ev.Approve(types.Principal{Subject: "requester", Scopes: []string{"approve:deploy"}})
+			if !errors.Is(err, corepermission.ErrApproverNotEligible) {
+				t.Fatalf("tier %v: originator approval: got %v, want ErrApproverNotEligible", tier, err)
+			}
+			if err := ev.Approve(types.Principal{Subject: "other", Scopes: []string{"approve:deploy"}}); err != nil {
+				t.Fatalf("tier %v: separate approver refused: %v", tier, err)
+			}
+			emptyOriginator := NewEvaluator(p, tier, "owner", "")
+			err = emptyOriginator.Approve(types.Principal{Subject: "", Scopes: []string{"approve:deploy"}})
+			if !errors.Is(err, corepermission.ErrApproverNotEligible) {
+				t.Fatalf("tier %v: empty originator and approver: got %v, want ErrApproverNotEligible", tier, err)
+			}
+		}
+	})
+
 	t.Run("permission.quorum-two-approvers", func(t *testing.T) {
 		p := TierPolicy(types.RiskHigh, "deploy", true)
 		if p.Quorum != 2 {
@@ -63,6 +82,18 @@ func TestApprovalPolicy(t *testing.T) {
 			t.Fatal("two distinct approvals must satisfy quorum 2")
 		}
 	})
+}
+
+func TestEvaluatorOwnerFallbackRequiresNonEmptySubjects(t *testing.T) {
+	p := TierPolicy(types.RiskMedium, "deploy", false)
+	emptyOwner := NewEvaluator(p, types.RiskMedium, "", "op")
+	if err := emptyOwner.Approve(types.Principal{Subject: ""}); !errors.Is(err, corepermission.ErrApproverNotEligible) {
+		t.Fatalf("empty owner and subject: got %v, want ErrApproverNotEligible", err)
+	}
+	owner := NewEvaluator(p, types.RiskMedium, "owner", "op")
+	if err := owner.Approve(types.Principal{Subject: ""}); !errors.Is(err, corepermission.ErrApproverNotEligible) {
+		t.Fatalf("empty approver subject: got %v, want ErrApproverNotEligible", err)
+	}
 }
 
 func TestConcurrentApprovalsMeetQuorum(t *testing.T) {

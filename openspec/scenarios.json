@@ -1,4 +1,84 @@
 {
+  "permission.invalid-confidence-asks": {
+    "capability": "permission",
+    "origin": "ADR-0253",
+    "title": "invalid confidence asks instead of allowing"
+  },
+  "permission.decider-error-beats-grant": {
+    "capability": "permission",
+    "origin": "ADR-0253",
+    "title": "decider error beats standing grant"
+  },
+  "permission.separation-all-tiers": {
+    "capability": "permission",
+    "origin": "ADR-0253",
+    "title": "separation applies across all risk tiers"
+  },
+  "suspension.continue-cannot-approve": {
+    "capability": "suspension",
+    "origin": "ADR-0253",
+    "title": "Continue cannot approve a human-approval token"
+  },
+  "flow.chained-resume-keeps-approver": {
+    "capability": "flow",
+    "origin": "ADR-0253",
+    "title": "chained resume keeps the verified approver"
+  },
+  "flow.idempotency-replay-authorized": {
+    "capability": "flow",
+    "origin": "ADR-0253",
+    "title": "idempotency replay authorizes session ownership"
+  },
+  "flow.duplicate-tool-rejected": {
+    "capability": "flow",
+    "origin": "ADR-0253",
+    "title": "duplicate added tool names are rejected"
+  },
+  "flow.takeover-fences-admission": {
+    "capability": "flow",
+    "origin": "ADR-0253",
+    "title": "takeover fences lease admission"
+  },
+  "flow.handoff-conditional-control": {
+    "capability": "flow",
+    "origin": "ADR-0253",
+    "title": "model handoff cannot overwrite human control"
+  },
+  "flow.preempted-respects-human-control": {
+    "capability": "flow",
+    "origin": "ADR-0253",
+    "title": "preempted recovery respects human control"
+  },
+  "identity.erase-requires-dedicated-scope": {
+    "capability": "identity",
+    "origin": "ADR-0253",
+    "title": "cross-subject erasure requires erase scope"
+  },
+  "redaction.erasure-preflights-all-stores": {
+    "capability": "redaction",
+    "origin": "ADR-0253",
+    "title": "an absent store eraser refuses before deleting sessions"
+  },
+  "redaction.erasure-generation-fenced": {
+    "capability": "redaction",
+    "origin": "ADR-0253",
+    "title": "stale completion leaves recreated session erasure pending"
+  },
+  "stores.fenced-control-and-erasure-optional": {
+    "capability": "stores",
+    "origin": "ADR-0253",
+    "title": "optional seams preserve frozen port method sets"
+  },
+  "redaction.native-history-and-checkpoint": {
+    "capability": "redaction",
+    "origin": "ADR-0253",
+    "title": "native history and checkpoints apply configured redaction"
+  },
+  "redaction.residency-checks-all-stores": {
+    "capability": "redaction",
+    "origin": "ADR-0253",
+    "title": "residency checks cover all data-bearing stores"
+  },
   "model.openai-negative-usage-estimated": {
     "capability": "model",
     "origin": "ADR-0251",

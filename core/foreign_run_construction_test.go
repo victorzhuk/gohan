@@ -290,7 +290,7 @@ func TestForeignRunConstruction(t *testing.T) {
 			t.Fatal("Send: no Suspended token")
 		}
 		ctx := types.WithPrincipal(context.Background(), authOp)
-		for ev, err := range conv.Resume(ctx, token, Continue()) {
+		for ev, err := range conv.Resume(ctx, token, Approve()) {
 			if err != nil {
 				t.Fatalf("Resume: %v", err)
 			}

@@ -99,7 +99,7 @@ type RedactionMapBatchEraser interface {
 }
 ```
 
-The built-in session logs record removed session IDs and their history blob references until the driver completes their ID-keyed erasure. The built-in run stores record each removed run ID under its session when subject erasure removes the run. PostgreSQL records the ID in the statement that removes the run. `EraseSessions` reports a recorded run ID again while its session is named. After the event log releases the IDs, the driver completes the run record with exactly the IDs that call received. If no event eraser is wired, the driver completes the run record without event erasure. A later captured run ID remains pending. The session log completes its record after the remaining ID-keyed stores succeed. Session completion is keyed by session ID, so a recreated session's newer pending record can be cleared by an earlier call.
+The built-in session logs record removed session IDs and their history blob references until the driver completes their ID-keyed erasure. The built-in run stores record each removed run ID under its session when subject erasure removes the run. PostgreSQL records the ID in the statement that removes the run. `EraseSessions` reports a recorded run ID again while its session is named. After the event log releases the IDs, the driver completes the run record with exactly the IDs that call received. If no event log is wired, the driver completes the run record without event erasure. A later captured run ID remains pending. The session log completes its record after the remaining ID-keyed stores succeed. With generation-aware ports, a stale completion cannot clear a recreated session's pending record. Otherwise the driver serializes erasure on the same Stack.
 
 A session log that cascades subject erasure uses `SessionErasureDependent` for sessions named in `Deleted`. It uses `DeleteSessionDependents` for other removed sessions and for ordinary delete or purge. A retry receives unfinished IDs again. `BlobRefs` includes removed sessions of every kind, including archived sessions. A session log without `ErasureCompleter` keeps no session record. A run store without `RunErasureCompleter` keeps no run record. A dependent without `SessionErasureDependent` follows the ordinary cascade. A redaction-map store without `RedactionMapBatchEraser` is erased one session at a time.
 
@@ -116,6 +116,38 @@ Detection is layered: `std/redact` ships rules with checksums (cards, IBANs, pho
 `Redactor` and the policy it takes are declared in `core` and implemented by `std/redact`: a flow registers one through `WithRedactor`, the harness applies it at the four placements above, and `core` never imports a redaction implementation. The `RedactionMap` is persisted through `Stores.RedactionMaps` (`stores`), retained independently of checkpoints and journal entries and keyed by tenant and session, so a resumed run reads the map back before it releases output and an erasure request finds it without scanning run state. The tenant key source is the one exception: `redact.KeySource` is declared in `std/redact`, because only the redactor consumes it (ADR-0220).
 
 ## Requirements
+
+### Requirement: Erasure preflight completeness and generation fencing
+
+`EraseSubject` MUST verify erasure support on every configured store from which it deletes data before deleting any session record. It MUST retain pending retry records until all required deletions succeed. When both generation-aware interfaces are present, completion MUST leave pending records from other generations intact, including records for a recreated session ID. The legacy fallback MUST serialize erasure calls on the same Stack.
+
+```go
+var ErrErasureUnsupported = errors.New("gohan: store cannot erase subject data")
+```
+
+#### Scenario: Absent store eraser refuses before deleting sessions
+ID: `redaction.erasure-preflights-all-stores`
+- **WHEN** a configured deletion target lacks erasure support during `EraseSubject`
+- **THEN** `EraseSubject` returns an error before removing any session record
+
+#### Scenario: Stale completion leaves recreated session erasure pending
+ID: `redaction.erasure-generation-fenced`
+- **WHEN** a generation-aware session log erases a session, then erases a recreated session with the same ID before the first erasure completes
+- **THEN** completing the first generation does not clear the second generation's pending erasure record
+
+### Requirement: Native history redaction and complete residency validation
+
+Native durable history appends and suspension checkpoints MUST apply the configured redaction policy before persistence. `checkResidency` MUST validate `EventLog`, `OutputStore`, `Notes`, `Feedback`, `Audit`, and conversation-level store overrides.
+
+#### Scenario: Native history and checkpoints apply configured redaction
+ID: `redaction.native-history-and-checkpoint`
+- **WHEN** a native conversation with redaction configured persists model replies, tool results, or a suspension checkpoint
+- **THEN** raw matched PII does not reach `SessionLog` or `Checkpoints`
+
+#### Scenario: Residency checks cover all data-bearing stores
+ID: `redaction.residency-checks-all-stores`
+- **WHEN** a residency-bound build wires a mismatched or regionless `EventLog`, `OutputStore`, `Notes`, `Feedback`, or `Audit` store (or conversation override)
+- **THEN** build or conversation construction fails with a residency error
 
 ### Requirement: Redaction, erasure, residency
 

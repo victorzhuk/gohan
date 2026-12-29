@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"errors"
+	stdruntime "runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -78,6 +79,17 @@ func (l *takeoverLog) controlSets() []stores.SessionControl {
 	return append([]stores.SessionControl(nil), l.sets...)
 }
 
+func (l *takeoverLog) SetControlIf(_ context.Context, _ string, from, to stores.SessionControl) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.control != from {
+		return false, nil
+	}
+	l.control = to
+	l.sets = append(l.sets, to)
+	return true, nil
+}
+
 // takeoverExpirer records the tokens takeover resolved.
 type takeoverExpirer struct {
 	mu     sync.Mutex
@@ -126,16 +138,123 @@ type takeoverFixture struct {
 	audit   *stores.MemoryAuditLog
 }
 
-func takeoverSetup(t *testing.T, rt *takeoverRT, log *takeoverLog) *takeoverFixture {
-	t.Helper()
-	runs := stores.NewMemoryRuns(
+func newTakeoverMemoryRuns() *stores.MemoryRuns {
+	return stores.NewMemoryRuns(
 		stores.WithMemoryRunClock(time.Now),
 		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
 			p, ok := types.PrincipalFrom(ctx)
 			return types.RunInfo{Principal: p}, ok
 		}),
 	)
-	return takeoverSetupWithRuns(t, rt, log, runs)
+}
+
+func takeoverSetup(t *testing.T, rt *takeoverRT, log *takeoverLog) *takeoverFixture {
+	t.Helper()
+	return takeoverSetupWithRuns(t, rt, log, newTakeoverMemoryRuns())
+}
+
+// leaseCountingRuns counts every lease a runs store mints, so a fencing
+// assertion can prove a refused admission acquired none.
+type leaseCountingRuns struct {
+	*stores.MemoryRuns
+	mu        sync.Mutex
+	count     int
+	signalled chan struct{}
+	sigOnce   sync.Once
+}
+
+func (r *leaseCountingRuns) Signal(ctx context.Context, runID string, sig stores.Signal) error {
+	if r.signalled != nil {
+		r.sigOnce.Do(func() { close(r.signalled) })
+	}
+	return r.MemoryRuns.Signal(ctx, runID, sig)
+}
+
+func (r *leaseCountingRuns) minted() {
+	r.mu.Lock()
+	r.count++
+	r.mu.Unlock()
+}
+
+func (r *leaseCountingRuns) Start(ctx context.Context, run stores.Run, ttl time.Duration) (stores.Lease, error) {
+	l, err := r.MemoryRuns.Start(ctx, run, ttl)
+	if err == nil {
+		r.minted()
+	}
+	return l, err
+}
+
+func (r *leaseCountingRuns) Resuming(ctx context.Context, runID string, ttl time.Duration) (stores.Lease, error) {
+	l, err := r.MemoryRuns.Resuming(ctx, runID, ttl)
+	if err == nil {
+		r.minted()
+	}
+	return l, err
+}
+
+func (r *leaseCountingRuns) ResumingCheckpoint(ctx context.Context, runID string, token types.ResumeToken, ttl time.Duration) (stores.Lease, error) {
+	l, err := r.MemoryRuns.ResumingCheckpoint(ctx, runID, token, ttl)
+	if err == nil {
+		r.minted()
+	}
+	return l, err
+}
+
+func (r *leaseCountingRuns) leases() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.count
+}
+
+// blockingControlLog pauses the first control read after it returns the
+// stored state, so a takeover can be coordinated against the window
+// between that read and lease admission.
+type blockingControlLog struct {
+	*takeoverLog
+	once      sync.Once
+	entered   chan struct{}
+	release   chan struct{}
+	checkOnce sync.Once
+	checked   chan struct{}
+}
+
+func (l *blockingControlLog) Control(ctx context.Context, sessionID string) (stores.SessionControl, error) {
+	c, err := l.takeoverLog.Control(ctx, sessionID)
+	l.once.Do(func() {
+		close(l.entered)
+		<-l.release
+	})
+	return c, err
+}
+
+func (l *blockingControlLog) Owner(ctx context.Context, sessionID string) (types.SessionOwner, error) {
+	if l.checked != nil {
+		l.checkOnce.Do(func() { close(l.checked) })
+	}
+	return l.takeoverLog.Owner(ctx, sessionID)
+}
+
+// noFinderView exposes a runs store without SessionRunFinder, so a
+// sibling handle must resolve the live run through the stack registry.
+type noFinderView struct {
+	stores.Runs
+	stores.SessionLeaseProbe
+	stores.SessionLeaseHolder
+	mu      sync.Mutex
+	signals []cancelSignalRecord
+}
+
+func (v *noFinderView) Signal(ctx context.Context, runID string, sig stores.Signal) error {
+	v.mu.Lock()
+	v.signals = append(v.signals, cancelSignalRecord{runID: runID, kind: sig.Kind})
+	v.mu.Unlock()
+	return v.Runs.Signal(ctx, runID, sig)
+}
+
+func (v *noFinderView) cancelSignals() []cancelSignalRecord {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]cancelSignalRecord(nil), v.signals...)
 }
 
 // takeoverSetupWithRuns binds a caller-supplied runs store, so the lease
@@ -756,6 +875,485 @@ func TestTakeOverSeamBeforeLookup(t *testing.T) {
 	if n := counting.loadCount(); n != 0 {
 		t.Fatalf("loads before refusal = %d, want 0", n)
 	}
+}
+
+// fenceLog blocks the human control write until the test releases it, so
+// admissions can be ordered after the transition while TakeOver still
+// holds the session gate.
+type fenceLog struct {
+	*takeoverLog
+	written chan struct{}
+	release chan struct{}
+}
+
+func (l *fenceLog) SetControl(ctx context.Context, sessionID string, c stores.SessionControl) error {
+	if err := l.takeoverLog.SetControl(ctx, sessionID, c); err != nil {
+		return err
+	}
+	if c == stores.ControlHuman && l.written != nil {
+		close(l.written)
+		<-l.release
+	}
+	return nil
+}
+
+// sequenceControlLog answers successive control reads from controls and
+// reports ControlAgent once they run out, so a Resume can pass its early
+// check and see human control on the gated recheck.
+type sequenceControlLog struct {
+	stores.SessionLog
+	mu       sync.Mutex
+	controls []stores.SessionControl
+}
+
+func (l *sequenceControlLog) Control(context.Context, string) (stores.SessionControl, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.controls) == 0 {
+		return stores.ControlAgent, nil
+	}
+	c := l.controls[0]
+	l.controls = l.controls[1:]
+	return c, nil
+}
+
+// fallbackControlLog exposes only the plain control read and write of a
+// memory log, so the handoff fallback path runs.
+type fallbackControlLog struct {
+	stores.SessionLog
+	mu      sync.Mutex
+	control stores.SessionControl
+	sets    []stores.SessionControl
+}
+
+func (l *fallbackControlLog) Control(context.Context, string) (stores.SessionControl, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.control, nil
+}
+
+func (l *fallbackControlLog) SetControl(_ context.Context, _ string, c stores.SessionControl) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.control = c
+	l.sets = append(l.sets, c)
+	return nil
+}
+
+// blockingFallbackLog pauses the legacy handoff control read while the
+// session gate is held, so a takeover can be coordinated against the
+// read/write window on a log without the conditional write port.
+type blockingFallbackLog struct {
+	*fallbackControlLog
+	once      sync.Once
+	entered   chan struct{}
+	release   chan struct{}
+	checkOnce sync.Once
+	checked   chan struct{}
+}
+
+func (l *blockingFallbackLog) Control(ctx context.Context, sessionID string) (stores.SessionControl, error) {
+	c, err := l.fallbackControlLog.Control(ctx, sessionID)
+	l.once.Do(func() {
+		close(l.entered)
+		<-l.release
+	})
+	return c, err
+}
+
+func (l *blockingFallbackLog) Load(ctx context.Context, sessionID string) (stores.History, error) {
+	if l.checked != nil {
+		l.checkOnce.Do(func() { close(l.checked) })
+	}
+	return l.fallbackControlLog.Load(ctx, sessionID)
+}
+
+// TestTakeOverFencing pins control fencing: admission ordered after a
+// human transition starts no work, model handoff never overwrites human
+// control, and preempted recovery respects human control.
+func TestTakeOverFencing(t *testing.T) {
+	t.Run("flow.takeover-fences-admission", func(t *testing.T) {
+		sid := "sess-t"
+		synctest.Test(t, func(t *testing.T) {
+			// Admission ordered after the human transition reads ControlHuman
+			// and mints no lease.
+			rt := &takeoverRT{}
+			log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			counted := &leaseCountingRuns{MemoryRuns: newTakeoverMemoryRuns()}
+			f := takeoverSetupWithRuns(t, rt, log, counted)
+			fence := &fenceLog{takeoverLog: log, written: make(chan struct{}), release: make(chan struct{})}
+			f.conv.log = fence
+			seedSession(t, f, sid)
+			ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+			taken := make(chan error, 1)
+			go func() { taken <- f.conv.TakeOver(ctx, sid, "", takeoverOperator) }()
+			<-fence.written
+
+			sendDone := make(chan streamResult, 1)
+			go func() { sendDone <- collectStream(f.conv.Send(ctx, sid, userMsg("late"))) }()
+			contDone := make(chan streamResult, 1)
+			go func() { contDone <- collectStream(f.conv.Continue(ctx, sid)) }()
+			close(fence.release)
+
+			if err := <-taken; err != nil {
+				t.Fatalf("TakeOver: %v", err)
+			}
+			res := <-sendDone
+			if res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+			assertDoneReason(t, res, types.StopHandedOff)
+			if cres := <-contDone; !errors.Is(cres.err, types.ErrSessionHandedOff) {
+				t.Fatalf("Continue = %v, want ErrSessionHandedOff", cres.err)
+			}
+			if n := rt.modelCalls(); n != 0 {
+				t.Fatalf("model calls = %d, want 0", n)
+			}
+			if got := counted.leases(); got != 0 {
+				t.Fatalf("leases after human control = %d, want 0", got)
+			}
+			if counted.SessionLeaseActive(ctx, sid) {
+				t.Fatal("admission after human control acquired a lease")
+			}
+			if ctrl, _ := log.Control(ctx, sid); ctrl != stores.ControlHuman {
+				t.Fatalf("control = %v, want ControlHuman", ctrl)
+			}
+		})
+
+		synctest.Test(t, func(t *testing.T) {
+			// A takeover started between Send's control read and lease
+			// admission waits on the gate: Send admits once, then the
+			// takeover cancels that run and no second lease is minted.
+			rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+			log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			counted := &leaseCountingRuns{MemoryRuns: newTakeoverMemoryRuns(), signalled: make(chan struct{})}
+			f := takeoverSetupWithRuns(t, rt, log, counted)
+			blocking := &blockingControlLog{
+				takeoverLog: log,
+				entered:     make(chan struct{}),
+				release:     make(chan struct{}),
+				checked:     make(chan struct{}),
+			}
+			f.conv.log = blocking
+			seedSession(t, f, sid)
+			ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+			sendDone := make(chan streamResult, 1)
+			go func() { sendDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+			<-blocking.entered
+
+			taken := make(chan error, 1)
+			go func() { taken <- f.conv.TakeOver(ctx, sid, "", takeoverOperator) }()
+			<-blocking.checked
+			for range 100 {
+				stdruntime.Gosched()
+			}
+			close(blocking.release)
+			<-rt.entered
+			<-counted.signalled
+			close(rt.gate)
+
+			if err := <-taken; err != nil {
+				t.Fatalf("TakeOver: %v", err)
+			}
+			res := <-sendDone
+			if res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+			assertDoneReason(t, res, types.StopCancelled)
+			if got := counted.leases(); got != 1 {
+				t.Fatalf("leases = %d, want 1", got)
+			}
+			if counted.SessionLeaseActive(ctx, sid) {
+				t.Fatal("run lease still live after takeover")
+			}
+			if ctrl, _ := log.Control(ctx, sid); ctrl != stores.ControlHuman {
+				t.Fatalf("control = %v, want ControlHuman", ctrl)
+			}
+		})
+
+		// Resume rechecks control under the gate before consuming: the
+		// early read passes and the gated recheck refuses.
+		h := newAuthHarness(t)
+		token := h.token(t, 1)
+		conv := h.conv(t, &authPolicySource{}, &authCreds{})
+		conv.(*conversation).log = &sequenceControlLog{
+			SessionLog: h.log,
+			controls:   []stores.SessionControl{stores.ControlAgent, stores.ControlHuman},
+		}
+		errs := h.errors(t, conv.Resume(types.WithPrincipal(context.Background(), authOp), token, Approve()))
+		if len(errs) == 0 || !errors.Is(errs[0], types.ErrSessionHandedOff) {
+			t.Fatalf("Resume = %v, want ErrSessionHandedOff", errs)
+		}
+		if _, err := h.cps.Peek(context.Background(), token); err != nil {
+			t.Fatalf("refused resume consumed the token: %v", err)
+		}
+		if h.rt.i != 0 {
+			t.Fatalf("tool executions = %d, want 0", h.rt.i)
+		}
+	})
+
+	t.Run("flow.handoff-conditional-control", func(t *testing.T) {
+		sid := "sess-t"
+		log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+		f := takeoverSetup(t, &takeoverRT{}, log)
+		seedSession(t, f, sid)
+		ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+		if err := f.conv.TakeOver(ctx, sid, "", takeoverOperator); err != nil {
+			t.Fatalf("TakeOver: %v", err)
+		}
+		if err := f.conv.requestHandoff(ctx, sid, types.HandoffContext{Reason: "model handoff"}, log, takeoverOperator, true); !errors.Is(err, types.ErrSessionHandedOff) {
+			t.Fatalf("requestHandoff after takeover = %v, want ErrSessionHandedOff", err)
+		}
+		if ctrl, _ := log.Control(ctx, sid); ctrl != stores.ControlHuman {
+			t.Fatalf("control = %v, want ControlHuman preserved", ctrl)
+		}
+		for _, c := range log.controlSets() {
+			if c == stores.ControlHandoffRequested {
+				t.Fatalf("control sets = %v, handoff overwrote human control", log.controlSets())
+			}
+		}
+
+		// A repeated handoff request is idempotent success.
+		if err := log.SetControl(ctx, sid, stores.ControlHandoffRequested); err != nil {
+			t.Fatalf("seed handoff control: %v", err)
+		}
+		before := len(log.controlSets())
+		if err := f.conv.requestHandoff(ctx, sid, types.HandoffContext{Reason: "repeat"}, log, takeoverOperator, true); err != nil {
+			t.Fatalf("repeated handoff request: %v", err)
+		}
+		if got := log.controlSets(); len(got) != before {
+			t.Fatalf("repeated handoff wrote control: %v", got)
+		}
+
+		// A log without the conditional port still refuses to overwrite
+		// human control through the locked read/write fallback.
+		fallback := &fallbackControlLog{SessionLog: log.MemorySessionLog, control: stores.ControlHuman}
+		f.conv.log = fallback
+		if err := f.conv.requestHandoff(ctx, sid, types.HandoffContext{Reason: "fallback"}, fallback, takeoverOperator, true); !errors.Is(err, types.ErrSessionHandedOff) {
+			t.Fatalf("fallback requestHandoff = %v, want ErrSessionHandedOff", err)
+		}
+		if got := fallback.sets; len(got) != 0 {
+			t.Fatalf("fallback control writes = %v, want none", got)
+		}
+		if ctrl, _ := fallback.Control(ctx, sid); ctrl != stores.ControlHuman {
+			t.Fatalf("fallback control = %v, want ControlHuman", ctrl)
+		}
+
+		// A takeover racing the legacy read/write fallback serializes on
+		// the session gate: the handoff transition lands before human
+		// control and never overwrites it.
+		synctest.Test(t, func(t *testing.T) {
+			raceSid := "sess-handoff-race"
+			raceLog := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			rf := takeoverSetup(t, &takeoverRT{}, raceLog)
+			seedSession(t, rf, raceSid)
+			raceCtx := takeoverCtx(principalCtx(context.Background()), rf)
+			legacy := &blockingFallbackLog{
+				fallbackControlLog: &fallbackControlLog{SessionLog: raceLog.MemorySessionLog, control: stores.ControlAgent},
+				entered:            make(chan struct{}),
+				release:            make(chan struct{}),
+				checked:            make(chan struct{}),
+			}
+			rf.conv.log = legacy
+
+			handoffDone := make(chan error, 1)
+			go func() {
+				handoffDone <- rf.conv.requestHandoff(raceCtx, raceSid, types.HandoffContext{Reason: "race"}, legacy, takeoverOperator, true)
+			}()
+			<-legacy.entered
+
+			taken := make(chan error, 1)
+			go func() { taken <- rf.conv.TakeOver(raceCtx, raceSid, "", takeoverOperator) }()
+			<-legacy.checked
+			for range 100 {
+				stdruntime.Gosched()
+			}
+			close(legacy.release)
+
+			if err := <-handoffDone; err != nil {
+				t.Fatalf("requestHandoff: %v", err)
+			}
+			if err := <-taken; err != nil {
+				t.Fatalf("TakeOver: %v", err)
+			}
+			legacy.mu.Lock()
+			sets := append([]stores.SessionControl(nil), legacy.sets...)
+			ctrl := legacy.control
+			legacy.mu.Unlock()
+			if len(sets) != 2 || sets[0] != stores.ControlHandoffRequested || sets[1] != stores.ControlHuman {
+				t.Fatalf("control sets = %v, want [ControlHandoffRequested ControlHuman]", sets)
+			}
+			if ctrl != stores.ControlHuman {
+				t.Fatalf("control = %v, want ControlHuman", ctrl)
+			}
+		})
+	})
+
+	t.Run("memory conditional control write", func(t *testing.T) {
+		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+		ctx := principalCtx(context.Background())
+		if _, err := log.Append(ctx, "sess-t", 0, userMsg("seed")); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if ok, err := log.SetControlIf(ctx, "sess-t", stores.ControlAgent, stores.ControlHandoffRequested); err != nil || !ok {
+			t.Fatalf("SetControlIf agent->handoff = (%v, %v), want (true, nil)", ok, err)
+		}
+		if ok, err := log.SetControlIf(ctx, "sess-t", stores.ControlAgent, stores.ControlHuman); err != nil || ok {
+			t.Fatalf("SetControlIf stale agent->human = (%v, %v), want (false, nil)", ok, err)
+		}
+		if ctrl, _ := log.Control(ctx, "sess-t"); ctrl != stores.ControlHandoffRequested {
+			t.Fatalf("control = %v, want ControlHandoffRequested", ctrl)
+		}
+	})
+
+	t.Run("flow.preempted-respects-human-control", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		counted := &leaseCountingRuns{MemoryRuns: f.runs}
+		f.stack.stores.Runs = counted
+		ownerCtx := WithPrincipal(context.Background(), types.Principal{Subject: "u1", Tenant: "t1"})
+		if _, err := f.log.Append(ownerCtx, "s1", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "m"}}}); err != nil {
+			t.Fatalf("seed history: %v", err)
+		}
+		// The reaper principal differs from the session owner; recovery
+		// must still read control under the checkpoint originator.
+		ctx := f.reaperCtx()
+		tok := f.seedPreempted(t, "pre1")
+		mlog, ok := f.log.(*stores.MemorySessionLog)
+		if !ok {
+			t.Fatalf("recover session log is %T, want *stores.MemorySessionLog", f.log)
+		}
+		if err := mlog.SetControl(ownerCtx, "s1", stores.ControlHuman); err != nil {
+			t.Fatalf("set human control: %v", err)
+		}
+
+		if err := f.stack.Recover(ctx, 10); err != nil {
+			t.Fatalf("Recover: %v", err)
+		}
+		if f.rt.modelCalls() != 0 {
+			t.Fatalf("model calls = %d, want 0", f.rt.modelCalls())
+		}
+		if got := counted.leases(); got != 0 {
+			t.Fatalf("leases under human control = %d, want 0", got)
+		}
+		if _, err := f.cps.Peek(ctx, tok); err != nil {
+			t.Fatalf("preempted token consumed under human control: %v", err)
+		}
+		run, err := f.runs.ByID(ctx, "pre1")
+		if err != nil {
+			t.Fatalf("run row: %v", err)
+		}
+		if run.State != stores.Suspended {
+			t.Fatalf("run state = %v, want Suspended", run.State)
+		}
+
+		// The token stays consumable once control returns to the agent.
+		if err := mlog.SetControl(ownerCtx, "s1", stores.ControlAgent); err != nil {
+			t.Fatalf("return control: %v", err)
+		}
+		if err := f.stack.Recover(ctx, 10); err != nil {
+			t.Fatalf("Recover after hand-back: %v", err)
+		}
+		if f.rt.modelCalls() != 1 {
+			t.Fatalf("model calls after hand-back = %d, want 1", f.rt.modelCalls())
+		}
+		if got := counted.leases(); got != 1 {
+			t.Fatalf("leases after hand-back = %d, want 1", got)
+		}
+		if counted.SessionLeaseActive(ctx, "s1") {
+			t.Fatal("run lease still live after recovery")
+		}
+	})
+
+	t.Run("preempted unreadable control refuses admission", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		counted := &leaseCountingRuns{MemoryRuns: f.runs}
+		f.stack.stores.Runs = counted
+		// The session belongs to u2, the checkpoint originator is u1, and
+		// the reaper carries no session scope: control is unreadable.
+		ownerCtx := WithPrincipal(context.Background(), types.Principal{Subject: "u2", Tenant: "t1"})
+		if _, err := f.log.Append(ownerCtx, "s1", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "m"}}}); err != nil {
+			t.Fatalf("seed history: %v", err)
+		}
+		ctx := f.reaperCtx()
+		tok := f.seedPreempted(t, "pre1")
+
+		err := f.stack.Recover(ctx, 10)
+		if !errors.Is(err, types.ErrSessionForbidden) {
+			t.Fatalf("Recover = %v, want ErrSessionForbidden", err)
+		}
+		if f.rt.modelCalls() != 0 {
+			t.Fatalf("model calls = %d, want 0", f.rt.modelCalls())
+		}
+		if got := counted.leases(); got != 0 {
+			t.Fatalf("leases = %d, want 0", got)
+		}
+		if _, err := f.cps.Peek(ctx, tok); err != nil {
+			t.Fatalf("preempted token consumed after unreadable control: %v", err)
+		}
+		run, err := f.runs.ByID(ctx, "pre1")
+		if err != nil {
+			t.Fatalf("run row: %v", err)
+		}
+		if run.State != stores.Suspended {
+			t.Fatalf("run state = %v, want Suspended", run.State)
+		}
+	})
+
+	t.Run("same-stack sibling takeover finds live run without finder", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sid := "sess-t"
+			rt := &takeoverRT{gate: make(chan struct{}), entered: make(chan struct{})}
+			log := &takeoverLog{MemorySessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))}
+			base := newTakeoverMemoryRuns()
+			counted := &leaseCountingRuns{MemoryRuns: base}
+			view := &noFinderView{Runs: counted, SessionLeaseProbe: base, SessionLeaseHolder: base}
+			if _, ok := any(view).(SessionRunFinder); ok {
+				t.Fatal("test view must not implement SessionRunFinder")
+			}
+			f := takeoverSetupWithRuns(t, rt, log, view)
+			seedSession(t, f, sid)
+			sibling, err := NewConversation(f.conv.stack, "chat", rt,
+				WithConversationRuns(view),
+				WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))))
+			if err != nil {
+				t.Fatalf("sibling conversation: %v", err)
+			}
+			other := sibling.(*conversation)
+			ctx := takeoverCtx(principalCtx(context.Background()), f)
+
+			sendDone := make(chan streamResult, 1)
+			go func() { sendDone <- collectStream(f.conv.Send(ctx, sid, userMsg("run long"))) }()
+			<-rt.entered
+
+			taken := make(chan error, 1)
+			go func() { taken <- other.TakeOver(ctx, sid, "", takeoverOperator) }()
+			synctest.Wait()
+			close(rt.gate)
+
+			if err := <-taken; err != nil {
+				t.Fatalf("TakeOver: %v", err)
+			}
+			res := <-sendDone
+			if res.err != nil {
+				t.Fatalf("send: %v", res.err)
+			}
+			if sigs := view.cancelSignals(); len(sigs) != 1 || sigs[0].kind != stores.SignalCancel {
+				t.Fatalf("signals = %+v, want one SignalCancel", sigs)
+			}
+			if got := counted.leases(); got != 1 {
+				t.Fatalf("leases = %d, want 1", got)
+			}
+			if base.SessionLeaseActive(ctx, sid) {
+				t.Fatal("run lease still live after sibling takeover")
+			}
+			if ctrl, _ := log.Control(ctx, sid); ctrl != stores.ControlHuman {
+				t.Fatalf("control = %v, want ControlHuman", ctrl)
+			}
+		})
+	})
 }
 
 // TestTakeOverAuditSink pins the audit sink: a stack with an audit log

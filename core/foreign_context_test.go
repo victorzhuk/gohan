@@ -148,7 +148,7 @@ func assertForeignContextPropagation(t *testing.T) {
 	}
 
 	resumeCtx := types.WithPrincipal(context.Background(), authOp)
-	for ev, err := range conv.Resume(resumeCtx, token, Continue()) {
+	for ev, err := range conv.Resume(resumeCtx, token, Approve()) {
 		if err != nil {
 			t.Fatalf("Resume: %v", err)
 		}

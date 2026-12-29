@@ -138,6 +138,11 @@ type conversation struct {
 	mu      sync.Mutex
 	live    map[string]*string
 	waiters map[string]map[chan struct{}]struct{}
+
+	// admissionGates is the stack-less fallback for a conversation built
+	// without a Stack: one stripe per session serializes control
+	// transitions with admission exactly as the stack gates do.
+	admissionGates [sessionGateStripes]sync.Mutex
 }
 
 // bindStack binds the stack-scoped state every constructor shares before
@@ -174,6 +179,21 @@ func (c *conversation) dropRun(runID string) {
 		return
 	}
 	c.stack.endRun(runID)
+}
+
+// effectiveStores collects the store ports the conversation actually runs
+// against after its options applied, so residency checks the overrides too.
+func (c *conversation) effectiveStores() stores.Stores {
+	return stores.Stores{
+		SessionLog:    c.log,
+		Runs:          c.runs,
+		Checkpoints:   c.cps,
+		OutputStore:   c.outputs,
+		EventLog:      c.events,
+		Journal:       c.journal,
+		RedactionMaps: c.redactionMaps,
+		Audit:         c.consolidationAudit,
+	}
 }
 
 // ConversationOption configures a Conversation built by NewConversation.
@@ -261,6 +281,9 @@ func NewConversation(stack *Stack, spec string, rt runtime.Runtime, opts ...Conv
 	for _, opt := range opts {
 		opt(c)
 	}
+	if err := checkResidency(c.tenant, c.effectiveStores(), nil); err != nil {
+		return nil, err
+	}
 	if c.runs == nil {
 		return nil, errConversationRuns
 	}
@@ -303,14 +326,21 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			yield(nil, err)
 			return
 		}
-		// The control state is read before Runs.Start, or a session under
-		// human control would record a run it must not.
+		// The control state is read under the session gate and held
+		// through track, or a takeover could interleave between the read
+		// and lease admission: an admission ordered after the human
+		// transition starts no run, and one ordered before it is tracked
+		// for TakeOver to cancel.
+		gate := c.sessionGate(sessionID)
+		gate.Lock()
 		ctrl, err := c.sessionControl(ctx, sessionID)
 		if err != nil {
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
 		if ctrl == stores.ControlHuman && !c.shadow {
+			gate.Unlock()
 			hist, err := c.load(ctx, sessionID)
 			if err != nil {
 				yield(nil, err)
@@ -338,12 +368,14 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			var rerr error
 			runID, rerr = newRunID()
 			if rerr != nil {
+				gate.Unlock()
 				yield(nil, rerr)
 				return
 			}
 		}
 		pre := NewPreemptor()
 		if err := c.admitRun(runID, pre); err != nil {
+			gate.Unlock()
 			yield(nil, err)
 			return
 		}
@@ -359,8 +391,13 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			}, stores.LeaseTTL)
 			if serr != nil {
 				c.dropRun(runID)
+				gate.Unlock()
 				var exists stores.OperationExistsError
 				if errors.As(serr, &exists) {
+					if aerr := c.authorizeReplay(ctx, sessionID, exists.RunID); aerr != nil {
+						yield(nil, aerr)
+						return
+					}
 					c.reattach(ctx, exists.RunID, yield)
 					return
 				}
@@ -369,6 +406,7 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			}
 		}
 		untrack := c.track(sessionID, runID)
+		gate.Unlock()
 		ctx = c.runIdentityCtx(ctx, runID, sessionID)
 		if cr != nil {
 			ctx = types.WithSink(withAdoptedRun(ctx, cr), dropSink{})
@@ -725,13 +763,19 @@ func (c *conversation) runActive(ctx context.Context, runID string) bool {
 }
 
 // find resolves the session's live run: one this process started first,
-// then one the runs store can name for another pod.
+// then one a sibling handle on the same stack admitted, then one the runs
+// store can name for another pod.
 func (c *conversation) find(ctx context.Context, sessionID string) (stores.Run, bool) {
 	if runID := c.trackedRun(sessionID); runID != "" {
 		// The live entry has no stored row, so the mode comes from this
 		// conversation: a shadow cancel must not wait on the primary
 		// session's lease.
 		return stores.Run{SessionID: sessionID, RunID: runID, Mode: c.runMode()}, true
+	}
+	if c.stack != nil {
+		if live, ok := c.stack.liveRun(sessionID); ok {
+			return stores.Run{SessionID: sessionID, RunID: live.runID, Mode: live.mode}, true
+		}
 	}
 	if f, ok := c.runs.(SessionRunFinder); ok {
 		r, err := f.RunForSession(ctx, sessionID)
@@ -823,6 +867,30 @@ func (c *conversation) eventMeta(ctx context.Context, runID string) types.EventM
 	return meta
 }
 
+// authorizeReplay verifies that the run recorded for a duplicate operation
+// id belongs to the target session and that the caller owns that session
+// before any recorded event is streamed. A missing run lookup, an absent
+// run or a session mismatch fails closed as forbidden.
+func (c *conversation) authorizeReplay(ctx context.Context, sessionID, runID string) error {
+	byID, ok := c.runs.(runByIDReader)
+	if !ok {
+		return fmt.Errorf("replay run %s: run lookup is not wired: %w", runID, types.ErrSessionForbidden)
+	}
+	run, err := byID.ByID(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("replay run %s: %w: %w", runID, err, types.ErrSessionForbidden)
+	}
+	if run.SessionID != sessionID && (!c.shadow || run.SessionID != c.shadowSession(sessionID, run.RunID)) {
+		return fmt.Errorf("replay run %s: session %s does not match target %s: %w", runID, run.SessionID, sessionID, types.ErrSessionForbidden)
+	}
+	p, ok := PrincipalFrom(ctx)
+	if !ok {
+		return fmt.Errorf("replay session %s: %w", run.SessionID, types.ErrSessionForbidden)
+	}
+	_, err = authorizeSessionWrite(ctx, c.log, run.SessionID, p)
+	return err
+}
+
 // reattach replays the recorded run's events from sequence 1.
 func (c *conversation) reattach(ctx context.Context, runID string, yield func(Event, error) bool) {
 	for e, err := range c.events.Read(ctx, runID, 0) {
@@ -853,17 +921,60 @@ func (c *conversation) load(ctx context.Context, sessionID string) (stores.Histo
 	return h, err
 }
 
+// stackLiveRun is one conversation-admitted run a stack keeps visible to
+// its sibling handles: the run id and the mode it was admitted under, so
+// a shadow run never waits on the primary session's lease.
+type stackLiveRun struct {
+	runID string
+	mode  types.RunMode
+}
+
+func (s *Stack) trackLive(sessionID, runID string, mode types.RunMode) func() {
+	entry := &stackLiveRun{runID: runID, mode: mode}
+	s.liveMu.Lock()
+	if s.liveRuns == nil {
+		s.liveRuns = make(map[string]*stackLiveRun)
+	}
+	s.liveRuns[sessionID] = entry
+	s.liveMu.Unlock()
+	return func() {
+		s.liveMu.Lock()
+		defer s.liveMu.Unlock()
+		if s.liveRuns[sessionID] == entry {
+			delete(s.liveRuns, sessionID)
+		}
+	}
+}
+
+func (s *Stack) liveRun(sessionID string) (stackLiveRun, bool) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	entry, ok := s.liveRuns[sessionID]
+	if !ok || entry == nil {
+		return stackLiveRun{}, false
+	}
+	return *entry, true
+}
+
 func (c *conversation) track(sessionID, runID string) func() {
+	id := &runID
 	c.mu.Lock()
-	c.live[sessionID] = &runID
+	c.live[sessionID] = id
 	c.mu.Unlock()
+	var stackUntrack func()
+	if c.stack != nil {
+		stackUntrack = c.stack.trackLive(sessionID, runID, c.runMode())
+	}
 
 	// A resumed run can reuse the ID while the previous iterator unwinds.
 	return func() {
 		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.live[sessionID] == &runID {
+		if c.live[sessionID] == id {
 			delete(c.live, sessionID)
+		}
+		c.mu.Unlock()
+		if stackUntrack != nil {
+			stackUntrack()
 		}
 	}
 }
