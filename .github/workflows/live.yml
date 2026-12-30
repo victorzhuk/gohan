@@ -32,9 +32,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "quickstart against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -56,9 +53,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "excursions against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -80,9 +74,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "support-triage against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -104,9 +95,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "invoice-extraction against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -128,9 +116,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "research-report against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -152,9 +137,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "ops-agent against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -176,9 +158,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "pr-review against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -200,9 +179,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "data-analyst against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -224,9 +200,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       # Skips while PROVIDER_API_KEY is unset: blocked admission, never a pass.
       - name: "catalog-enrichment against the live provider (skipped: PROVIDER_API_KEY unset)"
         if: env.PROVIDER_API_KEY_SET == 'true'
@@ -253,9 +226,6 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
-        with:
-          version: 3.54.0
       - name: provision disposable engines
         timeout-minutes: 8
         run: python3 tools/live_engines.py up --env "$GITHUB_ENV"

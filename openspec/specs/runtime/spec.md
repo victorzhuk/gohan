@@ -759,7 +759,7 @@ ID: `runtime.eino-governed-call-identity`
 
 #### Scenario: Runtime ports and state fields match shipped code
 ID: `runtime.ports-and-foreign-state-parity`
-- **WHEN** `task spec:types` compares `openspec/specs/runtime/spec.md` with `core/runtime/runtime.go`
+- **WHEN** `just spec-types` compares `openspec/specs/runtime/spec.md` with `core/runtime/runtime.go`
 - **THEN** `Runtime` and `Stepper` report `match`, `State.Foreign` is declared, and `AgentRun` declares `ModelEffect` and `BatchEffect`
 
 ### Requirement: Shadow cancellation does not wait on the primary lease

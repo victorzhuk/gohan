@@ -31,7 +31,7 @@ Before v1, breaking changes are possible. See the [v0.4.8 release notes](CHANGEL
 - [What is implemented](#what-is-implemented)
 - [Adapter status](#adapter-status)
 - [Modules](#modules)
-- [Task targets](#task-targets)
+- [Recipes](#recipes)
 - [Where to read](#where-to-read)
 - [Compatibility review: pending](#compatibility-review-pending)
 
@@ -64,7 +64,7 @@ Current boundaries: `std/flow.Extract` and `Classify` do more than a bare model 
 
 ## Adapter status
 
-No adapter module remains planned: all listed adapters are on disk. Release status is determined per adapter; see [architecture](docs/design/architecture.md#43-adapter-roles) for roles and limitations. Release readiness is three separate facts per adapter: the root version its `go.mod` pins, the root version `task adapters:verify` requires, and the verifier's status. `task adapters:verify -- -list` prints the status, and [architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) records all three.
+No adapter module remains planned: all listed adapters are on disk. Release status is determined per adapter; see [architecture](docs/design/architecture.md#43-adapter-roles) for roles and limitations. Release readiness is three separate facts per adapter: the root version its `go.mod` pins, the root version `just adapters-verify` requires, and the verifier's status. `just adapters-verify -- -list` prints the status, and [architecture §5](docs/design/architecture.md#5-repository-layout-and-modules) records all three.
 
 ## Modules
 
@@ -98,28 +98,30 @@ Eino `v0.1.2` adds `NewForeignModel` and upgrades the Eino dependency to `v0.9.2
 
 All 15 listed adapter versions passed public Go proxy consumer builds across their respective release waves. PostgreSQL is withheld after its isolated migration test timed out in hosted CI. E2B is withheld because conformance needs a live credential and network transport.
 
-## Task targets
+## Recipes
 
-[Task](https://taskfile.dev) v3, installed in CI at 3.54.0. `Taskfile.yml` is the authoritative inventory; `task --list` prints every target.
+Install [`just`](https://just.systems/) 1.60.0. CI uses `extractions/setup-just@v4` to install that version. The `justfile` is the command inventory. Run `just` or `just --list` to list recipes.
 
 ```
-task spec           # spec:types, then spec:ledger, then spec:gate
-task spec:types     # regenerate docs/design/types.md; fails on duplicate or undefined identifiers
-task spec:coverage  # scenarios without a subtest, and subtests named like an unregistered ID
-task spec:gate      # coverage gate across every module in the workspace (GATE overrides the milestone)
-task api:check      # check generated HTTP API and compare modules with their newest reachable stable tags before HEAD
-task adapters:verify # verify isolated adapters without tagging or publishing
-task lint           # golangci-lint, examples import-boundary check, postgres and redis legs
-task test           # short tests across root, adapters and examples
-task examples:test  # the examples module only
-task test:race      # -race, -timeout 10m
-task tools:test     # the Python gate tools' own unittest suite
-task examples:run   # run each shipped example main offline
-task bench          # benchmarks once each
-task bench:gate     # base/head performance regression gate
+just spec             # spec-types, then spec-ledger, then spec-gate
+just spec-types       # regenerate docs/design/types.md; fails on duplicate or undefined identifiers
+just spec-coverage    # scenarios without a subtest, and subtests named like an unregistered ID
+just spec-gate        # coverage gate across every module in the workspace; defaults to M4
+just api-check        # check generated HTTP API and compare modules with their newest reachable stable tags before HEAD
+just adapters-verify  # verify isolated adapters without tagging or publishing
+just lint             # golangci-lint, examples import-boundary check, postgres and redis legs
+just test             # short tests across root, adapters and examples
+just examples-test    # the examples module only
+just test-race        # -race, -timeout 10m
+just tools-test       # the Python gate tools' own unittest suite
+just examples-run     # run each shipped example main offline
+just bench            # benchmarks once each
+just bench-gate       # base/head performance regression gate
 ```
 
-A scenario ID is the exact subtest name that covers it. `task spec:coverage` reports both directions: a registered scenario with no subtest, and a subtest named like an unregistered ID.
+Pass recipe arguments by position. For example, `just spec-gate M1` selects a milestone, `just test TestFoo ./core/...` sets the test filter and root package, `just test-properties 50` sets the draw count, and `just bench-gate main HEAD` sets the base and head. Put forwarded flags after `--`, as in `just lint -- --fix`, `just spec-coverage -- --registry path/to/scenarios.json`, or `just adapters-verify -- -mod adapter/otel`.
+
+A scenario ID is the exact subtest name that covers it. `just spec-coverage` reports both directions: a registered scenario with no subtest, and a subtest named like an unregistered ID.
 
 ## Where to read
 
@@ -138,9 +140,9 @@ A scenario ID is the exact subtest name that covers it. `task spec:coverage` rep
 
 The v1-candidate declaration is a shape decision, not a passed gate. Read it as pending review in three specific ways.
 
-- **HTTP API schema and generated code must agree.** `task api:check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. This check does not publish the adapter.
-- **A module with no tag before HEAD is skipped, not compared.** `api:check` prints that it skipped the module. The task exits 1 when no module was compared, and a release run exits 1 when the released module has an earlier tag but no baseline.
-- **Workspace success is not release verification.** `task adapters:verify` checks published dependencies and runs full conformance on isolated adapter copies with `GOWORK=off`. CI's `release-verify` job runs the sweep with Docker fixtures. The task reports pending and blocked modules separately and creates no tag or publication.
+- **HTTP API schema and generated code must agree.** `just api-check` regenerates `adapter/httpapi/gen` from `api/gohan.yaml` and fails on divergence. This check does not publish the adapter.
+- **A module with no tag before HEAD is skipped, not compared.** `just api-check` prints that it skipped the module. The recipe exits 1 when no module was compared, and a release run exits 1 when the released module has an earlier tag but no baseline.
+- **Workspace success is not release verification.** `just adapters-verify` checks published dependencies and runs full conformance on isolated adapter copies with `GOWORK=off`. CI's `release-verify` job runs the sweep with Docker fixtures. The recipe reports pending and blocked modules separately and creates no tag or publication.
 
 ## A note on exactly-once
 

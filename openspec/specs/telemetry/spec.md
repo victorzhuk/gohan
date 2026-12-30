@@ -890,7 +890,7 @@ The authoritative `telemetry` schema MUST declare `SignalEval` and `ExportRecord
 
 #### Scenario: Eval signal matches core/types/telemetry_export.go
 ID: `telemetry.eval-export-contract-parity`
-- **WHEN** `task spec:types` checks `openspec/specs/telemetry/spec.md` against `core/types/telemetry_export.go` and `core/types/eval.go`
+- **WHEN** `just spec-types` checks `openspec/specs/telemetry/spec.md` against `core/types/telemetry_export.go` and `core/types/eval.go`
 - **THEN** `SignalEval` and `ExportRecord.Eval` are declared with explicit exclusivity, compatibility, and erasure rules
 
 #### Scenario: Label allow-list includes successor and hedge label

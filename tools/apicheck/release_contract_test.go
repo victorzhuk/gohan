@@ -13,13 +13,17 @@ import (
 	"testing"
 )
 
-// taskBlock extracts the Taskfile block of one task: from its header line to
-// the next task header at the same two-space indent.
-func taskBlock(taskfile, name string) (string, bool) {
-	lines := strings.Split(taskfile, "\n")
+// recipeBlock extracts the justfile block of one recipe: from its header line
+// at column zero, including parameters, through its indented body.
+func recipeBlock(justfile, name string) (string, bool) {
+	lines := strings.Split(justfile, "\n")
 	start := -1
 	for i, line := range lines {
-		if line == "  "+name+":" || strings.HasPrefix(line, "  "+name+": #") {
+		if !strings.HasPrefix(line, name) || len(line) == len(name) {
+			continue
+		}
+		next := line[len(name)]
+		if (next == ' ' || next == '\t' || next == ':') && strings.Contains(line, ":") {
 			start = i
 			break
 		}
@@ -29,30 +33,30 @@ func taskBlock(taskfile, name string) (string, bool) {
 	}
 	for end := start + 1; end < len(lines); end++ {
 		line := lines[end]
-		if line != "" && !strings.HasPrefix(line, " ") {
+		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
 			return strings.Join(lines[start:end], "\n"), true
 		}
 	}
 	return strings.Join(lines[start:], "\n"), true
 }
 
-func TestReleaseTaskContract(t *testing.T) {
-	taskRaw, err := os.ReadFile(filepath.Join("..", "..", "Taskfile.yml"))
+func TestReleaseRecipeContract(t *testing.T) {
+	justRaw, err := os.ReadFile(filepath.Join("..", "..", "justfile"))
 	if err != nil {
-		t.Fatalf("read Taskfile.yml: %v", err)
+		t.Fatalf("read justfile: %v", err)
 	}
-	taskfile := string(taskRaw)
+	justfile := string(justRaw)
 
-	block, ok := taskBlock(taskfile, "adapters:verify")
+	block, ok := recipeBlock(justfile, "adapters-verify")
 	if !ok {
-		t.Fatal("Taskfile.yml has no adapters:verify task")
+		t.Fatal("justfile has no adapters-verify recipe")
 	}
 	if !strings.Contains(block, "tools/adapterverify") && !strings.Contains(block, "GOWORK=off") {
-		t.Error("adapters:verify neither calls the Go verifier (tools/adapterverify) nor sets GOWORK=off")
+		t.Error("adapters-verify neither calls the Go verifier (tools/adapterverify) nor sets GOWORK=off")
 	}
 	for _, banned := range []string{"git tag", "goreleaser", "git push"} {
 		if strings.Contains(block, banned) {
-			t.Errorf("adapters:verify must be verification-only but contains %q", banned)
+			t.Errorf("adapters-verify must be verification-only but contains %q", banned)
 		}
 	}
 
@@ -61,8 +65,8 @@ func TestReleaseTaskContract(t *testing.T) {
 		t.Fatalf("read ci.yml: %v", err)
 	}
 	ci := string(ciRaw)
-	if !strings.Contains(ci, "task adapters:verify") {
-		t.Error("ci.yml does not invoke the exact task name adapters:verify")
+	if !strings.Contains(ci, "just adapters-verify") {
+		t.Error("ci.yml does not invoke the exact recipe name adapters-verify")
 	}
 	for _, banned := range []string{"git tag", "goreleaser", "git push"} {
 		if strings.Contains(ci, banned) {

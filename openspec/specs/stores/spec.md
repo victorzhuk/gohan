@@ -1463,7 +1463,7 @@ Normative `stores` contracts MUST declare `RunSpendRecorder.RecordSpend`, `Run.T
 
 #### Scenario: RunSpendRecorder and Checkpoint identity match core/stores
 ID: `stores.spend-and-checkpoint-contract-parity`
-- **WHEN** `task spec:types` checks `openspec/specs/stores/spec.md` against `core/stores`
+- **WHEN** `just spec-types` checks `openspec/specs/stores/spec.md` against `core/stores`
 - **THEN** `RunSpendRecorder` reports `match`, `Run.Tokens` and `Checkpoint.RunID` are declared, and discovery-only `Checkpoint.Token` ownership is documented
 
 ### Requirement: Redis contract

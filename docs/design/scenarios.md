@@ -143,4 +143,4 @@ Selection is driven by what is actually in production: customer service (26.5 %)
 
 The three process examples (`kafka-refunds`, `temporal-travel`, `camunda-invoice`) are the **acceptance set for the core API review (M0.5)**: their offline contract scenarios must pass before core is frozen; their live-engine tests gate the corresponding adapter's support status.
 
-Rules for the catalog: every example must run offline from cassettes and fixtures (`task examples:test`), and once live against real providers in the scheduled workflow; each example's README states which spec requirements it covers; a requirement with no example is a spec smell.
+Rules for the catalog: every example must run offline from cassettes and fixtures (`just examples-test`), and once live against real providers in the scheduled workflow; each example's README states which spec requirements it covers; a requirement with no example is a spec smell.

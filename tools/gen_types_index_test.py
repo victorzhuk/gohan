@@ -16,7 +16,7 @@ CATALOG = """### Requirement: Error catalog
 
 #### Scenario: every sentinel has a code
 ID: `errors.every-sentinel-has-code`
-- WHEN `spec:types` runs
+- WHEN `just spec-types` runs
 - THEN every sentinel and typed error declared in a spec appears in the catalog
 
 ### Requirement: Blobs

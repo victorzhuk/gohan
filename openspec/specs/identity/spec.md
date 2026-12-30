@@ -262,7 +262,7 @@ ID: `identity.credential-not-in-sandbox`
 #### Scenario: idempotency key set by transport only
 ID: `identity.idempotency-key-transport-only`
 - WHEN a tool calls `WithIdempotencyKey` on its own ctx and invokes a sub-flow
-- THEN `task lint` fails on the depguard rule and, at runtime, the sub-flow's `IdempotencyKey` returns `ok == false`
+- THEN `just lint` fails on the depguard rule and, at runtime, the sub-flow's `IdempotencyKey` returns `ok == false`
 
 ### Requirement: Run trees
 

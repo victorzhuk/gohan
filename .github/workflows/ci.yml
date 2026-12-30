@@ -24,9 +24,9 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
+          just-version: '1.60.0'
       - name: provision live engines
         timeout-minutes: 8
         run: python3 tools/live_engines.py up --env "$GITHUB_ENV"
@@ -37,10 +37,10 @@ jobs:
           docker pull alpine:3.23
           test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
           docker image inspect alpine:3.23 > /dev/null
-      - run: task spec
+      - run: just spec
       - name: drift check
         run: git diff --exit-code docs/design/types.md
-      - run: task tools:test
+      - run: just tools-test
       - name: teardown live engines
         if: always()
         run: python3 tools/live_engines.py down
@@ -59,10 +59,10 @@ jobs:
         with:
           version: v2.14.0
           install-only: true
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
-      - run: task lint
+          just-version: '1.60.0'
+      - run: just lint
 
   test:
     runs-on: ubuntu-latest
@@ -72,10 +72,10 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
-      - run: task build
+          just-version: '1.60.0'
+      - run: just build
         timeout-minutes: 20
       - name: build examples with full tag
         timeout-minutes: 10
@@ -87,11 +87,11 @@ jobs:
           docker pull alpine:3.23
           test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
           docker image inspect alpine:3.23 > /dev/null
-      - run: task test:race
-      - run: task test:properties
+      - run: just test-race
+      - run: just test-properties
         timeout-minutes: 15
       - run: go -C examples test -timeout 2m -short ./quickstart/ -run TestQuickstartOffline -v
-      - run: task examples:run
+      - run: just examples-run
 
   security:
     runs-on: ubuntu-latest
@@ -101,10 +101,10 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
-      - run: task security:scan
+          just-version: '1.60.0'
+      - run: just security-scan
 
   api-check:
     runs-on: ubuntu-latest
@@ -116,10 +116,10 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
-      - run: task api:check
+          just-version: '1.60.0'
+      - run: just api-check
 
   release-verify:
     runs-on: ubuntu-latest
@@ -131,9 +131,9 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
+          just-version: '1.60.0'
       - name: provision docker fixtures
         timeout-minutes: 10
         run: |
@@ -141,7 +141,7 @@ jobs:
           docker pull alpine:3.23
           test -s adapter/docker/.apk-cache/APKINDEX.tar.gz
           docker image inspect alpine:3.23 > /dev/null
-      - run: task adapters:verify -- -deadline 45m
+      - run: just adapters-verify -- -deadline 45m
         timeout-minutes: 50
 
   bench:
@@ -155,13 +155,16 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
-      - run: task bench
+          just-version: '1.60.0'
+      - run: just bench
         timeout-minutes: 10
       - id: mergebase
-        run: echo "base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          base=$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)
+          test -n "$base"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       - name: performance regression gate
         timeout-minutes: 15
-        run: task bench:gate BASE=${{ steps.mergebase.outputs.base }} HEAD=${{ github.sha }}
+        run: just bench-gate "${{ steps.mergebase.outputs.base }}" "${{ github.sha }}"

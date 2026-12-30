@@ -202,7 +202,7 @@ type runner func(argv []string) (stdout string, stderr string, err error)
 var (
 	runGit  runner = execRunner("git")
 	runGh   runner = execRunner("gh")
-	runTask runner = execRunner("task")
+	runJust runner = execRunner("just")
 	runGo   runner = execRunner("go")
 )
 
@@ -372,12 +372,12 @@ func runWitness(t releaseTag) error {
 	if t.kind != "adapter" {
 		return fmt.Errorf("witness applies to adapter tags only, got %q", t.version)
 	}
-	argv := []string{"adapters:verify", "--", "-mod", "adapter/" + t.base}
-	stdout, stderr, err := runTask(argv)
+	argv := []string{"adapters-verify", "--", "-mod", "adapter/" + t.base}
+	stdout, stderr, err := runJust(argv)
 	fmt.Print(stdout)
 	fmt.Fprint(os.Stderr, stderr)
 	if err != nil {
-		return fmt.Errorf("task %s failed: %w", strings.Join(argv, " "), err)
+		return fmt.Errorf("just %s failed: %w", strings.Join(argv, " "), err)
 	}
 	module, err := readAdapterModule(".", t.base)
 	if err != nil {
@@ -484,7 +484,7 @@ func assembleAdapterNotes(root string, t releaseTag, witnesses []string) (string
 - Root pin: %s %s
 - Conformance scope: %s
 
-Verified with `+"`task adapters:verify -- -mod adapter/%s`"+` at this tag. Install from an existing Go module:
+Verified with `+"`just adapters-verify -- -mod adapter/%s`"+` at this tag. Install from an existing Go module:
 
     go get %s@%s
 

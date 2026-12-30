@@ -278,7 +278,7 @@ Only a temporary comparison copy of `adapter/otel/v0.1.0` may change after verif
 
 #### Scenario: Historical baseline exception stays bounded
 ID: `release.historical-baseline-bounded`
-- **WHEN** `task api:check` inspects a different baseline, a mismatched release commit or an unrelated load failure
+- **WHEN** `just api-check` inspects a different baseline, a mismatched release commit or an unrelated load failure
 - **THEN** no manifest rewrite exception is applied and unresolved loads fail comparison
 - **WHEN** the verified historical pair needs the approved correction
 - **THEN** the report identifies the correction and every unrelated dependency stays unchanged

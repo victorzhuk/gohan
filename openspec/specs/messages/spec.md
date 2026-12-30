@@ -232,7 +232,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 
 ### Requirement: Error catalog
 
-`ProblemOf` MUST be the only place a Go error becomes client-facing. The catalog is closed and versioned with the spec; every sentinel and typed error a spec defines has a row, and `spec:types` fails when one does not — except the 13 waived errors that never reach `ProblemOf`: `*SuspendError` (the suspension signal), `ToolError` and `ToolArgsError` (model-visible `Failed`/`Permanent` tool results), and the 10 telemetry delivery-path errors (`ExportError`, `ErrExportUnsupportedSignal`, `ErrIncompatibleReplay`, `ErrUnknownDestination`, `ErrExportQueueFull`, `ErrInstrumentLimit`, `ErrInstrumentConflict`, `ErrDimensionLimit`, `ErrSeriesLimit`, `ErrExportShutdown`), matching `tools/gen_types_index.py`. `Explain` prints the catalog.
+`ProblemOf` MUST be the only place a Go error becomes client-facing. The catalog is closed and versioned with the spec; every sentinel and typed error a spec defines has a row, and `just spec-types` fails when one does not — except the 13 waived errors that never reach `ProblemOf`: `*SuspendError` (the suspension signal), `ToolError` and `ToolArgsError` (model-visible `Failed`/`Permanent` tool results), and the 10 telemetry delivery-path errors (`ExportError`, `ErrExportUnsupportedSignal`, `ErrIncompatibleReplay`, `ErrUnknownDestination`, `ErrExportQueueFull`, `ErrInstrumentLimit`, `ErrInstrumentConflict`, `ErrDimensionLimit`, `ErrSeriesLimit`, `ErrExportShutdown`), matching `tools/gen_types_index.py`. `Explain` prints the catalog.
 
 ```
 | Code | Kind | HTTP | Source |
@@ -280,7 +280,7 @@ A blob re-sent to a different provider MUST NOT reuse, rewrite or re-tag the id 
 
 #### Scenario: every sentinel has a code
 ID: `errors.every-sentinel-has-code`
-- WHEN `spec:types` runs
+- WHEN `just spec-types` runs
 - THEN every sentinel and typed error declared in a spec appears in the catalog, and a missing row fails the check
 
 ### Requirement: Error problem fields

@@ -7,15 +7,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func stubRunners(t *testing.T, git, gh, task, goR runner) {
+func stubRunners(t *testing.T, git, gh, just, goR runner) {
 	t.Helper()
-	savedGit, savedGh, savedTask, savedGo := runGit, runGh, runTask, runGo
-	runGit, runGh, runTask, runGo = git, gh, task, goR
-	t.Cleanup(func() { runGit, runGh, runTask, runGo = savedGit, savedGh, savedTask, savedGo })
+	savedGit, savedGh, savedJust, savedGo := runGit, runGh, runJust, runGo
+	runGit, runGh, runJust, runGo = git, gh, just, goR
+	t.Cleanup(func() { runGit, runGh, runJust, runGo = savedGit, savedGh, savedJust, savedGo })
 }
 
 func okRunner(stdout string) runner {
@@ -972,9 +973,17 @@ func TestWitness(t *testing.T) {
 	t.Run("requires the exact PASS subject", func(t *testing.T) {
 		fixture(t)
 		pass := "adapter/otel PASS (github.com/victorzhuk/gohan/adapter/otel)\n"
-		stubRunners(t, nil, nil, okRunner(pass), nil)
+		var got []string
+		stubRunners(t, nil, nil, func(argv []string) (string, string, error) {
+			got = argv
+			return pass, "", nil
+		}, nil)
 		if err := runWitness(otel); err != nil {
 			t.Fatalf("runWitness: %v", err)
+		}
+		want := []string{"adapters-verify", "--", "-mod", "adapter/otel"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("just argv = %q, want %q", got, want)
 		}
 	})
 
@@ -999,7 +1008,7 @@ func TestWitness(t *testing.T) {
 		fixture(t)
 		stubRunners(t, nil, nil, failRunner("verify failed"), nil)
 		if err := runWitness(otel); err == nil {
-			t.Fatal("failed task accepted")
+			t.Fatal("failed just accepted")
 		}
 	})
 

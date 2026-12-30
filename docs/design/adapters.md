@@ -90,7 +90,7 @@ Both adapters report caller cancellation as `context.Cause(ctx)`, not as a `*Mod
 - Journal entries and checkpoints are insert-then-one-update; grants and audit are insert-only.
 - `Recover` reaps stale runs with `FOR UPDATE SKIP LOCKED` in batches of at most 100 and commits per batch.
 - Every pool gohan uses sets `statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout`; values are `Build` options with defaults (5 s / 2 s / 10 s).
-- **No transaction may be open across a model call or a tool call.** `CompleteTx` is called inside a tool, around the business write only. `task lint` runs the stdlib-only checker in `adapter/postgres/internal/lint` as `go -C adapter/postgres run ./internal/lint/cmd/pgtxlint ../../examples/...`; a finding fails the task.
+- **No transaction may be open across a model call or a tool call.** `CompleteTx` is called inside a tool, around the business write only. `just lint` runs the stdlib-only checker in `adapter/postgres/internal/lint` as `go -C adapter/postgres run ./internal/lint/cmd/pgtxlint ../../examples/...`; a finding fails the task.
 - Schema ownership, embedded goose migrations (`postgres.Migrate`, `gohan-postgres migrate`), the expand/contract skew rule, partition maintenance and `storetest.Migrations`: `stores` *Postgres schema* (ADR-0125).
 - `storetest.Bloat`: 1 M reserve/complete cycles with autovacuum enabled must keep p99 `Reserve` latency under a configurable bound and dead tuples bounded.
 
@@ -229,4 +229,4 @@ Rates and stamps are decided by Redis server `TIME`; callers pass durations and 
 
 Every retained record is a `stores.RecordEnvelope` through the schema registry, and keys are tenant-scoped under the configured prefix.
 
-Conformance: `storetest.EventLog` plus module scenario tests under testcontainers; `task adapters:verify` verifies the module from an isolated copy against the published root.
+Conformance: `storetest.EventLog` plus module scenario tests under testcontainers; `just adapters-verify` verifies the module from an isolated copy against the published root.

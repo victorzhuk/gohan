@@ -16,25 +16,25 @@ The archived monolith `docs/archive/gohan-spec-v0.13.md` is history, not a sourc
 
 - **Core budget** (`architecture.md` §4.2a): `core/` holds ports, types, events, errors and the driver; defaults, matchers, presets and policy values live in `std/` except for the prescribed defaults and recorded exceptions in §4.2a; anything with a third-party dependency lives in `adapter/<name>/` as its own module. `core` is a package tree — `core/` is the driver package `gohan`, `core/types` is the floor (ADR-0139).
 - **Contract tiers**: code blocks in a spec's *Contract* section are normative unless marked `(illustrative)`; prose rules are normative; requirements are normative.
-- **Scenario binding**: a scenario is covered by a subtest whose name is exactly its ID — `t.Run("flow.plain-invoke", …)`. No comments, no tags. By default that subtest is the only owner; an approved multi-owner entry in `openspec/scenario_bindings.json` (`CONTEXT.md`) lists the packages and test paths that may also carry the ID. `task spec:coverage` matches `openspec/scenarios.json` against `go test -json` subtests across the nineteen workspace legs that `tools/spec_legs.py` runs. `task spec:gate` runs the same matching as a gate at milestone `M4` by default (`GATE=` overrides).
-- **Types index**: after editing any spec run `task spec:types`; it fails on duplicate or undefined identifiers.
-- **Changes**: work is organised as OpenSpec changes under `openspec/changes/<name>/` (`proposal.md`, `design.md`, `tasks.md`). A task is done when its listed scenario IDs pass, `task lint`, `task spec` (types index, ledger, then the `M4` gate) and `task test` (`-short`) are green. CI runs the same nineteen legs under the race detector through `task test:race`.
-- **Compatibility**: `docs/design/compatibility.md` — ports are frozen at v1 and grow only through optional interfaces; handles may grow; `task api:check` gates releases.
+- **Scenario binding**: a subtest covers a scenario when its name is exactly the ID: `t.Run("flow.plain-invoke", …)`. No comments, no tags. That subtest is the only owner by default. An approved multi-owner entry in `openspec/scenario_bindings.json` (`CONTEXT.md`) lists other packages and test paths that may carry the ID. `just spec-coverage` matches `openspec/scenarios.json` against `go test -json` subtests across the nineteen workspace legs in `tools/spec_legs.py`. `just spec-gate` gates the same matching at `M4` by default. Use `just spec-gate M1` to select `M1`.
+- **Types index**: run `just spec-types` after editing any spec. It fails on duplicate or undefined identifiers.
+- **Changes**: organise work as OpenSpec changes under `openspec/changes/<name>/` (`proposal.md`, `design.md`, `tasks.md`). A task is done when its listed scenario IDs, `just lint`, `just spec` and `just test` pass. CI runs the same nineteen workspace legs under the race detector through `just test-race`.
+- **Compatibility**: `docs/design/compatibility.md` defines the v1 freeze. Ports grow only through optional interfaces. Handles may grow. `just api-check` gates releases.
 - **Spec edits** require an ADR under `docs/adr/` (next number) and a regenerated `docs/design/types.md`.
 - **New capability specs** require an approved proposal. Record candidates in the [backlog](docs/backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](docs/adr/0244-embedding-port.md)).
 - **Code conventions**: Go 1.27.4 (`docs/design/go-baseline.md`), `log/slog` only, functional options, small interfaces, `errors.AsType`, no comments except *why* (and `// Deprecated:`), short error wraps (`"create user: %w"`), Conventional Commits. Never reference AI tooling, rule names or spec IDs in code or commit messages; scenario IDs appear only as subtest names.
 
 ## Commands
 
-`Taskfile.yml` is the command inventory: `task --list` prints every target with its description. The definition of done names three of them.
+Use `just` 1.60.0. CI installs it with `extractions/setup-just@v4`. The `justfile` is the command inventory. Run `just` or `just --list` to list recipes and descriptions.
 
 ```
-task lint   golangci-lint across the workspace (depguard enforces the core budget)
-task spec   spec:types, then spec:ledger, then spec:gate (M4 by default, GATE= overrides)
-task test   go test -short across the root module, every adapter and examples
+just lint   # golangci-lint across the workspace (depguard enforces the core budget)
+just spec   # spec-types, then spec-ledger, then spec-gate at M4
+just test   # go test -short across the root module, every adapter and examples
 ```
 
-`task spec:gate` runs the nineteen workspace legs. It needs Docker for the PostgreSQL and Redis full lanes and the disposable engines from `task live:engines` for the live witnesses (`docs/design/testing.md`).
+`just spec-gate` runs the nineteen workspace legs. Docker runs the PostgreSQL and Redis full lanes. `just live-engines` starts disposable engines for the live witnesses (`docs/design/testing.md`).
 
 ## Module
 

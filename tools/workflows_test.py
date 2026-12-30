@@ -1,4 +1,4 @@
-"""Plain-text structural tests for the CI workflows, the Taskfile, and the
+"""Plain-text structural tests for the CI workflows, the justfile, and the
 live engine provisioning tool."""
 import json
 import os
@@ -128,7 +128,7 @@ def workflow_jobs(text):
 
 
 def raw_block(text, name):
-    """Raw lines of one top-level workflow job or task, indented bodies included."""
+    """Raw lines of one top-level workflow job, indented bodies included."""
     lines = text.splitlines()
     start = None
     for i, line in enumerate(lines):
@@ -143,19 +143,36 @@ def raw_block(text, name):
     return "\n".join(lines[start:])
 
 
-def taskfile_tasks(text):
-    """Map task name to its list item lines, parsed as plain text."""
-    tasks = {}
+def justfile_recipe(text, name):
+    """Raw lines of one justfile recipe, from header through indented body."""
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if ":=" not in line and re.match(rf"^{re.escape(name)}(?:\s[^:]*)?:", line):
+            start = i
+            break
+    if start is None:
+        raise AssertionError(f"recipe {name} not found")
+    end = start + 1
+    while end < len(lines) and (not lines[end] or lines[end].startswith((" ", "\t"))):
+        end += 1
+    return "\n".join(lines[start:end]).rstrip("\n")
+
+
+def justfile_recipes(text):
+    """Map recipe name to its body lines, parsed as plain text."""
+    recipes = {}
     current = None
     for line in text.splitlines():
-        m = re.match(r"^  ([\w:.-]+):", line)
-        if m:
-            current = m.group(1)
-            tasks.setdefault(current, [])
-            continue
-        if current is not None and line.startswith("      - "):
-            tasks[current].append(line.strip())
-    return tasks
+        if not line.startswith((" ", "\t", "#")) and ":=" not in line:
+            m = re.match(r"^([A-Za-z_][\w-]*)(?:\s[^:]*)?:", line)
+            if m:
+                current = m.group(1)
+                recipes.setdefault(current, [])
+                continue
+        if current is not None and line.startswith((" ", "\t")) and line.strip():
+            recipes[current].append(line.strip())
+    return recipes
 
 
 def module_legs(cmds):
@@ -173,7 +190,7 @@ class WorkflowsTest(unittest.TestCase):
         self.ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         self.perf = (ROOT / ".github" / "workflows" / "performance.yml").read_text()
         self.live = (ROOT / ".github" / "workflows" / "live.yml").read_text()
-        self.taskfile = (ROOT / "Taskfile.yml").read_text()
+        self.justfile = (ROOT / "justfile").read_text()
 
     def test_release_verify_checkout_fetches_tags(self):
         steps = workflow_jobs(self.ci)["release-verify"]
@@ -185,7 +202,7 @@ class WorkflowsTest(unittest.TestCase):
         for name, text in (("ci.yml", self.ci), ("performance.yml", self.perf)):
             for job, steps in workflow_jobs(text).items():
                 for step in steps:
-                    gates = any(k in step for k in ("performance_gate", "loadgate", "bench:gate"))
+                    gates = any(k in step for k in ("performance_gate", "loadgate", "bench-gate"))
                     if not gates:
                         continue
                     self.assertRegex(step, r"(?m)^timeout-minutes: \d+$",
@@ -196,27 +213,37 @@ class WorkflowsTest(unittest.TestCase):
         block = raw_block(self.ci, "bench")
         self.assertIn("if: github.event_name == 'pull_request'", block)
         stripped = [line.strip() for line in block.splitlines()]
-        self.assertIn("- run: task bench", stripped)
-        self.assertIn(
-            'run: echo "base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"',
+        self.assertIn("- run: just bench", stripped)
+        mergebase = stripped.index("- id: mergebase")
+        self.assertEqual(
+            stripped[mergebase:mergebase + 5],
+            [
+                "- id: mergebase",
+                "run: |",
+                'base=$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)',
+                'test -n "$base"',
+                'echo "base=$base" >> "$GITHUB_OUTPUT"',
+            ],
             stripped,
         )
         self.assertIn(
-            "run: task bench:gate BASE=${{ steps.mergebase.outputs.base }}"
-            " HEAD=${{ github.sha }}",
+            'run: just bench-gate "${{ steps.mergebase.outputs.base }}"'
+            ' "${{ github.sha }}"',
             stripped,
         )
         self.assertNotIn("--latency", block)
-        gate_task = raw_block(self.taskfile, "bench:gate")
-        commands = [line.strip() for line in gate_task.splitlines() if line.strip().startswith("- ")]
+        gate_recipe = justfile_recipe(self.justfile, "bench-gate")
+        commands = justfile_recipes(self.justfile)["bench-gate"]
         self.assertEqual(
-            [c for c in commands if "performance_gate.go" in c],
-            ["- go run ./tools/performance_gate.go --base '{{.BASE | default \"HEAD~1\"}}'"
-             " --head '{{.HEAD | default \"HEAD\"}}' --baselines core/performance_baselines.json"],
+            commands,
+            [
+                'go run ./tools/performance_gate.go --base "${1:-HEAD~1}" --head "${2:-HEAD}"'
+                " --baselines core/performance_baselines.json",
+                "go run ./tools/loadgate",
+            ],
             commands,
         )
-        self.assertEqual([c for c in commands if "loadgate" in c], ["- go run ./tools/loadgate"], commands)
-        self.assertNotIn("--latency", gate_task)
+        self.assertNotIn("--latency", gate_recipe)
 
     def test_performance_gate_job_identity_inputs_and_strictness(self):
         self.assertTrue(self.perf.startswith("name: performance"), self.perf[:80])
@@ -249,63 +276,63 @@ class WorkflowsTest(unittest.TestCase):
         self.assertEqual(stripped[setup + 2], "python-version: '3.12'")
         first_spec = None
         for i, line in enumerate(stripped):
-            if line.startswith("- run: task spec"):
+            if line == "- run: just spec":
                 first_spec = i
                 break
         self.assertIsNotNone(first_spec, stripped)
         self.assertLess(setup, first_spec, stripped)
 
-    def test_ci_lint_job_installs_task_and_runs_task_lint(self):
+    def test_ci_lint_job_installs_just_and_runs_just_lint(self):
         steps = workflow_jobs(self.ci)["lint"]
         installs = [s for s in steps if s.startswith("uses: golangci/golangci-lint-action@v9.3.0")]
         self.assertEqual(len(installs), 1, steps)
         self.assertIn("version: v2.14.0", installs[0])
         self.assertIn("install-only: true", installs[0])
-        setup = [i for i, s in enumerate(steps) if s.startswith("uses: arduino/setup-task")]
+        setup = [i for i, s in enumerate(steps) if s.startswith("uses: extractions/setup-just@v4")]
         self.assertEqual(len(setup), 1, steps)
-        self.assertIn("version: 3.54.0", steps[setup[0]])
-        lint = [i for i, s in enumerate(steps) if s == "run: task lint"]
+        self.assertIn("just-version: '1.60.0'", steps[setup[0]])
+        lint = [i for i, s in enumerate(steps) if s == "run: just lint"]
         self.assertEqual(len(lint), 1, steps)
         self.assertLess(setup[0], lint[0], steps)
         self.assertFalse(any(s.startswith("run: golangci-lint run") for s in steps), steps)
 
     def test_ci_test_job_builds_before_tests(self):
         steps = workflow_jobs(self.ci)["test"]
-        build = [i for i, s in enumerate(steps) if s.startswith("run: task build")]
+        build = [i for i, s in enumerate(steps) if s.startswith("run: just build")]
         self.assertEqual(len(build), 1, steps)
         self.assertRegex(steps[build[0]], r"(?m)^timeout-minutes: \d+$", steps)
-        tests = [i for i, s in enumerate(steps) if "task test:race" in s]
+        tests = [i for i, s in enumerate(steps) if "just test-race" in s]
         self.assertEqual(len(tests), 1, steps)
         self.assertLess(build[0], tests[0], steps)
 
-    def test_taskfile_build_targets_every_workspace_module(self):
-        block = raw_block(self.taskfile, "build")
-        self.assertIn("MODFMT: '{{\"{{.Dir}}\"}}'", block)
-        self.assertIn("go list -m -f '{{.MODFMT}}'", block)
+    def test_justfile_build_recipe_targets_every_workspace_module(self):
+        block = justfile_recipe(self.justfile, "build")
+        self.assertIn('modfmt := "{{.Dir}}"', self.justfile)
+        self.assertIn("go list -m -f '{{modfmt}}'", block)
         self.assertIn("empty module inventory", block)
         self.assertEqual(block.count('go -C "$dir" build -p 2 ./...'), 1, block)
         self.assertNotIn("go test", block)
         self.assertNotIn("tag", block)
 
     def test_race_module_legs_match_test_and_include_redis(self):
-        tasks = taskfile_tasks(self.taskfile)
-        test_legs = module_legs(tasks["test"])
-        race_legs = module_legs(tasks["test:race"])
+        recipes = justfile_recipes(self.justfile)
+        test_legs = module_legs(recipes["test"])
+        race_legs = module_legs(recipes["test-race"])
         self.assertTrue(race_legs)
         self.assertIn("adapter/redis", race_legs)
         self.assertEqual(test_legs, race_legs)
-        race_lines = [c for c in tasks["test:race"] if re.search(r"\bgo(?: -C \S+)? test\b", c)]
-        self.assertEqual(len(race_lines), len(race_legs), tasks["test:race"])
+        race_lines = [c for c in recipes["test-race"] if re.search(r"\bgo(?: -C \S+)? test\b", c)]
+        self.assertEqual(len(race_lines), len(race_legs), recipes["test-race"])
         for line in race_lines:
             self.assertIn("-p 2 -parallel 2", line)
-        self.assertIn("GOMAXPROCS: '2'", raw_block(self.taskfile, "test:race"))
+        self.assertIn("export GOMAXPROCS=2", justfile_recipe(self.justfile, "test-race"))
 
-    def test_api_check_task(self):
-        if shutil.which("task") is None:
-            self.fail("task must be on PATH to run the Taskfile caller test")
+    def test_api_check_recipe(self):
+        if shutil.which("just") is None:
+            self.fail("just must be on PATH to run the justfile caller test")
         with tempfile.TemporaryDirectory() as tmp:
             work = pathlib.Path(tmp)
-            shutil.copy(ROOT / "Taskfile.yml", work / "Taskfile.yml")
+            shutil.copy(ROOT / "justfile", work / "justfile")
             (work / "go.mod").write_text("module example.com/root\n\ngo 1.27\n")
             adapter = work / "adapter" / "x"
             adapter.mkdir(parents=True)
@@ -324,7 +351,7 @@ class WorkflowsTest(unittest.TestCase):
             def run_api_check(**overrides):
                 argv_log.unlink(missing_ok=True)
                 return subprocess.run(
-                    ["task", "api:check"],
+                    ["just", "api-check"],
                     env=dict(env, **overrides), cwd=work,
                     capture_output=True, text=True, timeout=120,
                 )
@@ -376,14 +403,15 @@ class WorkflowsTest(unittest.TestCase):
                 f"live.yml job {job} lacks a job deadline",
             )
 
-    def test_taskfile_full_and_lint_flags(self):
-        full = taskfile_tasks(self.taskfile)["test:full"]
-        self.assertIn("- go -C examples test -timeout 10m -tags full -p 2 ./...", full)
-        self.assertNotIn("- go test -timeout 10m -tags full -p 2 ./...", full)
-        lint_redis = taskfile_tasks(self.taskfile)["lint:redis"]
-        self.assertIn("- golangci-lint run -c ../../.golangci.yml ./... {{.CLI_ARGS}}", lint_redis)
-        lint = taskfile_tasks(self.taskfile)["lint"]
-        self.assertIn("- (cd examples && golangci-lint run -c .golangci.yml --build-tags full ./... {{.CLI_ARGS}})", lint)
+    def test_justfile_full_and_lint_flags(self):
+        recipes = justfile_recipes(self.justfile)
+        full = recipes["test-full"]
+        self.assertIn("go -C examples test -timeout 10m -tags full -p 2 ./...", full)
+        self.assertNotIn("go test -timeout 10m -tags full -p 2 ./...", full)
+        lint_redis = recipes["lint-redis"]
+        self.assertIn('golangci-lint run -c ../../.golangci.yml ./... "$@"', lint_redis)
+        lint = recipes["lint"]
+        self.assertIn('(cd examples && golangci-lint run -c .golangci.yml --build-tags full ./... "$@")', lint)
 
     def test_performance_is_read_only_and_bounded(self):
         head = self.perf.split("jobs:", 1)[0]
@@ -391,23 +419,29 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIn("contents: read", head)
         self.assertRegex(raw_block(self.perf, "gate"), r"(?m)^    timeout-minutes: 35$")
 
-    def test_spec_task_orders_types_ledger_gate(self):
-        refs = [c.split("task: ", 1)[1] for c in taskfile_tasks(self.taskfile)["spec"] if c.startswith("- task:")]
-        self.assertEqual(refs, ["spec:types", "spec:ledger", "spec:gate"])
+    def test_spec_recipe_orders_types_ledger_gate(self):
+        header = justfile_recipe(self.justfile, "spec").splitlines()[0]
+        refs = header.split(":", 1)[1].split()
+        self.assertEqual(refs, ["spec-types", "spec-ledger", "spec-gate"])
 
-    def test_spec_ledger_task_checks_provenance_and_overview(self):
-        cmds = "\n".join(taskfile_tasks(self.taskfile)["spec:ledger"])
+    def test_spec_ledger_recipe_checks_provenance_and_overview(self):
+        cmds = "\n".join(justfile_recipes(self.justfile)["spec-ledger"])
         self.assertIn("tools/spec_coverage.py", cmds)
         self.assertIn("--check-provenance", cmds)
         self.assertIn("--check-overview", cmds)
         self.assertIn("--overview docs/overview.md", cmds)
 
-    def test_spec_gate_task_text_defaults_to_m4(self):
-        self.assertIn("GATE: '{{.GATE | default \"M4\"}}'", self.taskfile)
-        self.assertNotIn("M0.5", self.taskfile)
-        self.assertNotIn("go test", raw_block(self.taskfile, "spec:coverage"))
-        self.assertNotIn("go test", raw_block(self.taskfile, "spec:gate"))
-        self.assertNotIn("CLI_ARGS", raw_block(self.taskfile, "spec:gate"))
+    def test_spec_gate_recipe_defaults_to_m4(self):
+        self.assertIn('spec-gate gate="M4":', self.justfile)
+        self.assertIn("spec-coverage *args:", self.justfile)
+        self.assertNotIn("M0.5", self.justfile)
+        coverage = justfile_recipe(self.justfile, "spec-coverage")
+        gate = justfile_recipe(self.justfile, "spec-gate")
+        self.assertNotIn("go test", coverage)
+        self.assertNotIn("go test", gate)
+        self.assertIn('"$@"', coverage)
+        self.assertNotIn("*args", gate)
+        self.assertIn('--gate "${1:-M4}"', gate)
 
     def only_step(self, steps, marker, workflow, job):
         found = [i for i, s in enumerate(steps) if marker in s]
@@ -415,11 +449,17 @@ class WorkflowsTest(unittest.TestCase):
         return found[0]
 
     def test_engine_legs_run_between_provisioning_and_teardown(self):
+        def runs_engine_leg(step):
+            return any(
+                line.split()[:4] == ["go", "-C", "examples", "test"]
+                for line in step.splitlines()
+            )
+
         cases = (
-            ("ci.yml", self.ci, "spec", "run: task spec"),
-            ("live.yml", self.live, "live-engine", "go -C examples test"),
+            ("ci.yml", self.ci, "spec", lambda step: step == "run: just spec"),
+            ("live.yml", self.live, "live-engine", runs_engine_leg),
         )
-        for workflow, text, job, leg_marker in cases:
+        for workflow, text, job, is_leg in cases:
             with self.subTest(workflow=workflow):
                 steps = workflow_jobs(text)[job]
                 up = self.only_step(steps, "live_engines.py up", workflow, job)
@@ -427,7 +467,7 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertIn('--env "$GITHUB_ENV"', steps[up], steps)
                 self.assertRegex(steps[up], r"(?m)^timeout-minutes: \d+$", steps)
                 self.assertIn("if: always()", steps[down], steps)
-                legs = [i for i, s in enumerate(steps) if leg_marker in s]
+                legs = [i for i, s in enumerate(steps) if is_leg(s)]
                 self.assertTrue(legs, steps)
                 for leg in legs:
                     self.assertLess(up, leg, steps)
@@ -463,7 +503,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("git rev-parse HEAD", block)
         self.assertIn("on-master --sha", block)
         self.assertIn("GOWORK=off go build -p 2 ./...", block)
-        self.assertIn("task api:check", block)
+        self.assertIn("just api-check", block)
         self.assertIn("witness --tag", block)
         self.assertIn("ci-gate --sha", block)
         self.assertIn("notes --tag", block)
@@ -522,12 +562,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
         build_budget, build = budget("GOWORK=off go build -p 2 ./...")
         self.assertGreaterEqual(build_budget, 10)
-        self.assertNotIn("task api:check", build)
+        self.assertNotIn("just api-check", build)
         self.assertNotIn("witness", build)
         witness_budget, witness = budget("witness --tag")
         self.assertGreaterEqual(witness_budget, 25)
-        self.assertNotIn("task api:check", witness)
-        api_budget, api = budget("task api:check")
+        self.assertNotIn("just api-check", witness)
+        api_budget, api = budget("just api-check")
         self.assertGreaterEqual(api_budget, 70)
         self.assertNotIn("go build", api)
         self.assertNotIn("witness", api)
@@ -777,12 +817,12 @@ class SpecLegsTest(unittest.TestCase):
             env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
         )
 
-    def run_task(self, args, cwd=ROOT, **env_overrides):
-        if shutil.which("task") is None:
-            self.fail("task must be on PATH to run the Taskfile caller tests")
+    def run_just(self, args, cwd=ROOT, **env_overrides):
+        if shutil.which("just") is None:
+            self.fail("just must be on PATH to run the justfile caller tests")
         env = dict(self.env, **env_overrides)
         return subprocess.run(
-            ["task"] + args,
+            ["just"] + args,
             env=env, cwd=cwd, capture_output=True, text=True, timeout=120,
         )
 
@@ -832,18 +872,18 @@ class SpecLegsTest(unittest.TestCase):
         self.assertIn("leg failed: adapter/mcp", out.stderr)
         self.assertIn("go: cannot change dir to adapter/mcp: no such file or directory", out.stderr)
 
-    def test_spec_coverage_task_passes_arguments_after_separator(self):
-        out = self.run_task(["spec:coverage", "--", "--registry", str(self.coverage_registry)])
+    def test_spec_coverage_recipe_passes_arguments_after_separator(self):
+        out = self.run_just(["spec-coverage", "--", "--registry", str(self.coverage_registry)])
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("registered=1", out.stdout)
         self.assertIn("covered=1", out.stdout)
 
     def gate_fixture_project(self):
-        """Temporary project with the unchanged Taskfile, the current scripts,
+        """Temporary project with the unchanged justfile, the current scripts,
         and the fixture registry and bindings at their default paths."""
         project = pathlib.Path(self.dir.name) / "gate-project"
         (project / "tools").mkdir(parents=True)
-        shutil.copy(ROOT / "Taskfile.yml", project / "Taskfile.yml")
+        shutil.copy(ROOT / "justfile", project / "justfile")
         shutil.copy(ROOT / "tools" / "spec_legs.py", project / "tools" / "spec_legs.py")
         shutil.copy(ROOT / "tools" / "spec_coverage.py", project / "tools" / "spec_coverage.py")
         openspec = project / "openspec"
@@ -852,22 +892,22 @@ class SpecLegsTest(unittest.TestCase):
         (openspec / "scenario_bindings.json").write_text("{}\n")
         return project
 
-    def test_spec_gate_task_defaults_to_m4_and_honours_override(self):
+    def test_spec_gate_recipe_defaults_to_m4_and_honours_override(self):
         project = self.gate_fixture_project()
-        out = self.run_task(["spec:gate"], cwd=project)
+        out = self.run_just(["spec-gate"], cwd=project)
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("registered=2", out.stdout)
         self.assertIn("missing  fixture.spec-leg-m4-row", out.stdout)
         self.assertIn("missing_in_scope=1", out.stdout)
-        out = self.run_task(["spec:gate", "GATE=M1"], cwd=project)
+        out = self.run_just(["spec-gate", "M1"], cwd=project)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertNotIn("leg failed", out.stderr)
         self.assertIn("registered=2", out.stdout)
         self.assertIn("missing_in_scope=0", out.stdout)
 
-    def test_spec_coverage_task_propagates_failed_leg(self):
-        out = self.run_task(
-            ["spec:coverage", "--", "--registry", str(self.coverage_registry)],
+    def test_spec_coverage_recipe_propagates_failed_leg(self):
+        out = self.run_just(
+            ["spec-coverage", "--", "--registry", str(self.coverage_registry)],
             SPEC_LEGS_FAIL="adapter/jev",
         )
         self.assertNotEqual(out.returncode, 0)

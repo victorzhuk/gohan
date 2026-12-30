@@ -34,9 +34,9 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: arduino/setup-task@v3.0.0
+      - uses: extractions/setup-just@v4
         with:
-          version: 3.54.0
+          just-version: '1.60.0'
       - name: validate the release tag
         id: kind
         run: |
@@ -71,7 +71,7 @@ jobs:
         run: go run ./tools/release witness --tag "$TAG"
       - name: check the released API
         timeout-minutes: 70
-        run: RELEASE_TAG="$TAG" task api:check
+        run: RELEASE_TAG="$TAG" just api-check
       # The gate reads the recorded Actions attempt evidence at decision
       # time and re-reads the run afterwards: a re-run that starts in
       # between, or that turns a required job red, fails this check.
