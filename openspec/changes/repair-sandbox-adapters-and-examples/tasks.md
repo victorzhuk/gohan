@@ -14,7 +14,7 @@
 
 - [ ] 3.1 Update `examples/camunda-invoice`, `examples/temporal-travel`, and `examples/kafka-refunds` so `engines.stale-control-state`, `engines.revoked-authority-on-resume`, `engines.frozen-flag-on-replay`, `engines.live-deny-beats-approval`, `engines.duplicate-workers`, and `engines.redelivery-returns-the-same-result` exercise real `std/flags`, `gohan.WithFlags`, scope-revoked resume principals, `Explain`, and `conv.Send` `WithOperationID` deduplication.
 - [ ] 3.2 Update `examples/invoice-extraction` (`std.Journal`, `CompleteTx`, `flow.Pipeline`), `examples/support-triage` (`conv.Send` / `WithOperationID` redelivery), `examples/catalog-enrichment` (one `Flags` provider per-tenant eval), and `examples/data-analyst` (remove static-only `sandbox.egress-denied`). Remove caller `types.WithRunInfo` calls.
-- [ ] 3.3 Add `examples/quickstart/README.md`, remove mutable package globals (`examples/quickstart/main.go:47`, `examples/camunda-invoice/main_test.go:16`), migrate the 15 `errors.As` calls to `errors.AsType[T]` across `examples/` and `tools/`, and reconcile `docs/design/scenarios.md` (`explain` subcommands, `excursions`, `pr-review` `pass@k`).
+- [ ] 3.3 Add `examples/quickstart/README.md`, remove mutable package globals (`examples/quickstart/main.go:47`, `examples/camunda-invoice/main_test.go:16`), migrate the 16 `errors.As` calls to `errors.AsType[T]` across `examples/` and `tools/`, and reconcile `docs/design/scenarios.md` (`explain` subcommands, `excursions`, `pr-review` `pass@k`).
 
 ## 4. Integration check
 
