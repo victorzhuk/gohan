@@ -16,14 +16,17 @@ import (
 
 // ModelChain assembles the recommended model chain around a router: the
 // router outermost, the hedge inside it and the fallback innermost, the
-// position the ordering rules require. The hedge reads the router's
-// eligibility view for its targets, so a breaker-open or half-open endpoint
-// never becomes a hedge target and no probe is consumed by looking, and its
-// default After reads the rolling P90 the latency window records.
+// position the ordering rules require. The hedge reads the router's live
+// candidate view for its primary and the closed eligibility view for its
+// targets, so a breaker-open endpoint is neither and a half-open endpoint
+// may lead the call without ever becoming a hedge target; no probe is
+// consumed by looking, and the default After reads the rolling P90 the
+// latency window records. A policy's supplied candidate view is kept; its
+// supplied targets supplier still keeps the closed-only contract.
 //
-// When the hedge's targets supplier offers fewer than two targets the step
-// can never find a different endpoint, so the chain names the step inert and
-// Explain carries the note in the step's name.
+// When the hedge has no closed target other than its primary it can never
+// find a different endpoint, so the chain names the step inert and Explain
+// carries the note in the step's name.
 //
 // Compose the limit step outside this chain: the hedge forwards only the
 // winner's stream and std/limit.Limits settles it at the served endpoint's
@@ -41,6 +44,9 @@ func ModelChain(r *route.Router, opts ...ChainOption) chains.ModelChain {
 		o(&cfg)
 	}
 	p := cfg.policy
+	if p.Candidates == nil {
+		p.Candidates = r.Candidates
+	}
 	if p.Targets == nil {
 		p.Targets = r.Eligible
 	} else {
@@ -72,7 +78,7 @@ func ModelChain(r *route.Router, opts ...ChainOption) chains.ModelChain {
 		}))
 	}
 	name := "hedge"
-	if len(p.Targets()) < 2 {
+	if !hedgeCanFan(p) {
 		name = "hedge (inert: single target)"
 	}
 	reg := limit.NewRegistry()
@@ -81,6 +87,34 @@ func ModelChain(r *route.Router, opts ...ChainOption) chains.ModelChain {
 		{Name: name, Kind: chains.KindHedge, Use: hedge.New(p, mopts...)},
 		{Name: "fallback", Kind: chains.KindFallback, Use: endpointFallback(r, reg, cfg.endpoints)},
 	}
+}
+
+// hedgeCanFan reports whether the policy offers a closed target other than
+// the endpoint the hedge will run as primary: the first live candidate when
+// the candidate view is set, else the first target.
+func hedgeCanFan(p hedge.HedgePolicy) bool {
+	targets := p.Targets()
+	var (
+		primary string
+		have    bool
+	)
+	if p.Candidates != nil {
+		if candidates := p.Candidates(); len(candidates) > 0 {
+			primary, have = candidates[0].Profile().Name, true
+		}
+	}
+	if !have && len(targets) > 0 {
+		primary, have = targets[0].Profile().Name, true
+	}
+	if !have {
+		return false
+	}
+	for _, m := range targets {
+		if m.Profile().Name != primary {
+			return true
+		}
+	}
+	return false
 }
 
 // WithEndpointChain fills the fallback step's user slot: the callback
@@ -125,7 +159,9 @@ func endpointFallback(r *route.Router, reg *limit.Registry, endpointChain route.
 
 // WithHedgePolicy replaces the hedge step's policy. The targets supplier
 // the policy carries keeps its ordered-subset behavior but never offers an
-// endpoint the router's closed eligibility view excludes.
+// endpoint the router's closed eligibility view excludes. A supplied
+// candidate view is kept as-is; without one the router's live candidates
+// name the primary endpoint.
 func WithHedgePolicy(p hedge.HedgePolicy) ChainOption {
 	return func(c *chainConfig) { c.policy = p }
 }

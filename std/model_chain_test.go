@@ -129,6 +129,211 @@ func TestModelChainHedge(t *testing.T) {
 	})
 }
 
+// chainMetricSink records the counts the assembled chain emits through the
+// context's telemetry, keeping each emission's string labels for matching.
+type chainMetricSink struct {
+	mu     sync.Mutex
+	counts []chainCount
+}
+
+type chainCount struct {
+	name  string
+	n     int64
+	attrs map[string]string
+}
+
+func (s *chainMetricSink) StartSpan(ctx context.Context, _ string, _ ...types.Attr) (context.Context, func(...types.Attr)) {
+	return ctx, func(...types.Attr) {}
+}
+
+func (s *chainMetricSink) Count(_ context.Context, name string, n int64, attrs ...types.Attr) {
+	got := make(map[string]string, len(attrs))
+	for _, a := range attrs {
+		got[a.Key], _ = a.Value.(string)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.counts = append(s.counts, chainCount{name: name, n: n, attrs: got})
+}
+
+func (s *chainMetricSink) Record(context.Context, string, float64, ...types.Attr) {}
+
+func (s *chainMetricSink) find(name string, want map[string]string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.counts {
+		if c.name != name {
+			continue
+		}
+		match := true
+		for k, v := range want {
+			if c.attrs[k] != v {
+				match = false
+				break
+			}
+		}
+		if match {
+			return c.n, true
+		}
+	}
+	return 0, false
+}
+
+// drainModelChain consumes one assembled chain call.
+func drainModelChain(mf types.ModelFunc, ctx context.Context) ([]types.ModelChunk, error) {
+	var chunks []types.ModelChunk
+	for chunk, err := range mf(ctx, types.ModelRequest{}) {
+		if err != nil {
+			return chunks, err
+		}
+		chunks = append(chunks, chunk)
+	}
+	return chunks, nil
+}
+
+// composeChainFailureTerminal fails a call that reaches the composed
+// terminal outside the endpoint pipeline.
+func composeChainFailureTerminal(ch chains.ModelChain) types.ModelFunc {
+	return composeModelChain(ch, func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		return func(yield func(types.ModelChunk, error) bool) {
+			yield(types.ModelChunk{}, errors.New("the composed terminal ran outside the endpoint pipeline"))
+		}
+	})
+}
+
+func TestModelChainHalfOpenPrimary(t *testing.T) {
+	t.Run("half-open-primary-hedges-to-closed-target", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			a := newPricedModel("a", types.Pricing{}, map[string]pricedScript{
+				"a/1": stall(types.Usage{InputTokens: 10}, 0, nil),
+			})
+			b := newPricedModel("b", types.Pricing{}, map[string]pricedScript{
+				"b/1": answer("b", types.Usage{InputTokens: 20, OutputTokens: 5}),
+			})
+			breaker := route.NewBreaker(route.WithOpenThreshold(1), route.WithWindow(0), route.WithHalfOpenDelay(0))
+			r, err := route.NewRouter([]types.Model{a, b}, route.WithBreaker("a", breaker))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.RecordFailure("a", &types.ModelError{Class: types.ClassTransient, Provider: "a"})
+			if breaker.State() != route.HalfOpen {
+				t.Fatalf("a breaker state = %v, want half-open", breaker.State())
+			}
+			ch := ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{After: 20 * time.Millisecond, Budget: 1}))
+			if err := chains.ValidateModelChain(ch); err != nil {
+				t.Fatalf("chain invalid: %v", err)
+			}
+			if ch[1].Name != "hedge" {
+				t.Fatalf("hedge step name = %q, want the live hedge: the half-open primary has a closed target", ch[1].Name)
+			}
+			sink := &chainMetricSink{}
+			metrics, err := telemetry.Build(sink, telemetry.DefaultMetrics)
+			if err != nil {
+				t.Fatalf("build metrics: %v", err)
+			}
+			ctx := types.WithTelemetry(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r-half-open"}), metrics)
+			chunks, err := drainModelChain(composeChainFailureTerminal(ch), ctx)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if len(chunks) == 0 || chunks[0].Delta != "b" {
+				t.Fatalf("chunks = %v, want the closed secondary's answer", chunks)
+			}
+			if a.calls() != 1 || b.calls() != 1 {
+				t.Fatalf("calls a=%d b=%d, want the half-open primary and the closed hedge target once each", a.calls(), b.calls())
+			}
+			if n, ok := sink.find(telemetry.MetricHedgeFired, map[string]string{"target": "b"}); !ok || n != 1 {
+				t.Fatalf("gohan.hedge.fired{target=b} = %d ok=%v, want one emission", n, ok)
+			}
+			if n, ok := sink.find(telemetry.MetricHedgeWon, map[string]string{"target": "b"}); !ok || n != 1 {
+				t.Fatalf("gohan.hedge.won{target=b} = %d ok=%v, want one emission", n, ok)
+			}
+		})
+	})
+
+	t.Run("failover-metric-reaches-context-sink", func(t *testing.T) {
+		a := newPricedModel("a", types.Pricing{}, map[string]pricedScript{
+			"a/1": fail(&types.ModelError{Class: types.ClassRateLimited, Provider: "a"}),
+		})
+		b := newPricedModel("b", types.Pricing{}, map[string]pricedScript{
+			"b/1": answer("b", types.Usage{InputTokens: 20, OutputTokens: 5}),
+		})
+		r, err := route.NewRouter([]types.Model{a, b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{After: time.Hour, Budget: 1}))
+		sink := &chainMetricSink{}
+		metrics, err := telemetry.Build(sink, telemetry.DefaultMetrics)
+		if err != nil {
+			t.Fatalf("build metrics: %v", err)
+		}
+		ctx := types.WithTelemetry(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r-failover"}), metrics)
+		chunks, err := drainModelChain(composeChainFailureTerminal(ch), ctx)
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if len(chunks) == 0 || chunks[0].Delta != "b" {
+			t.Fatalf("chunks = %v, want the failover candidate's answer", chunks)
+		}
+		if n, ok := sink.find(telemetry.MetricModelFailover, map[string]string{"class": "rate_limited", "target": "b"}); !ok || n != 1 {
+			t.Fatalf("gohan.model.failover{class=rate_limited,target=b} = %d ok=%v, want one emission", n, ok)
+		}
+	})
+}
+
+func TestModelChainCallerCandidates(t *testing.T) {
+	t.Run("supplied-candidate-view-kept", func(t *testing.T) {
+		a := newPricedModel("a", types.Pricing{}, map[string]pricedScript{
+			"a/1": answer("a", types.Usage{InputTokens: 10}),
+		})
+		nonStreaming := chainModel{"b"}
+		r, err := route.NewRouter([]types.Model{a, nonStreaming})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{
+			After:      time.Hour,
+			Candidates: func() []types.Model { return []types.Model{nonStreaming, a} },
+		}))
+		sink := &chainMetricSink{}
+		ctx := types.WithTelemetry(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r-candidates"}), sink)
+		chunks, err := drainModelChain(composeChainFailureTerminal(ch), ctx)
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if len(chunks) == 0 || chunks[0].Delta != "a" {
+			t.Fatalf("chunks = %v, want the router candidate's answer", chunks)
+		}
+		if n, ok := sink.find("gohan.hedge.refused", map[string]string{"reason": "no_streaming", "class": "permanent"}); !ok || n != 1 {
+			t.Fatalf("gohan.hedge.refused{reason=no_streaming,class=permanent} = %d ok=%v, want one emission from the supplied primary", n, ok)
+		}
+	})
+}
+
+func TestModelChainTargetFilter(t *testing.T) {
+	t.Run("custom-targets-stay-closed-only", func(t *testing.T) {
+		breaker := route.NewBreaker(route.WithOpenThreshold(1), route.WithWindow(0), route.WithHalfOpenDelay(0))
+		r, err := route.NewRouter([]types.Model{chainModel{"a"}, chainModel{"b"}}, route.WithBreaker("b", breaker))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.RecordFailure("b", &types.ModelError{Class: types.ClassTransient, Provider: "b"})
+		if breaker.State() != route.HalfOpen {
+			t.Fatalf("b breaker state = %v, want half-open", breaker.State())
+		}
+		ch := ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{
+			Targets: func() []types.Model { return r.Candidates() },
+		}))
+		if err := chains.ValidateModelChain(ch); err != nil {
+			t.Fatalf("chain invalid: %v", err)
+		}
+		if ch[1].Name != "hedge (inert: single target)" {
+			t.Fatalf("hedge step name = %q, want inert: the half-open b is not a hedge target", ch[1].Name)
+		}
+	})
+}
+
 type pricedScript = func(ctx context.Context, yield func(types.ModelChunk, error) bool)
 
 // pricedModel serves scripted streams; the script key counts the

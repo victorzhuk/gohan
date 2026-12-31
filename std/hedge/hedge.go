@@ -318,10 +318,14 @@ func (s *step) refuse(ctx context.Context, reason string) {
 }
 
 func (s *step) count(ctx context.Context, name string, attrs ...types.Attr) {
-	if s.tel == nil {
+	tel := s.tel
+	if tel == nil {
+		tel = types.TelemetryFrom(ctx)
+	}
+	if tel == nil {
 		return
 	}
-	s.tel.Count(ctx, name, 1, attrs...)
+	tel.Count(ctx, name, 1, attrs...)
 }
 
 type item struct {

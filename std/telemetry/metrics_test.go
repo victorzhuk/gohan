@@ -368,6 +368,36 @@ func TestDefaultMetricsSkillRegistrations(t *testing.T) {
 	}
 }
 
+func TestDefaultMetricsHedgeRegistrations(t *testing.T) {
+	tests := []struct {
+		name     string
+		constant string
+		labels   []string
+	}{
+		{"gohan.hedge.fired", MetricHedgeFired, []string{"target"}},
+		{"gohan.hedge.won", MetricHedgeWon, []string{"target"}},
+		{"gohan.model.failover", MetricModelFailover, []string{"class", "target"}},
+	}
+	for _, tc := range tests {
+		if tc.constant != tc.name {
+			t.Fatalf("metric name = %q, want %q", tc.constant, tc.name)
+		}
+		var found *Metric
+		for i := range DefaultMetrics {
+			if DefaultMetrics[i].Name == tc.name {
+				found = &DefaultMetrics[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Fatalf("DefaultMetrics has no %q registration", tc.name)
+		}
+		if !slices.Equal(found.Labels, tc.labels) {
+			t.Fatalf("%s labels = %v, want %v", tc.name, found.Labels, tc.labels)
+		}
+	}
+}
+
 func TestMetricLabelAllowlistParity(t *testing.T) {
 	t.Run("chains.metric-labels-aligned", func(t *testing.T) {
 		_, err := Build(&recordingSink{}, []Metric{

@@ -47,6 +47,10 @@ const (
 	MetricSkillRejected      = "gohan.skill.rejected"
 	MetricSkillResourceReads = "gohan.skill.resource_reads"
 	MetricToolManifestDrift  = "gohan.tool.manifest_drift"
+
+	MetricHedgeFired    = "gohan.hedge.fired"
+	MetricHedgeWon      = "gohan.hedge.won"
+	MetricModelFailover = "gohan.model.failover"
 )
 
 // DefaultMetrics are the metric registrations the std presets carry. A
@@ -63,6 +67,9 @@ var DefaultMetrics = []Metric{
 	{Name: MetricSkillResourceReads},
 	{Name: MetricToolManifestDrift, Labels: []string{"source"}},
 	{Name: MetricPromptFallback, Labels: []string{"name", "flow", "release", "variant"}},
+	{Name: MetricHedgeFired, Labels: []string{"target"}},
+	{Name: MetricHedgeWon, Labels: []string{"target"}},
+	{Name: MetricModelFailover, Labels: []string{"class", "target"}},
 }
 
 // Metric is one metric registration: its name and the label names it
