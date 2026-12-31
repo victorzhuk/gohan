@@ -78,7 +78,6 @@ func Parse(src []byte) ([]Entry, error) {
 			if j > 0 {
 				return nil, errAt(no, "expected list item")
 			}
-			mode = modeTop
 		}
 		if j > 0 {
 			return nil, errAt(no, "expected key: value")

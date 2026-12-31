@@ -3,6 +3,7 @@ package structured
 import (
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -100,9 +101,8 @@ func TestPartialViewRepair(t *testing.T) {
 func TestValidateRepairRules(t *testing.T) {
 	t.Run("nil pointer and interface fields pass", func(t *testing.T) {
 		type nilable struct {
-			Min  *int `json:"min" min:"5"`
-			Any  any  `json:"any" min:"5"`
-			Skip int  `json:"-,omitempty" min:"5"`
+			Min *int `json:"min" min:"5"`
+			Any any  `json:"any" min:"5"`
 		}
 		if err := Validate(nilable{}); err != nil {
 			t.Fatalf("Validate nil fields = %v, want nil", err)
@@ -113,6 +113,14 @@ func TestValidateRepairRules(t *testing.T) {
 		}
 		if err := Validate(nilable{Any: 1}); !errors.Is(err, types.ErrStructuredOutput) {
 			t.Fatalf("Validate non-nil interface = %v, want ErrStructuredOutput", err)
+		}
+		skipped := reflect.StructOf([]reflect.StructField{{
+			Name: "Skip",
+			Type: reflect.TypeFor[int](),
+			Tag:  reflect.StructTag(`json:"-,omitempty" min:"5"`),
+		}})
+		if err := Validate(reflect.New(skipped).Elem().Interface()); err != nil {
+			t.Fatalf("Validate json-dash field = %v, want nil", err)
 		}
 	})
 

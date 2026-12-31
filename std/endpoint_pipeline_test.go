@@ -282,7 +282,8 @@ func TestEndpointLeaseReleasedOnPanic(t *testing.T) {
 					t.Fatal("provider panic did not propagate")
 				}
 			}()
-			for range mf(context.Background(), types.ModelRequest{}) {
+			for chunk, err := range mf(context.Background(), types.ModelRequest{}) {
+				t.Fatalf("unexpected output before provider panic: chunk=%+v err=%v", chunk, err)
 			}
 		}()
 		lease, ok := breaker.Admit()
