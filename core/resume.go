@@ -1298,7 +1298,20 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 			Outcome: types.Succeeded,
 			Content: []types.Block{types.Text{Text: string(r.Data)}},
 		}
-		return appendResumeResults(ctx, log, sessionID, st, res, redaction)
+		// The delivered calls leave the pending queue into history; their
+		// native batch slots settle with them, or the resumed drive reads
+		// the driver record as a never-started batch and executes the calls
+		// a second time.
+		settled := make(map[string]types.ToolResult, len(st.Pending))
+		for _, use := range st.Pending {
+			delivered := res
+			delivered.ID = use.ID
+			settled[use.ID] = delivered
+		}
+		if err := appendResumeResults(ctx, log, sessionID, st, res, redaction); err != nil {
+			return err
+		}
+		return advanceSettledResume(st, settled)
 	}
 	return nil
 }
