@@ -541,8 +541,8 @@ func TestDefinitionNestedFlowGovernedRun(t *testing.T) {
 	if len(tool.calls) != 1 {
 		t.Fatalf("tool calls = %d, want 1 under the parent's run", len(tool.calls))
 	}
-	if id := tool.calls[0].use.ID; id != "flowdef.child.read" {
-		t.Errorf("call id = %q, want the child's governed id", id)
+	if id := tool.calls[0].use.ID; id != "flowdef.child.hand.read" {
+		t.Errorf("call id = %q, want the child's caller-prefixed governed id", id)
 	}
 }
 

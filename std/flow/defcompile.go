@@ -167,6 +167,17 @@ func (e *executor) compileStep(s flowdef.Step) error {
 				return err
 			}
 		}
+		if cl := sw.Classify; cl != nil {
+			if len(cl.Labels) == 0 {
+				return fmt.Errorf("flow.compile: %q: step %q: classify labels must not be empty", e.def.Name, s.ID)
+			}
+			if cl.Profile == "" {
+				return fmt.Errorf("flow.compile: %q: step %q: classify profile is empty", e.def.Name, s.ID)
+			}
+			if _, err := e.stack.RecipeModel(cl.Profile); err != nil {
+				return fmt.Errorf("flow.compile: %q: step %q: classify profile %q: %w", e.def.Name, s.ID, cl.Profile, err)
+			}
+		}
 		for _, c := range sw.Cases {
 			if err := e.compileSteps(c.Body); err != nil {
 				return err
