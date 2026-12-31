@@ -19,4 +19,4 @@
 
 - [x] 4.1 Register new scenario IDs in `openspec/scenarios.json`, remove the consumed spool-lock row from `docs/backlog.md` upon archive, and run `just lint`, `just spec`, and `timeout 3m go test -timeout 3m -short -race -p 2 -parallel 2 ./std/telemetry/... ./std/evals/...`.
 
-Apply the [shared acceptance checks](../IMPLEMENTATION_ORDER.md#grill-5-acceptance) before closing any task.
+Apply the [shared acceptance checks](../../IMPLEMENTATION_ORDER.md#grill-5-acceptance) before closing any task.

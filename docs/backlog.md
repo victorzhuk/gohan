@@ -12,7 +12,6 @@ Candidates raised after the capability freeze (ADR-0098). Each entry names the e
 | Erase journal entries with the subject | `EraseSubject` does not remove journal entries. They expire under `DefaultJournalTTL`. | `redaction` |
 | Enforce the governance audit when exporting graphs | `FromWorkflow` and `FromRunnable` do not run `Check`. ADK marks governed nodes by name. | `adkflow`, `einoflow` |
 | Map multimodal messages in Eino history | `toSchemaMessages` does not map image, audio, file, or document blocks. | `adapter/eino` |
-| Narrow the telemetry spool lock | Caller redaction, diagnostics callbacks, and fsync run under the spool mutex. Define callback re-entrancy before changing the lock scope. | `telemetry` |
 | Model authentication in OpenAPI | `api/gohan.yaml` has no security scheme. A generated security handler would change the API. | `httpapi` |
 | Align Eino live and replay tool results | Live results cross the runtime boundary as envelope JSON. Replay retains the structured result. | `adapter/eino` |
 | Report checkpoint marshal errors | `withCheckpoint` in both runtimes discards marshal errors. | `adapter/eino`, `adapter/adkgo` |

@@ -4,7 +4,7 @@
 
 The durable telemetry spool (`std/telemetry/`) and online/offline evaluation packages (`std/evals/`) contain 3 critical and 11 high/medium/low defects at baseline `4356bc5`. Most critically: `Spool.writeRecords`/`rollback` can permanently corrupt segments on partial writes or rollbacks and resurrect pre-roll records; `Spool.compactErasure` has an AB-BA lock-ordering deadlock; `scanSegment` allocates an untrusted 32-bit `bodyLen` before bounds-checking (startup OOM); `Spool.EraseSubjects` leaves parked/expired IDs and acked erased records on disk; `Spool` holds `s.mu` across caller redaction/diagnostics/fsync (`backlog`); `Online` workers omit `RunInfo`, breaking `std/redact.Redactor` on every job; `rollWindowLocked` drives `Rates.Unknown` negative; and `calibration.go` inverts its tolerance check.
 
-Findings owned here: `stdg5-4`, `stdg5-5`, `stdg5-6`, `stdg5-15`, `stdg5-16`, `stdg5-23`, `stdg5-24`, `stdg5-26`, `stdg5-27`, `stdg5-28`, `stdg5-34`, `stdg5-35`, `stdg5-40`, `stdg5-44` (`convention.go` side) (see [review-2026-12-28-grill5-findings.md](../../../docs/design/review-2026-12-28-grill5-findings.md)).
+Findings owned here: `stdg5-4`, `stdg5-5`, `stdg5-6`, `stdg5-15`, `stdg5-16`, `stdg5-23`, `stdg5-24`, `stdg5-26`, `stdg5-27`, `stdg5-28`, `stdg5-34`, `stdg5-35`, `stdg5-40`, `stdg5-44` (`convention.go` side) (see [review-2026-12-28-grill5-findings.md](../../../../docs/design/review-2026-12-28-grill5-findings.md)).
 
 Promotes one row from `docs/backlog.md`: narrow the telemetry spool lock.
 
