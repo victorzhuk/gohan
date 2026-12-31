@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	model "github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/std/internal/yamlmini"
@@ -30,7 +31,7 @@ var (
 	ErrDefinitionTooLarge = errors.New("flowdef: definition exceeds the size limit")
 
 	// ErrDefinitionTooComplex reports a definition exceeding the step
-	// count or the YAML nesting depth limit.
+	// count or a nesting depth limit.
 	ErrDefinitionTooComplex = errors.New("flowdef: definition exceeds complexity limits")
 )
 
@@ -87,9 +88,33 @@ func (f Frontend) maxSteps() int {
 
 func (Frontend) decode(src []byte) (model.Definition, error) {
 	if trimmed := bytes.TrimLeft(src, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
-		return model.DecodeJSON(src)
+		return parseJSON(src)
 	}
 	return parseYAML(src)
+}
+
+func parseJSON(src []byte) (model.Definition, error) {
+	dec := json.NewDecoder(bytes.NewReader(src))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return model.Definition{}, fmt.Errorf("flowdef: decode: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return model.Definition{}, errors.New("flowdef: trailing data after the definition")
+		}
+		return model.Definition{}, fmt.Errorf("flowdef: decode: %w", err)
+	}
+	if err := normalizeApproval(root); err != nil {
+		return model.Definition{}, err
+	}
+	data, err := json.Marshal(root)
+	if err != nil {
+		return model.Definition{}, fmt.Errorf("flowdef: decode: %w", err)
+	}
+	return model.DecodeJSON(data)
 }
 
 func parseYAML(src []byte) (model.Definition, error) {
@@ -104,7 +129,9 @@ func parseYAML(src []byte) (model.Definition, error) {
 	if !ok {
 		return model.Definition{}, fmt.Errorf("flowdef: yaml: root is %s, want a mapping", rootKind(root))
 	}
-	normalizeApproval(body)
+	if err := normalizeApproval(body); err != nil {
+		return model.Definition{}, fmt.Errorf("flowdef: yaml: %w", err)
+	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return model.Definition{}, fmt.Errorf("flowdef: yaml: %w", err)
@@ -116,29 +143,85 @@ func parseYAML(src []byte) (model.Definition, error) {
 	return def, nil
 }
 
-// normalizeApproval rewrites the spec's string approval forms to booleans
-// inside any call mapping; other strings stay for the decoder to reject.
-func normalizeApproval(v any) {
-	switch t := v.(type) {
-	case map[string]any:
-		for _, val := range t {
-			normalizeApproval(val)
-		}
-		call, ok := t["call"].(map[string]any)
+const maxApprovalDepth = 64
+
+// normalizeApproval rewrites the spec's string approval forms to booleans on
+// call steps only; schema data stays untouched and other strings remain for
+// the decoder to reject.
+func normalizeApproval(root any) error {
+	def, ok := root.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return normalizeSteps(def["steps"], 0)
+}
+
+func normalizeSteps(v any, depth int) error {
+	if depth > maxApprovalDepth {
+		return fmt.Errorf("%w: approval walk exceeds depth %d", ErrDefinitionTooComplex, maxApprovalDepth)
+	}
+	steps, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	for _, item := range steps {
+		step, ok := item.(map[string]any)
 		if !ok {
-			return
+			continue
 		}
-		switch call["approval"] {
-		case "required":
-			call["approval"] = true
-		case "optional":
-			call["approval"] = false
+		if call, ok := step["call"].(map[string]any); ok {
+			switch call["approval"] {
+			case "required":
+				call["approval"] = true
+			case "optional":
+				call["approval"] = false
+			}
 		}
-	case []any:
-		for _, item := range t {
-			normalizeApproval(item)
+		if err := normalizeChildren(step, depth+1); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func normalizeChildren(step map[string]any, depth int) error {
+	if do, ok := step["do"]; ok {
+		if err := normalizeSteps(do, depth); err != nil {
+			return err
+		}
+	}
+	if f, ok := step["for"].(map[string]any); ok {
+		if err := normalizeSteps(f["body"], depth); err != nil {
+			return err
+		}
+	}
+	if f, ok := step["fork"].(map[string]any); ok {
+		if err := normalizeSteps(f["body"], depth); err != nil {
+			return err
+		}
+	}
+	if sw, ok := step["switch"].(map[string]any); ok {
+		if cases, ok := sw["cases"].([]any); ok {
+			for _, item := range cases {
+				c, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if err := normalizeSteps(c["body"], depth); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if tr, ok := step["try"].(map[string]any); ok {
+		if err := normalizeSteps(tr["body"], depth); err != nil {
+			return err
+		}
+		if err := normalizeSteps(tr["catch"], depth); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func rootKind(v any) string {

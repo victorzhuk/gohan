@@ -34,7 +34,7 @@ func checkParse(tb fataler, src []byte) {
 		if e.Line < 1 || e.Line > len(lines) {
 			tb.Fatalf("entry %q cites line %d outside the %d-line source", e.Key, e.Line, len(lines))
 		}
-		trimmed := strings.TrimLeft(lines[e.Line-1], " \t")
+		trimmed := strings.TrimLeft(strings.ReplaceAll(lines[e.Line-1], "\r", ""), " \t")
 		m := keyRe.FindStringSubmatch(trimmed)
 		if m == nil || m[1] != e.Key {
 			tb.Fatalf("entry %q does not head its line %d: %q", e.Key, e.Line, trimmed)

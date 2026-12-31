@@ -149,6 +149,35 @@ func TestYamlmini(t *testing.T) {
 				{Key: "required_tools", List: []string{"create_refund", "search"}, IsList: true, Line: 1},
 			},
 		},
+		{
+			name: "zero indent block list",
+			src:  "required_tools:\n- create_refund\n- search\nname: refund\n",
+			want: []Entry{
+				{Key: "required_tools", List: []string{"create_refund", "search"}, IsList: true, Line: 1},
+				{Key: "name", Value: "refund", Line: 4},
+			},
+		},
+		{
+			name: "zero indent list of colon scalars",
+			src:  "required_tools:\n- http://example.com\n- key:value\n",
+			want: []Entry{
+				{Key: "required_tools", List: []string{"http://example.com", "key:value"}, IsList: true, Line: 1},
+			},
+		},
+		{
+			name: "crlf line endings",
+			src:  "name: refund\r\nrequired_tools:\r\n  - a\r\n  - b\r\n",
+			want: []Entry{
+				{Key: "name", Value: "refund", Line: 1},
+				{Key: "required_tools", List: []string{"a", "b"}, IsList: true, Line: 2},
+			},
+		},
+		{
+			name:      "key colon without whitespace",
+			src:       "name:refund\n",
+			wantLine:  1,
+			wantError: "expected key: value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

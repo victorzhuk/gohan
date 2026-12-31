@@ -3,6 +3,7 @@ package flowdef
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -459,5 +460,149 @@ steps:
 				t.Fatalf("Parse() error = %q, want containing %q", err.Error(), tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestParseApprovalScopedToCallSteps(t *testing.T) {
+	const yamlSrc = `name: scoped
+steps:
+  - id: top
+    kind: call
+    call:
+      kind: tool
+      name: pay
+      approval: required
+      in:
+        name: PayIn
+        doc:
+          call:
+            approval: required
+          nested:
+            - call:
+                approval: optional
+  - id: inner
+    kind: try
+    try:
+      body:
+        - id: nested
+          kind: call
+          call:
+            kind: flow
+            name: child
+            approval: optional
+      catch:
+        - id: fallback
+          kind: call
+          call:
+            kind: tool
+            name: pay.fallback
+            approval: required
+`
+	const jsonSrc = `{
+		"name": "scoped",
+		"steps": [
+			{
+				"id": "top",
+				"kind": "call",
+				"call": {
+					"kind": "tool",
+					"name": "pay",
+					"approval": "required",
+					"in": {
+						"name": "PayIn",
+						"doc": {
+							"call": {"approval": "required"},
+							"nested": [{"call": {"approval": "optional"}}]
+						}
+					}
+				}
+			},
+			{
+				"id": "inner",
+				"kind": "try",
+				"try": {
+					"body": [
+						{
+							"id": "nested",
+							"kind": "call",
+							"call": {"kind": "flow", "name": "child", "approval": "optional"}
+						}
+					],
+					"catch": [
+						{
+							"id": "fallback",
+							"kind": "call",
+							"call": {"kind": "tool", "name": "pay.fallback", "approval": "required"}
+						}
+					]
+				}
+			}
+		]
+	}`
+	for name, src := range map[string]string{"yaml": yamlSrc, "json": jsonSrc} {
+		t.Run(name, func(t *testing.T) {
+			def, err := New().Parse([]byte(src))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if !def.Steps[0].Call.Approval {
+				t.Fatal("top call approval = false, want true")
+			}
+			try := def.Steps[1].Try
+			if try == nil || len(try.Body) != 1 || len(try.Catch) != 1 {
+				t.Fatalf("try = %+v, want body and catch steps", try)
+			}
+			if try.Body[0].Call.Approval {
+				t.Fatal("nested call approval = true, want false")
+			}
+			if !try.Catch[0].Call.Approval {
+				t.Fatal("catch call approval = false, want true")
+			}
+			dec := json.NewDecoder(bytes.NewReader(def.Steps[0].Call.In.Doc))
+			var doc map[string]any
+			if err := dec.Decode(&doc); err != nil {
+				t.Fatalf("decode doc: %v", err)
+			}
+			call, ok := doc["call"].(map[string]any)
+			if !ok || call["approval"] != "required" {
+				t.Fatalf("doc call approval = %v, want untouched string", doc["call"])
+			}
+			nested, ok := doc["nested"].([]any)
+			if !ok || len(nested) != 1 {
+				t.Fatalf("doc nested = %v, want one entry", doc["nested"])
+			}
+			entry, ok := nested[0].(map[string]any)
+			if !ok {
+				t.Fatalf("doc nested entry = %T, want object", nested[0])
+			}
+			inner, ok := entry["call"].(map[string]any)
+			if !ok || inner["approval"] != "optional" {
+				t.Fatalf("doc nested approval = %v, want untouched string", entry["call"])
+			}
+		})
+	}
+}
+
+func nestedStepsJSON(depth int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"name":"deep","steps":[`)
+	for range depth {
+		b.WriteString(`{"id":"s","kind":"do","do":[`)
+	}
+	b.WriteString(`{"id":"leaf","kind":"wait","wait":{"duration":1}}`)
+	for range depth {
+		b.WriteString(`]}`)
+	}
+	b.WriteString(`]}`)
+	return []byte(b.String())
+}
+
+func TestParseApprovalDepthCap(t *testing.T) {
+	if _, err := New().Parse(nestedStepsJSON(64)); err != nil {
+		t.Fatalf("Parse() at depth 64 error = %v", err)
+	}
+	_, err := New().Parse(nestedStepsJSON(65))
+	if !errors.Is(err, ErrDefinitionTooComplex) {
+		t.Fatalf("Parse() at depth 65 error = %v, want ErrDefinitionTooComplex", err)
 	}
 }

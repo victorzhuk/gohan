@@ -1,6 +1,7 @@
 package yamlmini
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 // map[string]any, sequences to []any, scalars to string, int64, json.Number
 // (a non-integer JSON number, kept verbatim), bool or nil.
 func Decode(src []byte) (any, error) {
+	src = bytes.ReplaceAll(src, []byte("\r"), nil)
 	lines, err := splitLines(src)
 	if err != nil {
 		return nil, err
@@ -101,13 +103,17 @@ func splitLines(src []byte) ([]line, error) {
 }
 
 func (d *decoder) parseBlock(indent int) (any, error) {
+	return d.parseBlockMode(indent, false)
+}
+
+func (d *decoder) parseBlockMode(indent int, seqStopsAtKey bool) (any, error) {
 	if d.depth >= maxDepth {
 		return nil, fmt.Errorf("yamlmini: line %d: %w", d.lines[d.pos].no, ErrDepthExceeded)
 	}
 	d.depth++
 	defer func() { d.depth-- }()
 	if isItemLine(d.lines[d.pos].text) {
-		return d.parseSeq(indent)
+		return d.parseSeq(indent, seqStopsAtKey)
 	}
 	return d.parseMap(indent)
 }
@@ -157,13 +163,24 @@ func (d *decoder) setEntry(m map[string]any, key, rest string, no, indent int) e
 		return errAt(no, fmt.Sprintf("duplicate key %q", key))
 	}
 	if rest == "" {
-		if d.pos < len(d.lines) && d.lines[d.pos].indent > indent {
-			v, err := d.parseBlock(d.lines[d.pos].indent)
-			if err != nil {
-				return err
+		if d.pos < len(d.lines) {
+			next := d.lines[d.pos]
+			if next.indent > indent {
+				v, err := d.parseBlock(next.indent)
+				if err != nil {
+					return err
+				}
+				m[key] = v
+				return nil
 			}
-			m[key] = v
-			return nil
+			if next.indent == indent && isItemLine(next.text) {
+				v, err := d.parseBlockMode(indent, true)
+				if err != nil {
+					return err
+				}
+				m[key] = v
+				return nil
+			}
 		}
 		m[key] = nil
 		return nil
@@ -176,7 +193,7 @@ func (d *decoder) setEntry(m map[string]any, key, rest string, no, indent int) e
 	return nil
 }
 
-func (d *decoder) parseSeq(indent int) (any, error) {
+func (d *decoder) parseSeq(indent int, stopAtKey bool) (any, error) {
 	seq := []any{}
 	for d.pos < len(d.lines) {
 		ln := d.lines[d.pos]
@@ -187,6 +204,9 @@ func (d *decoder) parseSeq(indent int) (any, error) {
 			return nil, errAt(ln.no, fmt.Sprintf("indent %d matches no open block", ln.indent))
 		}
 		if !isItemLine(ln.text) {
+			if stopAtKey {
+				return seq, nil
+			}
 			return nil, errAt(ln.no, "expected list item")
 		}
 		raw := ln.text[1:]
@@ -205,7 +225,7 @@ func (d *decoder) parseSeq(indent int) (any, error) {
 			seq = append(seq, nil)
 			continue
 		}
-		if colon := colonOutsideQuotes(body); colon >= kStart {
+		if colon := mappingColon(body); colon >= kStart {
 			key := strings.Trim(body[kStart:colon], " \t")
 			if !mapKeyRe.MatchString(key) {
 				return nil, errAt(ln.no, fmt.Sprintf("invalid key %q", key))
@@ -234,7 +254,7 @@ func (d *decoder) parseSeq(indent int) (any, error) {
 }
 
 func splitEntry(text string, no int) (string, string, error) {
-	colon := strings.IndexByte(text, ':')
+	colon := mappingColon(text)
 	if colon < 0 {
 		return "", "", errAt(no, "expected key: value")
 	}
@@ -372,7 +392,7 @@ func closeQuote(s string, start int, q byte) int {
 	return -1
 }
 
-func colonOutsideQuotes(s string) int {
+func mappingColon(s string) int {
 	var inSingle, inDouble bool
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
@@ -389,7 +409,7 @@ func colonOutsideQuotes(s string) int {
 				i++
 			}
 		case ':':
-			if !inSingle && !inDouble {
+			if !inSingle && !inDouble && (i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t') {
 				return i
 			}
 		}

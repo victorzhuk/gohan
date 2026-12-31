@@ -265,6 +265,79 @@ d: 'sq # too'
 			src:      "- a\nb: 1\n",
 			wantLine: 2,
 		},
+		{
+			name:     "key colon without whitespace",
+			src:      "a:b\n",
+			wantLine: 1,
+		},
+		{
+			name: "colon without whitespace stays scalar in sequence",
+			src: `items:
+  - http://example.com
+  - key:value
+  - a:b c
+  - note: value
+`,
+			want: map[string]any{
+				"items": []any{
+					"http://example.com",
+					"key:value",
+					"a:b c",
+					map[string]any{"note": "value"},
+				},
+			},
+		},
+		{
+			name: "zero indent sequence under map key",
+			src: `items:
+- one
+- two
+other: 3
+`,
+			want: map[string]any{
+				"items": []any{"one", "two"},
+				"other": int64(3),
+			},
+		},
+		{
+			name: "zero indent sequence in nested mapping",
+			src: `spec:
+  items:
+  - a
+  - b
+  name: x
+`,
+			want: map[string]any{
+				"spec": map[string]any{
+					"items": []any{"a", "b"},
+					"name":  "x",
+				},
+			},
+		},
+		{
+			name: "zero indent sequence of mappings",
+			src: `items:
+- key:
+  - a
+  other: b
+`,
+			want: map[string]any{
+				"items": []any{
+					map[string]any{
+						"key":   []any{"a"},
+						"other": "b",
+					},
+				},
+			},
+		},
+		{
+			name: "crlf line endings",
+			src:  "name: x\r\nitems:\r\n- a\r\n- b\r\n",
+			want: map[string]any{
+				"name":  "x",
+				"items": []any{"a", "b"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

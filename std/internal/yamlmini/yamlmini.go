@@ -8,6 +8,7 @@
 package yamlmini
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
@@ -25,6 +26,7 @@ type Entry struct {
 // Parse reads the restricted subset. Keys are not validated here; consumers
 // own grammar such as allowed key names, duplicates and required keys.
 func Parse(src []byte) ([]Entry, error) {
+	src = bytes.ReplaceAll(src, []byte("\r"), nil)
 	const (
 		modeTop = iota
 		modePending
@@ -53,29 +55,33 @@ func Parse(src []byte) ([]Entry, error) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if j > 0 {
-			switch mode {
-			case modePending:
-				if isItemLine(trimmed) && j >= 1 {
-					mode = modeList
-					itemIndent = j
-					entries[cur].IsList = true
-					entries[cur].List = append(entries[cur].List, itemText(trimmed))
-					continue
-				}
+		if mode == modePending {
+			if isItemLine(trimmed) {
+				mode = modeList
+				itemIndent = j
+				entries[cur].IsList = true
+				entries[cur].List = append(entries[cur].List, itemText(trimmed))
+				continue
+			}
+			if j > 0 {
 				if keyRe.MatchString(trimmed) {
 					return nil, errAt(no, "nested mapping not supported")
 				}
 				return nil, errAt(no, "expected list item")
-			case modeList:
-				if isItemLine(trimmed) && j == itemIndent {
-					entries[cur].List = append(entries[cur].List, itemText(trimmed))
-					continue
-				}
-				return nil, errAt(no, "expected list item")
-			default:
-				return nil, errAt(no, "expected key: value")
 			}
+		}
+		if mode == modeList {
+			if isItemLine(trimmed) && j == itemIndent {
+				entries[cur].List = append(entries[cur].List, itemText(trimmed))
+				continue
+			}
+			if j > 0 {
+				return nil, errAt(no, "expected list item")
+			}
+			mode = modeTop
+		}
+		if j > 0 {
+			return nil, errAt(no, "expected key: value")
 		}
 		if isItemLine(trimmed) {
 			return nil, errAt(no, "expected key: value")
@@ -87,7 +93,7 @@ func Parse(src []byte) ([]Entry, error) {
 		if m == nil {
 			return nil, errAt(no, "expected key: value")
 		}
-		key, value := m[1], strings.Trim(m[2], " ")
+		key, value := m[1], strings.Trim(m[2], " \t")
 		switch {
 		case strings.HasPrefix(value, "["):
 			items, err := parseInline(value, no)
@@ -110,7 +116,7 @@ func Parse(src []byte) ([]Entry, error) {
 	return entries, nil
 }
 
-var keyRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*):(.*)$`)
+var keyRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*):([ \t].*)?$`)
 
 func isItemLine(s string) bool {
 	return s == "-" || strings.HasPrefix(s, "- ")
