@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,7 +12,9 @@ import (
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
+	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/guards"
+	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -177,6 +180,104 @@ func TestForkRecipeRepair(t *testing.T) {
 			t.Fatalf("child ran %d times after cancellation, want 0", ran.Load())
 		}
 	})
+
+	t.Run("fail fast skips queued launches", func(t *testing.T) {
+		boom := errors.New("boom")
+		var started atomic.Int32
+		child := fanFlow[string, string]{fn: func(_ context.Context, in string) (string, error) {
+			if in == "fail" {
+				return "", boom
+			}
+			started.Add(1)
+			return in, nil
+		}}
+		_, err := Fork(child, WithParallelism(1)).Invoke(
+			context.Background(), []string{"fail", "q1", "q2", "q3"})
+		if !errors.Is(err, boom) {
+			t.Fatalf("err = %v, want the failing child's error", err)
+		}
+		if n := started.Load(); n != 0 {
+			t.Fatalf("queued children started %d times after fail-fast cancellation, want 0", n)
+		}
+	})
+}
+
+// itemProgram returns the value stored under key in the current data.
+type itemProgram struct{ key string }
+
+func (p itemProgram) Eval(_ context.Context, data flowdef.Data, _ flowdef.ExprBudget) (flowdef.Value, error) {
+	return data[p.key], nil
+}
+
+func (p itemProgram) Cost() flowdef.CostEstimate { return flowdef.CostEstimate{Steps: 1} }
+
+// itemLang feeds the fork branch selector from the fork item.
+type itemLang struct{}
+
+func (itemLang) Name() string { return "item" }
+
+func (itemLang) Capabilities() flowdef.Capability { return flowdef.Deterministic }
+
+func (itemLang) Compile(src string, _ flowdef.ExprEnv) (flowdef.Program, error) {
+	switch src {
+	case "items":
+		return fixedProgram{v: []any{"wait", "fail"}}, nil
+	case "item":
+		return itemProgram{key: "fan"}, nil
+	}
+	return nil, fmt.Errorf("no program for %q", src)
+}
+
+func TestDefForkCollectSuspension(t *testing.T) {
+	s := testStack(t)
+	def := flowdef.Definition{Name: "fan", Steps: []flowdef.Step{
+		{ID: "fan", Kind: flowdef.StepFork, Input: "items", Fork: &flowdef.ForkStep{
+			Parallelism: 2,
+			OnError:     flowdef.Collect,
+			Body: []flowdef.Step{
+				{ID: "route", Kind: flowdef.StepSwitch, Switch: &flowdef.SwitchStep{
+					Expr: "item",
+					Cases: []flowdef.Case{
+						{Match: "wait", Body: []flowdef.Step{
+							{ID: "pause", Kind: flowdef.StepWait, Wait: &flowdef.WaitStep{Duration: time.Hour}},
+						}},
+						{Match: "fail", Body: []flowdef.Step{
+							{ID: "boom", Kind: flowdef.StepRaise, Raise: &flowdef.RaiseStep{Message: "no"}},
+						}},
+					},
+				}},
+			},
+		}},
+	}}
+	cd, err := Compiler(OnStack(s), WithExprLang(itemLang{}))(s, def)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	ctx := gohanctx()
+	rt := cd.NewRuntime()
+	if _, err := rt.Start(ctx, runtime.AgentRun{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	st, _, status, err := rt.Step(ctx, runtime.State{})
+	var se *types.SuspendError
+	if status != runtime.SuspendedStatus || !errors.As(err, &se) || se.Reason != types.Scheduled {
+		t.Fatalf("first step: status = %v, err = %v, want the branch wait suspension", status, err)
+	}
+	var pe *types.PartialError
+	if errors.As(err, &pe) {
+		t.Fatalf("first step: err = %v, want the suspension before collected failures", err)
+	}
+	const waitPath = "fan.0.route.pause"
+	if m := decodeMarker(t, st.Backend); m.Resume != waitPath {
+		t.Fatalf("marker = %+v, want resume %q", m, waitPath)
+	}
+	if _, err := rt.Start(ctx, runtime.AgentRun{Input: resumeMessage("event")}); err != nil {
+		t.Fatalf("Start resume: %v", err)
+	}
+	st, _, status, err = rt.Step(ctx, st)
+	if status != runtime.Continue || !errors.As(err, &pe) || len(pe.Errors) != 1 {
+		t.Fatalf("second step: status = %v, err = %v, want the collected branch failure after resume", status, err)
+	}
 }
 
 type repairRouteDecider struct {

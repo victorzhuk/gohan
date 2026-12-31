@@ -155,6 +155,116 @@ func TestDefinitionNestedListen(t *testing.T) {
 	}
 }
 
+// tryCatchProgram checks a data value while recording that it ran.
+type tryCatchProgram struct {
+	key, want string
+	ret       flowdef.Value
+	seen      *bool
+}
+
+func (p tryCatchProgram) Eval(_ context.Context, data flowdef.Data, _ flowdef.ExprBudget) (flowdef.Value, error) {
+	got, _ := data[p.key].(string)
+	if got != p.want {
+		return nil, fmt.Errorf("data[%q] = %q, want %q", p.key, got, p.want)
+	}
+	if p.seen != nil {
+		*p.seen = true
+	}
+	return p.ret, nil
+}
+
+func (p tryCatchProgram) Cost() flowdef.CostEstimate { return flowdef.CostEstimate{Steps: 1} }
+
+type tryCatchLang struct {
+	bodySeen  *bool
+	catchSeen *bool
+}
+
+func (tryCatchLang) Name() string { return "trycatch" }
+
+func (tryCatchLang) Capabilities() flowdef.Capability { return flowdef.Deterministic }
+
+func (l tryCatchLang) Compile(src string, _ flowdef.ExprEnv) (flowdef.Program, error) {
+	switch src {
+	case "check-body":
+		return tryCatchProgram{key: "pause", want: "wake", ret: flowdef.Data{"body": true}, seen: l.bodySeen}, nil
+	case "check-catch":
+		return tryCatchProgram{key: "pause", want: "event", ret: flowdef.Data{"caught": true}, seen: l.catchSeen}, nil
+	case "fallback":
+		return fixedProgram{v: flowdef.Data{"recovered": true}}, nil
+	}
+	return nil, fmt.Errorf("no program for %q", src)
+}
+
+func TestDefinitionTryCatchWaits(t *testing.T) {
+	s := testStack(t)
+	var bodySeen, catchSeen bool
+	lang := tryCatchLang{bodySeen: &bodySeen, catchSeen: &catchSeen}
+	def := flowdef.Definition{Name: "guarded", Steps: []flowdef.Step{
+		{ID: "guard", Kind: flowdef.StepTry, Try: &flowdef.TryStep{
+			Body: []flowdef.Step{
+				{ID: "pause", Kind: flowdef.StepWait, Wait: &flowdef.WaitStep{Duration: time.Hour}},
+				{ID: "check", Kind: flowdef.StepSet, Set: &flowdef.SetStep{Expr: "check-body"}},
+				{ID: "boom", Kind: flowdef.StepRaise, Raise: &flowdef.RaiseStep{Message: "boom"}},
+			},
+			Catch: []flowdef.Step{
+				{ID: "pause", Kind: flowdef.StepWait, Wait: &flowdef.WaitStep{Duration: time.Hour}},
+				{ID: "verify", Kind: flowdef.StepSet, Set: &flowdef.SetStep{Expr: "check-catch"}},
+				{ID: "saved", Kind: flowdef.StepSet, Set: &flowdef.SetStep{Expr: "fallback"}},
+			},
+		}},
+	}}
+	cd, err := Compiler(OnStack(s), WithExprLang(lang))(s, def)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	ctx := gohanctx()
+	rt := cd.NewRuntime()
+	if _, err := rt.Start(ctx, runtime.AgentRun{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	st, _, status, err := rt.Step(ctx, runtime.State{})
+	var se *types.SuspendError
+	if status != runtime.SuspendedStatus || !errors.As(err, &se) || se.Reason != types.Scheduled {
+		t.Fatalf("first step: status = %v, err = %v, want the body wait suspension", status, err)
+	}
+	if m := decodeMarker(t, st.Backend); m.Resume != "guard.pause" || len(m.Satisfied) != 0 {
+		t.Fatalf("first marker = %+v, want the body wait suspension", m)
+	}
+
+	if _, err := rt.Start(ctx, runtime.AgentRun{Input: resumeMessage("wake")}); err != nil {
+		t.Fatalf("Start resume: %v", err)
+	}
+	st, _, status, err = rt.Step(ctx, st)
+	if status != runtime.SuspendedStatus || !errors.As(err, &se) || se.Reason != types.Scheduled {
+		t.Fatalf("second step: status = %v, err = %v, want the catch wait suspension", status, err)
+	}
+	if !bodySeen {
+		t.Fatal("body pause did not receive the wake resume value")
+	}
+	m := decodeMarker(t, st.Backend)
+	if m.Resume != "guard.$catch.pause" || m.Satisfied["guard.pause"] != "wake" {
+		t.Fatalf("second marker = %+v, want the body result kept and the catch wait scoped", m)
+	}
+	if _, shared := m.Satisfied["guard.$catch.pause"]; shared {
+		t.Fatalf("second marker = %+v, want no catch satisfaction yet", m)
+	}
+
+	if _, err := rt.Start(ctx, runtime.AgentRun{Input: resumeMessage("event")}); err != nil {
+		t.Fatalf("Start resume: %v", err)
+	}
+	st, _, status, err = rt.Step(ctx, st)
+	if err != nil || status != runtime.DoneStatus {
+		t.Fatalf("final step: status = %v, err = %v, want DoneStatus", status, err)
+	}
+	if !catchSeen {
+		t.Fatal("catch pause did not receive the event resume value")
+	}
+	if len(st.Backend) != 0 {
+		t.Errorf("backend after completion = %s, want empty", st.Backend)
+	}
+}
+
 // raiseProgram returns its configured error from every evaluation.
 type raiseProgram struct{ err error }
 

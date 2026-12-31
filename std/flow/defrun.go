@@ -64,10 +64,31 @@ func (r *executorRegistry) load(name string) (*executor, bool) {
 
 // invoke is the in-process flow body.
 func (e *executor) invoke(ctx context.Context, in flowdef.Data) (flowdef.Data, error) {
-	if _, _, err := e.exec(ctx, nil, in, nil, nil); err != nil {
+	if _, _, err := e.exec(ctx, nil, in, nil, stepPath{}); err != nil {
 		return in, err
 	}
 	return in, nil
+}
+
+// catchBranch scopes the resume keys inside a try catch, so a catch step
+// named like a body step never consumes the body's satisfied wait. Body
+// paths keep their dotted step ids and old checkpoints still resume them.
+const catchBranch = "$catch"
+
+// stepPath pairs the outward path, which names tool call ids and child
+// flow prefixes, with the resume path that keys satisfied suspensions.
+// The two differ only inside a try catch.
+type stepPath struct {
+	tool []string
+	sat  []string
+}
+
+func (p stepPath) child(part string) stepPath {
+	return stepPath{tool: appendPath(p.tool, part), sat: appendPath(p.sat, part)}
+}
+
+func (p stepPath) catch() stepPath {
+	return stepPath{tool: p.tool, sat: appendPath(p.sat, catchBranch)}
 }
 
 // exec runs the whole definition over data. Every body writes into data,
@@ -76,7 +97,7 @@ func (e *executor) invoke(ctx context.Context, in flowdef.Data) (flowdef.Data, e
 // path. prefix carries the caller steps that keep a child flow's paths
 // unique. The returned path names the wait or listen step that suspended
 // this run, empty for any other end.
-func (e *executor) exec(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, sat map[string]flowdef.Value, prefix []string) (flowdef.Data, string, error) {
+func (e *executor) exec(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, sat map[string]flowdef.Value, prefix stepPath) (flowdef.Data, string, error) {
 	spath, err := e.runBody(ctx, run, data, data, prefix, e.def.Steps, sat)
 	if err != nil {
 		return data, spath, err
@@ -87,9 +108,9 @@ func (e *executor) exec(ctx context.Context, run *runtime.AgentRun, data flowdef
 // runBody runs steps sequentially over data. cur is the value a step with
 // an empty Input receives; path carries the ancestor step ids and the loop
 // and fork indices that keep call ids and resume paths unique.
-func (e *executor) runBody(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, cur flowdef.Value, path []string, steps []flowdef.Step, sat map[string]flowdef.Value) (string, error) {
+func (e *executor) runBody(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, cur flowdef.Value, path stepPath, steps []flowdef.Step, sat map[string]flowdef.Value) (string, error) {
 	for i := range steps {
-		spath, err := e.runStep(ctx, run, data, cur, appendPath(path, steps[i].ID), steps[i], sat)
+		spath, err := e.runStep(ctx, run, data, cur, path.child(steps[i].ID), steps[i], sat)
 		if err != nil {
 			return spath, err
 		}
@@ -97,10 +118,10 @@ func (e *executor) runBody(ctx context.Context, run *runtime.AgentRun, data flow
 	return "", nil
 }
 
-func (e *executor) runStep(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, cur flowdef.Value, path []string, s flowdef.Step, sat map[string]flowdef.Value) (string, error) {
+func (e *executor) runStep(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, cur flowdef.Value, path stepPath, s flowdef.Step, sat map[string]flowdef.Value) (string, error) {
 	// A path an earlier suspension satisfied replays its recorded result
 	// instead of suspending again.
-	if res, ok := sat[pathKey(path)]; ok {
+	if res, ok := sat[pathKey(path.sat)]; ok {
 		return "", e.applyResult(ctx, data, res, s)
 	}
 	in := cur
@@ -134,14 +155,14 @@ func (e *executor) applyResult(ctx context.Context, data flowdef.Data, res flowd
 	return nil
 }
 
-func (e *executor) runKind(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path []string, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
+func (e *executor) runKind(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path stepPath, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
 	switch s.Kind {
 	case flowdef.StepDo:
 		spath, err := e.runBody(ctx, run, data, in, path, s.Do, sat)
 		return nil, spath, err
 	case flowdef.StepFor:
 		for i := range s.For.Max {
-			spath, err := e.runBody(ctx, run, data, in, appendPath(path, strconv.Itoa(i)), s.For.Body, sat)
+			spath, err := e.runBody(ctx, run, data, in, path.child(strconv.Itoa(i)), s.For.Body, sat)
 			if err != nil {
 				return nil, spath, err
 			}
@@ -161,15 +182,16 @@ func (e *executor) runKind(ctx context.Context, run *runtime.AgentRun, data flow
 		if isControl(err) {
 			return nil, spath, err
 		}
-		cspath, cerr := e.runBody(ctx, run, data, in, path, s.Try.Catch, sat)
+		cspath, cerr := e.runBody(ctx, run, data, in, path.catch(), s.Try.Catch, sat)
 		return nil, cspath, cerr
 	case flowdef.StepWait:
-		return nil, pathKey(path), &suspendPathError{
-			path: pathKey(path),
+		spath := pathKey(path.sat)
+		return nil, spath, &suspendPathError{
+			path: spath,
 			err:  &types.SuspendError{Reason: types.Scheduled, WakeAt: time.Now().Add(s.Wait.Duration)},
 		}
 	case flowdef.StepListen:
-		spath := pathKey(path)
+		spath := pathKey(path.sat)
 		return nil, spath, &suspendPathError{
 			path: spath,
 			err: &types.SuspendError{
@@ -198,7 +220,7 @@ func (e *executor) runKind(ctx context.Context, run *runtime.AgentRun, data flow
 // of the current data, so concurrent children never race the parent map,
 // and the element rides at the fork step's own id. The collected child
 // states land at the fork step's id on the parent data.
-func (e *executor) runFork(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path []string, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
+func (e *executor) runFork(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path stepPath, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
 	items, ok := in.([]any)
 	if !ok {
 		return nil, "", fmt.Errorf("flowdef: step %q: fork input is not a list", s.ID)
@@ -207,17 +229,16 @@ func (e *executor) runFork(ctx context.Context, run *runtime.AgentRun, data flow
 	if s.Fork.OnError == flowdef.Collect {
 		onError = types.Collect
 	}
-	child := gohan.FlowFunc("flowdef."+e.def.Name+"."+pathKey(path)+".fork",
-		func(ctx context.Context, it forkItem) (flowdef.Value, error) {
-			cd := cloneData(data)
-			cd[s.ID] = it.value
-			if _, err := e.runBody(ctx, run, cd, it.value, appendPath(path, strconv.Itoa(it.index)), s.Fork.Body, sat); err != nil {
-				return nil, err
-			}
-			return cd, nil
-		},
-		gohan.AllowAnonymousFlow(),
-	)
+	// The branch runs directly, not through a nested Drive: a nested
+	// stepper would turn the branch's suspension into a resume refusal.
+	child := fanFlow[forkItem, flowdef.Value]{fn: func(ctx context.Context, it forkItem) (flowdef.Value, error) {
+		cd := cloneData(data)
+		cd[s.ID] = it.value
+		if _, err := e.runBody(ctx, run, cd, it.value, path.child(strconv.Itoa(it.index)), s.Fork.Body, sat); err != nil {
+			return nil, err
+		}
+		return cd, nil
+	}}
 	elems := make([]forkItem, len(items))
 	for i, v := range items {
 		elems[i] = forkItem{index: i, value: v}
@@ -244,7 +265,7 @@ type forkItem struct {
 	value flowdef.Value
 }
 
-func (e *executor) runSwitch(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path []string, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
+func (e *executor) runSwitch(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path stepPath, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
 	label, err := e.switchLabel(ctx, data, in, s.Switch, s.ID)
 	if err != nil {
 		return nil, "", err
@@ -284,7 +305,7 @@ func (e *executor) switchLabel(ctx context.Context, data flowdef.Data, in flowde
 	return string(label), nil
 }
 
-func (e *executor) runCall(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path []string, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
+func (e *executor) runCall(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, in flowdef.Value, path stepPath, s flowdef.Step, sat map[string]flowdef.Value) (flowdef.Value, string, error) {
 	switch s.Call.Kind {
 	case flowdef.CallFlow:
 		d, ok := in.(flowdef.Data)
@@ -313,7 +334,7 @@ func (e *executor) runCall(ctx context.Context, run *runtime.AgentRun, data flow
 	case flowdef.CallModel:
 		return e.runModelCall(ctx, run, in, s)
 	case flowdef.CallTool:
-		return e.runToolCall(ctx, run, in, path, s)
+		return e.runToolCall(ctx, run, in, path.tool, s)
 	}
 	return nil, "", fmt.Errorf("flowdef: step %q: unknown call kind %q", s.ID, s.Call.Kind)
 }
@@ -618,7 +639,7 @@ func (d *defRuntime) Step(ctx context.Context, st runtime.State) (runtime.State,
 	// The replay recomputes the asks this run records; the checkpoint
 	// state may still hold the previous, already approved one.
 	st.Pending = nil
-	_, spath, err := d.exec.exec(ctx, &d.run, flowdef.Data{}, marker.Satisfied, nil)
+	_, spath, err := d.exec.exec(ctx, &d.run, flowdef.Data{}, marker.Satisfied, stepPath{})
 	if err == nil {
 		// The run completed: the consumed marker leaves no residue on
 		// the terminal state.

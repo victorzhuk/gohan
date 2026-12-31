@@ -141,10 +141,10 @@ launch:
 			case <-runCtx.Done():
 				break launch
 			}
-			if c.onError == types.FailFast && runCtx.Err() != nil {
-				<-wave
-				break launch
-			}
+		}
+		if c.onError == types.FailFast && runCtx.Err() != nil {
+			<-wave
+			break launch
 		}
 		wg.Add(1)
 		go func(i int) {
@@ -171,6 +171,12 @@ launch:
 		return nil, err
 	}
 	if c.onError == types.Collect {
+		for _, err := range errs {
+			var suspend *types.SuspendError
+			if err != nil && errors.As(err, &suspend) {
+				return nil, err
+			}
+		}
 		var failed []error
 		for i, err := range errs {
 			if err != nil {
