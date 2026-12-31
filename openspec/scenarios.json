@@ -1,4 +1,104 @@
 {
+  "limits.recovery-keeps-live-progress": {
+    "capability": "limits",
+    "origin": "ADR-0254",
+    "title": "Recovery keeps live-run budgets across ordinary turn crash"
+  },
+  "limits.max-tool-calls-stops-before-turn": {
+    "capability": "limits",
+    "origin": "ADR-0254",
+    "title": "Reaching MaxToolCalls stops before next model turn"
+  },
+  "limits.resumed-child-charges-parent-cost": {
+    "capability": "limits",
+    "origin": "ADR-0254",
+    "title": "Resumed child charges parent cost tree"
+  },
+  "limits.recipe-redirect-governed": {
+    "capability": "limits",
+    "origin": "ADR-0254",
+    "title": "Recipe deprecation redirect stays governed"
+  },
+  "recovery.nil-checkpoints-safe": {
+    "capability": "recovery",
+    "origin": "ADR-0254",
+    "title": "Recover does not panic with nil Checkpoints"
+  },
+  "recovery.byid-error-propagates": {
+    "capability": "recovery",
+    "origin": "ADR-0254",
+    "title": "ByID failure propagates instead of reading as missing"
+  },
+  "recovery.replay-skips-settled-resume": {
+    "capability": "recovery",
+    "origin": "ADR-0254",
+    "title": "Replay skips already-persisted resume decision"
+  },
+  "recovery.concurrent-runtime-isolated": {
+    "capability": "recovery",
+    "origin": "ADR-0254",
+    "title": "Concurrent recovery sweeps isolate runtime state"
+  },
+  "recovery.pending-batch-not-double-charged": {
+    "capability": "recovery",
+    "origin": "ADR-0254",
+    "title": "Pending batch is not double-charged on recovery"
+  },
+  "runtime.full-buffer-stall-detaches": {
+    "capability": "runtime",
+    "origin": "ADR-0254",
+    "title": "Full buffer stall detaches worker to durable delivery"
+  },
+  "runtime.cancel-persists-shielded-result": {
+    "capability": "runtime",
+    "origin": "ADR-0254",
+    "title": "Cancellation persists settled shielded tool results"
+  },
+  "runtime.cancel-stop-reason-preserved": {
+    "capability": "runtime",
+    "origin": "ADR-0254",
+    "title": "Pending cancel stop reason survives runtime Done"
+  },
+  "runtime.preemption-preserves-batch-calls": {
+    "capability": "runtime",
+    "origin": "ADR-0254",
+    "title": "Preemption preserves completed tool calls before batch"
+  },
+  "runtime.control-wait-keeps-deadline": {
+    "capability": "runtime",
+    "origin": "ADR-0254",
+    "title": "Native ControlWait preserves wake deadline"
+  },
+  "runtime.shutdown-waits-and-shares-result": {
+    "capability": "runtime",
+    "origin": "ADR-0254",
+    "title": "Repeated Shutdown waits and shares result"
+  },
+  "stores.eviction-retry-survives-restart": {
+    "capability": "stores",
+    "origin": "ADR-0254",
+    "title": "Eviction cleanup retry survives stack restart"
+  },
+  "streams.remote-attach-terminates": {
+    "capability": "streams",
+    "origin": "ADR-0254",
+    "title": "Remote AttachStream terminates when run ends without terminal event"
+  },
+  "streams.detached-cred-bounded": {
+    "capability": "streams",
+    "origin": "ADR-0254",
+    "title": "Detached credential resolution obeys wall-clock bound"
+  },
+  "subflows.multicall-child-suspension-resumes": {
+    "capability": "subflows",
+    "origin": "ADR-0254",
+    "title": "Multi-call batch with suspended child resumes cleanly"
+  },
+  "subflows.share-fixed-unbounded-parent": {
+    "capability": "subflows",
+    "origin": "ADR-0254",
+    "title": "ShareFixed enforced with unbounded parent"
+  },
   "permission.invalid-confidence-asks": {
     "capability": "permission",
     "origin": "ADR-0253",

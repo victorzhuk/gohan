@@ -58,6 +58,8 @@ type childRun struct {
 	cell      *leaseCell
 	sink      types.Sink
 	branch    *chains.LimitsState
+	costCap   float64
+	capped    bool
 	claimed   bool
 	closed    bool
 	costed    bool
@@ -144,6 +146,17 @@ func (cr *childRun) branchSpend() float64 {
 		return 0
 	}
 	return cr.branch.SubtreeCost()
+}
+
+// overCostCap reports the child's branch spend and whether it exceeded
+// the call boundary's cost cap. A successful durable write must refuse
+// before the row records a completion the boundary rejects.
+func (cr *childRun) overCostCap() (float64, bool) {
+	if !cr.capped || cr.branch == nil {
+		return 0, false
+	}
+	spent := cr.branch.SubtreeCost()
+	return spent, spent > cr.costCap
 }
 
 // recordBranchSpend writes the child's metered spend on its row before a
@@ -368,6 +381,15 @@ func (l lentRuns) Finish(ctx context.Context, _ stores.Lease, state stores.RunSt
 	defer l.cr.endTerminalWrite()
 	if err := l.cr.recordBranchSpend(ctx); err != nil {
 		return err
+	}
+	if state == stores.Finished {
+		if spent, over := l.cr.overCostCap(); over {
+			if err := l.cr.runs.Finish(ctx, l.cr.cell.get(), stores.Failed, nil, ""); err != nil {
+				return err
+			}
+			l.cr.wroteTerminal()
+			return &types.LimitExceededError{Limit: "MaxCost", Value: spent}
+		}
 	}
 	if err := l.cr.runs.Finish(ctx, l.cr.cell.get(), state, uncertain, resultRef); err != nil {
 		return err

@@ -301,6 +301,108 @@ func TestSafePointPreemption(t *testing.T) {
 			t.Fatal("the dropped call never streamed")
 		}
 	})
+
+	t.Run("runtime.preemption-preserves-batch-calls", func(t *testing.T) {
+		history := []types.Message{nlUser("go")}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		block := true
+		model := nativeModelFunc(func(_ context.Context, _ types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				if !block {
+					if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: "done"}, nil) {
+						return
+					}
+					yield(types.ModelChunk{Finish: types.FinishStop}, nil)
+					return
+				}
+				call := nrrNote("c1")
+				if !yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &call}, nil) {
+					return
+				}
+				yield(types.ModelChunk{Finish: types.FinishToolUse}, nil)
+				close(started)
+				<-release
+			}
+		})
+		executed := 0
+		executedID := ""
+		tc := turnConfig{
+			model: types.ModelFunc(model),
+			assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+				return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
+			},
+			gate: func(context.Context, types.ToolUse) runtime.BatchDecision {
+				return runtime.BatchDecision{Outcome: runtime.BatchAllow}
+			},
+			exec: func(_ context.Context, call types.ToolUse) (types.ToolResult, error) {
+				executed++
+				executedID = call.ID
+				return types.ToolResult{ID: call.ID, Outcome: types.Succeeded, Content: []types.Block{types.Text{Text: "ok"}}}, nil
+			},
+			limits: types.RunLimits{MaxToolCalls: 8},
+			specs:  []types.ToolSpec{{Name: "note", Effect: types.ReadOnly}},
+		}
+		pre := NewPreemptor()
+		cps := stores.NewMemoryCheckpoints()
+		var saved stores.Checkpoint
+		ag := nativeRun(tc, history, nil)
+		ag.Save = func(ctx context.Context, cp stores.Checkpoint) (types.ResumeToken, error) {
+			saved = cp
+			return cps.Put(ctx, cp)
+		}
+		lc := NewLifecycle(WithLifecycleSession("sp-batch"))
+		res := streamCollect(DriveLifecycle(ctx, lc, pre.Runtime(runtime.NewNative()), ag))
+		<-started
+		pre.Preempt()
+		close(release)
+		out := <-res
+		if out.err != nil {
+			t.Fatalf("preempted drive: %v", out.err)
+		}
+		sus, isSus := lastOf(out.evs).(types.Suspended)
+		if !isSus || sus.Reason != types.Preempted {
+			t.Fatalf("last event %v, want Suspended{preempted}", lastOf(out.evs))
+		}
+		if saved.Reason != types.Preempted {
+			t.Fatalf("checkpoint reason %q, want preempted", saved.Reason)
+		}
+		var raw struct {
+			State runtime.State `json:"state"`
+		}
+		if jerr := json.Unmarshal(saved.Data, &raw); jerr != nil {
+			t.Fatalf("checkpoint state: %v", jerr)
+		}
+		var backend nativeBackend
+		if jerr := json.Unmarshal(raw.State.Backend, &backend); jerr != nil {
+			t.Fatalf("checkpoint backend: %v", jerr)
+		}
+		if backend.Phase != "batch" || backend.Driver == nil || backend.Driver.Batch == nil {
+			t.Fatalf("checkpoint backend = %s, want batch driver with pending calls", raw.State.Backend)
+		}
+		batch := backend.Driver.Batch
+		if len(batch.Calls) != 1 || batch.Calls[0].ID != "c1" || batch.Calls[0].Name != "note" {
+			t.Fatalf("checkpoint batch calls = %+v, want note c1", batch.Calls)
+		}
+		if len(batch.Results) != 1 || batch.Results[0].ID != "" {
+			t.Fatalf("checkpoint batch results = %+v, want one unresolved slot", batch.Results)
+		}
+		block = false
+		ag2 := nativeRun(tc, history, nil)
+		ag2.Save = cps.Put
+		lc2 := NewLifecycle(WithLifecycleSession("sp-batch"), WithLifecycleResumeState(raw.State))
+		resumed := collectStream(DriveLifecycle(ctx, lc2, runtime.NewNative(), ag2))
+		if resumed.err != nil {
+			t.Fatalf("resumed drive: %v", resumed.err)
+		}
+		done, isDone := lastOf(resumed.evs).(types.Done)
+		if !isDone || done.Reason != types.StopCompleted {
+			t.Fatalf("last event %v, want Done{completed}", lastOf(resumed.evs))
+		}
+		if executed != 1 || executedID != "c1" {
+			t.Fatalf("executed %d calls (last %q), want the preserved c1 once", executed, executedID)
+		}
+	})
 }
 
 // preemptPartialDrop drops a streaming model call mid-flight and re-drives

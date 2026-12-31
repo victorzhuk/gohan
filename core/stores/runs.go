@@ -34,8 +34,10 @@ func (e OperationExistsError) Is(target error) bool {
 }
 
 // ErrRunIDExists reports a Start whose RunID is already recorded on a
-// different session. Run ids are caller-minted; reusing one across
-// sessions would corrupt the by-operation and by-session aliases.
+// different session or still awaits eviction cleanup. Run ids are
+// caller-minted; reusing one across sessions would corrupt the by-operation
+// and by-session aliases, and reusing one whose events are pending cleanup
+// would let the cleanup erase the replacement's events.
 var ErrRunIDExists = errors.New("gohan: run id already recorded")
 
 // ErrGenerationExhausted reports the lease generation counter at its last
@@ -73,6 +75,7 @@ type Run struct {
 	Turn           int
 	Seq            int64
 	Pending        []types.ToolUse
+	AdmittedCalls  []string
 	Cost           float64
 	Tokens         int64 // spent token total, cumulative across suspensions
 	ResultRef      string
@@ -101,7 +104,8 @@ type Lease struct {
 type Runs interface {
 	// Start records a new run and mints its lease. RunID is caller-minted
 	// and stays unique per session: a Start whose RunID is already
-	// recorded on a different session is refused with ErrRunIDExists.
+	// recorded on a different session, or still awaits eviction cleanup,
+	// is refused with ErrRunIDExists.
 	Start(ctx context.Context, r Run, ttl time.Duration) (Lease, error)
 	Heartbeat(ctx context.Context, l Lease) (Lease, error)
 	Suspend(ctx context.Context, l Lease, t types.ResumeToken) error
@@ -157,18 +161,19 @@ type runRecord struct {
 // clock is authoritative for StartedAt, Heartbeat and lease expiry: a
 // caller with a skewed clock cannot shorten or extend anyone's lease.
 type MemoryRuns struct {
-	mu          sync.Mutex
-	runs        map[string]*runRecord
-	byOp        map[string]string
-	onSess      map[string]string
-	bySess      map[string]map[string]struct{}
-	erasedRuns  map[string]string
-	evictedRuns map[string]string
-	now         func() time.Time
-	info        RunInfoSource
-	generation  uint64
-	schemas     *SchemaRegistry
-	region      string
+	mu             sync.Mutex
+	runs           map[string]*runRecord
+	byOp           map[string]string
+	onSess         map[string]string
+	bySess         map[string]map[string]struct{}
+	erasedRuns     map[string]string
+	evictedRuns    map[string]string
+	evictionClaims map[string]struct{}
+	now            func() time.Time
+	info           RunInfoSource
+	generation     uint64
+	schemas        *SchemaRegistry
+	region         string
 
 	// events, when wired, is the erasure surface the session cascade uses
 	// to drop a session's run events with no erasure record.
@@ -213,14 +218,15 @@ func (s *MemoryRuns) Region() string { return s.region }
 
 func NewMemoryRuns(opts ...MemoryRunOption) *MemoryRuns {
 	s := &MemoryRuns{
-		runs:        map[string]*runRecord{},
-		byOp:        map[string]string{},
-		onSess:      map[string]string{},
-		bySess:      map[string]map[string]struct{}{},
-		erasedRuns:  map[string]string{},
-		evictedRuns: map[string]string{},
-		now:         time.Now,
-		schemas:     NewSchemaRegistry(),
+		runs:           map[string]*runRecord{},
+		byOp:           map[string]string{},
+		onSess:         map[string]string{},
+		bySess:         map[string]map[string]struct{}{},
+		erasedRuns:     map[string]string{},
+		evictedRuns:    map[string]string{},
+		evictionClaims: map[string]struct{}{},
+		now:            time.Now,
+		schemas:        NewSchemaRegistry(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -239,7 +245,19 @@ func (s *MemoryRuns) tenant(ctx context.Context) string {
 func cloneRun(r Run) Run {
 	r.Uncertain = append([]types.CallKey(nil), r.Uncertain...)
 	r.Pending = append([]types.ToolUse(nil), r.Pending...)
+	r.AdmittedCalls = cloneRunIDs(r.AdmittedCalls)
 	return r
+}
+
+// cloneRunIDs copies admitted call ids while keeping nil (no progress
+// record) apart from a recorded but empty list.
+func cloneRunIDs(ids []string) []string {
+	if ids == nil {
+		return nil
+	}
+	out := make([]string, len(ids))
+	copy(out, ids)
+	return out
 }
 
 // encodeRunLocked persists rec.run's envelope bytes after a mutation. The
@@ -325,7 +343,7 @@ func (s *MemoryRuns) nextGenerationLocked() (uint64, error) {
 // types.ErrRunActive while the session holds an unexpired lease, with
 // OperationExistsError when the operation id is already recorded for the
 // tenant, and with ErrRunIDExists when the caller reuses a recorded run id
-// on a different session.
+// on a different session or one whose eviction or cleanup is still pending.
 func (s *MemoryRuns) Start(ctx context.Context, r Run, ttl time.Duration) (Lease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -343,6 +361,14 @@ func (s *MemoryRuns) Start(ctx context.Context, r Run, ttl time.Duration) (Lease
 		// The same id restarting on its own session is a lease refresh; on
 		// another session it steals the by-operation and by-session aliases.
 		return Lease{}, fmt.Errorf("%w: run %s", ErrRunIDExists, r.RunID)
+	}
+	// A pending eviction or an in-flight cleanup still names this id: a
+	// replacement would lose its events when the cleanup erases the id.
+	if _, pending := s.evictedRuns[r.RunID]; pending {
+		return Lease{}, fmt.Errorf("%w: run %s awaits eviction cleanup", ErrRunIDExists, r.RunID)
+	}
+	if _, claimed := s.evictionClaims[r.RunID]; claimed {
+		return Lease{}, fmt.Errorf("%w: run %s awaits eviction cleanup", ErrRunIDExists, r.RunID)
 	}
 	if owner, live := s.liveSessionOwnerLocked(r.SessionID, now); live {
 		return Lease{}, fmt.Errorf("%w: run %s", types.ErrRunActive, owner)
@@ -659,16 +685,81 @@ func (s *MemoryRuns) EvictRuns(
 	return slices.Compact(out), nil
 }
 
+// PendingEvictions implements RunEvictionPendingLister: it reports the evicted
+// run ids whose event cleanup is still unconfirmed, sorted by run id, so a
+// retention pass on any stack retries them.
+func (s *MemoryRuns) PendingEvictions(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.evictedRuns))
+	for runID := range s.evictedRuns {
+		ids = append(ids, runID)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
 // CompleteRunEviction implements RunEvictionCompleter: it drops the record
 // entries of the run ids whose event cleanup succeeded. Ids left out keep
 // their entry, so an overlapping batch cannot clear another batch's
-// unfinished eviction.
+// unfinished eviction, and an id an in-flight cleanup claimed stays pending.
 func (s *MemoryRuns) CompleteRunEviction(_ context.Context, runIDs []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, runID := range runIDs {
+		if _, claimed := s.evictionClaims[runID]; claimed {
+			continue
+		}
 		delete(s.evictedRuns, runID)
 	}
+	return nil
+}
+
+// CleanupEvictions implements RunEvictionCleaner: it pins the named pending
+// eviction ids against Start reuse and overlapping cleanups, calls erase with
+// the pinned ids without holding the store lock, releases the pins on every
+// exit, and clears the records only when erase succeeds.
+func (s *MemoryRuns) CleanupEvictions(
+	ctx context.Context,
+	runIDs []string,
+	erase func(context.Context, []string) (int, error),
+) error {
+	s.mu.Lock()
+	seen := make(map[string]struct{}, len(runIDs))
+	claimed := make([]string, 0, len(runIDs))
+	for _, runID := range runIDs {
+		if _, dup := seen[runID]; dup {
+			continue
+		}
+		seen[runID] = struct{}{}
+		if _, pending := s.evictedRuns[runID]; !pending {
+			continue
+		}
+		if _, busy := s.evictionClaims[runID]; busy {
+			continue
+		}
+		s.evictionClaims[runID] = struct{}{}
+		claimed = append(claimed, runID)
+	}
+	s.mu.Unlock()
+	if len(claimed) == 0 {
+		return nil
+	}
+	defer func() {
+		s.mu.Lock()
+		for _, runID := range claimed {
+			delete(s.evictionClaims, runID)
+		}
+		s.mu.Unlock()
+	}()
+	if _, err := erase(ctx, claimed); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	for _, runID := range claimed {
+		delete(s.evictedRuns, runID)
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -721,8 +812,8 @@ func (s *MemoryRuns) DeleteSessionDependents(ctx context.Context, sessionID stri
 		stored = append(stored, runID)
 	}
 	var pending []string
-	for runID, sess := range s.evictedRuns {
-		if sess == sessionID {
+	for runID, session := range s.evictedRuns {
+		if session == sessionID {
 			pending = append(pending, runID)
 		}
 	}
@@ -751,8 +842,10 @@ func (s *MemoryRuns) CopySessionDependents(_ context.Context, _, _ string) error
 }
 
 var (
-	_ SessionRunLister     = (*MemoryRuns)(nil)
-	_ RunEvictor           = (*MemoryRuns)(nil)
-	_ RunEvictionCompleter = (*MemoryRuns)(nil)
-	_ SessionDependent     = (*MemoryRuns)(nil)
+	_ SessionRunLister         = (*MemoryRuns)(nil)
+	_ RunEvictor               = (*MemoryRuns)(nil)
+	_ RunEvictionCompleter     = (*MemoryRuns)(nil)
+	_ RunEvictionPendingLister = (*MemoryRuns)(nil)
+	_ RunEvictionCleaner       = (*MemoryRuns)(nil)
+	_ SessionDependent         = (*MemoryRuns)(nil)
 )

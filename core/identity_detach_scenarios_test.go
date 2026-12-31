@@ -2,11 +2,14 @@ package gohan
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/runtime"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -185,6 +188,135 @@ func runDetachedReissue(t *testing.T) (*reissueCreds, detachedObs) {
 	return src, obs
 }
 
+type boundedCreds struct {
+	entered chan struct{}
+	result  chan error
+	once    sync.Once
+}
+
+func (c *boundedCreds) Credentials(ctx context.Context, _ types.Principal) (types.Credential, error) {
+	c.once.Do(func() { close(c.entered) })
+	<-ctx.Done()
+	err := ctx.Err()
+	select {
+	case c.result <- err:
+	default:
+	}
+	return types.Credential{}, err
+}
+
+type releaseCreds struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *releaseCreds) Credentials(ctx context.Context, _ types.Principal) (types.Credential, error) {
+	c.once.Do(func() { close(c.entered) })
+	select {
+	case <-ctx.Done():
+		return types.Credential{}, ctx.Err()
+	case <-c.release:
+		return types.Credential{Token: "fresh"}, nil
+	}
+}
+
+type probeBeatRuns struct {
+	*stores.MemoryRuns
+	beats chan struct{}
+	err   error
+}
+
+func (r *probeBeatRuns) Heartbeat(ctx context.Context, l stores.Lease) (stores.Lease, error) {
+	if r.err != nil {
+		select {
+		case r.beats <- struct{}{}:
+		default:
+		}
+		return stores.Lease{}, r.err
+	}
+	next, err := r.MemoryRuns.Heartbeat(ctx, l)
+	if err == nil {
+		select {
+		case r.beats <- struct{}{}:
+		default:
+		}
+	}
+	return next, err
+}
+
+func runDetachedBounded(t *testing.T) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		wall := 3 * stores.HeartbeatEvery
+		creds := &boundedCreds{entered: make(chan struct{}), result: make(chan error, 1)}
+		rt := &identityRT{}
+		conv := streamSetup(t, rt, Detached(), WithConversationCredentialSource(creds))
+		mem := conv.runs.(*stores.MemoryRuns)
+		probe := &probeBeatRuns{MemoryRuns: mem, beats: make(chan struct{}, 8)}
+		conv.runs = probe
+		conv.wall = wall
+		callerCtx, cancel := context.WithCancel(principalCtx(context.Background()))
+		defer cancel()
+
+		got := collectStream(conv.Send(callerCtx, "s1", userMsg("hi")))
+		if got.err != nil || len(got.evs) != 0 {
+			t.Fatalf("detached send = %+v, want no events and no error", got)
+		}
+		runID := liveRunID(conv, "s1")
+		if runID == "" {
+			t.Fatal("detached run not tracked after Send returned")
+		}
+		<-creds.entered
+
+		time.Sleep(stores.HeartbeatEvery)
+		synctest.Wait()
+		select {
+		case <-probe.beats:
+		default:
+			t.Fatal("no heartbeat ran while credential resolution waited")
+		}
+
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-creds.result:
+			t.Fatalf("credential resolution ended with %v after caller cancellation", err)
+		default:
+		}
+
+		time.Sleep(wall - stores.HeartbeatEvery)
+		synctest.Wait()
+		select {
+		case err := <-creds.result:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("credential resolution err = %v, want DeadlineExceeded", err)
+			}
+		default:
+			t.Fatal("credential resolution did not stop at the worker deadline")
+		}
+		rt.mu.Lock()
+		calls := rt.calls
+		rt.mu.Unlock()
+		if calls != 0 {
+			t.Fatalf("runtime steps = %d, want 0 after expired preparation", calls)
+		}
+		if id := liveRunID(conv, "s1"); id != "" {
+			t.Fatalf("detached run still tracked as %q after preparation deadline", id)
+		}
+		if ids := conv.stack.inflightRunIDs(); len(ids) != 0 {
+			t.Fatalf("inflight after preparation deadline = %v, want none", ids)
+		}
+		row, err := mem.ByID(context.Background(), runID)
+		if err != nil {
+			t.Fatalf("run row: %v", err)
+		}
+		if row.State != stores.Failed {
+			t.Fatalf("run state = %v, want Failed", row.State)
+		}
+	})
+}
+
 func TestDetachedCredentialReissue(t *testing.T) {
 	_, obs := runDetachedReissue(t)
 	if obs.info.ParentRunID != "" || obs.info.RootRunID != obs.info.RunID {
@@ -218,5 +350,59 @@ func TestIdentityDetach(t *testing.T) {
 
 	t.Run("identity.detached-no-credential-reuse", func(t *testing.T) {
 		runDetachedReissue(t)
+	})
+
+	t.Run("streams.detached-cred-bounded", func(t *testing.T) {
+		runDetachedBounded(t)
+	})
+
+	t.Run("detached preparation checks heartbeat loss", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			creds := &releaseCreds{entered: make(chan struct{}), release: make(chan struct{})}
+			rt := &identityRT{}
+			conv := streamSetup(t, rt, Detached(), WithConversationCredentialSource(creds))
+			mem := conv.runs.(*stores.MemoryRuns)
+			probe := &probeBeatRuns{MemoryRuns: mem, beats: make(chan struct{}, 8), err: errors.New("lease lost")}
+			conv.runs = probe
+			conv.wall = 10 * stores.HeartbeatEvery
+
+			got := collectStream(conv.Send(principalCtx(context.Background()), "s1", userMsg("hi")))
+			if got.err != nil || len(got.evs) != 0 {
+				t.Fatalf("detached send = %+v, want no events and no error", got)
+			}
+			runID := liveRunID(conv, "s1")
+			if runID == "" {
+				t.Fatal("detached run not tracked after Send returned")
+			}
+			<-creds.entered
+			time.Sleep(stores.HeartbeatEvery)
+			synctest.Wait()
+			select {
+			case <-probe.beats:
+			default:
+				t.Fatal("heartbeat never attempted while credential resolution waited")
+			}
+			close(creds.release)
+			synctest.Wait()
+			rt.mu.Lock()
+			calls := rt.calls
+			rt.mu.Unlock()
+			if calls != 0 {
+				t.Fatalf("runtime steps = %d, want 0 after lost lease", calls)
+			}
+			if id := liveRunID(conv, "s1"); id != "" {
+				t.Fatalf("detached run still tracked as %q after lost lease", id)
+			}
+			if ids := conv.stack.inflightRunIDs(); len(ids) != 0 {
+				t.Fatalf("inflight after lost lease = %v, want none", ids)
+			}
+			row, err := mem.ByID(context.Background(), runID)
+			if err != nil {
+				t.Fatalf("run row: %v", err)
+			}
+			if row.State != stores.Running {
+				t.Fatalf("run state = %v, want Running for reclaim after lost lease", row.State)
+			}
+		})
 	})
 }

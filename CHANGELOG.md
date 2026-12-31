@@ -17,6 +17,9 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Takeover fences new work on the same Stack. Native conversation construction rejects duplicate tool names.
 - Subject erasure requires owner authority or `session:erase`. It checks store support before deleting sessions and fences stale completion on generation-aware stores.
 - Native history and checkpoints apply configured redaction. Residency checks include store overrides on native, foreign, and generic conversations.
+- Run stores with progress recording preserve turn, cost, token and admitted-call progress at recoverable boundaries.
+- Recovery skips checkpoint-dependent work without a checkpoint store, propagates lookup errors, replays no settled resume decision and serializes concurrent re-drives.
+- A stalled consumer can detach instead of preempting. Cancellation keeps settled results and terminal records. Repeated shutdown shares one outcome. A replacement Stack can retry eviction cleanup when its run store retains pending IDs. Remote attach reports a missing terminal record.
 
 ### Integrations (separate modules)
 

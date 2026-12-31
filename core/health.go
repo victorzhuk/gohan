@@ -36,6 +36,9 @@ var (
 func (s *Stack) RegisterHealthProbe(name string, p HealthProbe) {
 	probeMu.Lock()
 	defer probeMu.Unlock()
+	if s.closed.Load() {
+		return
+	}
 	m, ok := probes[s]
 	if !ok {
 		m = make(map[string]HealthProbe)

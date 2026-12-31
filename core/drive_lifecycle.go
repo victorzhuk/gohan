@@ -8,6 +8,7 @@ import (
 	"iter"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/permission"
@@ -92,6 +93,37 @@ func lastFinishFrom(ctx context.Context) types.FinishReason {
 // droppedWriteMetric counts durable writes the lifecycle discarded after a
 // failure the caller could not act on.
 const droppedWriteMetric = "gohan.writes.dropped"
+
+// completionBound bounds durable writes that must outlive caller
+// cancellation without blocking the drive forever.
+const completionBound = 5 * time.Second
+
+// completionContext returns a context detached from caller cancellation but
+// still bounded, for settled results and terminal writes.
+func completionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), completionBound)
+}
+
+// terminalContext returns the context a settled step's terminal work runs
+// under: the live caller context, or a bounded completion context once the
+// caller cancelled so the durable writes outlive it.
+func terminalContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return completionContext(ctx)
+}
+
+// streamedStopCancelled reports whether evs already carry the explicit
+// cancelled terminal the run streamed to its consumer.
+func streamedStopCancelled(evs []types.Event) bool {
+	for _, e := range evs {
+		if d, ok := e.(types.Done); ok && d.Reason == types.StopCancelled {
+			return true
+		}
+	}
+	return false
+}
 
 // recordDroppedWrite logs a discarded durable write and counts it. These
 // writes never fail a terminal transition; visibility is the only remedy,
@@ -283,7 +315,42 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 	sctx = withFinishMemo(sctx, memo)
 	for {
 		if err := hbCtx.Err(); err != nil {
-			yield(nil, err)
+			if relay.hasStopped() || ctx.Err() == nil {
+				// The consumer stopped taking events, or the drive
+				// cancelled its own cancellable work: no terminal
+				// transition is recorded and nothing further is delivered.
+				yield(nil, err)
+				return
+			}
+			if hErr := lc.heartbeatErr(); hErr != nil {
+				// Ownership is gone: record no terminal transition.
+				yield(nil, hErr)
+				return
+			}
+			// The caller cancelled: close the run without opening another
+			// model turn, so the result the last step settled stays the
+			// run's terminal state.
+			lc.stopHeartbeat()
+			cctx, done := completionContext(sctx)
+			next, evs, streamed, cerr := lc.closeCancelled(cctx, st)
+			done()
+			if cerr != nil {
+				yield(nil, errors.Join(err, fmt.Errorf("cancelled terminal write: %w", cerr)))
+				return
+			}
+			st = next
+			for _, e := range evs {
+				if !yield(e, nil) {
+					return
+				}
+			}
+			if !streamed {
+				// The mailbox held no decision: the terminal transition
+				// is durable, and the boundary stays the caller's own to
+				// record, so the cancellation error is the only tuple the
+				// consumer sees.
+				yield(nil, err)
+			}
 			return
 		}
 		next, evs, status, err := rt.Step(sctx, st)
@@ -382,12 +449,23 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 			if hasCarried {
 				terminal = carried.Reason
 			}
-			next, evs, again, err := lc.finishTurn(sctx, st, terminal)
+			tctx, done := terminalContext(sctx)
+			next, evs, again, err := lc.finishTurn(tctx, st, terminal)
+			done()
 			if err != nil {
 				// A failed terminal write cannot yield success: the
 				// carried Done stays unpublished and the error tuple is
 				// the only boundary the consumer sees.
+				hErr := lc.heartbeatErr()
 				lc.stopHeartbeat()
+				if hErr != nil {
+					yield(nil, hErr)
+					return
+				}
+				if cerr := ctx.Err(); cerr != nil {
+					yield(nil, errors.Join(cerr, fmt.Errorf("cancelled terminal write: %w", err)))
+					return
+				}
 				yield(nil, err)
 				return
 			}
@@ -408,6 +486,9 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 				continue
 			}
 			lc.stopHeartbeat()
+			if cerr := ctx.Err(); cerr != nil && !streamedStopCancelled(evs) {
+				yield(nil, cerr)
+			}
 			return
 		}
 		if nextPhaseIsModel(st.Backend) {
@@ -417,21 +498,66 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 			// effect instead of after it.
 			var evs []types.Event
 			var terminal bool
-			st, evs, terminal, err = lc.safePoint(sctx, st)
+			tctx, done := terminalContext(sctx)
+			st, evs, terminal, err = lc.safePoint(tctx, st)
+			done()
 			for _, e := range evs {
 				if !yield(e, nil) {
 					return
 				}
 			}
-			if err != nil || terminal {
-				if err != nil {
-					lc.stopHeartbeat()
-					yield(nil, err)
+			if err != nil {
+				hErr := lc.heartbeatErr()
+				lc.stopHeartbeat()
+				if hErr != nil {
+					yield(nil, hErr)
+					return
+				}
+				if cerr := ctx.Err(); cerr != nil {
+					yield(nil, errors.Join(cerr, fmt.Errorf("cancelled terminal write: %w", err)))
+					return
+				}
+				yield(nil, err)
+				return
+			}
+			if terminal {
+				lc.stopHeartbeat()
+				if cerr := ctx.Err(); cerr != nil && !streamedStopCancelled(evs) {
+					yield(nil, cerr)
 				}
 				return
 			}
 		}
 	}
+}
+
+// closeCancelled closes the run after caller cancellation without opening
+// another model turn. A mailbox decision keeps its own terminal reason and
+// streams it, so an explicit drained cancel reaches the consumer. A plain
+// caller cancellation persists the terminal transition and streams no
+// boundary: the caller's own error path records the boundary it owns. A
+// drained steer is recorded but starts no further work. Every write runs
+// under the caller's bounded completion context. The reported bool tells
+// whether the run streamed its own terminal events.
+func (lc *Lifecycle) closeCancelled(ctx context.Context, st runtime.State) (runtime.State, []types.Event, bool, error) {
+	if lc.runs != nil {
+		sigs, err := lc.runs.Drain(ctx, lc.lease)
+		if err != nil {
+			return st, nil, false, err
+		}
+		st, terminal, _, evs, err := lc.applySignals(ctx, st, sigs)
+		if err != nil {
+			return st, nil, false, err
+		}
+		if terminal {
+			return st, evs, true, nil
+		}
+	}
+	unknown := lc.callKeys(st)
+	if err := lc.finishRun(ctx, st, stores.Failed, unknown, types.StopFailed); err != nil {
+		return st, nil, false, err
+	}
+	return st, nil, false, nil
 }
 
 // splitStepDone lifts a Done the step returned ahead of the terminal
@@ -451,7 +577,10 @@ func splitStepDone(evs []types.Event) ([]types.Event, types.Done, bool) {
 // turn end produced, or appends it when the turn end emitted none.
 func withCarriedDone(evs []types.Event, d types.Done) []types.Event {
 	for i := len(evs) - 1; i >= 0; i-- {
-		if _, ok := evs[i].(types.Done); ok {
+		if existing, ok := evs[i].(types.Done); ok {
+			if existing.Reason != d.Reason {
+				return evs
+			}
 			evs[i] = d
 			return evs
 		}

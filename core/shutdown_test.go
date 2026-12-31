@@ -37,7 +37,7 @@ func driveRun(t *testing.T, s *Stack, runID string, land, release <-chan struct{
 		case <-release:
 			return
 		case <-land:
-			s.endRun(runID)
+			s.endRun(runID, pre)
 			return
 		}
 	}()
@@ -174,6 +174,167 @@ func TestStackShutdownHealth(t *testing.T) {
 		}
 	})
 
+	t.Run("runtime.shutdown-waits-and-shares-result", func(t *testing.T) {
+		s, err := testBuild()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		land := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		armed, err := driveRun(t, s, "r-wait", land, release)
+		if err != nil {
+			t.Fatalf("begin run: %v", err)
+		}
+		firstErr := make(chan error, 1)
+		go func() { firstErr <- s.Shutdown(ctx) }()
+		select {
+		case <-armed:
+		case <-time.After(2 * time.Second):
+			close(land)
+			t.Fatal("preemption request never armed")
+		}
+		released := make(chan struct{})
+		go func() {
+			time.Sleep(25 * time.Millisecond)
+			close(released)
+			close(land)
+		}()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Fatalf("second shutdown: %v, want the shared nil result", err)
+		}
+		select {
+		case <-released:
+		default:
+			t.Fatal("second Shutdown returned before the first drain was released")
+		}
+		if err := <-firstErr; err != nil {
+			t.Fatalf("first shutdown: %v", err)
+		}
+
+		replay, err := testBuild()
+		if err != nil {
+			t.Fatalf("build replay stack: %v", err)
+		}
+		replayRelease := make(chan struct{})
+		defer close(replayRelease)
+		if _, err := driveRun(t, replay, "stuck", make(chan struct{}), replayRelease); err != nil {
+			t.Fatalf("begin stuck run: %v", err)
+		}
+		gctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		firstIncomplete := replay.Shutdown(gctx)
+		var inc *ShutdownIncomplete
+		if !errors.As(firstIncomplete, &inc) {
+			t.Fatalf("first shutdown = %v, want *ShutdownIncomplete", firstIncomplete)
+		}
+		secondIncomplete := replay.Shutdown(ctx)
+		var again *ShutdownIncomplete
+		if !errors.As(secondIncomplete, &again) {
+			t.Fatalf("replayed shutdown = %v, want the shared *ShutdownIncomplete", secondIncomplete)
+		}
+		if !slices.Equal(again.RunIDs, inc.RunIDs) {
+			t.Fatalf("replayed RunIDs = %v, want %v", again.RunIDs, inc.RunIDs)
+		}
+	})
+
+	t.Run("waiting shutdown respects caller context", func(t *testing.T) {
+		s, err := testBuild()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		land := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		armed, err := driveRun(t, s, "r-bound", land, release)
+		if err != nil {
+			t.Fatalf("begin run: %v", err)
+		}
+		firstErr := make(chan error, 1)
+		go func() { firstErr <- s.Shutdown(ctx) }()
+		select {
+		case <-armed:
+		case <-time.After(2 * time.Second):
+			close(land)
+			t.Fatal("preemption request never armed")
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+		defer cancel()
+		err = s.Shutdown(waitCtx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			close(land)
+			t.Fatalf("bounded second shutdown = %v, want context.DeadlineExceeded", err)
+		}
+		close(land)
+		if err := <-firstErr; err != nil {
+			t.Fatalf("first shutdown: %v", err)
+		}
+	})
+
+	t.Run("waiting shutdown unpublished outcome returns caller context", func(t *testing.T) {
+		s, err := testBuild()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		done := make(chan struct{})
+		st := &shutdownState{shuttingDown: true, done: done}
+		shutdownMu.Lock()
+		shutdownStates[s] = st
+		shutdownMu.Unlock()
+		waitCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+		defer cancel()
+		err = s.Shutdown(waitCtx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("bounded shutdown = %v, want context.DeadlineExceeded", err)
+		}
+		st.mu.Lock()
+		st.completed = true
+		close(done)
+		st.mu.Unlock()
+		shutdownMu.Lock()
+		delete(shutdownStates, s)
+		shutdownMu.Unlock()
+	})
+
+	t.Run("close releases health probes", func(t *testing.T) {
+		s, err := testBuild()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		probeCalls := 0
+		s.RegisterHealthProbe("owned", func(context.Context) error {
+			probeCalls++
+			return nil
+		})
+		if _, ok := s.Health(ctx).Checks["owned"]; !ok {
+			t.Fatal("registered probe missing from Health before close")
+		}
+		if err := s.Shutdown(ctx); err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		if _, ok := s.Health(ctx).Checks["owned"]; ok {
+			t.Fatal("probe entry survived Close")
+		}
+		probeMu.Lock()
+		_, registered := probes[s]
+		probeMu.Unlock()
+		if registered {
+			t.Fatal("probe registry entry survived Close")
+		}
+		s.RegisterHealthProbe("late", func(context.Context) error {
+			return errors.New("late probe ran")
+		})
+		if _, ok := s.Health(ctx).Checks["late"]; ok {
+			t.Fatal("probe registered after Close was kept")
+		}
+		if probeCalls != 1 {
+			t.Fatalf("owned probe calls = %d, want 1", probeCalls)
+		}
+	})
+
 	t.Run("ready false after completed shutdown", func(t *testing.T) {
 		s, err := testBuild()
 		if err != nil {
@@ -289,8 +450,8 @@ func TestConversationShutdownAdmission(t *testing.T) {
 		}
 		close(rt.gate)
 		<-drained
-		if err := s.Shutdown(ctx); err != nil {
-			t.Fatalf("shutdown after drain: %v", err)
+		if err := s.Shutdown(ctx); !errors.Is(err, types.ErrShutdownIncomplete) {
+			t.Fatalf("shutdown after drain: %v, want shared ErrShutdownIncomplete", err)
 		}
 	})
 }

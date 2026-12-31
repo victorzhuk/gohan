@@ -62,7 +62,7 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 			NoticeEndpoint: c.noticeEndpoint,
 		}, stores.LeaseTTL)
 		if serr != nil {
-			c.dropRun(runID)
+			c.dropRun(runID, pre)
 			gate.Unlock()
 			var exists stores.OperationExistsError
 			if errors.As(serr, &exists) {
@@ -89,7 +89,7 @@ func (c *conversation) Continue(ctx context.Context, sessionID string) iter.Seq2
 				err = ferr
 			}
 			untrack()
-			c.dropRun(runID)
+			c.dropRun(runID, pre)
 			yield(nil, err)
 			return
 		}

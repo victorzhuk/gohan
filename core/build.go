@@ -76,6 +76,14 @@ type StrategyPlan struct {
 	MaxParallelTools int
 }
 
+func recoveryGates(recovery map[string]runtime.Runtime) map[string]*recoveryGate {
+	gates := make(map[string]*recoveryGate, len(recovery))
+	for flow := range recovery {
+		gates[flow] = newRecoveryGate()
+	}
+	return gates
+}
+
 // Stack is the configured runtime Build returns.
 type Stack struct {
 	logger             *slog.Logger
@@ -118,6 +126,8 @@ type Stack struct {
 	exprEnv            flowdef.ExprEnv
 	exprBudget         flowdef.ExprBudget
 	recovery           map[string]runtime.Runtime
+	recoveryGates      map[string]*recoveryGate
+	recoveryMuGuard    sync.Mutex
 	manifest           ReleaseManifest
 	consolidator       func(ConsolidationWiring) MemoryConsolidator
 	evaluator          RunEvaluator
@@ -346,6 +356,7 @@ func Build(opts ...Option) (*Stack, error) {
 		hasLimitBaseline:   cfg.hasBaseline,
 		tokenBoundary:      cfg.tokenBoundary,
 		recovery:           cfg.recovery,
+		recoveryGates:      recoveryGates(cfg.recovery),
 		stores:             cfg.stores,
 		tenant:             cfg.tenant,
 		consolidator:       cfg.consolidator,

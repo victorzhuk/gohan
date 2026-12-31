@@ -403,14 +403,14 @@ func TestRecoveryChainParity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load root session: %v", err)
 			}
-			msg := types.Message{
+			msg := stampResumeSettlement(withResumeSettlement(logCtx, rootCp), types.Message{
 				Role: types.RoleAssistant,
 				Blocks: []types.Block{types.ToolResult{
 					ID:      "r1",
 					Outcome: types.Succeeded,
 					Content: []types.Block{types.Text{Text: `"mid done"`}},
 				}},
-			}
+			})
 			if _, err := h.stores.SessionLog.Append(logCtx, rootCp.SessionID, hist.Version, msg); err != nil {
 				t.Fatalf("seed settlement: %v", err)
 			}

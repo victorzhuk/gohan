@@ -206,6 +206,93 @@ func TestExplain(t *testing.T) {
 		}
 	})
 
+	t.Run("sample detaches from stack-owned profile and metadata", func(t *testing.T) {
+		modelProfile := profile("primary", true)
+		modelProfile.Caps.Fidelity = map[types.BlockKind]types.Fidelity{types.KindImage: types.Preserved}
+		modelProfile.Caps.ProviderTools = map[string]types.ProviderToolCap{"web_search": {}}
+		modelProfile.Caps.Blobs.Formats = []string{"image/png"}
+		modelProfile.Caps.Embed.Dimensions = []int{8}
+		modelProfile.Pricing.ProviderCall = map[string]float64{"call": 1}
+		extra := map[string]any{
+			"nested": map[string]any{"k": "extra"},
+			"list":   []any{map[string]any{"k": "item"}},
+		}
+		meta := map[string]any{
+			"nested": map[string]any{"k": "meta"},
+			"list":   []any{map[string]any{"k": "item"}},
+		}
+		spec := nativeSpec("agent", "primary")
+		spec.Preview = func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+			in.Profile.Caps.Fidelity[types.KindImage] = types.Dropped
+			in.Profile.Caps.ProviderTools["injected"] = types.ProviderToolCap{}
+			in.Profile.Caps.Blobs.Formats[0] = "text/plain"
+			in.Profile.Caps.Embed.Dimensions[0] = 99
+			in.Profile.Pricing.ProviderCall["call"] = 9
+			return types.ModelRequest{
+				Options:  types.ModelOptions{Extra: extra},
+				Messages: []types.Message{{Role: types.RoleUser, Meta: meta}},
+			}, nil
+		}
+		s, err := testBuild(
+			WithModels(&explainModel{profile: modelProfile}),
+			WithLimits("agent", types.InteractiveLimits),
+			WithNativeAgent(spec),
+		)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		ex := s.Explain("agent")
+		if ex.SampleUnavailable != "" {
+			t.Fatalf("sample unavailable = %q, want empty for a declared preview", ex.SampleUnavailable)
+		}
+		cfg, ok := s.resolvedNative("agent")
+		if !ok {
+			t.Fatal("flow not resolved")
+		}
+		if got := cfg.profile.Caps.Fidelity[types.KindImage]; got != types.Preserved {
+			t.Errorf("preview mutated fidelity = %v, want preserved", got)
+		}
+		if _, ok := cfg.profile.Caps.ProviderTools["injected"]; ok {
+			t.Error("preview mutated provider tools, want the registered caps")
+		}
+		if got := cfg.profile.Caps.Blobs.Formats[0]; got != "image/png" {
+			t.Errorf("preview mutated blob formats = %q, want image/png", got)
+		}
+		if got := cfg.profile.Caps.Embed.Dimensions[0]; got != 8 {
+			t.Errorf("preview mutated embed dimensions = %d, want 8", got)
+		}
+		if got := cfg.profile.Pricing.ProviderCall["call"]; got != 1 {
+			t.Errorf("preview mutated provider call pricing = %v, want 1", got)
+		}
+		if got := modelProfile.Caps.Fidelity[types.KindImage]; got != types.Preserved {
+			t.Errorf("preview mutated the model profile fidelity = %v, want preserved", got)
+		}
+		if got := modelProfile.Caps.Blobs.Formats[0]; got != "image/png" {
+			t.Errorf("preview mutated the model profile blob formats = %q, want image/png", got)
+		}
+		if got := modelProfile.Caps.Embed.Dimensions[0]; got != 8 {
+			t.Errorf("preview mutated the model profile embed dimensions = %d, want 8", got)
+		}
+
+		ex.Sample.Options.Extra["nested"].(map[string]any)["k"] = "changed"
+		ex.Sample.Options.Extra["list"].([]any)[0].(map[string]any)["k"] = "changed"
+		ex.Sample.Messages[0].Meta["nested"].(map[string]any)["k"] = "changed"
+		ex.Sample.Messages[0].Meta["list"].([]any)[0].(map[string]any)["k"] = "changed"
+		fresh := s.Explain("agent")
+		if got := fresh.Sample.Options.Extra["nested"].(map[string]any)["k"]; got != "extra" {
+			t.Errorf("sample extra after mutation = %v, want extra", got)
+		}
+		if got := fresh.Sample.Options.Extra["list"].([]any)[0].(map[string]any)["k"]; got != "item" {
+			t.Errorf("sample extra list after mutation = %v, want item", got)
+		}
+		if got := fresh.Sample.Messages[0].Meta["nested"].(map[string]any)["k"]; got != "meta" {
+			t.Errorf("sample meta after mutation = %v, want meta", got)
+		}
+		if got := fresh.Sample.Messages[0].Meta["list"].([]any)[0].(map[string]any)["k"]; got != "item" {
+			t.Errorf("sample meta list after mutation = %v, want item", got)
+		}
+	})
+
 	t.Run("zero provider calls", func(t *testing.T) {
 		var calls atomic.Int64
 		s := explainStack(t, prompts, &calls)

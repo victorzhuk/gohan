@@ -295,6 +295,154 @@ func TestControlWait(t *testing.T) {
 			t.Fatalf("result = %+v, want Failed(Permanent)", res)
 		}
 	})
+
+	t.Run("runtime.control-wait-keeps-deadline", func(t *testing.T) {
+		now := time.Unix(1700000000, 0)
+		live := &flags.Control{
+			Flags:          staticFlags{},
+			FC:             types.FlagContext{Session: "s1", Flow: "agent"},
+			Keys:           []string{"kill_deploy"},
+			FreshnessLimit: time.Minute,
+			MaxControlWait: time.Minute,
+			Now:            func() time.Time { return now },
+		}
+		spec := types.ToolSpec{Name: "deploy", Effect: types.SideEffect}
+		cfg := &resolvedNativeConfig{
+			specs:       []types.ToolSpec{spec},
+			liveControl: live.Check,
+			controlWait: time.Minute,
+		}
+		call := types.ToolUse{ID: "c1", Name: "deploy"}
+		env := &turnEnv{
+			c: turnConfig{
+				specs:  cfg.specs,
+				gate:   nativeBatchGate(cfg, stores.History{}),
+				limits: types.RunLimits{MaxToolCalls: 4},
+			},
+			turn:  1,
+			calls: []types.ToolUse{call},
+		}
+		before := time.Now()
+		st, _, status, err := batchEffect(withTurnEnv(context.Background(), env), runtime.State{})
+		after := time.Now()
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) {
+			t.Fatalf("err = %v, want AwaitingControl suspension", err)
+		}
+		if status != runtime.SuspendedStatus {
+			t.Fatalf("status = %v, want SuspendedStatus", status)
+		}
+		if susp.Reason != types.AwaitingControl {
+			t.Fatalf("reason = %v, want AwaitingControl", susp.Reason)
+		}
+		if susp.WakeAt.Before(before.Add(time.Minute)) || susp.WakeAt.After(after.Add(time.Minute)) {
+			t.Fatalf("wake at %v, want within [%v, %v]", susp.WakeAt, before.Add(time.Minute), after.Add(time.Minute))
+		}
+		if len(st.Pending) != 1 || st.Pending[0].ID != call.ID {
+			t.Fatalf("pending = %+v, want the control-wait call", st.Pending)
+		}
+	})
+
+	t.Run("queued control wait keeps deadline", func(t *testing.T) {
+		now := time.Unix(1700000000, 0)
+		live := &flags.Control{
+			Flags:          staticFlags{},
+			FC:             types.FlagContext{Session: "s1", Flow: "agent"},
+			Keys:           []string{"kill_deploy"},
+			FreshnessLimit: time.Minute,
+			MaxControlWait: time.Minute,
+			Now:            func() time.Time { return now },
+		}
+		askSpec := types.ToolSpec{Name: "ask_tool", Effect: types.SideEffect}
+		deploySpec := types.ToolSpec{Name: "deploy", Effect: types.SideEffect}
+		cfg := &resolvedNativeConfig{
+			specs: []types.ToolSpec{askSpec, deploySpec},
+			liveControl: func(ctx context.Context, inv *permission.ToolInvocation) (types.TaintAction, string) {
+				if inv.Call.Name == "deploy" {
+					return live.Check(ctx, inv)
+				}
+				return types.TaintAllow, ""
+			},
+			controlWait: time.Minute,
+		}
+		exec := func(context.Context, types.ToolUse) (types.ToolResult, error) {
+			return types.ToolResult{Outcome: types.Succeeded, Content: []types.Block{types.Text{Text: "ran"}}}, nil
+		}
+		askCall := types.ToolUse{ID: "c1", Name: "ask_tool", Args: jsontext.Value(`{}`)}
+		waitCall := types.ToolUse{ID: "c2", Name: "deploy", Args: jsontext.Value(`{}`)}
+		env := &turnEnv{
+			c: turnConfig{
+				specs:  cfg.specs,
+				gate:   nativeBatchGate(cfg, stores.History{}),
+				limits: types.RunLimits{MaxToolCalls: 4},
+				exec:   exec,
+			},
+			turn:  1,
+			calls: []types.ToolUse{askCall, waitCall},
+		}
+		before := time.Now()
+		st, _, status, err := batchEffect(withTurnEnv(context.Background(), env), runtime.State{})
+		after := time.Now()
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) || susp.Reason != types.HumanApproval {
+			t.Fatalf("err = %v, want the head ask suspension", err)
+		}
+		if status != runtime.SuspendedStatus {
+			t.Fatalf("status = %v, want SuspendedStatus", status)
+		}
+		if len(st.Pending) != 2 || st.Pending[0].ID != "c1" || st.Pending[1].ID != "c2" {
+			t.Fatalf("pending = %+v, want c1 then c2", st.Pending)
+		}
+		rec, rerr := decodeNativeBackend(st)
+		if rerr != nil {
+			t.Fatalf("decode mixed checkpoint: %v", rerr)
+		}
+		saved, ok := rec.Driver.Batch.Pending["c2"]
+		if !ok || !saved.ControlWait {
+			t.Fatalf("queued control decision = %+v, want c2 control wait", rec.Driver.Batch.Pending)
+		}
+		if saved.WakeAt.Before(before.Add(time.Minute)) || saved.WakeAt.After(after.Add(time.Minute)) {
+			t.Fatalf("saved wake at %v, want within [%v, %v]", saved.WakeAt, before.Add(time.Minute), after.Add(time.Minute))
+		}
+		if err := markAskReady(&st); err != nil {
+			t.Fatalf("mark head ready: %v", err)
+		}
+		ran := 0
+		replay := &turnEnv{
+			c: turnConfig{
+				specs:  cfg.specs,
+				limits: types.RunLimits{MaxToolCalls: 4},
+				exec: func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+					ran++
+					return exec(ctx, call)
+				},
+				gate: func(_ context.Context, call types.ToolUse) runtime.BatchDecision {
+					if call.ID != "c1" {
+						t.Fatalf("replayed gate consulted queued call %q before its deadline", call.ID)
+					}
+					return runtime.BatchDecision{Outcome: runtime.BatchAllow}
+				},
+			},
+			turn: 1,
+		}
+		st, _, status, err = batchEffect(withPendingReplay(withTurnEnv(context.Background(), replay)), st)
+		var next *types.SuspendError
+		if !errors.As(err, &next) || next.Reason != types.AwaitingControl {
+			t.Fatalf("err = %v, want the queued control wait suspension", err)
+		}
+		if status != runtime.SuspendedStatus {
+			t.Fatalf("status = %v, want SuspendedStatus", status)
+		}
+		if !next.WakeAt.Equal(saved.WakeAt) {
+			t.Fatalf("queued wake at = %v, want preserved %v", next.WakeAt, saved.WakeAt)
+		}
+		if ran != 1 {
+			t.Fatalf("settled head executions = %d, want 1", ran)
+		}
+		if len(st.Pending) != 1 || st.Pending[0].ID != "c2" {
+			t.Fatalf("pending after replay = %+v, want the control-wait call", st.Pending)
+		}
+	})
 }
 
 func TestLiveFlags(t *testing.T) {

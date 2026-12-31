@@ -228,7 +228,7 @@ func TestShutdownAdmission(t *testing.T) {
 					if armed.Load() {
 						late.Add(1)
 					}
-					stack.endRun(id)
+					stack.endRun(id, p)
 				}
 			}()
 		}
@@ -254,9 +254,53 @@ func TestShutdownAdmission(t *testing.T) {
 		if err := stack.beginRun("run-late", NewPreemptor()); !errors.Is(err, types.ErrShuttingDown) {
 			t.Fatalf("late beginRun = %v, want ErrShuttingDown", err)
 		}
-		stack.endRun(runID)
-		if err := stack.Shutdown(context.Background()); err != nil {
-			t.Fatalf("second shutdown: %v", err)
+		stack.endRun(runID, pre)
+		if err := stack.Shutdown(context.Background()); !errors.Is(err, types.ErrShutdownIncomplete) {
+			t.Fatalf("second shutdown = %v, want shared ErrShutdownIncomplete", err)
+		}
+	})
+
+	t.Run("admission cleanup is scoped to its registration", func(t *testing.T) {
+		stack, err := testBuild()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		const runID = "run-shared"
+		old := NewPreemptor()
+		if err := stack.beginRun(runID, old); err != nil {
+			t.Fatalf("begin old: %v", err)
+		}
+		replacement := NewPreemptor()
+		if err := stack.beginRun(runID, replacement); err != nil {
+			t.Fatalf("begin replacement: %v", err)
+		}
+		stack.endRun(runID, old)
+		if ids := stack.inflightRunIDs(); !slices.Equal(ids, []string{runID}) {
+			t.Fatalf("inflight after old cleanup = %v, want [%s]", ids, runID)
+		}
+		// A failed second admission (for example Resume's ErrTokenConsumed
+		// or ResumingCheckpoint refusal) clears only its own registration.
+		failed := NewPreemptor()
+		if err := stack.beginRun(runID, failed); err != nil {
+			t.Fatalf("begin failed admission: %v", err)
+		}
+		stack.endRun(runID, failed)
+		if ids := stack.inflightRunIDs(); !slices.Equal(ids, []string{runID}) {
+			t.Fatalf("inflight after failed cleanup = %v, want [%s]", ids, runID)
+		}
+		shutdownErr := make(chan error, 1)
+		go func() { shutdownErr <- stack.Shutdown(context.Background()) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for !replacement.pending() {
+			if time.Now().After(deadline) {
+				stack.endRun(runID, replacement)
+				t.Fatal("replacement registration never armed on shutdown")
+			}
+			time.Sleep(200 * time.Microsecond)
+		}
+		stack.endRun(runID, replacement)
+		if err := <-shutdownErr; err != nil {
+			t.Fatalf("shutdown: %v", err)
 		}
 	})
 

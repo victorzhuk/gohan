@@ -71,6 +71,9 @@ func (s *Stack) Recover(ctx context.Context, limit int) error {
 		if ctx.Err() != nil {
 			break
 		}
+		if s.stores.Checkpoints == nil && run.State == stores.Resuming {
+			continue
+		}
 		if err := s.recoverRun(ctx, run); err != nil {
 			errs = append(errs, err)
 		}
@@ -102,6 +105,9 @@ func (s *Stack) Recover(ctx context.Context, limit int) error {
 // leaves this window to the stale pass, which covers only runs already
 // marked Resuming.
 func (s *Stack) recoverConsumed(ctx context.Context, limit int) error {
+	if s.stores.Checkpoints == nil {
+		return nil
+	}
 	rl, ok := s.stores.Checkpoints.(stores.ResumeReadyLister)
 	if !ok {
 		return nil
@@ -127,8 +133,11 @@ func (s *Stack) recoverConsumed(ctx context.Context, limit int) error {
 
 func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) error {
 	run, ok, err := s.runByID(ctx, cp.RunID)
-	if err != nil || !ok || run.State != stores.Suspended {
-		return err
+	if err != nil {
+		return fmt.Errorf("recover run %s: %w", cp.RunID, err)
+	}
+	if !ok || run.State != stores.Suspended {
+		return nil
 	}
 	if s.shuttingDown() {
 		return types.ErrShuttingDown
@@ -139,6 +148,11 @@ func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) er
 		// automatic consumed path and the stale pass owns the run.
 		return nil
 	}
+	unlock, err := s.recoveryLock(ctx, run.Flow)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
 	// The discovery record's own token fences the acquisition: a newer
 	// suspension that landed between discovery and the lease makes the
 	// store refuse, and an obsolete token never replaces it.
@@ -199,6 +213,53 @@ func (s *Stack) recoveryBackend(flow string) (runtime.Runtime, bool) {
 	return nil, false
 }
 
+// recoveryGate serializes re-drives that share an explicit recovery
+// runtime for one flow. Acquisition honors the caller's context so a
+// sweep canceled while another drive holds the flow never claims a run.
+type recoveryGate struct {
+	slot chan struct{}
+}
+
+func newRecoveryGate() *recoveryGate {
+	g := &recoveryGate{slot: make(chan struct{}, 1)}
+	g.slot <- struct{}{}
+	return g
+}
+
+func (g *recoveryGate) acquire(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case <-g.slot:
+		return func() { g.slot <- struct{}{} }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// recoveryLock serializes re-drives that share an explicit
+// WithRecoveryRuntime registration for flow. Without an explicit
+// registration recovery derives a fresh native runtime per drive, so
+// nothing is shared. Acquisition waits on the caller's context. The
+// returned function releases the lock.
+func (s *Stack) recoveryLock(ctx context.Context, flow string) (func(), error) {
+	if rt, ok := s.recovery[flow]; !ok || rt == nil {
+		return func() {}, nil
+	}
+	s.recoveryMuGuard.Lock()
+	if s.recoveryGates == nil {
+		s.recoveryGates = make(map[string]*recoveryGate)
+	}
+	gate, ok := s.recoveryGates[flow]
+	if !ok {
+		gate = newRecoveryGate()
+		s.recoveryGates[flow] = gate
+	}
+	s.recoveryMuGuard.Unlock()
+	return gate.acquire(ctx)
+}
+
 // recoverStepFailed counts and returns one reclaim or resume-lease
 // refusal the expected contention set cannot explain: the count lands
 // once, the cause stays wrapped for the joined sweep result.
@@ -211,6 +272,11 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 	if s.shuttingDown() {
 		return types.ErrShuttingDown
 	}
+	unlock, err := s.recoveryLock(ctx, run.Flow)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
 	lease, err := s.stores.Runs.Reclaim(ctx, run, stores.LeaseTTL)
 	if err != nil {
 		if recoveryContention(err) {
@@ -226,7 +292,8 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 // redriveRecovered replays a reclaimed or consumed run through its
 // recovery backend and drives it. A flow without a backend or a state the
 // checkpoint cannot replay is abandoned; an unresolved recovery authority
-// abandons the run with its cause.
+// abandons the run with its cause. The caller holds the flow's recovery
+// lock across the drive.
 func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run stores.Run) error {
 	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
@@ -278,11 +345,14 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 	if err := s.beginRun(run.RunID, pre); err != nil {
 		return err
 	}
-	defer s.endRun(run.RunID)
+	defer s.endRun(run.RunID, pre)
 	if s.stores.Checkpoints == nil {
 		// The re-drive can reach another suspension; without the
 		// checkpoint store it cannot park the run again.
 		return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: no checkpoint store to suspend through", run.RunID))
+	}
+	if cp != nil {
+		ctx = withResumeSettlement(ctx, *cp)
 	}
 	// An approval delivered between the token consume and the resume
 	// lease never passed the resume path that records its receipts. Record
@@ -300,13 +370,14 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 	// new token. Any other failure abandons the run closed.
 	var chainSig *types.SuspendError
 	var chainLedger *chains.LimitsState
+	spendCost, spendTokens := recoveredRunSpend(run, env)
 	if cp != nil && cp.Child != "" {
 		// A chained decision resumes the child attached to the parent's
 		// tally: the child branches this ledger, sees the upstream total
 		// at its admission and settlement, and its spend reaches this
 		// tree once.
 		if cfg, ok := s.resolvedNative(run.Flow); ok {
-			chainLedger = chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry), chains.WithSeedTokens(run.Tokens))
+			chainLedger = chains.NewLimitsStateSeeded(spendCost, chains.WithCostTelemetry(s.telemetry), chains.WithSeedTokens(spendTokens))
 			if env != nil && env.Budget != nil {
 				childCtx = types.WithRunBudget(childCtx, types.RunBudget(*env.Budget))
 				if env.Budget.WallClock > 0 {
@@ -316,7 +387,7 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 			childCtx = chains.WithLimitsState(childCtx, chainLedger)
 			childCtx = chains.WithRunLimits(childCtx, cfg.limits)
 		}
-		sig, cerr := s.recoverChainedDecision(ctx, childCtx, run, &st, cp, in, lease)
+		sig, cerr := s.recoverChainedDecision(ctx, childCtx, run, &st, cp, env, in, lease)
 		if cerr != nil {
 			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, cerr))
 		}
@@ -417,7 +488,7 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		if st.Foreign != nil {
 			ctx = withForeignProgress(ctx, st.Foreign)
 		}
-		fctx, frt, fag, fled, ferr := s.foreignAgentRun(ctx, run.SessionID, run.Flow, hist, run.Cost, run.Tokens, nil)
+		fctx, frt, fag, fled, ferr := s.foreignAgentRun(ctx, run.SessionID, run.Flow, hist, spendCost, spendTokens, nil)
 		if ferr != nil {
 			return s.abandonWith(ctx, lease, run, fmt.Errorf("recover run %s: %w", run.RunID, ferr))
 		}
@@ -437,7 +508,7 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		// effects a live run uses.
 		ledger := chainLedger
 		if ledger == nil {
-			ledger = chains.NewLimitsStateSeeded(run.Cost, chains.WithCostTelemetry(s.telemetry), chains.WithSeedTokens(run.Tokens))
+			ledger = chains.NewLimitsStateSeeded(spendCost, chains.WithCostTelemetry(s.telemetry), chains.WithSeedTokens(spendTokens))
 		}
 		if env != nil && env.Budget != nil {
 			// The checkpointed budget survives recovery: the re-drive
@@ -469,6 +540,18 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 		if blocks != nil {
 			tc.instruction = blocks
 		}
+		if p := progressStateOf(tc); p != nil {
+			if progress := selectProgress(run, progressSnapshot(env)); progress != nil {
+				p.loaded = true
+				p.turn = progress.Turn
+				p.admitted = recordedIDs(progress.AdmittedCalls)
+			} else if asstIdx, calls, settled := latestNativeBatch(hist, run.RunID); asstIdx >= 0 {
+				p.loaded = true
+				p.turn = max(run.Turn, st.Turn)
+				p.admitted = nativeAdmittedHistoryIDs(hist, run.RunID, asstIdx, calls, settled)
+			}
+		}
+		ctx = withNativeProgress(ctx, &tc)
 		tc.gate = nativeBatchGate(cfg, hist)
 		tc.reserve = restoringReserve(ledger, cfg.limits)
 		native := nativeAgentRun(tc, cfg, hist)
@@ -535,7 +618,14 @@ func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, le
 			slog.WarnContext(ctx, "recovered terminal boundary write failed", "run", run.RunID, "err", terr)
 		}
 	}
-	state, terminal := s.terminalRun(ctx, run.RunID)
+	state, terminal, verr := s.terminalRun(ctx, run.RunID)
+	if verr != nil {
+		verr = fmt.Errorf("recover run %s: verify terminal state: %w", run.RunID, verr)
+		if driveErr != nil {
+			return errors.Join(driveErr, verr)
+		}
+		return verr
+	}
 	if !terminal {
 		if driveErr != nil {
 			return s.abandonWith(ctx, lc.lease, run, driveErr)
@@ -673,16 +763,19 @@ func (s *Stack) flowRedactionBundle(flow string) redactionBundle {
 // terminalRun reports the run's stored state when the store can answer it.
 // A store without a by-id reader cannot verify the transition; the
 // lifecycle's own ordering is trusted.
-func (s *Stack) terminalRun(ctx context.Context, runID string) (stores.RunState, bool) {
+func (s *Stack) terminalRun(ctx context.Context, runID string) (stores.RunState, bool, error) {
 	run, ok, err := s.runByID(ctx, runID)
-	if err != nil || !ok {
-		return 0, true
+	if err != nil {
+		return 0, false, err
+	}
+	if !ok {
+		return 0, true, nil
 	}
 	switch run.State {
 	case stores.Finished, stores.Failed, stores.Suspended:
-		return run.State, true
+		return run.State, true, nil
 	}
-	return run.State, false
+	return run.State, false, nil
 }
 
 func (s *Stack) runByID(ctx context.Context, runID string) (stores.Run, bool, error) {
@@ -692,7 +785,10 @@ func (s *Stack) runByID(ctx context.Context, runID string) (stores.Run, bool, er
 	}
 	run, err := rf.ByID(ctx, runID)
 	if err != nil {
-		return stores.Run{}, false, nil
+		if errors.Is(err, stores.ErrRunNotFound) {
+			return stores.Run{}, false, nil
+		}
+		return stores.Run{}, false, err
 	}
 	return run, true, nil
 }
@@ -792,6 +888,9 @@ func (s *Stack) recoveryAppender(run stores.Run) HistoryAppender {
 func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runtime) (runtime.State, *stores.Checkpoint, *checkpointEnvelope, stores.ResumeInput, error) {
 	var st runtime.State
 	if run.State == stores.Resuming {
+		if s.stores.Checkpoints == nil {
+			return st, nil, nil, stores.ResumeInput{}, fmt.Errorf("recover run: no checkpoint store: %w", types.ErrCheckpointIncompatible)
+		}
 		cp, in, err := s.stores.Checkpoints.PendingInput(ctx, run.RunID)
 		if err != nil {
 			return st, nil, nil, in, fmt.Errorf("recover run: %w", err)
@@ -807,6 +906,7 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 		}
 		// The run continues as the originator before any history append
 		// touches the session.
+		ctx = withResumeSettlement(ctx, cp)
 		ctx = WithPrincipal(ctx, cp.Originator)
 		if info, ok := types.RunInfoFrom(ctx); ok {
 			info.Principal = cp.Originator
@@ -825,14 +925,41 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 			// does. Without the reconciliation a stale expected version
 			// refuses the append and the run is abandoned with its
 			// recorded decision undelivered.
-			if v := s.sessionVersion(ctx, cp.SessionID); v > st.HistoryVersion {
-				st.HistoryVersion = v
+			settled := false
+			var hist stores.History
+			hasHistory := false
+			var settledResults map[string]types.ToolResult
+			if s.stores.SessionLog != nil {
+				if h, herr := s.stores.SessionLog.Load(ctx, cp.SessionID); herr == nil {
+					hist = h
+					hasHistory = true
+					if h.Version > st.HistoryVersion {
+						st.HistoryVersion = h.Version
+					}
+					if results := scopedResumeResults(h, cp, st.Pending); len(results) > 0 {
+						if rerr := advanceSettledResume(&st, results); rerr != nil {
+							return st, nil, env, in, fmt.Errorf("recover run: %w", rerr)
+						}
+						settled = true
+						settledResults = results
+					}
+				}
 			}
 			// A Resuming run consumed its token before the lease, so the
 			// recorded input replays even when it is an empty Continue(),
-			// which applies nothing.
-			if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in, s.flowRedactionBundle(run.Flow)); aerr != nil {
-				return st, nil, env, in, fmt.Errorf("recover run: %w", aerr)
+			// which applies nothing. Settlement already present in the
+			// session history is advanced in place instead of appended
+			// again.
+			if !settled {
+				if aerr := applyResume(ctx, s.stores.SessionLog, cp.SessionID, &st, in, s.flowRedactionBundle(run.Flow)); aerr != nil {
+					return st, nil, env, in, fmt.Errorf("recover run: %w", aerr)
+				}
+			} else if hasHistory {
+				if _, ok := s.resolvedNative(run.Flow); ok {
+					if rerr := reconstructNativeHistory(run, &st, hist, settledResults); rerr != nil {
+						return st, nil, env, in, fmt.Errorf("recover run: %w", rerr)
+					}
+				}
 			}
 			// The consume that stranded the run is the decision the resume
 			// lease never delivered: without the ready mark the replayed ask
@@ -840,7 +967,7 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 			// for. Only a decided input releases the ask — the zero verdict is
 			// an approval, so an undecided wake must re-suspend instead of
 			// approving by omission.
-			if cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
+			if !settled && cp.Reason == types.HumanApproval && in.Verdict == stores.VerdictApprove && resumeDecided(in) {
 				if rerr := markAskReady(&st); rerr != nil {
 					return st, nil, env, in, fmt.Errorf("recover run: %w", rerr)
 				}
@@ -871,6 +998,24 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 	return st, nil, nil, stores.ResumeInput{}, nil
 }
 
+// recoveredRunSpend returns the spend a recovered ledger seeds from: the
+// run row's newer durable total when it exceeds the checkpoint capture,
+// falling back to the envelope's captured totals when the row lags behind
+// it. Spend only grows, so the higher total is the newer durable evidence.
+func recoveredRunSpend(run stores.Run, env *checkpointEnvelope) (float64, int64) {
+	cost, tokens := run.Cost, run.Tokens
+	if env == nil {
+		return cost, tokens
+	}
+	if env.RowCost != nil && *env.RowCost > cost {
+		cost = *env.RowCost
+	}
+	if env.RowTokens != nil && *env.RowTokens > tokens {
+		tokens = *env.RowTokens
+	}
+	return cost, tokens
+}
+
 // recoverChainedDecision drives a chained suspension the way live resume
 // does: the recorded decision goes to the child flow through its own
 // resume, and the parent's pending call settles from the child's outcome.
@@ -878,10 +1023,11 @@ func (s *Stack) replayState(ctx context.Context, run stores.Run, rt runtime.Runt
 // parent; any other error fails the run closed. A settlement the session
 // log already carries is never appended twice: the drive continues past
 // the settled call instead of resuming an already consumed child token.
-func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Context, run stores.Run, st *runtime.State, cp *stores.Checkpoint, in stores.ResumeInput, lease stores.Lease) (*types.SuspendError, error) {
+func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Context, run stores.Run, st *runtime.State, cp *stores.Checkpoint, env *checkpointEnvelope, in stores.ResumeInput, lease stores.Lease) (*types.SuspendError, error) {
 	if s.stores.SessionLog == nil {
 		return nil, fmt.Errorf("recover run %s: no session log to settle the chained call: %w", run.RunID, types.ErrCheckpointIncompatible)
 	}
+	ctx = withResumeSettlement(ctx, *cp)
 	h, err := s.stores.SessionLog.Load(ctx, cp.SessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load session history: %w", err)
@@ -893,22 +1039,15 @@ func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Con
 	if err != nil {
 		return nil, err
 	}
-	for _, msg := range h.Messages {
-		for _, b := range msg.Blocks {
-			if tr, ok := b.(types.ToolResult); ok && tr.ID == head.ID {
-				// The crash landed after the settlement: the child's
-				// outcome is durable and the child token is consumed, so
-				// resuming it would refuse. The drive continues past the
-				// settled call.
-				st.Pending = nil
-				if _, native := s.resolvedNative(run.Flow); native {
-					if rerr := s.reconstructNativeRunning(ctx, run, st); rerr != nil {
-						return nil, rerr
-					}
-				}
-				return nil, nil
-			}
+	// The crash landed after the settlement: the child's outcome is
+	// durable and the child token is consumed, so resuming it would
+	// refuse. Reconcile the known head only: the queue tail and native
+	// continuation stay intact for pending replay.
+	if results := scopedResumeResults(h, *cp, []types.ToolUse{head}); len(results) > 0 {
+		if rerr := advanceSettledResume(st, results); rerr != nil {
+			return nil, rerr
 		}
+		return nil, nil
 	}
 	cfg, ok := s.resolvedNative(run.Flow)
 	if !ok {
@@ -952,79 +1091,163 @@ func (s *Stack) recoverChainedDecision(ctx context.Context, childCtx context.Con
 	// next recovery skips the child and seeds from this row, so a crash
 	// after the append must not restore the stale suspend-time total.
 	if ledger, lok := chains.LimitsStateFrom(childCtx); lok {
-		if rec, rok := s.stores.Runs.(stores.RunSpendRecorder); rok {
-			if serr := rec.RecordSpend(ctx, lease, ledger.Cost(), ledger.RowTokens()); serr != nil {
-				return nil, fmt.Errorf("record settled child spend: %w", serr)
-			}
+		progress := selectProgress(run, progressSnapshot(env))
+		if serr := recordSettledSpend(ctx, s.stores.Runs, lease, ledger, progress); serr != nil {
+			return nil, fmt.Errorf("record settled child spend: %w", serr)
 		}
 	}
-	if aerr := appendResumeResults(ctx, s.stores.SessionLog, cp.SessionID, st, res, s.flowRedactionBundle(run.Flow)); aerr != nil {
+	if aerr := settleChainResult(ctx, s.stores.SessionLog, cp.SessionID, st, head, res, s.flowRedactionBundle(run.Flow)); aerr != nil {
 		return nil, aerr
 	}
 	return nil, nil
 }
 
-// reconstructNativeRunning rebuilds the phase a crash left behind from the
-// durable history instead of handing the drive an empty backend: the latest
-// assistant turn names the batch, the recorded results name the calls that
-// settled, and the unresolved remainder re-enters the batch phase as
-// pending calls. The driver record carries the admitted total so the
-// reservation seam restores it once; a turn with nothing unresolved
-// re-enters the model phase.
-func (s *Stack) reconstructNativeRunning(ctx context.Context, run stores.Run, st *runtime.State) error {
-	if s.stores.SessionLog == nil {
-		return nil
-	}
-	h, err := s.stores.SessionLog.Load(ctx, run.SessionID)
-	if err != nil {
-		// No readable history: the drive falls back to the record's own
-		// state, and stored-authority resolution decides below whether
-		// the re-drive may run at all.
-		return nil
-	}
-	var calls []types.ToolUse
-	for i := len(h.Messages) - 1; i >= 0 && len(calls) == 0; i-- {
+// latestNativeBatch locates the newest assistant turn marked for runID,
+// its tool uses, and the calls whose marked results follow it. asstIdx is
+// -1 when the history carries no marked assistant turn for the run.
+func latestNativeBatch(h stores.History, runID string) (asstIdx int, calls []types.ToolUse, settled map[string]bool) {
+	asstIdx = -1
+	for i := len(h.Messages) - 1; i >= 0; i-- {
 		msg := h.Messages[i]
 		if msg.Role != types.RoleAssistant {
 			continue
 		}
+		if id, ok := runtimeRunFromMessage(msg); !ok || id != runID {
+			continue
+		}
+		asstIdx = i
 		for _, b := range msg.Blocks {
 			if tu, ok := b.(types.ToolUse); ok {
 				calls = append(calls, tu)
 			}
 		}
+		break
 	}
-	if len(calls) == 0 {
-		enc, encErr := encodeNativeBackend(nativeBackend{Phase: "model"})
-		if encErr != nil {
-			return encErr
+	settled = map[string]bool{}
+	if asstIdx < 0 {
+		return asstIdx, calls, settled
+	}
+	for _, msg := range h.Messages[asstIdx+1:] {
+		if id, ok := runtimeRunFromMessage(msg); !ok || id != runID {
+			continue
 		}
-		st.Backend = enc
-		return nil
-	}
-	settled := map[string]bool{}
-	for _, msg := range h.Messages {
 		for _, b := range msg.Blocks {
 			if tr, ok := b.(types.ToolResult); ok && tr.ID != "" {
 				settled[tr.ID] = true
 			}
 		}
 	}
-	// The admitted total spans every batch the history carries, so a
-	// re-entered drive restores all earlier admissions instead of only
-	// the batch it re-enters with.
-	admitted := 0
+	return asstIdx, calls, settled
+}
+
+// nativeAdmittedHistoryIDs names the admitted calls the history proves for
+// a run whose row records no admitted list: every tool use in a marked
+// earlier assistant batch and the latest batch's settled calls, in
+// first-seen order. Unresolved calls stay out so they take a fresh slot.
+func nativeAdmittedHistoryIDs(h stores.History, runID string, asstIdx int, calls []types.ToolUse, settled map[string]bool) []string {
 	seen := map[string]bool{}
-	for _, msg := range h.Messages {
+	var ids []string
+	for i := range asstIdx {
+		msg := h.Messages[i]
 		if msg.Role != types.RoleAssistant {
+			continue
+		}
+		if id, ok := runtimeRunFromMessage(msg); !ok || id != runID {
 			continue
 		}
 		for _, b := range msg.Blocks {
 			if tu, ok := b.(types.ToolUse); ok && !seen[tu.ID] {
 				seen[tu.ID] = true
-				admitted++
+				ids = append(ids, tu.ID)
 			}
 		}
+	}
+	for _, call := range calls {
+		if settled[call.ID] && !seen[call.ID] {
+			seen[call.ID] = true
+			ids = append(ids, call.ID)
+		}
+	}
+	return ids
+}
+
+// reconstructNativeRunning rebuilds the phase a crash left behind from the
+// durable history instead of handing the drive an empty backend: the newest
+// assistant turn marked for this run names the batch, the marked results
+// appended after it name the calls that settled, and the unresolved
+// remainder re-enters the batch phase as pending calls. Without a marked
+// turn for this run the row's stored pending queue is the fallback. The
+// driver record carries the admitted total so the reservation seam restores
+// it once; a turn with nothing unresolved re-enters the model phase.
+func (s *Stack) reconstructNativeRunning(ctx context.Context, run stores.Run, st *runtime.State) error {
+	var h stores.History
+	hasHistory := false
+	if s.stores.SessionLog != nil {
+		if loaded, err := s.stores.SessionLog.Load(ctx, run.SessionID); err == nil {
+			h = loaded
+			hasHistory = true
+		}
+	}
+	if !hasHistory {
+		h = stores.History{}
+	}
+	return reconstructNativeHistory(run, st, h, nil)
+}
+
+// reconstructNativeHistory rebuilds the native state from the durable
+// history: the newest run-marked assistant batch names the calls, the
+// run-marked results after it and the settle scopes already applied name
+// the calls that settled, and the remaining calls re-enter the batch
+// phase. The run's recorded turn and admitted total outrank the older
+// checkpoint snapshot, and a repair in the checkpoint keeps its retry
+// progress. Without a run-marked assistant batch the row's pending queue
+// is the fallback.
+func reconstructNativeHistory(run stores.Run, st *runtime.State, h stores.History, scoped map[string]types.ToolResult) error {
+	if run.Turn > st.Turn {
+		st.Turn = run.Turn
+	}
+	asstIdx, calls, settled := latestNativeBatch(h, run.RunID)
+	for id := range scoped {
+		settled[id] = true
+	}
+	if asstIdx < 0 && len(run.Pending) > 0 {
+		calls = slices.Clone(run.Pending)
+	}
+	// The admitted total spans every batch the run's history carries, so
+	// a re-entered drive restores all earlier admissions instead of only
+	// the batch it re-enters with. A row carrying live progress names
+	// those admissions directly, including calls whose history write a
+	// crash lost; an explicit empty list is a recorded zero. When the row
+	// has no record, history proves earlier batches and the latest
+	// batch's settled calls; unresolved calls and a bare pending queue
+	// are not proof of admission and take a fresh slot. The total also
+	// seeds a model-phase re-entry with no pending call descriptor, so
+	// the model effect still sees the durable tool-call budget. The same
+	// proof names the live progress ids the drive seeds from, so a later
+	// persist never replaces them with a partial batch list across
+	// repeated crashes.
+	admitted := len(run.AdmittedCalls)
+	if run.AdmittedCalls == nil && asstIdx >= 0 {
+		admitted = len(nativeAdmittedHistoryIDs(h, run.RunID, asstIdx, calls, settled))
+	}
+	var priorRetry *nativeRetry
+	if b, berr := decodeNativeBackend(*st); berr == nil && b.Driver != nil {
+		priorRetry = b.Driver.Retry
+		if b.Driver.ToolCalls > admitted {
+			admitted = b.Driver.ToolCalls
+		}
+	}
+	if len(calls) == 0 {
+		st.Pending = nil
+		enc, encErr := encodeNativeBackend(nativeBackend{
+			Phase:  "model",
+			Driver: &nativeProgress{Version: nativeProgressVersion, ToolCalls: admitted, Retry: priorRetry},
+		})
+		if encErr != nil {
+			return encErr
+		}
+		st.Backend = enc
+		return nil
 	}
 	var pending []types.ToolUse
 	for _, c := range calls {
@@ -1032,14 +1255,23 @@ func (s *Stack) reconstructNativeRunning(ctx context.Context, run stores.Run, st
 			pending = append(pending, c)
 		}
 	}
-	st.Pending = pending
 	phase := "batch"
+	assistantPersisted := false
 	if len(pending) == 0 {
 		phase = "model"
+		st.Pending = nil
+	} else {
+		st.Pending = pending
+		assistantPersisted = asstIdx >= 0
 	}
 	enc, encErr := encodeNativeBackend(nativeBackend{
-		Phase:  phase,
-		Driver: &nativeProgress{Version: nativeProgressVersion, ToolCalls: admitted},
+		Phase: phase,
+		Driver: &nativeProgress{
+			Version:            nativeProgressVersion,
+			ToolCalls:          admitted,
+			AssistantPersisted: assistantPersisted,
+			Retry:              priorRetry,
+		},
 	})
 	if encErr != nil {
 		return encErr

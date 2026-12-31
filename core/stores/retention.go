@@ -106,6 +106,24 @@ type RunEvictionCompleter interface {
 	CompleteRunEviction(ctx context.Context, runIDs []string) error
 }
 
+// RunEvictionPendingLister is the optional discovery surface on Runs: it
+// reports the evicted run ids whose event cleanup is still unconfirmed, so a
+// later retention pass, including one on another stack, retries them. A store
+// without the surface leaves the stack to remember pending ids itself.
+type RunEvictionPendingLister interface {
+	PendingEvictions(ctx context.Context) ([]string, error)
+}
+
+// RunEvictionCleaner is the optional cleanup surface on Runs. CleanupEvictions
+// pins the named pending eviction ids against Start reuse and overlapping
+// cleanups, calls erase without holding the store lock, releases the pins on
+// every exit, and clears the records only when erase succeeds. A store without
+// the surface falls back to erasing events and completing the eviction
+// through RunEvictionCompleter.
+type RunEvictionCleaner interface {
+	CleanupEvictions(ctx context.Context, runIDs []string, erase func(context.Context, []string) (int, error)) error
+}
+
 // RunEventExpirer is the optional surface on EventLog: it drops the events of
 // the named runs recorded before olderThan and keeps each run's sequence entry
 // and compaction fingerprints.

@@ -105,11 +105,11 @@ func TestRecipeGovernance(t *testing.T) {
 		if got.Total != 12 {
 			t.Fatalf("total = %d, want 12 from the successor", got.Total)
 		}
-		if c := stackProbe.count(); c != 1 {
-			t.Fatalf("stack middleware entries = %d, want 1", c)
+		if c := stackProbe.count(); c != 2 {
+			t.Fatalf("stack middleware entries = %d, want 2", c)
 		}
-		if c := policy.count(); c != 1 {
-			t.Fatalf("policy step entries = %d, want 1 inside the flow chain", c)
+		if c := policy.count(); c != 2 {
+			t.Fatalf("policy step entries = %d, want 2 inside the flow chain", c)
 		}
 		want := []admissionRecord{{profile: "old", key: "key-old"}, {profile: "new", key: "key-new"}}
 		if got := admission.snapshot(); len(got) != len(want) {

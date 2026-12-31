@@ -24,6 +24,7 @@ import (
 // wiring supplies both.
 func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 	toolset := nativeToolset(cfg.tools)
+	progress := &progressState{store: s.stores.Runs}
 	chain := append(stackSteps(s.middleware), cfg.modelChain...)
 	tc := turnConfig{
 		// Supervision wraps only the provider, so the chain steps and
@@ -56,6 +57,7 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 			Parallel:    cfg.plan.ParallelTools,
 			MaxParallel: effectiveParallelTools(cfg.plan.MaxParallelTools, cfg.limits.MaxParallelTools),
 		},
+		tools:    progressToolSet{ToolSet: toolset, state: progress},
 		exec:     governedToolExec(cfg.toolChain, toolset, specLookup(cfg.specs), cfg.clients),
 		verifier: cfg.verifier,
 		journal:  s.stores.Journal,
@@ -140,7 +142,17 @@ func nativeRun(c turnConfig, history, input []types.Message) runtime.AgentRun {
 			if err != nil {
 				return st, nil, runtime.Continue, err
 			}
-			return modelEffect(ctx, st)
+			next, events, status, merr := modelEffect(ctx, st)
+			if merr == nil && next.Turn > st.Turn {
+				if p := progressStateOf(c); p != nil {
+					p.ensure(ctx)
+					p.turn = next.Turn
+					if perr := p.persist(ctx, p.turn, p.admitted); perr != nil {
+						return st, nil, runtime.Continue, fmt.Errorf("record run progress: %w", perr)
+					}
+				}
+			}
+			return next, events, status, merr
 		},
 		BatchEffect: func(ctx context.Context, st runtime.State) (runtime.State, []types.Event, runtime.Status, error) {
 			ctx, err := env.effectCtx(ctx)
@@ -180,8 +192,154 @@ func restoringReserve(ledger *chains.LimitsState, limits types.RunLimits) func(c
 		if n == 0 {
 			return ctx, func() {}, nil
 		}
-		return ledger.ReserveBatch(ctx, limits, n)
+		rctx, refund, err := ledger.ReserveBatch(ctx, limits, n)
+		if err != nil {
+			return ctx, func() {}, err
+		}
+		env := turnEnvFrom(rctx)
+		if env == nil {
+			return rctx, refund, nil
+		}
+		p := progressStateOf(env.c)
+		if p == nil {
+			return rctx, refund, nil
+		}
+		p.ensure(rctx)
+		before := len(p.admitted)
+		for i := 0; i < n && i < len(env.calls); i++ {
+			id := env.calls[i].ID
+			if id != "" && !slices.Contains(p.admitted, id) {
+				p.admitted = append(p.admitted, id)
+			}
+		}
+		if perr := p.persist(rctx, p.turn, p.admitted); perr != nil {
+			p.admitted = p.admitted[:before]
+			refund()
+			return ctx, func() {}, fmt.Errorf("record admitted tools: %w", perr)
+		}
+		return rctx, refund, nil
 	}
+}
+
+// progressState carries one run wiring's last persisted progress view:
+// the turn and the admitted call ids. The store row seeds it lazily, so a
+// resumed drive continues the counters a crash left behind.
+type progressState struct {
+	store    stores.Runs
+	loaded   bool
+	turn     int
+	admitted []string
+}
+
+type progressCarrier interface {
+	runProgressState() *progressState
+}
+
+type progressToolSet struct {
+	ToolSet
+	state *progressState
+}
+
+func (p progressToolSet) runProgressState() *progressState { return p.state }
+
+func progressStateOf(c turnConfig) *progressState {
+	if p, ok := c.tools.(progressCarrier); ok {
+		return p.runProgressState()
+	}
+	return nil
+}
+
+type progressByID interface {
+	ByID(ctx context.Context, runID string) (stores.Run, error)
+}
+
+type progressContextKey struct{}
+
+// withNativeProgress attaches tc's live progress state to ctx so the
+// lifecycle suspension captures the same snapshot the effects update.
+func withNativeProgress(ctx context.Context, tc *turnConfig) context.Context {
+	if tc == nil {
+		return ctx
+	}
+	carrier, ok := tc.tools.(progressCarrier)
+	if !ok {
+		return ctx
+	}
+	p := carrier.runProgressState()
+	if p == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressContextKey{}, p)
+}
+
+// progressStateFrom returns the run wiring's live progress state carried by
+// ctx, or nil when the drive has none.
+func progressStateFrom(ctx context.Context) *progressState {
+	p, _ := ctx.Value(progressContextKey{}).(*progressState)
+	return p
+}
+
+// recordedIDs copies admitted call ids for a progress record: a recorded
+// empty list is non-nil, keeping it apart from an absent record.
+func recordedIDs(ids []string) []string {
+	out := make([]string, len(ids))
+	copy(out, ids)
+	return out
+}
+
+func (p *progressState) ensure(ctx context.Context) {
+	if p.loaded {
+		return
+	}
+	rf, ok := p.store.(progressByID)
+	if !ok {
+		return
+	}
+	owner, ok := types.WorkspaceOwnerFrom(ctx)
+	if !ok || owner.RunID == "" {
+		return
+	}
+	row, err := rf.ByID(ctx, owner.RunID)
+	if err != nil {
+		return
+	}
+	p.loaded = true
+	p.turn = row.Turn
+	p.admitted = slices.Clone(row.AdmittedCalls)
+}
+
+func (p *progressState) persist(ctx context.Context, turn int, admitted []string) error {
+	if p.store == nil {
+		return nil
+	}
+	rec, ok := p.store.(stores.RunProgressRecorder)
+	if !ok {
+		return nil
+	}
+	owner, ok := types.WorkspaceOwnerFrom(ctx)
+	if !ok || owner.RunID == "" {
+		return nil
+	}
+	if !p.loaded {
+		p.ensure(ctx)
+		if !p.loaded {
+			// The admitted identities are unknown: an absolute progress
+			// write would replace them with an empty list.
+			return nil
+		}
+	}
+	var cost float64
+	var tokens int64
+	if ledger, ok := chains.LimitsStateFrom(ctx); ok {
+		cost = ledger.RowCost()
+		tokens = ledger.RowTokens()
+	}
+	return rec.RecordProgress(ctx, stores.Lease{RunID: owner.RunID, Generation: owner.LeaseGeneration}, stores.RunProgress{
+		Turn:          turn,
+		Cost:          cost,
+		Tokens:        tokens,
+		AdmittedCalls: slices.Clone(admitted),
+	})
 }
 
 // effectCtx installs the per-run scope the effects share. The lifecycle

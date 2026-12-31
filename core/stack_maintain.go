@@ -16,6 +16,9 @@ import (
 // it runs.
 func (s *Stack) Maintain(ctx context.Context) (stores.MaintainReport, error) {
 	report := stores.MaintainReport{}
+	if err := s.retryPendingEvictions(ctx); err != nil {
+		return report, err
+	}
 	sessions, ok := s.stores.SessionLog.(stores.SessionRetentionLister)
 	if !ok {
 		return report, s.maintainBackend(ctx)
@@ -92,6 +95,48 @@ func (s *Stack) Maintain(ctx context.Context) (stores.MaintainReport, error) {
 	return report, s.maintainBackend(ctx)
 }
 
+// retryPendingEvictions cleans the events of run ids a store reports as
+// evicted-but-unconfirmed before the sweep evicts anything new, so cleanup
+// survives a new stack over the same store. A store with the cleaner surface
+// pins the ids across erase and clears them only on success. Stores without
+// the discovery surface keep retrying through the stack's in-memory pending
+// record.
+func (s *Stack) retryPendingEvictions(ctx context.Context) error {
+	lister, ok := s.stores.Runs.(stores.RunEvictionPendingLister)
+	if !ok {
+		return nil
+	}
+	eraser, ok := s.stores.EventLog.(stores.EventEraser)
+	if !ok {
+		return nil
+	}
+	cleaner, cleans := s.stores.Runs.(stores.RunEvictionCleaner)
+	completer, completes := s.stores.Runs.(stores.RunEvictionCompleter)
+	if !cleans && !completes {
+		return nil
+	}
+	pending, err := lister.PendingEvictions(ctx)
+	if err != nil {
+		return fmt.Errorf("gohan: maintain pending evictions: %w", err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	if cleans {
+		if err := cleaner.CleanupEvictions(ctx, pending, eraser.EraseRuns); err != nil {
+			return fmt.Errorf("gohan: maintain erase events: %w", err)
+		}
+		return nil
+	}
+	if _, err := eraser.EraseRuns(ctx, pending); err != nil {
+		return fmt.Errorf("gohan: maintain erase events: %w", err)
+	}
+	if err := completer.CompleteRunEviction(ctx, pending); err != nil {
+		return fmt.Errorf("gohan: maintain complete eviction: %w", err)
+	}
+	return nil
+}
+
 // maintainBackend runs the backend maintenance the host wired after the
 // sweep, so partition upkeep only reaps what no tenant policy or hold
 // protects.
@@ -136,12 +181,19 @@ func (s *Stack) sessionEvict(
 	aging stores.RetentionAging,
 	now time.Time,
 ) func(ctx context.Context, m stores.SessionMeta, cutoff time.Time) (int, error) {
+	_, discovers := evictor.(stores.RunEvictionPendingLister)
+	_, completes := evictor.(stores.RunEvictionCompleter)
+	durable := discovers && completes
 	return func(ctx context.Context, m stores.SessionMeta, cutoff time.Time) (int, error) {
 		// The ids a previous pass left unconfirmed are retried directly:
 		// their runs are already gone, so eviction cannot report them again.
-		if pending := s.pendingEvictions(m.ID); len(pending) > 0 {
-			if err := s.confirmEviction(ctx, eraser, evictor, m.ID, pending); err != nil {
-				return 0, err
+		// A store with durable discovery already retried them before the
+		// sweep; only the in-memory fallback is per session.
+		if !durable {
+			if pending := s.pendingEvictions(m.ID); len(pending) > 0 {
+				if err := s.confirmEviction(ctx, eraser, evictor, m.ID, pending); err != nil {
+					return 0, err
+				}
 			}
 		}
 		live, err := runLister.SessionRuns(ctx, m.ID)
@@ -159,7 +211,9 @@ func (s *Stack) sessionEvict(
 		if len(removed) == 0 {
 			return 0, nil
 		}
-		s.retainEvictions(m.ID, removed)
+		if !durable {
+			s.retainEvictions(m.ID, removed)
+		}
 		if err := s.confirmEviction(ctx, eraser, evictor, m.ID, removed); err != nil {
 			return 0, err
 		}
@@ -169,7 +223,8 @@ func (s *Stack) sessionEvict(
 
 // confirmEviction cleans the named runs' events and releases the stack's
 // recovery record: a failed erasure keeps the ids recoverable for the next
-// pass, and a confirmed cleanup drops them.
+// pass, and a confirmed cleanup drops them. A store with the cleaner surface
+// pins the ids across erase against a replacement run reusing one.
 func (s *Stack) confirmEviction(
 	ctx context.Context,
 	eraser stores.EventEraser,
@@ -177,6 +232,13 @@ func (s *Stack) confirmEviction(
 	sessionID string,
 	ids []string,
 ) error {
+	if cleaner, ok := evictor.(stores.RunEvictionCleaner); ok {
+		if err := cleaner.CleanupEvictions(ctx, ids, eraser.EraseRuns); err != nil {
+			return fmt.Errorf("gohan: maintain erase events session %s: %w", sessionID, err)
+		}
+		s.releaseEvictions(sessionID, ids)
+		return nil
+	}
 	if _, err := eraser.EraseRuns(ctx, ids); err != nil {
 		return fmt.Errorf("gohan: maintain erase events session %s: %w", sessionID, err)
 	}

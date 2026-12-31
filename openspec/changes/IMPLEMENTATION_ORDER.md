@@ -165,3 +165,61 @@ Root `v0.4.6` published at `e786f60` on 2026-12-10. The annotated tag, GitHub re
 Root `v0.4.7` (`4d91fbb`), [`adapter/openai/v0.1.3`](https://github.com/victorzhuk/gohan/releases/tag/adapter/openai/v0.1.3) (`4d91fbb`) and [`adapter/openai/v0.1.4`](https://github.com/victorzhuk/gohan/releases/tag/adapter/openai/v0.1.4) (`6a18961`) published on 2026-12-11. [`adapter/anthropic/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/anthropic/v0.1.2), [`adapter/adkgo/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/adkgo/v0.1.2), [`adapter/httpapi/v0.1.1`](https://github.com/victorzhuk/gohan/releases/tag/adapter/httpapi/v0.1.1) and [`adapter/mcp/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/mcp/v0.1.2) published on 2026-12-12 at `6a18961` and passed fresh public Go proxy consumer builds. `repair-release-docs-drift` and `enable-unary-openai-and-http-429-retry` are archived.
 
 Root `v0.4.8` (`54604de`) published on 2026-12-13 and passed a fresh public Go proxy consumer build. `repair-long-lived-retention` is archived at `openspec/changes/archive/2026-12-13-repair-long-lived-retention` with ADR-0241 accepted, all four delta specs (`flow`, `model`, `runtime`, `stores`) synced, and all 21 tasks complete — including standalone `GOWORK=off` PostgreSQL full-tag maintenance and Working-tier note retention verification against published root `v0.4.8`.
+
+## Grill 5 implementation order
+
+Baseline audited: `4356bc5`. Full ledger: [`docs/design/review-2026-12-28-grill5-findings.md`](../../docs/design/review-2026-12-28-grill5-findings.md). Integrate four waves from top to bottom; changes within Waves 3 and 4 run in parallel across disjoint package sets except where the shared-file table below serializes them.
+
+| Wave | Changes | ADR | Spec mode | Exit witness |
+|---|---|---|---|---|
+| 1 | `repair-gates-and-tooling`, `reconcile-normative-contracts` | none, ADR-0252 | `skip_specs: true`, 16 deltas + 6 editorial | `apicheck`, `spec_coverage.py`, `gen_types_index.py`, `adapterverify`, `performance_gate`, and `live_engines.py` pass with zero false-green blind spots; all 12 unfenced ports report `match`; `openspec/scenario_exceptions.json` is `{}`; `core -> internal -> std/testkit` is rejected by `lintbudget`. |
+| 2 | `repair-permission-authority-and-erasure`, then `repair-core-lifecycle-and-recovery` | ADR-0253, ADR-0254 | 6 deltas each | Permission fail-closed checks, `Continue()` discriminator, replay auth, takeover fencing, erasure preflight/generation fencing, redaction, and residency pass `-race`; full-buffer stall, cancel persistence, preemption batch, multi-call child suspension, live-progress recovery, cost tree, shutdown, and restart-safe eviction retry pass `-race`. |
+| 3 | `repair-std-security-and-governance`, `repair-std-telemetry-and-evals`, `repair-std-runtime-policies-and-recipes` | none, ADR-0255, none | `skip_specs: true`, 2 deltas, `skip_specs: true` | Notice egress enforcement, `TenantKey` fail-closed, `run_skill_script` quoting, taint/guard/redaction recursion, spool rollback/bounds/deadlock-free erasure, `Online` redaction/rollover/calibration, `Truncate`/`cache.Key`/`StablePrefix`/`defRuntime`/`hedge`/`breaker`/`flags`/`state` suites pass `-race`. |
+| 4 | `repair-storage-and-postgres-qualification`, `repair-provider-adapters`, `repair-runtime-and-language-adapters`, `repair-interop-and-transport-adapters`, `repair-sandbox-adapters-and-examples` | ADR-0256, ADR-0257, ADR-0258, ADR-0259, none | 1, 1, 2, 2 deltas, `skip_specs: true` | `adapter/postgres` passes `TestMigrations`, dedicated 30m `stores.bloat-bound`, and `just adapters-verify -- -mod adapter/postgres`; provider/runtime/interop/sandbox suites pass `-race`; `just api-check` passes regenerated `adapter/httpapi/gen`; `examples` `engines.*` witnesses exercise real gohan seams offline. |
+
+### Grill 5 acceptance
+
+Each change requires passing `just lint`, `just spec` and `just test` on the integrated revision, plus its listed checks. Record the revision, commands and results. Missing, skipped, flaky or failed required checks keep the task open. A pending or blocked adapter cannot count as verified.
+
+For each delta, update the owning Contract and conflicting prose alongside the requirement. Bind every scenario ID to an exact-name Go subtest and register it in `openspec/scenarios.json`. Preserve existing owners. For a shared ID, record all approved packages and paths in `openspec/scenario_bindings.json` and require a terminal pass from each owner. Regenerate the types index and overview ledger. Run strict change validation before archive.
+
+Integrate the Wave 1 provenance check with the ID cleanup in one revision. Keep the eight existing exception IDs and their tests. Rename the constructor ID in both the registry and its test. Enable the stricter check only when the ledger passes with no exceptions.
+
+Wave 2 defines the optional store interfaces and tests the memory implementation and absent capabilities. Wave 4 verifies the PostgreSQL implementation against those contracts. Test the eligible candidate in isolation before merging its status change. Require a published compatible root for standalone qualification.
+
+### ADR reservations
+
+| ADR | Change |
+|---|---|
+| `ADR-0252` | `reconcile-normative-contracts` |
+| `ADR-0253` | `repair-permission-authority-and-erasure` |
+| `ADR-0254` | `repair-core-lifecycle-and-recovery` |
+| `ADR-0255` | `repair-std-telemetry-and-evals` |
+| `ADR-0256` | `repair-storage-and-postgres-qualification` |
+| `ADR-0257` | `repair-provider-adapters` |
+| `ADR-0258` | `repair-runtime-and-language-adapters` |
+| `ADR-0259` | `repair-interop-and-transport-adapters` |
+
+### Shared-file serialization
+
+| Shared surface | Serial handoff |
+|---|---|
+| `tools/spec_coverage.py`, `openspec/scenarios.json`, `docs/design/types.md` | One integration writer at a time; land `reconcile-normative-contracts` ID-less scenario cleanup together with `repair-gates-and-tooling`'s `scan_specs` strict check. |
+| `core/conversation.go`, `core/resume.go`, `core/stream_lifetime.go`, `core/recover.go` | `repair-permission-authority-and-erasure` lands before `repair-core-lifecycle-and-recovery`. |
+| `std/permission/` | Owned exclusively by `repair-permission-authority-and-erasure` (not Wave 3). |
+| `std/telemetry/metrics.go` (`gohan.hedge.fired`/`won`, `successor`) | `reconcile-normative-contracts` fixes label contract in ADR-0252 before `repair-std-runtime-policies-and-recipes` emits hedge/failover metrics. |
+| `tools/adapterverify/main.go` (`postgres` status + witnesses) | `repair-gates-and-tooling` fixes parser/timeout plumbing; `repair-storage-and-postgres-qualification` promotes `postgres` from `statusPending` only after isolated verification passes. |
+| `docs/backlog.md` | Remove promoted rows only as each owning change archives. |
+
+### Promoted `docs/backlog.md` rows (21 promoted, 5 retained)
+
+| Change | Promoted rows |
+|---|---|
+| `repair-permission-authority-and-erasure` (5) | Dedicated erasure scope; conditional handoff control writes; fence control and lease admission; fail closed for other absent erasers; separate recreated session erasure generations. |
+| `repair-std-telemetry-and-evals` (1) | Narrow the telemetry spool lock. |
+| `repair-storage-and-postgres-qualification` (7) | Remove the metadata row lock; align PostgreSQL load authorization; review PostgreSQL erasure evidence; review cross-owner and held-child cascade erasure; fence run creation against session erasure; propagate context to memory cascade dependents; guard PostgreSQL run ID reuse. |
+| `repair-runtime-and-language-adapters` (5) | Enforce the governance audit when exporting graphs; map multimodal messages in Eino history; align Eino live and replay tool results; report checkpoint marshal errors; use the current ADK suspension payload. |
+| `repair-interop-and-transport-adapters` (2) | Model authentication in OpenAPI; report grants in HTTP erasure. |
+| `repair-sandbox-adapters-and-examples` (1) | Reconcile labelled Docker resources after ambiguous create errors. |
+
+Retained in `docs/backlog.md`: detached children with push-based completion (Q25), CaMeL-style planner (Q26), script tier (Q21/Q22), `ToolProgress` event, and erasing journal entries with the subject.

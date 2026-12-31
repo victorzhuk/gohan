@@ -145,14 +145,21 @@ func (t *tool[In, Out]) Spec() types.ToolSpec { return t.spec }
 // result onto model-visible blocks. The returned error is the tool
 // function's own; classification into an Outcome happens on the tool step.
 func (t *tool[In, Out]) Call(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.spec.Timeout)
+	defer cancel()
+	return t.callUnbounded(ctx, args)
+}
+
+// callUnbounded runs the tool function on ctx as given: the sub-flow
+// call boundary is bounded by the child's derived wall clock and the
+// parent context, not by the tool default timeout.
+func (t *tool[In, Out]) callUnbounded(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
 	var in In
 	if len(args) > 0 {
 		if err := t.builder.Decode(args, &in); err != nil {
 			return types.ToolResult{}, fmt.Errorf("gohan: tool arguments: %w", err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, t.spec.Timeout)
-	defer cancel()
 	out, err := t.fn(ctx, in)
 	if err != nil {
 		return types.ToolResult{}, err

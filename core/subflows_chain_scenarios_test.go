@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"slices"
 	"sync"
@@ -16,8 +17,10 @@ import (
 	jsonv2 "encoding/json/v2"
 
 	"github.com/victorzhuk/gohan/core/permission"
+	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/limit"
 )
 
 // chainReq is the typed input every sub-flow in the scenario chain takes.
@@ -32,6 +35,35 @@ type chainModel struct {
 	steps   []types.ToolUse
 	final   string
 	usage   types.Usage
+	batch   bool
+
+	mu   sync.Mutex
+	seen [][]types.ToolResult
+}
+
+// recordRequest keeps the tool results a Generate call observed, so a
+// scenario can assert what the model actually received.
+func (m *chainModel) recordRequest(req types.ModelRequest) {
+	var results []types.ToolResult
+	for _, msg := range req.Messages {
+		for _, b := range msg.Blocks {
+			if tr, ok := b.(types.ToolResult); ok {
+				results = append(results, tr)
+			}
+		}
+	}
+	m.mu.Lock()
+	m.seen = append(m.seen, results)
+	m.mu.Unlock()
+}
+
+func (m *chainModel) lastResults() []types.ToolResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.seen) == 0 {
+		return nil
+	}
+	return append([]types.ToolResult(nil), m.seen[len(m.seen)-1]...)
 }
 
 func (m *chainModel) Profile() types.ModelProfile {
@@ -40,6 +72,7 @@ func (m *chainModel) Profile() types.ModelProfile {
 
 func (m *chainModel) Generate(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	return func(yield func(types.ModelChunk, error) bool) {
+		m.recordRequest(req)
 		answered := 0
 		for _, msg := range req.Messages {
 			for _, b := range msg.Blocks {
@@ -48,13 +81,27 @@ func (m *chainModel) Generate(_ context.Context, req types.ModelRequest) iter.Se
 				}
 			}
 		}
+		if m.batch && answered == 0 && len(m.steps) > 0 {
+			for i := range m.steps {
+				call := m.steps[i]
+				if !yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &call}, nil) {
+					return
+				}
+			}
+			yield(types.ModelChunk{Finish: types.FinishToolUse, Usage: &m.usage}, nil)
+			return
+		}
 		if answered >= len(m.steps) {
-			yield(types.ModelChunk{Kind: types.DeltaText, Delta: m.final}, nil)
+			if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: m.final}, nil) {
+				return
+			}
 			yield(types.ModelChunk{Finish: types.FinishStop, Usage: &m.usage}, nil)
 			return
 		}
 		call := m.steps[answered]
-		yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &call}, nil)
+		if !yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &call}, nil) {
+			return
+		}
 		yield(types.ModelChunk{Finish: types.FinishToolUse, Usage: &m.usage}, nil)
 	}
 }
@@ -105,6 +152,60 @@ func (l *chainLeafTool) ran() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]string(nil), l.asks...)
+}
+
+type chainSiblingTool struct {
+	mu   sync.Mutex
+	asks []string
+}
+
+func (s *chainSiblingTool) Spec() types.ToolSpec {
+	return types.ToolSpec{Name: "sibling_leaf", Effect: types.ReadOnly, Description: "read-only sibling"}
+}
+
+func (s *chainSiblingTool) Call(_ context.Context, args jsontext.Value) (types.ToolResult, error) {
+	var in chainReq
+	if err := jsonv2.Unmarshal(args, &in); err != nil {
+		return types.ToolResult{}, err
+	}
+	s.mu.Lock()
+	s.asks = append(s.asks, in.Ask)
+	s.mu.Unlock()
+	return types.ToolResult{Content: []types.Block{types.Text{Text: "sibling:" + in.Ask}}, Outcome: types.Succeeded}, nil
+}
+
+func (s *chainSiblingTool) ran() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.asks...)
+}
+
+// chainQueuedTool is a side-effect call that must ask before running, so a
+// batch can carry it as a queued approval tail behind a suspended child.
+type chainQueuedTool struct {
+	mu   sync.Mutex
+	asks []string
+}
+
+func (q *chainQueuedTool) Spec() types.ToolSpec {
+	return types.ToolSpec{Name: "queued_leaf", Effect: types.SideEffect, Description: "asks after the child"}
+}
+
+func (q *chainQueuedTool) Call(_ context.Context, args jsontext.Value) (types.ToolResult, error) {
+	var in chainReq
+	if err := jsonv2.Unmarshal(args, &in); err != nil {
+		return types.ToolResult{}, err
+	}
+	q.mu.Lock()
+	q.asks = append(q.asks, in.Ask)
+	q.mu.Unlock()
+	return types.ToolResult{Content: []types.Block{types.Text{Text: "queued:" + in.Ask}}, Outcome: types.Succeeded}, nil
+}
+
+func (q *chainQueuedTool) ran() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]string(nil), q.asks...)
 }
 
 // chainFlow adapts one native conversation to the public Flow face: Send
@@ -218,6 +319,7 @@ type chainHarness struct {
 	leafFlow *chainFlow
 	midFlow  *chainFlow
 	rootFlow *chainFlow
+	midModel *chainModel
 	policy   permission.ApprovalPolicySource
 	creds    types.CredentialSource
 }
@@ -234,6 +336,10 @@ type chainHarnessOpts struct {
 	usage       types.Usage
 	adopt       bool
 	singleAsk   bool
+	midSteps    []types.ToolUse
+	midBatch    bool
+	midTools    []types.Tool
+	leafEffect  *types.Effect
 	outerOpts   []Option
 	policy      permission.ApprovalPolicySource
 	creds       types.CredentialSource
@@ -280,7 +386,11 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 	// tools exist before the native definitions resolve.
 	h.leafFlow = &chainFlow{spec: "leaf", adopt: o.adopt, policy: o.policy, creds: o.creds}
 	h.midFlow = &chainFlow{spec: "mid", adopt: o.adopt, policy: o.policy, creds: o.creds}
-	leafOpts := []SubflowOption{WithDescription("leaf flow"), WithChildEffect(types.ReadOnly)}
+	leafEffect := types.ReadOnly
+	if o.leafEffect != nil {
+		leafEffect = *o.leafEffect
+	}
+	leafOpts := []SubflowOption{WithDescription("leaf flow"), WithChildEffect(leafEffect)}
 	if o.childLimits != nil {
 		leafOpts = append(leafOpts, WithChildLimits(*o.childLimits))
 	}
@@ -304,8 +414,15 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		Name: "leaf",
 		Args: jsontext.Value(`{"ask":"` + leafAsks[0] + `"}`),
 	}}
+	if len(o.midSteps) > 0 {
+		midSteps = o.midSteps
+	}
+	midTools := func(leafTool types.Tool) []types.Tool {
+		return append([]types.Tool{leafTool}, o.midTools...)
+	}
 	leafModel := &chainModel{profile: "leaf-m", steps: leafSteps, final: "leaf done", usage: o.usage}
-	midModel := &chainModel{profile: "mid-m", steps: midSteps, final: "mid done", usage: o.usage}
+	midModel := &chainModel{profile: "mid-m", steps: midSteps, final: "mid done", usage: o.usage, batch: o.midBatch}
+	h.midModel = midModel
 	leafSpec := NativeSpec{
 		Request:  FlowRequest{Name: "leaf"},
 		Profile:  "leaf-m",
@@ -316,7 +433,7 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		return NativeSpec{
 			Request:  FlowRequest{Name: "mid"},
 			Profile:  "mid-m",
-			Tools:    []types.Tool{leafTool},
+			Tools:    midTools(leafTool),
 			Assemble: chainAssemble,
 		}
 	}
@@ -655,8 +772,13 @@ func TestSubflowsChain(t *testing.T) {
 	t.Run("a resumed level keeps its recorded budget", func(t *testing.T) {
 		h3 := newChainHarness(t, 2,
 			func(o *chainHarnessOpts) {
+				o.adopt = true
+				o.usage = types.Usage{InputTokens: 5}
 				o.rootLimits = func(l *types.RunLimits) { l.MaxWallClock = 10 * time.Minute; l.MaxCost = 1.0 }
 				o.childLimits = &types.ChildLimits{MaxWallClock: 4 * time.Minute, CostShare: types.ShareFixed, FixedCost: 0.2}
+				o.outerOpts = append(o.outerOpts,
+					WithModelMiddleware(limit.Limits(types.RunLimits{}, types.Pricing{Input: 0.01})),
+				)
 			},
 		)
 		out, err := h3.rootFlow.Invoke(ctx, chainReq{Ask: "go"})
@@ -664,6 +786,11 @@ func TestSubflowsChain(t *testing.T) {
 		if !errors.As(err, &susp) {
 			t.Fatalf("invoke err = %v out = %q leafRan = %v", err, out, h3.leaf.ran())
 		}
+		rootCp1 := h3.peek(t, susp.Token)
+		rootFirst := h3.runRow(t, rootCp1.RunID)
+		midCp1 := h3.peek(t, rootCp1.Child)
+		leafCp1 := h3.peek(t, midCp1.Child)
+		leafFirst := h3.runRow(t, leafCp1.RunID)
 		// The first resume replays the leaf's approved ask: the resumed
 		// depth-2 level must run under the budget the checkpoint recorded.
 		// The leaf's second ask surfaces another suspension; the second
@@ -672,23 +799,44 @@ func TestSubflowsChain(t *testing.T) {
 		if rSusp == nil || rSusp.Token == "" {
 			t.Fatal("first resume surfaced no suspension")
 		}
+		rootCp2 := h3.peek(t, rSusp.Token)
+		rootSecond := h3.runRow(t, rootCp2.RunID)
+		midCp2 := h3.peek(t, rootCp2.Child)
+		leafCp2 := h3.peek(t, midCp2.Child)
+		leafSecond := h3.runRow(t, leafCp2.RunID)
+		rootDelta := rootSecond.Cost - rootFirst.Cost
+		leafDelta := leafSecond.Cost - leafFirst.Cost
+		if rootDelta <= 0 || leafDelta <= 0 {
+			t.Fatalf("post-resume spend root=%v leaf=%v, want both positive", rootDelta, leafDelta)
+		}
+		if math.Abs(rootDelta-leafDelta) > 1e-9 {
+			t.Fatalf("root post-resume spend = %v, want leaf post-resume spend %v", rootDelta, leafDelta)
+		}
+		env, _, derr := decodeCheckpoint(rootCp2, runtime.NewNative(), "root")
+		if derr != nil {
+			t.Fatalf("decode root checkpoint: %v", derr)
+		}
+		if env.RowCost == nil {
+			t.Fatal("root checkpoint row cost is nil")
+		}
+		if math.Abs(*env.RowCost-rootSecond.Cost) > 1e-9 {
+			t.Fatalf("root checkpoint row cost = %v, want run row cost %v", *env.RowCost, rootSecond.Cost)
+		}
 		finalOut := h3.mustResumeAndComplete(t, "root", rSusp.Token)
 		if finalOut != "root done" {
 			t.Fatalf("root out = %q, want root done", finalOut)
 		}
-		// The recorded budget is the derivation the sub-flow boundary
-		// made for the leaf call: wall clock and cost from the declared
-		// child limits, one level under its calling conversation.
-		want := types.RunBudget{WallClock: 4 * time.Minute, Cost: 0.2, Depth: 1}
+		// The recorded budget is the derivation the sub-flow boundary made for the leaf call: wall clock and cost from the declared child limits, at the leaf's own depth, one level under the adopted mid run.
+		want := types.RunBudget{WallClock: 4 * time.Minute, Cost: 0.2, Depth: 2}
 		h3.leaf.mu.Lock()
 		got := append([]types.RunBudget(nil), h3.leaf.budgets...)
 		h3.leaf.mu.Unlock()
 		if len(got) == 0 {
 			t.Fatal("resumed leaf drive observed no run budget")
 		}
-		for _, b := range got {
+		for i, b := range got {
 			if !reflect.DeepEqual(b, want) {
-				t.Fatalf("resumed leaf budget = %+v, want %+v", b, want)
+				t.Fatalf("resumed leaf budget[%d] = %+v, want %+v", i, b, want)
 			}
 		}
 	})
@@ -807,5 +955,304 @@ func TestSubflowsChain(t *testing.T) {
 			t.Fatalf("recovered parent run state = %v, want Finished", row.State)
 		}
 		checkLeaf(rh, recLeafSession, recordedApprover)
+	})
+
+	t.Run("subflows.multicall-child-suspension-resumes", func(t *testing.T) {
+		sibling := &chainSiblingTool{}
+		queued := &chainQueuedTool{}
+		h := newChainHarness(t, 1, func(o *chainHarnessOpts) {
+			o.midSteps = []types.ToolUse{
+				{ID: "s1", Name: "sibling_leaf", Args: jsontext.Value(`{"ask":"side"}`)},
+				{ID: "m1", Name: "leaf", Args: jsontext.Value(`{"ask":"book"}`)},
+				{ID: "q1", Name: "queued_leaf", Args: jsontext.Value(`{"ask":"queued"}`)},
+			}
+			o.midBatch = true
+			o.midTools = []types.Tool{sibling, queued}
+		})
+		_, err := h.midFlow.Invoke(ctx, chainReq{Ask: "book"})
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) || susp.Token == "" {
+			t.Fatalf("invoke err = %v, want SuspendError with a token", err)
+		}
+		midCp := h.peek(t, susp.Token)
+		if midCp.Child == "" {
+			t.Fatal("middle checkpoint carries no child token")
+		}
+		_, st, derr := decodeCheckpoint(midCp, runtime.NewNative(), "mid")
+		if derr != nil {
+			t.Fatalf("decode middle checkpoint: %v", derr)
+		}
+		rec, rerr := decodeNativeBackend(st)
+		if rerr != nil {
+			t.Fatalf("decode driver record: %v", rerr)
+		}
+		if rec.Driver == nil || rec.Driver.Batch == nil {
+			t.Fatalf("middle driver record = %+v, want a batch continuation", rec.Driver)
+		}
+		batch := rec.Driver.Batch
+		if batch.SuspendedCall != "m1" {
+			t.Fatalf("suspended call = %q, want m1 (the child call, not position 0)", batch.SuspendedCall)
+		}
+		if len(batch.Results) != 3 || batch.Results[0].ID != "s1" || batch.Results[0].Outcome != types.Succeeded {
+			t.Fatalf("batch results = %+v, want settled s1 sibling in slot 0", batch.Results)
+		}
+		if batch.Results[1].ID != "" {
+			t.Fatalf("suspended slot = %+v, want unresolved m1 without a placeholder", batch.Results[1])
+		}
+		if batch.Results[2].ID != "" {
+			t.Fatalf("queued slot = %+v, want unresolved q1 without a placeholder", batch.Results[2])
+		}
+		if len(st.Pending) != 2 || st.Pending[0].ID != "m1" || st.Pending[1].ID != "q1" {
+			t.Fatalf("pending queue = %+v, want suspended m1 then queued q1", st.Pending)
+		}
+		if ran := sibling.ran(); !slices.Equal(ran, []string{"side"}) {
+			t.Fatalf("sibling executions = %v, want [side]", ran)
+		}
+		if ran := queued.ran(); len(ran) != 0 {
+			t.Fatalf("queued executions = %v, want none before approval", ran)
+		}
+		hst, err := h.stores.SessionLog.Load(nrrCtx(), midCp.SessionID)
+		if err != nil {
+			t.Fatalf("load middle session: %v", err)
+		}
+		results := map[string]int{}
+		for _, msg := range hst.Messages {
+			for _, b := range msg.Blocks {
+				if tr, ok := b.(types.ToolResult); ok {
+					results[tr.ID]++
+				}
+			}
+		}
+		if results["s1"] != 1 || results["m1"] != 0 || results["q1"] != 0 {
+			t.Fatalf("middle session results while suspended = %v, want s1 once and no m1 or q1 placeholder", results)
+		}
+
+		_, susp2, done := chainStream(t, h.conv(t, "mid").Resume(nrrCtx(), susp.Token, Approve()))
+		if done {
+			t.Fatal("first resume completed past the queued approval")
+		}
+		if susp2 == nil || susp2.Token == "" || susp2.Reason != types.HumanApproval {
+			t.Fatalf("first resume suspension = %+v, want queued HumanApproval with token", susp2)
+		}
+		if _, ok := susp2.Payload.(permission.ApprovalRequest); !ok {
+			t.Fatalf("queued suspension payload type = %T, want ApprovalRequest", susp2.Payload)
+		}
+		if susp2.Token == susp.Token {
+			t.Fatal("queued suspension reused the consumed token")
+		}
+		queuedCp := h.peek(t, susp2.Token)
+		_, qst, qerr := decodeCheckpoint(queuedCp, runtime.NewNative(), "mid")
+		if qerr != nil {
+			t.Fatalf("decode queued checkpoint: %v", qerr)
+		}
+		qrec, qderr := decodeNativeBackend(qst)
+		if qderr != nil {
+			t.Fatalf("decode queued driver record: %v", qderr)
+		}
+		if qrec.Driver == nil || qrec.Driver.Batch == nil {
+			t.Fatalf("queued driver record = %+v, want a batch continuation", qrec.Driver)
+		}
+		qbatch := qrec.Driver.Batch
+		if qbatch.SuspendedCall != "" {
+			t.Fatalf("queued suspended call = %q, want cleared after settling m1", qbatch.SuspendedCall)
+		}
+		if qbatch.Ready {
+			t.Fatal("queued tail marked ready without approval")
+		}
+		if len(qbatch.Results) != 3 || qbatch.Results[0].ID != "s1" || qbatch.Results[1].ID != "m1" || qbatch.Results[1].Outcome != types.Succeeded || qbatch.Results[2].ID != "" {
+			t.Fatalf("queued batch results = %+v, want settled s1 and m1 with unresolved q1", qbatch.Results)
+		}
+		if len(qst.Pending) != 1 || qst.Pending[0].ID != "q1" {
+			t.Fatalf("queued pending queue = %+v, want only q1", qst.Pending)
+		}
+		if ran := h.leaf.ran(); !slices.Equal(ran, []string{"book"}) {
+			t.Fatalf("leaf executions after first resume = %v, want [book]", ran)
+		}
+		if ran := sibling.ran(); !slices.Equal(ran, []string{"side"}) {
+			t.Fatalf("sibling executions after first resume = %v, want [side] once", ran)
+		}
+		if ran := queued.ran(); len(ran) != 0 {
+			t.Fatalf("queued executions after first resume = %v, want none before approval", ran)
+		}
+		hst, err = h.stores.SessionLog.Load(nrrCtx(), midCp.SessionID)
+		if err != nil {
+			t.Fatalf("reload middle session after first resume: %v", err)
+		}
+		results = map[string]int{}
+		for _, msg := range hst.Messages {
+			for _, b := range msg.Blocks {
+				if tr, ok := b.(types.ToolResult); ok {
+					results[tr.ID]++
+				}
+			}
+		}
+		if results["s1"] != 1 || results["m1"] != 1 || results["q1"] != 0 {
+			t.Fatalf("middle session results after first resume = %v, want s1 and m1 once each and no q1", results)
+		}
+
+		out, susp3, done := chainStream(t, h.conv(t, "mid").Resume(nrrCtx(), susp2.Token, Approve()))
+		if susp3 != nil || !done || out != "mid done" {
+			t.Fatalf("second resume = out %q susp %+v done %v, want mid done", out, susp3, done)
+		}
+		if ran := h.leaf.ran(); !slices.Equal(ran, []string{"book"}) {
+			t.Fatalf("leaf executions = %v, want [book]", ran)
+		}
+		if ran := sibling.ran(); !slices.Equal(ran, []string{"side"}) {
+			t.Fatalf("sibling executions after resume = %v, want [side] once", ran)
+		}
+		if ran := queued.ran(); !slices.Equal(ran, []string{"queued"}) {
+			t.Fatalf("queued executions after resume = %v, want [queued] once", ran)
+		}
+		gotResults := map[string]string{}
+		for _, tr := range h.midModel.lastResults() {
+			if len(tr.Content) == 1 {
+				if tb, ok := tr.Content[0].(types.Text); ok {
+					gotResults[tr.ID] = tb.Text
+				}
+			}
+		}
+		if len(gotResults) != 3 || gotResults["s1"] != "sibling:side" || gotResults["m1"] != `"leaf done"` || gotResults["q1"] != "queued:queued" {
+			t.Fatalf("parent model results = %v, want s1 sibling:side, m1 %q and q1 queued:queued", gotResults, `"leaf done"`)
+		}
+		hst, err = h.stores.SessionLog.Load(nrrCtx(), midCp.SessionID)
+		if err != nil {
+			t.Fatalf("reload middle session: %v", err)
+		}
+		results = map[string]int{}
+		for _, msg := range hst.Messages {
+			for _, b := range msg.Blocks {
+				if tr, ok := b.(types.ToolResult); ok {
+					results[tr.ID]++
+				}
+			}
+		}
+		if results["s1"] != 1 || results["m1"] != 1 || results["q1"] != 1 {
+			t.Fatalf("middle session results after resume = %v, want s1, m1 and q1 once each", results)
+		}
+		if row := h.runRow(t, midCp.RunID); row.State != stores.Finished {
+			t.Fatalf("middle run state = %v, want Finished", row.State)
+		}
+	})
+
+	t.Run("approved child suspension keeps queued sibling", func(t *testing.T) {
+		sibling := &chainSiblingTool{}
+		queued := &chainQueuedTool{}
+		leafEffect := types.SideEffect
+		h := newChainHarness(t, 1, func(o *chainHarnessOpts) {
+			o.midSteps = []types.ToolUse{
+				{ID: "s1", Name: "sibling_leaf", Args: jsontext.Value(`{"ask":"side"}`)},
+				{ID: "m1", Name: "leaf", Args: jsontext.Value(`{"ask":"book"}`)},
+				{ID: "q1", Name: "queued_leaf", Args: jsontext.Value(`{"ask":"queued"}`)},
+			}
+			o.midBatch = true
+			o.midTools = []types.Tool{sibling, queued}
+			o.leafEffect = &leafEffect
+		})
+		_, err := h.midFlow.Invoke(ctx, chainReq{Ask: "book"})
+		var susp *types.SuspendError
+		if !errors.As(err, &susp) || susp.Token == "" {
+			t.Fatalf("invoke err = %v, want SuspendError with a token", err)
+		}
+		firstCp := h.peek(t, susp.Token)
+		if firstCp.Child != "" {
+			t.Fatalf("first checkpoint child = %q, want empty before the child runs", firstCp.Child)
+		}
+		if ran := sibling.ran(); !slices.Equal(ran, []string{"side"}) {
+			t.Fatalf("sibling executions = %v, want [side]", ran)
+		}
+		if ran := h.leaf.ran(); len(ran) != 0 {
+			t.Fatalf("leaf executions before approval = %v, want none", ran)
+		}
+
+		_, childSusp, done := chainStream(t, h.conv(t, "mid").Resume(nrrCtx(), susp.Token, Approve()))
+		if done {
+			t.Fatal("approving the child call completed past its own ask")
+		}
+		if childSusp == nil || childSusp.Token == "" {
+			t.Fatalf("approved child suspension = %+v, want a child token", childSusp)
+		}
+		childCp := h.peek(t, childSusp.Token)
+		if childCp.Child == "" {
+			t.Fatal("parent checkpoint carries no child token after the approved call suspended")
+		}
+		_, cst, derr := decodeCheckpoint(childCp, runtime.NewNative(), "mid")
+		if derr != nil {
+			t.Fatalf("decode child-suspended checkpoint: %v", derr)
+		}
+		crec, cerr := decodeNativeBackend(cst)
+		if cerr != nil {
+			t.Fatalf("decode child-suspended driver record: %v", cerr)
+		}
+		if crec.Driver == nil || crec.Driver.Batch == nil {
+			t.Fatalf("child-suspended driver record = %+v, want a batch continuation", crec.Driver)
+		}
+		if crec.Driver.Batch.SuspendedCall != "m1" {
+			t.Fatalf("suspended call = %q, want m1", crec.Driver.Batch.SuspendedCall)
+		}
+		if len(cst.Pending) != 2 || cst.Pending[0].ID != "m1" || cst.Pending[1].ID != "q1" {
+			t.Fatalf("pending queue = %+v, want m1 then q1", cst.Pending)
+		}
+		if len(crec.Driver.Batch.Results) != 3 || crec.Driver.Batch.Results[0].ID != "s1" ||
+			crec.Driver.Batch.Results[0].Outcome != types.Succeeded ||
+			crec.Driver.Batch.Results[1].ID != "" || crec.Driver.Batch.Results[2].ID != "" {
+			t.Fatalf("batch results = %+v, want settled s1 and unresolved m1 and q1", crec.Driver.Batch.Results)
+		}
+		if ran := h.leaf.ran(); len(ran) != 0 {
+			t.Fatalf("leaf executions while child ask is pending = %v, want none", ran)
+		}
+
+		_, queuedSusp, done := chainStream(t, h.conv(t, "mid").Resume(nrrCtx(), childSusp.Token, Approve()))
+		if done {
+			t.Fatal("approving the child ask completed past the queued sibling")
+		}
+		if queuedSusp == nil || queuedSusp.Token == "" || queuedSusp.Reason != types.HumanApproval {
+			t.Fatalf("queued suspension = %+v, want queued HumanApproval with token", queuedSusp)
+		}
+		if _, ok := queuedSusp.Payload.(permission.ApprovalRequest); !ok {
+			t.Fatalf("queued suspension payload type = %T, want ApprovalRequest", queuedSusp.Payload)
+		}
+		if ran := h.leaf.ran(); !slices.Equal(ran, []string{"book"}) {
+			t.Fatalf("leaf executions after child approval = %v, want [book]", ran)
+		}
+		if ran := queued.ran(); len(ran) != 0 {
+			t.Fatalf("queued executions before its approval = %v, want none", ran)
+		}
+		queuedCp := h.peek(t, queuedSusp.Token)
+		_, qst, qerr := decodeCheckpoint(queuedCp, runtime.NewNative(), "mid")
+		if qerr != nil {
+			t.Fatalf("decode queued checkpoint: %v", qerr)
+		}
+		qrec, qderr := decodeNativeBackend(qst)
+		if qderr != nil {
+			t.Fatalf("decode queued driver record: %v", qderr)
+		}
+		if qrec.Driver == nil || qrec.Driver.Batch == nil || qrec.Driver.Batch.SuspendedCall != "" {
+			t.Fatalf("queued driver record = %+v, want no suspended call once m1 settled", qrec.Driver)
+		}
+		if len(qst.Pending) != 1 || qst.Pending[0].ID != "q1" {
+			t.Fatalf("queued pending queue = %+v, want only q1", qst.Pending)
+		}
+		if len(qrec.Driver.Batch.Results) != 3 || qrec.Driver.Batch.Results[0].ID != "s1" ||
+			qrec.Driver.Batch.Results[1].ID != "m1" || qrec.Driver.Batch.Results[1].Outcome != types.Succeeded ||
+			qrec.Driver.Batch.Results[2].ID != "" {
+			t.Fatalf("queued batch results = %+v, want settled s1 and m1 with unresolved q1", qrec.Driver.Batch.Results)
+		}
+
+		out, finalSusp, done := chainStream(t, h.conv(t, "mid").Resume(nrrCtx(), queuedSusp.Token, Approve()))
+		if finalSusp != nil || !done || out != "mid done" {
+			t.Fatalf("final resume = out %q susp %+v done %v, want mid done", out, finalSusp, done)
+		}
+		if ran := sibling.ran(); !slices.Equal(ran, []string{"side"}) {
+			t.Fatalf("sibling executions after resume = %v, want [side] once", ran)
+		}
+		if ran := h.leaf.ran(); !slices.Equal(ran, []string{"book"}) {
+			t.Fatalf("leaf executions after resume = %v, want [book] once", ran)
+		}
+		if ran := queued.ran(); !slices.Equal(ran, []string{"queued"}) {
+			t.Fatalf("queued executions after resume = %v, want [queued] once", ran)
+		}
+		if row := h.runRow(t, firstCp.RunID); row.State != stores.Finished {
+			t.Fatalf("middle run state = %v, want Finished", row.State)
+		}
 	})
 }

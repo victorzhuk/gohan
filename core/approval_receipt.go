@@ -82,6 +82,12 @@ func rejectReservedMeta(msgs []types.Message) error {
 		if _, ok := msg.Meta[foreignAdmissionKey]; ok {
 			return fmt.Errorf("%w: message carries the reserved %s metadata", types.ErrInputInvalid, foreignAdmissionKey)
 		}
+		if _, ok := msg.Meta[metaRuntimeRun]; ok {
+			return fmt.Errorf("%w: message carries the reserved %s metadata", types.ErrInputInvalid, metaRuntimeRun)
+		}
+		if _, ok := msg.Meta[metaResumeSettlement]; ok {
+			return fmt.Errorf("%w: message carries the reserved %s metadata", types.ErrInputInvalid, metaResumeSettlement)
+		}
 	}
 	return nil
 }

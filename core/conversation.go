@@ -135,9 +135,10 @@ type conversation struct {
 	variantFlag   string
 	shadow        bool
 
-	mu      sync.Mutex
-	live    map[string]*string
-	waiters map[string]map[chan struct{}]struct{}
+	mu       sync.Mutex
+	live     map[string]*string
+	tracking map[string]*trackToken
+	waiters  map[string]map[chan struct{}]struct{}
 
 	// admissionGates is the stack-less fallback for a conversation built
 	// without a Stack: one stripe per session serializes control
@@ -172,13 +173,13 @@ func (c *conversation) admitRun(runID string, pre *Preemptor) error {
 	return c.stack.beginRun(runID, pre)
 }
 
-// dropRun clears a run that was refused or failed before its drive could
-// land at a safe point.
-func (c *conversation) dropRun(runID string) {
+// dropRun clears the registration of one admission that was refused or
+// failed before its drive could land at a safe point.
+func (c *conversation) dropRun(runID string, pre *Preemptor) {
 	if c.stack == nil {
 		return
 	}
-	c.stack.endRun(runID)
+	c.stack.endRun(runID, pre)
 }
 
 // effectiveStores collects the store ports the conversation actually runs
@@ -390,7 +391,7 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 				NoticeEndpoint: c.noticeEndpoint,
 			}, stores.LeaseTTL)
 			if serr != nil {
-				c.dropRun(runID)
+				c.dropRun(runID, pre)
 				gate.Unlock()
 				var exists stores.OperationExistsError
 				if errors.As(serr, &exists) {
@@ -412,14 +413,27 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 			ctx = types.WithSink(withAdoptedRun(ctx, cr), dropSink{})
 		}
 		if !c.appendInput(ctx, lease, sessionID, msg, untrack, yield) {
-			c.dropRun(runID)
+			c.dropRun(runID, pre)
 			return
 		}
 		if c.detached {
-			runCtx, cancel := detachedContext(c.detachedDriveCtx(ctx), c.wall)
 			go func() {
+				runCtx, cancel := detachedContext(detachedDriveCtx(ctx), c.wall)
 				defer cancel()
 				defer untrack()
+				hb := StartStreamHeartbeat(runCtx, c.runs, lease, 0)
+				runCtx = c.resolveDetachedCredential(runCtx)
+				lease = hb.Stop()
+				if herr := hb.Err(); herr != nil {
+					slog.WarnContext(runCtx, "detached run lost its lease during preparation", "session", sessionID, "run", lease.RunID, "err", herr)
+					c.dropRun(runID, pre)
+					return
+				}
+				if err := runCtx.Err(); err != nil {
+					c.failDetachedPrep(runCtx, lease, sessionID, err)
+					c.dropRun(runID, pre)
+					return
+				}
 				c.stream(runCtx, lease, sessionID, []Message{msg}, pre, func(Event, error) bool { return true })
 			}()
 			return
@@ -427,6 +441,19 @@ func (c *conversation) Send(ctx context.Context, sessionID string, msg Message) 
 		defer untrack()
 		c.stream(ctx, lease, sessionID, []Message{msg}, pre, yield)
 	}
+}
+
+// failDetachedPrep closes a detached run whose preparation ended before a
+// drive started. The terminal write keeps the run from sitting behind a
+// live lease; the caller clears the admission registration after it lands.
+func (c *conversation) failDetachedPrep(ctx context.Context, lease stores.Lease, sessionID string, cause error) {
+	originator, hasOriginator := PrincipalFrom(ctx)
+	lc := NewLifecycle(c.lifecycleOptions(ctx, c.shadowSession(sessionID, lease.RunID), lease, originator, hasOriginator)...)
+	if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
+		slog.WarnContext(ctx, "detached run preparation failure could not finish the run", "session", sessionID, "run", lease.RunID, "err", ferr)
+		return
+	}
+	c.failRun(ctx, lease, 0, func(Event, error) bool { return true }, fmt.Errorf("detached run %s: preparation: %w", lease.RunID, cause))
 }
 
 // adoptedChildRun reports the call-boundary run this send takes over, or
@@ -762,10 +789,21 @@ func (c *conversation) runActive(ctx context.Context, runID string) bool {
 	return err == nil && stores.RunActive(r, time.Now())
 }
 
-// find resolves the session's live run: one this process started first,
-// then one a sibling handle on the same stack admitted, then one the runs
-// store can name for another pod.
+// find resolves the session's live run. A runs store that can name the
+// session's active run is authoritative over local tracking; a shadow
+// conversation keeps its local entry first because its runs live under the
+// shadow session id while the caller names the primary session. Without a
+// finder answer it falls back to this process's entry, the stack's sibling
+// entry, and then the finder's result.
 func (c *conversation) find(ctx context.Context, sessionID string) (stores.Run, bool) {
+	if !c.shadow {
+		if f, ok := c.runs.(SessionRunFinder); ok {
+			r, err := f.RunForSession(ctx, sessionID)
+			if err == nil && r.Mode == c.runMode() {
+				return r, true
+			}
+		}
+	}
 	if runID := c.trackedRun(sessionID); runID != "" {
 		// The live entry has no stored row, so the mode comes from this
 		// conversation: a shadow cancel must not wait on the primary
@@ -777,10 +815,12 @@ func (c *conversation) find(ctx context.Context, sessionID string) (stores.Run, 
 			return stores.Run{SessionID: sessionID, RunID: live.runID, Mode: live.mode}, true
 		}
 	}
-	if f, ok := c.runs.(SessionRunFinder); ok {
-		r, err := f.RunForSession(ctx, sessionID)
-		if err == nil {
-			return r, true
+	if c.shadow {
+		if f, ok := c.runs.(SessionRunFinder); ok {
+			r, err := f.RunForSession(ctx, sessionID)
+			if err == nil {
+				return r, true
+			}
 		}
 	}
 	return stores.Run{}, false
@@ -956,26 +996,78 @@ func (s *Stack) liveRun(sessionID string) (stackLiveRun, bool) {
 	return *entry, true
 }
 
+// trackToken identifies one tracking registration. A run's worker claims it
+// so the caller's iterator can end without clearing the entry the live run
+// still needs; only the worker's completion releases it.
+type trackToken struct {
+	id        *string
+	sessionID string
+	runID     string
+	worker    bool
+	done      bool
+	stack     func()
+}
+
 func (c *conversation) track(sessionID, runID string) func() {
 	id := &runID
-	c.mu.Lock()
-	c.live[sessionID] = id
-	c.mu.Unlock()
-	var stackUntrack func()
+	tok := &trackToken{id: id, sessionID: sessionID, runID: runID}
 	if c.stack != nil {
-		stackUntrack = c.stack.trackLive(sessionID, runID, c.runMode())
+		tok.stack = c.stack.trackLive(sessionID, runID, c.runMode())
 	}
+	c.mu.Lock()
+	if c.live == nil {
+		c.live = map[string]*string{}
+	}
+	if c.tracking == nil {
+		c.tracking = map[string]*trackToken{}
+	}
+	c.live[sessionID] = id
+	c.tracking[sessionID] = tok
+	c.mu.Unlock()
 
 	// A resumed run can reuse the ID while the previous iterator unwinds.
-	return func() {
-		c.mu.Lock()
-		if c.live[sessionID] == id {
-			delete(c.live, sessionID)
-		}
+	return func() { c.releaseTrack(tok, false) }
+}
+
+// claimTrack binds the session's tracking token to the run worker about to
+// start. The returned release clears the entry when the worker finishes;
+// an earlier caller-side release is a no-op once claimed.
+func (c *conversation) claimTrack(ctx context.Context, runID string) func() {
+	info, ok := types.RunInfoFrom(ctx)
+	if !ok || info.SessionID == "" {
+		return nil
+	}
+	c.mu.Lock()
+	tok := c.tracking[info.SessionID]
+	if tok == nil || tok.runID != runID || tok.done || c.live[info.SessionID] != tok.id {
 		c.mu.Unlock()
-		if stackUntrack != nil {
-			stackUntrack()
-		}
+		return nil
+	}
+	tok.worker = true
+	c.mu.Unlock()
+	return func() { c.releaseTrack(tok, true) }
+}
+
+func (c *conversation) releaseTrack(tok *trackToken, fromWorker bool) {
+	c.mu.Lock()
+	if tok.done {
+		c.mu.Unlock()
+		return
+	}
+	if tok.worker && !fromWorker {
+		c.mu.Unlock()
+		return
+	}
+	tok.done = true
+	if c.live[tok.sessionID] == tok.id {
+		delete(c.live, tok.sessionID)
+	}
+	if c.tracking[tok.sessionID] == tok {
+		delete(c.tracking, tok.sessionID)
+	}
+	c.mu.Unlock()
+	if tok.stack != nil {
+		tok.stack()
 	}
 }
 

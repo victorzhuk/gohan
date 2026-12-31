@@ -63,6 +63,7 @@ type StallGuard struct {
 	armed    bool
 	started  time.Time
 	fired    bool
+	detach   func()
 	preempts atomic.Int64
 	detaches atomic.Int64
 }
@@ -113,6 +114,9 @@ func (g *StallGuard) fire() bool {
 	g.mu.Unlock()
 	if g.action == StallDetach {
 		g.detaches.Add(1)
+		if g.detach != nil {
+			g.detach()
+		}
 		return true
 	}
 	g.preempts.Add(1)

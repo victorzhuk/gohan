@@ -589,6 +589,33 @@ func TestLimitResolutionScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("limits.max-tool-calls-stops-before-turn", func(t *testing.T) {
+		limits := fullLimits(8, 0)
+		limits.MaxToolCalls = 1
+		model := &scenarioModel{fn: alwaysToolTurn()}
+		tool := &successCountingScenarioTool{}
+		stack := scenarioBuild(t,
+			scenarioStores(),
+			gohan.WithModels(model),
+			gohan.WithNativeAgent(scenarioNative("chat", tool)),
+			gohan.WithLimits("chat", limits),
+		)
+		res := scenarioCollect(scenarioConversation(t, stack, "chat").Send(scenarioPrincipal(context.Background()), "s1", scenarioUserMsg("go")))
+		if res.err != nil {
+			t.Fatalf("send: %v", res.err)
+		}
+		done, ok := scenarioDone(res.evs)
+		if !ok || done.Reason != types.StopLimit {
+			t.Fatalf("run ended done=%v ok=%v, want StopLimit", done, ok)
+		}
+		if calls := model.calls.Load(); calls != 1 {
+			t.Fatalf("provider calls = %d, want 1 without a turn past MaxToolCalls", calls)
+		}
+		if calls := tool.calls.Load(); calls != 1 {
+			t.Fatalf("successful tool calls = %d, want exactly 1 before Done", calls)
+		}
+	})
+
 	t.Run("limits.token-budget-baseline-zero", func(t *testing.T) {
 		baseline := fullLimits(8, 0)
 		baseline.MaxTotalTokens = 1000
@@ -870,4 +897,18 @@ func (noopScenarioTool) Spec() types.ToolSpec {
 
 func (noopScenarioTool) Call(context.Context, jsontext.Value) (types.ToolResult, error) {
 	return types.ToolResult{Content: []types.Block{types.Text{Text: "echoed"}}, Outcome: types.Succeeded}, nil
+}
+
+// successCountingScenarioTool counts successful calls to noopScenarioTool.
+type successCountingScenarioTool struct {
+	noopScenarioTool
+	calls atomic.Int64
+}
+
+func (t *successCountingScenarioTool) Call(ctx context.Context, input jsontext.Value) (types.ToolResult, error) {
+	res, err := t.noopScenarioTool.Call(ctx, input)
+	if err == nil && res.Outcome == types.Succeeded {
+		t.calls.Add(1)
+	}
+	return res, err
 }

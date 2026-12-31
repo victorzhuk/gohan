@@ -23,13 +23,58 @@ func (s *Stack) RecipeModelFor(profile, flow string) (RecipeCall, error) {
 		return RecipeCall{}, fmt.Errorf("gohan: recipe flow %q runs profile %q, not %q", flow, cfg.profile.Name, profile)
 	}
 	chain := append(stackSteps(s.middleware), cfg.modelChain...)
-	next := withAttemptHandles(s, runModelChain(chain, servedAttempt(cfg.profile, endpointTerminal(s, cfg.model))))
+	next := withAttemptHandles(s, s.recipeCallChain(chain, cfg.profile, cfg.model, true))
 	return RecipeCall{
 		Call:        s.recipeCall(cfg, next),
 		Provider:    cfg.profile.Name,
 		Constrained: cfg.profile.Caps.Constrained,
 		invocation:  s.recipeInvocation(cfg),
 	}, nil
+}
+
+// recipeCallChain composes one recipe's model chain around the primary
+// attempt and any deprecation successor. Each attempt enters the stack and
+// flow chain independently, while the redirect sits outside the chain so a
+// failed primary settles nothing on its own and the successor settles once
+// at its pricing. A named flow primary records its profile for pricing; a
+// profile-only primary keeps the configured limit step's pricing fallback.
+func (s *Stack) recipeCallChain(chain chains.ModelChain, profile types.ModelProfile, model types.Model, serve bool) types.ModelFunc {
+	primary := runModelChain(chain, s.recipeAttemptTerminal(profile, model, serve))
+	var (
+		successor   types.ModelFunc
+		succProfile types.ModelProfile
+	)
+	if succ, ok := s.successorModel(profile); ok {
+		succProfile = succ.Profile()
+		successor = runModelChain(chain, s.recipeAttemptTerminal(succProfile, succ, true))
+	}
+	return deprecatedRoute(s.telemetry, profile, primary, successor, succProfile)
+}
+
+// recipeAttemptTerminal builds one recipe attempt's innermost terminal. A
+// selected endpoint dispatches through admission alone, so routing's model
+// and pricing stand without re-admission. Without a selection the terminal
+// records the caller's profile when the recipe is flow-governed and serves
+// the default model. Recipe rerouting sits outside the chain, so the
+// terminal never installs the context successor wrapper.
+func (s *Stack) recipeAttemptTerminal(profile types.ModelProfile, model types.Model, serve bool) types.ModelFunc {
+	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+		if selected, ok := chains.AttemptModelFrom(ctx); ok {
+			return s.admittedAttempt(selected)(ctx, req)
+		}
+		if serve {
+			serveProfile(ctx, profile)
+		}
+		return s.admittedAttempt(model)(ctx, req)
+	}
+}
+
+// serveProfile records the profile serving the current attempt when the
+// call carries an attempt record.
+func serveProfile(ctx context.Context, profile types.ModelProfile) {
+	if a, ok := chains.AttemptFrom(ctx); ok {
+		a.Serve(profile)
+	}
 }
 
 // Invocation returns the context one recipe invocation runs under. A
@@ -96,18 +141,6 @@ func (s *Stack) applyRecipeSettings(ctx context.Context, cfg *resolvedNativeConf
 		req.Options.MaxTokens = cfg.options.MaxTokens
 	}
 	return ctx, nil
-}
-
-// servedAttempt records the flow's profile as serving the call, so
-// settlement and usage records name it and price at its pricing; a
-// redirect records the successor instead.
-func servedAttempt(profile types.ModelProfile, next types.ModelFunc) types.ModelFunc {
-	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-		if a, ok := chains.AttemptFrom(ctx); ok {
-			a.Serve(profile)
-		}
-		return next(ctx, req)
-	}
 }
 
 // supervised returns the model's supervised stream, wrapped with the

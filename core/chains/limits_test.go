@@ -158,6 +158,26 @@ func TestChainLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("limits.resumed-child-charges-parent-cost", func(t *testing.T) {
+		parent := NewLimitsStateSeeded(0.08, WithSeedTokens(2))
+		child := parent.ResumeBranch(0.04, 1)
+		child.Charge(types.Usage{InputTokens: 1}, pending)
+		if got := parent.TreeCost(); math.Abs(got-0.12) > 1e-9 {
+			t.Fatalf("parent tree cost = %v, want 0.12 with the resumed child's charge", got)
+		}
+		if got := child.TreeCost(); math.Abs(got-0.12) > 1e-9 {
+			t.Fatalf("child tree cost = %v, want the shared parent tree 0.12", got)
+		}
+		if got := child.Cost(); math.Abs(got-0.08) > 1e-9 {
+			t.Fatalf("child cost = %v, want its recorded 0.04 seed plus the new 0.04 charge", got)
+		}
+		_, err := parent.ChargeModelCall(limits(0.10), time.Now())
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxCost" || math.Abs(over.Value-0.12) > 1e-9 {
+			t.Fatalf("parent admission err = %v, want *LimitExceededError{Limit: MaxCost, Value: 0.12}", err)
+		}
+	})
+
 	t.Run("resumed branch rows keep the seed once", func(t *testing.T) {
 		prices := types.Pricing{Input: 0.01}
 		root := NewLimitsStateSeeded(9, WithSeedTokens(900))

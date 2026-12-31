@@ -133,14 +133,12 @@ func (f *maintainSessionsNoReader) PurgeSession(ctx context.Context, tenant, ses
 }
 
 // maintainRuns wraps the memory runs store so the tests record which ids
-// eviction removed and which cleanups completed; the eviction contract is
-// the store's own.
+// eviction removed; the eviction contract is the store's own.
 type maintainRuns struct {
 	*stores.MemoryRuns
 
-	mu        sync.Mutex
-	evicted   []string
-	completed []string
+	mu      sync.Mutex
+	evicted []string
 }
 
 func newMaintainRuns(now func() time.Time) *maintainRuns {
@@ -156,16 +154,6 @@ func (f *maintainRuns) EvictRuns(ctx context.Context, runIDs []string, stillElig
 	defer f.mu.Unlock()
 	f.evicted = append(f.evicted, removed...)
 	return removed, nil
-}
-
-func (f *maintainRuns) CompleteRunEviction(ctx context.Context, runIDs []string) error {
-	if err := f.MemoryRuns.CompleteRunEviction(ctx, runIDs); err != nil {
-		return err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.completed = append(f.completed, runIDs...)
-	return nil
 }
 
 // pendingEviction probes the store's recovery contract for a run id whose
@@ -937,4 +925,476 @@ func TestMaintain(t *testing.T) {
 			t.Fatalf("build = %v, want ErrRetentionAuditShort", err)
 		}
 	})
+}
+
+// maintainRunsNoLister exposes the memory runs store through the frozen Runs
+// surface plus eviction and listing, hiding durable pending discovery so the
+// stack's in-memory fallback is exercised.
+type maintainRunsNoLister struct {
+	stores.Runs
+
+	evictor   stores.RunEvictor
+	completer stores.RunEvictionCompleter
+	lister    stores.SessionRunLister
+}
+
+func newMaintainRunsNoLister(inner *maintainRuns) *maintainRunsNoLister {
+	return &maintainRunsNoLister{
+		Runs:      inner.MemoryRuns,
+		evictor:   inner,
+		completer: inner,
+		lister:    inner,
+	}
+}
+
+func (f *maintainRunsNoLister) EvictRuns(ctx context.Context, runIDs []string, stillEligible func(context.Context, stores.Run) (bool, error)) ([]string, error) {
+	return f.evictor.EvictRuns(ctx, runIDs, stillEligible)
+}
+
+func (f *maintainRunsNoLister) CompleteRunEviction(ctx context.Context, runIDs []string) error {
+	return f.completer.CompleteRunEviction(ctx, runIDs)
+}
+
+func (f *maintainRunsNoLister) SessionRuns(ctx context.Context, sessionID string) ([]stores.Run, error) {
+	return f.lister.SessionRuns(ctx, sessionID)
+}
+
+// maintainRunsListerOnly exposes durable pending discovery but hides
+// completion, so pending ids cannot be acknowledged; the stack must treat
+// the capability as absent and keep its in-memory fallback.
+type maintainRunsListerOnly struct {
+	stores.Runs
+
+	evictor stores.RunEvictor
+	lister  stores.SessionRunLister
+	pending stores.RunEvictionPendingLister
+}
+
+func newMaintainRunsListerOnly(inner *maintainRuns) *maintainRunsListerOnly {
+	return &maintainRunsListerOnly{
+		Runs:    inner.MemoryRuns,
+		evictor: inner,
+		lister:  inner,
+		pending: inner,
+	}
+}
+
+func (f *maintainRunsListerOnly) EvictRuns(ctx context.Context, runIDs []string, stillEligible func(context.Context, stores.Run) (bool, error)) ([]string, error) {
+	return f.evictor.EvictRuns(ctx, runIDs, stillEligible)
+}
+
+func (f *maintainRunsListerOnly) SessionRuns(ctx context.Context, sessionID string) ([]stores.Run, error) {
+	return f.lister.SessionRuns(ctx, sessionID)
+}
+
+func (f *maintainRunsListerOnly) PendingEvictions(ctx context.Context) ([]string, error) {
+	return f.pending.PendingEvictions(ctx)
+}
+
+func TestStackMaintain(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stores.eviction-retry-survives-restart", func(t *testing.T) {
+		clock := time.Now()
+		now := func() time.Time { return clock }
+		sessions := newMaintainSessions(now)
+		maintainSeedSession(t, sessions, &clock, "s-old", "t1", clock.Add(-120*24*time.Hour), nil)
+		runs := newMaintainRuns(now)
+		maintainSeedRun(t, ctx, runs, "s-old", "r-old", stores.Finished)
+		events := newMaintainEvents(now)
+		events.seedEvents(t, "r-old", clock.Add(-120*24*time.Hour))
+		cause := errors.New("erase refused")
+		events.eraseErr = cause
+
+		buildStack := func() *Stack {
+			t.Helper()
+			stack, err := testBuild(
+				WithTenant(types.Tenant{ID: "t1"}),
+				WithStores(stores.Stores{
+					SessionLog:  sessions,
+					Runs:        runs,
+					Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(now)),
+					EventLog:    events,
+					Audit:       stores.NewMemoryAuditLog(),
+				}),
+				WithRetentionClock(now),
+			)
+			if err != nil {
+				t.Fatalf("build stack: %v", err)
+			}
+			return stack
+		}
+
+		first := buildStack()
+		if _, err := first.Maintain(ctx); !errors.Is(err, cause) {
+			t.Fatalf("first maintain = %v, want the erase refusal", err)
+		}
+		pending, err := runs.PendingEvictions(ctx)
+		if err != nil {
+			t.Fatalf("pending evictions: %v", err)
+		}
+		assertIDs(t, "pending after failed cleanup", pending, []string{"r-old"})
+
+		second := buildStack()
+		if _, err := second.Maintain(ctx); !errors.Is(err, cause) {
+			t.Fatalf("restart maintain = %v, want the erase refusal", err)
+		}
+		if len(events.erased) != 2 {
+			t.Fatalf("erase calls = %d, want the restart retry to attempt cleanup", len(events.erased))
+		}
+		pending, err = runs.PendingEvictions(ctx)
+		if err != nil {
+			t.Fatalf("pending evictions after restart: %v", err)
+		}
+		assertIDs(t, "pending after repeated failure", pending, []string{"r-old"})
+
+		events.eraseErr = nil
+		third := buildStack()
+		if _, err := third.Maintain(ctx); err != nil {
+			t.Fatalf("restart maintain after recovery: %v", err)
+		}
+		pending, err = runs.PendingEvictions(ctx)
+		if err != nil {
+			t.Fatalf("pending evictions after cleanup: %v", err)
+		}
+		assertIDs(t, "pending after confirmed cleanup", pending, nil)
+		if got, err := maintainReadEvents(t, ctx, events, "r-old", 0); err != nil || len(got) != 0 {
+			t.Fatalf("evicted run events = %v (err %v), want none", got, err)
+		}
+		assertIDs(t, "purged sessions", sessions.purge, []string{"s-old"})
+		for _, batch := range events.erased {
+			assertIDs(t, "erase batch", batch, []string{"r-old"})
+		}
+		erasures := len(events.erased)
+		if _, err := third.Maintain(ctx); err != nil {
+			t.Fatalf("next sweep: %v", err)
+		}
+		pending, err = runs.PendingEvictions(ctx)
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("pending after next sweep = %v (err %v), want none", pending, err)
+		}
+		if len(events.erased) != erasures {
+			t.Fatalf("next sweep erased %d more batch(es), want none", len(events.erased)-erasures)
+		}
+	})
+
+	t.Run("discovery without completion keeps the local fallback", func(t *testing.T) {
+		clock := time.Now()
+		now := func() time.Time { return clock }
+		sessions := newMaintainSessions(now)
+		maintainSeedSession(t, sessions, &clock, "s-old", "t1", clock.Add(-120*24*time.Hour), nil)
+		inner := newMaintainRuns(now)
+		maintainSeedRun(t, ctx, inner, "s-old", "r-old", stores.Finished)
+		runs := newMaintainRunsListerOnly(inner)
+		events := newMaintainEvents(now)
+		cause := errors.New("erase refused")
+		events.eraseErr = cause
+
+		stack, err := testBuild(
+			WithTenant(types.Tenant{ID: "t1"}),
+			WithStores(stores.Stores{
+				SessionLog:  sessions,
+				Runs:        runs,
+				Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(now)),
+				EventLog:    events,
+				Audit:       stores.NewMemoryAuditLog(),
+			}),
+			WithRetentionClock(now),
+		)
+		if err != nil {
+			t.Fatalf("build stack: %v", err)
+		}
+		if _, err := stack.Maintain(ctx); !errors.Is(err, cause) {
+			t.Fatalf("first maintain = %v, want the erase refusal", err)
+		}
+		assertIDs(t, "local pending after failed cleanup", stack.pendingEvictions("s-old"), []string{"r-old"})
+		events.eraseErr = nil
+		if _, err := stack.Maintain(ctx); err != nil {
+			t.Fatalf("retry maintain: %v", err)
+		}
+		assertIDs(t, "purged sessions", sessions.purge, []string{"s-old"})
+		if len(events.erased) != 2 {
+			t.Fatalf("erase calls = %d, want 2", len(events.erased))
+		}
+		if _, err := stack.Maintain(ctx); err != nil {
+			t.Fatalf("next maintain: %v", err)
+		}
+		if len(events.erased) != 2 {
+			t.Fatalf("erase calls after next maintain = %d, want 2", len(events.erased))
+		}
+	})
+
+	t.Run("in-memory fallback retries without durable discovery", func(t *testing.T) {
+		clock := time.Now()
+		now := func() time.Time { return clock }
+		sessions := newMaintainSessions(now)
+		maintainSeedSession(t, sessions, &clock, "s-old", "t1", clock.Add(-120*24*time.Hour), nil)
+		inner := newMaintainRuns(now)
+		maintainSeedRun(t, ctx, inner, "s-old", "r-old", stores.Finished)
+		runs := newMaintainRunsNoLister(inner)
+		events := newMaintainEvents(now)
+		cause := errors.New("erase refused")
+		events.eraseErr = cause
+
+		stack, err := testBuild(
+			WithTenant(types.Tenant{ID: "t1"}),
+			WithStores(stores.Stores{
+				SessionLog:  sessions,
+				Runs:        runs,
+				Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(now)),
+				EventLog:    events,
+				Audit:       stores.NewMemoryAuditLog(),
+			}),
+			WithRetentionClock(now),
+		)
+		if err != nil {
+			t.Fatalf("build stack: %v", err)
+		}
+		if _, err := stack.Maintain(ctx); !errors.Is(err, cause) {
+			t.Fatalf("first maintain = %v, want the erase refusal", err)
+		}
+		if !pendingEviction(t, inner, "r-old") {
+			t.Fatal("store lost the pending eviction record")
+		}
+		events.eraseErr = nil
+		if _, err := stack.Maintain(ctx); err != nil {
+			t.Fatalf("retry maintain: %v", err)
+		}
+		if pendingEviction(t, inner, "r-old") {
+			t.Fatal("completed eviction still recorded")
+		}
+		assertIDs(t, "purged sessions", sessions.purge, []string{"s-old"})
+		if len(events.erased) != 2 {
+			t.Fatalf("erase calls = %d, want 2", len(events.erased))
+		}
+		assertIDs(t, "retry erase ids", events.erased[1], []string{"r-old"})
+	})
+}
+
+// stalePendingRuns returns a stale pending id after another pass completed
+// the eviction and a replacement reused the id.
+type stalePendingRuns struct {
+	*maintainRuns
+	once      sync.Once
+	onPending func(context.Context)
+}
+
+func (f *stalePendingRuns) PendingEvictions(ctx context.Context) ([]string, error) {
+	ids, err := f.maintainRuns.PendingEvictions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f.once.Do(func() { f.onPending(ctx) })
+	return ids, err
+}
+
+func TestMaintainEvictionFence(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("pending eviction fences run id reuse", func(t *testing.T) {
+		clock := time.Now()
+		now := func() time.Time { return clock }
+		sessions := newMaintainSessions(now)
+		maintainSeedSession(t, sessions, &clock, "s-old", "t1", clock.Add(-120*24*time.Hour), nil)
+		maintainSeedSession(t, sessions, &clock, "s-fresh", "t1", clock.Add(-time.Hour), nil)
+		runs := newMaintainRuns(now)
+		maintainSeedRun(t, ctx, runs, "s-old", "r-old", stores.Finished)
+		maintainSeedRun(t, ctx, runs, "s-fresh", "r-keep", stores.Finished)
+		events := newMaintainEvents(now)
+		events.seedEvents(t, "r-old", clock.Add(-120*24*time.Hour))
+		events.seedEvents(t, "r-keep", clock)
+		cause := errors.New("erase refused")
+		events.eraseErr = cause
+
+		buildStack := func() *Stack {
+			t.Helper()
+			stack, err := testBuild(
+				WithTenant(types.Tenant{ID: "t1"}),
+				WithStores(stores.Stores{
+					SessionLog:  sessions,
+					Runs:        runs,
+					Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(now)),
+					EventLog:    events,
+					Audit:       stores.NewMemoryAuditLog(),
+				}),
+				WithRetentionClock(now),
+			)
+			if err != nil {
+				t.Fatalf("build stack: %v", err)
+			}
+			return stack
+		}
+
+		if _, err := buildStack().Maintain(ctx); !errors.Is(err, cause) {
+			t.Fatalf("first maintain = %v, want the erase refusal", err)
+		}
+		for _, sessionID := range []string{"s-old", "s-new"} {
+			if _, err := runs.Start(ctx, stores.Run{
+				SessionID:   sessionID,
+				RunID:       "r-old",
+				OperationID: "op-" + sessionID,
+			}, stores.LeaseTTL); !errors.Is(err, stores.ErrRunIDExists) {
+				t.Fatalf("reuse pending run id on %s = %v, want ErrRunIDExists", sessionID, err)
+			}
+		}
+
+		events.eraseErr = nil
+		if _, err := buildStack().Maintain(ctx); err != nil {
+			t.Fatalf("cleanup maintain: %v", err)
+		}
+		if got, err := maintainReadEvents(t, ctx, events, "r-old", 0); err != nil || len(got) != 0 {
+			t.Fatalf("evicted run events = %v (err %v), want none", got, err)
+		}
+		lease, err := runs.Start(ctx, stores.Run{
+			SessionID:   "s-old",
+			RunID:       "r-old",
+			OperationID: "op-replace",
+		}, stores.LeaseTTL)
+		if err != nil {
+			t.Fatalf("start replacement after cleanup: %v", err)
+		}
+		_ = lease
+		events.seedEvents(t, "r-old", clock)
+		if _, err := buildStack().Maintain(ctx); err != nil {
+			t.Fatalf("later maintain: %v", err)
+		}
+		if got, err := maintainReadEvents(t, ctx, events, "r-old", 0); err != nil || len(got) != 1 {
+			t.Fatalf("replacement events = %v (err %v), want one survivor", got, err)
+		}
+		if got, err := maintainReadEvents(t, ctx, events, "r-keep", 0); err != nil || len(got) != 1 {
+			t.Fatalf("survivor events = %v (err %v), want one survivor", got, err)
+		}
+	})
+
+	t.Run("stale discovery spares replacement and survivor events", func(t *testing.T) {
+		clock := time.Now()
+		now := func() time.Time { return clock }
+		sessions := newMaintainSessions(now)
+		maintainSeedSession(t, sessions, &clock, "s-old", "t1", clock.Add(-120*24*time.Hour), nil)
+		maintainSeedSession(t, sessions, &clock, "s-fresh", "t1", clock.Add(-time.Hour), nil)
+		inner := newMaintainRuns(now)
+		maintainSeedRun(t, ctx, inner, "s-old", "r-old", stores.Finished)
+		maintainSeedRun(t, ctx, inner, "s-fresh", "r-keep", stores.Finished)
+		events := newMaintainEvents(now)
+		events.seedEvents(t, "r-old", clock.Add(-120*24*time.Hour))
+		events.seedEvents(t, "r-keep", clock)
+		removed, err := inner.EvictRuns(ctx, []string{"r-old"}, func(context.Context, stores.Run) (bool, error) {
+			return true, nil
+		})
+		if err != nil || !slices.Equal(removed, []string{"r-old"}) {
+			t.Fatalf("evict r-old = %v, %v, want [r-old]", removed, err)
+		}
+
+		started := false
+		runs := &stalePendingRuns{
+			maintainRuns: inner,
+			onPending: func(c context.Context) {
+				if err := inner.CompleteRunEviction(c, []string{"r-old"}); err != nil {
+					t.Errorf("complete eviction before reuse: %v", err)
+					return
+				}
+				if _, err := inner.Start(c, stores.Run{SessionID: "s-old", RunID: "r-old"}, stores.LeaseTTL); err != nil {
+					t.Errorf("start replacement: %v", err)
+					return
+				}
+				events.seedEvents(t, "r-old", clock)
+				started = true
+			},
+		}
+		stack, err := testBuild(
+			WithTenant(types.Tenant{ID: "t1"}),
+			WithStores(stores.Stores{
+				SessionLog:  sessions,
+				Runs:        runs,
+				Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(now)),
+				EventLog:    events,
+				Audit:       stores.NewMemoryAuditLog(),
+			}),
+			WithRetentionClock(now),
+		)
+		if err != nil {
+			t.Fatalf("build stack: %v", err)
+		}
+		if _, err := stack.Maintain(ctx); err != nil {
+			t.Fatalf("maintain with stale pending id: %v", err)
+		}
+		if !started {
+			t.Fatal("stale pending hook did not run")
+		}
+		if len(events.erased) != 0 {
+			t.Fatalf("stale cleanup erased %v, want no erasure", events.erased)
+		}
+		if got, err := maintainReadEvents(t, ctx, events, "r-old", 0); err != nil || len(got) != 2 {
+			t.Fatalf("replacement events = %v (err %v), want old and replacement events kept", got, err)
+		}
+		if got, err := maintainReadEvents(t, ctx, events, "r-keep", 0); err != nil || len(got) != 1 {
+			t.Fatalf("survivor events = %v (err %v), want one survivor", got, err)
+		}
+	})
+}
+
+func TestEvictCleanupOverlap(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now
+	runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(now))
+	approve := func(context.Context, stores.Run) (bool, error) { return true, nil }
+
+	lease, err := runs.Start(ctx, stores.Run{SessionID: "s-old", RunID: "r-old"}, stores.LeaseTTL)
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	if err := runs.Finish(ctx, lease, stores.Finished, nil, ""); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+	removed, err := runs.EvictRuns(ctx, []string{"r-old"}, approve)
+	if err != nil || !slices.Equal(removed, []string{"r-old"}) {
+		t.Fatalf("evict run = %v, %v, want [r-old]", removed, err)
+	}
+
+	cause := errors.New("erase refused")
+	var overlapped []string
+	err = runs.CleanupEvictions(ctx, []string{"r-old"}, func(c context.Context, ids []string) (int, error) {
+		if !slices.Equal(ids, []string{"r-old"}) {
+			t.Errorf("first cleanup ids = %v, want [r-old]", ids)
+		}
+		if _, err := runs.Start(c, stores.Run{SessionID: "s-old", RunID: "r-old"}, stores.LeaseTTL); !errors.Is(err, stores.ErrRunIDExists) {
+			t.Errorf("reuse while cleanup pinned = %v, want ErrRunIDExists", err)
+		}
+		if err := runs.CleanupEvictions(c, []string{"r-old"}, func(_ context.Context, ids []string) (int, error) {
+			overlapped = append(overlapped, ids...)
+			return 0, nil
+		}); err != nil {
+			t.Errorf("overlapping cleanup: %v", err)
+		}
+		if err := runs.CompleteRunEviction(c, []string{"r-old"}); err != nil {
+			t.Errorf("legacy completion while pinned: %v", err)
+		}
+		return 0, cause
+	})
+	if !errors.Is(err, cause) {
+		t.Fatalf("first cleanup = %v, want %v", err, cause)
+	}
+	if len(overlapped) != 0 {
+		t.Fatalf("overlapping cleanup erased %v, want the pinned id skipped", overlapped)
+	}
+	if pending, err := runs.PendingEvictions(ctx); err != nil || !slices.Equal(pending, []string{"r-old"}) {
+		t.Fatalf("pending after failed cleanup = %v, %v, want [r-old]", pending, err)
+	}
+	if err := runs.CleanupEvictions(ctx, []string{"r-old", "r-old"}, func(c context.Context, ids []string) (int, error) {
+		if !slices.Equal(ids, []string{"r-old"}) {
+			t.Errorf("second cleanup ids = %v, want [r-old]", ids)
+		}
+		if _, err := runs.Start(c, stores.Run{SessionID: "s-old", RunID: "r-old"}, stores.LeaseTTL); !errors.Is(err, stores.ErrRunIDExists) {
+			t.Errorf("reuse while second cleanup pinned = %v, want ErrRunIDExists", err)
+		}
+		return 1, nil
+	}); err != nil {
+		t.Fatalf("second cleanup: %v", err)
+	}
+	if pending, err := runs.PendingEvictions(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after confirmed cleanup = %v, %v, want none", pending, err)
+	}
+	if _, err := runs.Start(ctx, stores.Run{SessionID: "s-old", RunID: "r-old"}, stores.LeaseTTL); err != nil {
+		t.Fatalf("start replacement after cleanup: %v", err)
+	}
 }

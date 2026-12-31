@@ -57,10 +57,11 @@ func TestCloseStack(t *testing.T) {
 		if err != nil {
 			t.Fatalf("rebuild: %v", err)
 		}
-		if err := s2.beginRun("r-fresh", NewPreemptor()); err != nil {
+		pre := NewPreemptor()
+		if err := s2.beginRun("r-fresh", pre); err != nil {
 			t.Fatalf("beginRun on rebuilt stack: %v", err)
 		}
-		s2.endRun("r-fresh")
+		s2.endRun("r-fresh", pre)
 		if err := s2.Shutdown(ctx); err != nil {
 			t.Fatalf("rebuild shutdown: %v", err)
 		}

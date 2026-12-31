@@ -1,0 +1,28 @@
+# Tasks
+
+## 1. Context, cache, and assembly
+
+- [ ] 1.1 Update `std/context/truncate.go` (attach `RoleUser` `ToolResult` messages to preceding turn; match exact `ToolUse.ID`/`ToolResult.ID` sets), `std/context/summarize.go` (ignore `CompactionOpaque`, `>=` tie-break, pair-safe `KeepRecent`), and `std/context/clear_tool_results.go` (preserve unmatched `ToolResult` blocks). Add regression tests and verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/context/...`.
+- [ ] 1.2 Update `std/cache/cache.go` (`time.Duration` marshaling, deterministic map hashing, strip `ExtraKey`, strict `Scope` validation) and `std/cache/store.go` (bounded capacity/eviction). Update `std/assembly.go` to replace package-global `prefixLast` with per-instance store-consistent memoization (keyed by store/scope/`PromptVersion`/`Profile.Version`/`operatorTurn`, never caching uncommitted/unkeyable requests) and emit `Version` on `gohan.cache.hit`. Verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/cache/... ./std -run 'TestAssembly|TestPrefix|TestCache'`.
+
+## 2. Declarative flow runtime and YAML/JSON front-ends
+
+- [ ] 2.1 Update `std/flow/defrun.go` (`StepListen` non-approval payload handling, path-keyed satisfied suspension map propagated through `do`/`for`/`switch`/`try`/`fork`/`CallFlow`, full `isControlError` in `StepTry`, deep-copy `cloneData`, caller-prefixed child `toolID`s) and `std/flow/defcompile.go` (validate `switch.Classify` profile and labels). Add multi-suspend, nested `listen`, `try` control-error, and fork `-race` tests.
+- [ ] 2.2 Update `std/internal/yamlmini/{decode,yamlmini}.go` (require whitespace/EOL after `:`, zero-indent sequences under empty map keys, CRLF trimming) and `std/flowdef/frontend.go` (scope `normalizeApproval` strictly to `Step.Call`, run on both JSON and YAML with depth cap). Verify group 2 with `timeout 2m go test -timeout 2m -race -p 2 ./std/internal/... ./std/flowdef/... ./std/flow -run 'TestDef|TestFlowDef'`.
+
+## 3. Extraction, structured output, RAG, fork, and route
+
+- [ ] 3.1 Update `std/flow/{extract,judge,schema_check}.go` (validate JSON before `ToolUse.Args`, single `RoleUser` repair turn including `lastErr.Error()`, `schemaCheck` in `Judge`/`Classify`, reject empty `labels`, enforce all JSON Schema bounds and reject unknown types) and `std/structured/{partial,validate,truncated}.go` (guard `closePartial` with `!inString`, strict schema in `Partial[Out]`, nil pointers / `json:"-,omitempty"` / float enums in `Validate`, prior ceiling helper for `DecideTruncated`). Verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/structured/... ./std/flow -run 'TestExtract|TestClassify|TestJudge|TestSchema'`.
+- [ ] 3.2 Update `std/flow/{rag,fork,route}.go` (stack governance + `PrincipalFrom` + copy `provided` in `RAG`; `waveCap = limits.MaxParallelChildren`, zero-cap guard, `FailFast` pre-check in `fanWave`; clone & nil-check in `Route`). Verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/flow -run 'TestRAG|TestFork|TestMapReduce|TestRoute'`.
+
+## 4. Circuit breaker, hedge, retry, limit, journal, shield, verify, flags, state, and misc
+
+- [ ] 4.1 Add `defer lease.Release()` in `std/endpoint_pipeline.go:188` and `std/route/fallback.go:195`. Fix `std/shield.go` (preserve inner errors and `context.Cause`), `std/journal.go` (persist completed shielded `SideEffect` on disconnect, fail closed on `ByFingerprint` error, scan all legacy candidates), `std/uncertainty.go` (include `stores.Reserved`), and `std/verify.go` (nil `Journal`, `Verify -> Unknown`, audit before complete). Verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/route/... ./std -run 'TestEndpoint|TestShield|TestJournal|TestUncertain|TestVerify'`.
+- [ ] 4.2 Update `std/hedge/hedge.go` (debit only on timer fire, preserve clean primary completion, filter `ineligible` on secondary, read primary from `Candidates()`, emit `gohan.hedge.fired`/`won` + `gohan.model.failover` aligned with ADR-0252, handle/clamp `MaxExtra`), `std/limit/{model,bulkhead,run}.go` (`sync.Once` release, pre-check `ctx.Err()` in `Acquire`, unconditional `callCtx.Err()` check in `ToolLimits`), and `std/retry/retry.go` (preserve prior `ClassTransient` across mid-backoff admission refusal, avoid shift overflow, honor zero backoff, cap `retryAfterDelay`). Verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/hedge/... ./std/limit/... ./std/retry/...`.
+- [ ] 4.3 Update `std/flags/flags.go` (evaluate all keys before `TaintAsk`, wake `Watcher` on deny/expiry, call `Flags.Bool` outside `c.mu`, anchor `WakeAt` to `firstStale`, guard nil `Flags`, zero `Freshness` on parse errors), `std/state/patch.go` (RFC 6902 `replace` on nested `null -> object`, `UseNumber()` exact 64-bit ints, update `patch_property_test.go`), `std/explain_handler.go` (405/500 problems, `Allow`, `HEAD`, nil stack, sanitized 500), `std/presets.go` (`WithTokenBoundary(false)`), `std/manifest.go` (reject duplicate/empty entries), and `std/tool_filter.go` (clone & deterministic error). Verify with `timeout 2m go test -timeout 2m -race -p 2 ./std/flags/... ./std/state/... ./std -run 'TestExplain|TestPreset|TestManifest|TestToolFilter'`.
+
+## 5. Integration check
+
+- [ ] 5.1 Run `just lint` and `timeout 4m go test -timeout 4m -short -race -p 2 -parallel 2 ./std ./std/context/... ./std/cache/... ./std/flow/... ./std/flowdef/... ./std/internal/... ./std/structured/... ./std/route/... ./std/hedge/... ./std/limit/... ./std/retry/... ./std/flags/... ./std/state/...`; record outputs and exit statuses.
+
+Apply the [shared acceptance checks](../IMPLEMENTATION_ORDER.md#grill-5-acceptance) before closing any task.

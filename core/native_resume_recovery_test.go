@@ -1027,6 +1027,7 @@ func stripRowSeed(t *testing.T, stack *Stack, token ResumeToken) {
 		t.Fatal("decode envelope: no pinned seed to strip")
 	}
 	env.RowTokens = nil
+	env.RowCost = nil
 	data, err := encodeCheckpoint(env)
 	if err != nil {
 		t.Fatalf("encode legacy envelope: %v", err)

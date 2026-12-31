@@ -26,11 +26,8 @@ type LimitsState struct {
 	warned       map[string]bool
 	warnings     []types.LimitWarning
 	tree         *treeSpend
-	// tokenHub carries the token total a resumed branch shares with its
-	// caller's tree; the branch's cost stays its own.
-	tokenHub *treeSpend
-	subtree  *subtreeSpend
-	tel      types.Telemetry
+	subtree      *subtreeSpend
+	tel          types.Telemetry
 
 	// branched marks a ledger Branch handed out: its row records its
 	// lineage total, while a root ledger records the tree total.
@@ -91,12 +88,6 @@ func (t *treeSpend) getBoth() (float64, int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.cost, t.tokens
-}
-
-func (t *treeSpend) addTokens(n int64) {
-	t.mu.Lock()
-	t.tokens += n
-	t.mu.Unlock()
 }
 
 func (t *treeSpend) getTokens() int64 {
@@ -186,9 +177,8 @@ func (s *LimitsState) Branch() *LimitsState {
 		node = &subtreeSpend{own: s.cost, tokens: s.tokens}
 		s.subtree = node
 	}
-	hub := s.tokenHub
 	s.mu.Unlock()
-	b := &LimitsState{tree: t, tokenHub: hub, sandboxTree: sb, subtree: &subtreeSpend{}, branched: true}
+	b := &LimitsState{tree: t, sandboxTree: sb, subtree: &subtreeSpend{}, branched: true}
 	node.adopt(b.subtree)
 	return b
 }
@@ -214,23 +204,19 @@ func (s *LimitsState) InheritWall(wall time.Duration, start time.Time) {
 }
 
 // ResumeBranch branches s for a run resuming attached to the caller's
-// tree. Tokens share the caller's tree total, so the branch's admission
-// and settlement see the upstream spend and its own charges reach the
-// caller once. Cost stays the branch's own: the resumed run settles
-// against its recorded spend, not the caller's tree cost. Its lineage
-// starts at the spend the run's row records, and the seed enters no
-// tree: the caller's total already carries it. The recorded tokens sit
-// in the lineage seed, so an ancestor's token rows add only the spend a
-// descendant charged after its resume.
+// tree. Cost and tokens share the caller's tree total, so the branch's
+// admission and settlement see the upstream spend and its own charges
+// reach the caller once. The branch's own total starts at the spend the
+// run's row records; the caller's tree is seeded with the spend already
+// charged, so the same seed is never charged twice. The recorded tokens
+// stay in the lineage seed, so an ancestor's token rows add only the
+// spend a descendant charged after its resume.
 func (s *LimitsState) ResumeBranch(cost float64, tokens int64) *LimitsState {
 	s.mu.Lock()
-	hub := s.tokenHub
-	if hub == nil {
-		hub = s.tree
-		if hub == nil {
-			hub = &treeSpend{cost: s.cost, tokens: s.tokens}
-			s.tree = hub
-		}
+	t := s.tree
+	if t == nil {
+		t = &treeSpend{cost: s.cost, tokens: s.tokens}
+		s.tree = t
 	}
 	node := s.subtree
 	if node == nil {
@@ -241,7 +227,7 @@ func (s *LimitsState) ResumeBranch(cost float64, tokens int64) *LimitsState {
 	b := &LimitsState{
 		cost:     cost,
 		tokens:   tokens,
-		tokenHub: hub,
+		tree:     t,
 		subtree:  &subtreeSpend{own: cost, seedTokens: tokens},
 		branched: true,
 	}
@@ -273,11 +259,8 @@ func (s *LimitsState) TreeCost() float64 {
 // TreeTokens reports the tokens the whole run tree charged so far.
 func (s *LimitsState) TreeTokens() int64 {
 	s.mu.Lock()
-	hub, t, tokens := s.tokenHub, s.tree, s.tokens
+	t, tokens := s.tree, s.tokens
 	s.mu.Unlock()
-	if hub != nil {
-		return hub.getTokens()
-	}
 	if t != nil {
 		return t.getTokens()
 	}
@@ -288,15 +271,8 @@ func (s *LimitsState) TreeTokens() int64 {
 // concurrent branch's charge cannot split it between the checks.
 func (s *LimitsState) treeTotals() (float64, int64) {
 	s.mu.Lock()
-	t, hub, cost, tokens := s.tree, s.tokenHub, s.cost, s.tokens
+	t, cost, tokens := s.tree, s.cost, s.tokens
 	s.mu.Unlock()
-	if hub != nil {
-		c := cost
-		if t != nil {
-			c = t.get()
-		}
-		return c, hub.getTokens()
-	}
 	if t != nil {
 		return t.getBoth()
 	}
@@ -331,6 +307,23 @@ func (s *LimitsState) SubtreeTokens() int64 {
 		return tokens
 	}
 	return node.totalTokens()
+}
+
+// RowCost reports the cost total a run row records for this ledger: a
+// root ledger records the tree total, a branch records its own lineage.
+func (s *LimitsState) RowCost() float64 {
+	s.mu.Lock()
+	node, branched := s.subtree, s.branched
+	t := s.tree
+	own := s.cost
+	s.mu.Unlock()
+	if branched && node != nil {
+		return node.total()
+	}
+	if t != nil {
+		return t.get()
+	}
+	return own
 }
 
 // RowTokens reports the token total a run row records for this ledger: a
@@ -458,10 +451,6 @@ func (s *LimitsState) Snapshot() AccountingSnapshot {
 	snap.TreeCost, snap.TreeTokens = s.cost, s.tokens
 	if s.tree != nil {
 		snap.TreeCost = s.tree.get()
-	}
-	if s.tokenHub != nil {
-		snap.TreeTokens = s.tokenHub.getTokens()
-	} else if s.tree != nil {
 		snap.TreeTokens = s.tree.getTokens()
 	}
 	return snap
@@ -509,9 +498,6 @@ func (s *LimitsState) charge(u types.Usage, p types.Pricing) float64 {
 	s.audioSeconds += u.AudioSeconds
 	if s.tree != nil {
 		s.tree.addBoth(spent, tokens)
-	}
-	if s.tokenHub != nil {
-		s.tokenHub.addTokens(tokens)
 	}
 	if s.subtree != nil {
 		s.subtree.addBoth(spent, tokens)
@@ -703,9 +689,7 @@ func (s *LimitsState) ChargeModelCall(l types.RunLimits, now time.Time) (time.Du
 	}
 	if l.MaxTotalTokens > 0 {
 		total := s.tokens
-		if s.tokenHub != nil {
-			total = s.tokenHub.getTokens()
-		} else if s.tree != nil {
+		if s.tree != nil {
 			total = s.tree.getTokens()
 		}
 		if total > int64(l.MaxTotalTokens) {

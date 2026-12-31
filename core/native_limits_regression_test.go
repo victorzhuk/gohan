@@ -2,7 +2,6 @@ package gohan
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -44,9 +43,8 @@ func (m *batchSeqModel) Generate(_ context.Context, _ types.ModelRequest) iter.S
 	}
 }
 
-// driveApproval resumes the current token with an approval and reports the
-// next suspension token plus the last stream error.
-func driveApproval(t *testing.T, stack *Stack, token ResumeToken) (ResumeToken, error) {
+// driveApproval resumes the current token with an approval and reports the next suspension token, the terminal Done and the last stream error.
+func driveApproval(t *testing.T, stack *Stack, token ResumeToken) (ResumeToken, types.Done, error) {
 	t.Helper()
 	conv, err := NewNativeConversation(stack, "chat",
 		WithConversationRuns(stack.stores.Runs),
@@ -57,22 +55,23 @@ func driveApproval(t *testing.T, stack *Stack, token ResumeToken) (ResumeToken, 
 		t.Fatalf("approval conversation: %v", err)
 	}
 	var next ResumeToken
+	var done types.Done
 	var lastErr error
 	for ev, err := range conv.Resume(nrrCtx(), token, Approve()) {
 		if s, ok := ev.(types.Suspended); ok {
 			next = s.Token
 		}
+		if d, ok := ev.(types.Done); ok {
+			done = d
+		}
 		if err != nil {
 			lastErr = err
 		}
 	}
-	return next, lastErr
+	return next, done, lastErr
 }
 
-// TestNativeMaxToolCallsPermitsPrepaidAsks drives a three-ask batch across
-// fresh conversations: every prepaid ask executes exactly once, and a later
-// fresh batch in the re-entered drive is refused against the restored total
-// instead of drawing a fresh budget.
+// TestNativeMaxToolCallsPermitsPrepaidAsks drives a three-ask batch across fresh conversations: every prepaid ask executes exactly once, and the re-entered drive stops at the exhausted total without opening a model turn or drawing a fresh budget.
 func TestNativeMaxToolCallsPermitsPrepaidAsks(t *testing.T) {
 	model := &batchSeqModel{steps: [][]types.ToolUse{
 		{nrrBook("c1"), nrrBook("c2"), nrrBook("c3")},
@@ -99,19 +98,19 @@ func TestNativeMaxToolCallsPermitsPrepaidAsks(t *testing.T) {
 		t.Fatalf("tools executed before approval: %v", ran)
 	}
 
-	var overrun error
+	var done types.Done
 	for range 3 {
-		next, err := driveApproval(t, stack, token)
+		next, last, err := driveApproval(t, stack, token)
 		if err != nil {
-			overrun = err
+			t.Fatalf("approval drive: %v", err)
 		}
-		if next == "" {
-			break
-		}
-		token = next
+		token, done = next, last
 	}
-	if !errors.Is(overrun, types.ErrBatchOverrun) {
-		t.Fatalf("fourth call err = %v, want the batch overrun refusal", overrun)
+	if token != "" {
+		t.Fatalf("fourth ask surfaced suspension token %q, want the exhausted total to stop the drive", token)
+	}
+	if done.Reason != types.StopLimit {
+		t.Fatalf("third approval ended with %+v, want Done(StopLimit)", done)
 	}
 	if ran := book.ran(); len(ran) != 3 || ran[0] != "c1" || ran[1] != "c2" || ran[2] != "c3" {
 		t.Fatalf("book executions = %v, want [c1 c2 c3] exactly once each", ran)
@@ -148,7 +147,7 @@ func TestNativeRestoredToolTotalIsNotReservedTwice(t *testing.T) {
 
 	var lastErr error
 	for {
-		next, err := driveApproval(t, stack, token)
+		next, _, err := driveApproval(t, stack, token)
 		if err != nil {
 			lastErr = err
 		}

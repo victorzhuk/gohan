@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/permission"
@@ -120,6 +121,12 @@ func newNativeConversationWithConfig(stack *Stack, name string, cfg *resolvedNat
 		if err != nil {
 			return ctx, runtime.AgentRun{}, err
 		}
+		if p := progressStateFrom(ctx); p != nil {
+			// A freshly started row carries no progress record yet; mark
+			// the state seeded so the first write never reads the row
+			// through the optional by-id surface.
+			p.loaded = true
+		}
 		ag.Input = input
 		return ctx, ag, nil
 	}
@@ -200,6 +207,17 @@ func nativeConversationConfig(stack *Stack, name string) (*resolvedNativeConfig,
 // ledger and the loaded history.
 func (c *conversation) prepareNativeRun(ctx context.Context, cfg *resolvedNativeConfig, sessionID string, hist stores.History, ledger *chains.LimitsState) (context.Context, runtime.AgentRun, error) {
 	tc := c.stack.nativeTurnConfig(cfg)
+	if p := progressStateOf(tc); p != nil {
+		p.store = c.runs
+		if prev := progressStateFrom(ctx); prev != nil && prev.loaded && resumeLedgerReused(ctx) {
+			// A same-run chain rebuild keeps the live progress already
+			// seeded on the run context.
+			p.loaded = true
+			p.turn = prev.turn
+			p.admitted = recordedIDs(prev.admitted)
+		}
+	}
+	ctx = withNativeProgress(ctx, &tc)
 	prctx, blocks, perr := c.stack.resolvePrompt(ctx, cfg, sessionID)
 	if perr != nil {
 		return ctx, runtime.AgentRun{}, perr
@@ -312,7 +330,11 @@ func nativeBatchGate(cfg *resolvedNativeConfig, hist stores.History, grants ...p
 		case permission.TaintDenied:
 			return runtime.BatchDecision{Outcome: runtime.BatchTaintDenied, Reason: dec.Reason}
 		case permission.ControlWait:
-			return runtime.BatchDecision{Outcome: runtime.BatchAsk, Reason: permission.ControlWaitReason}
+			return runtime.BatchDecision{
+				Outcome: runtime.BatchControlWait,
+				Reason:  permission.ControlWaitReason,
+				WakeAt:  time.Now().UTC().Add(cfg.controlWait),
+			}
 		default:
 			return runtime.BatchDecision{Outcome: runtime.BatchAsk, Taints: dec.Taints}
 		}

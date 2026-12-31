@@ -47,6 +47,39 @@ func WithLifecycleSuspendReason(r types.SuspendReason) LifecycleOption {
 	return func(lc *Lifecycle) { lc.reason = r }
 }
 
+// captureSuspensionProgress snapshots the live turn and admitted call ids
+// once for a suspension: the run wiring's progress state from ctx when it
+// is present, otherwise the stored row when the runs store can read it.
+// ok is false when neither source answers, so the caller never overwrites
+// admitted identities with an empty list on an unsupported lookup.
+func captureSuspensionProgress(ctx context.Context, runs stores.Runs, runID string, stTurn int) (stores.RunProgress, bool) {
+	if p := progressStateFrom(ctx); p != nil {
+		if !p.loaded {
+			p.ensure(ctx)
+		}
+		if p.loaded {
+			turn := p.turn
+			if stTurn > turn {
+				turn = stTurn
+			}
+			return stores.RunProgress{Turn: turn, AdmittedCalls: recordedIDs(p.admitted)}, true
+		}
+	}
+	rf, ok := runs.(progressByID)
+	if !ok {
+		return stores.RunProgress{}, false
+	}
+	row, err := rf.ByID(ctx, runID)
+	if err != nil {
+		return stores.RunProgress{}, false
+	}
+	turn := row.Turn
+	if stTurn > turn {
+		turn = stTurn
+	}
+	return stores.RunProgress{Turn: turn, AdmittedCalls: recordedIDs(row.AdmittedCalls)}, true
+}
+
 // suspend persists the checkpoint, releases the lease and only then emits
 // Suspended: the order runtime/spec.md fixes. A crash before Suspend leaves
 // the run to the reaper; a crash after it leaves the client the EventLog.
@@ -78,16 +111,34 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 	if budget, ok := types.RunBudgetFrom(ctx); ok {
 		env.Budget = (*envelopeBudget)(&budget)
 	}
+	// Capture the live progress once: the checkpoint envelope pins the
+	// snapshot and the row write below records the same turn and admitted
+	// call ids without a second read.
+	snapshot, hasProgress := captureSuspensionProgress(ctx, lc.runs, lc.lease.RunID, st.Turn)
+	if hasProgress {
+		env.Progress = &envelopeProgress{
+			Turn:          snapshot.Turn,
+			AdmittedCalls: recordedIDs(snapshot.AdmittedCalls),
+		}
+	}
 	var spendRec stores.RunSpendRecorder
+	var progressRec stores.RunProgressRecorder
 	if lc.ledger != nil {
 		// The seed records only under the recorder guarantee: envelope
 		// and run row carry one captured total, or the envelope carries
 		// none and the row fallback rules the resume. One capture pins
 		// the total: a concurrent branch keeps moving the shared tree.
+		if rec, ok := lc.runs.(stores.RunProgressRecorder); ok {
+			progressRec = rec
+		}
 		if rec, ok := lc.runs.(stores.RunSpendRecorder); ok {
 			spendRec = rec
+		}
+		if spendRec != nil || progressRec != nil {
 			t := lc.ledger.RowTokens()
+			c := lc.ledger.RowCost()
 			env.RowTokens = &t
+			env.RowCost = &c
 		}
 		env.TokenWarnings = tokenLimitWarnings(lc.ledger.Warnings())
 	}
@@ -160,9 +211,23 @@ func (lc *Lifecycle) suspend(ctx context.Context, rt runtime.Runtime, r runtime.
 		return nil, err
 	}
 	// The spend write precedes the suspension transition: the transition
-	// releases the lease the recorder needs.
-	if spendRec != nil {
-		if err := spendRec.RecordSpend(ctx, lc.lease, lc.ledger.Cost(), *env.RowTokens); err != nil {
+	// releases the lease the recorder needs. The row records the tree
+	// totals a root holds and the lineage totals a branch holds, so a
+	// resumed run seeds the same account it suspended with.
+	if progressRec != nil && hasProgress {
+		if err := progressRec.RecordProgress(ctx, lc.lease, stores.RunProgress{
+			Turn:          snapshot.Turn,
+			Cost:          *env.RowCost,
+			Tokens:        *env.RowTokens,
+			AdmittedCalls: snapshot.AdmittedCalls,
+		}); err != nil {
+			return nil, err
+		}
+	} else if spendRec != nil {
+		// Without a progress snapshot the admitted identities are unknown;
+		// the legacy spend writer pins cost and tokens without replacing
+		// them.
+		if err := spendRec.RecordSpend(ctx, lc.lease, *env.RowCost, *env.RowTokens); err != nil {
 			return nil, err
 		}
 	}

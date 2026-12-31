@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/guards"
@@ -378,6 +381,18 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		}
 		return st, []types.Event{types.Done{Reason: types.StopLimit}}, runtime.DoneStatus, nil
 	}
+	if c.limits.MaxToolCalls > 0 {
+		used := env.used
+		if len(st.Backend) > 0 {
+			if b, derr := decodeNativeBackend(st); derr == nil && b.Driver != nil && b.Driver.ToolCalls > used {
+				used = b.Driver.ToolCalls
+			}
+		}
+		if used >= c.limits.MaxToolCalls {
+			env.flushDeltas(ctx)
+			return st, []types.Event{types.Done{Reason: types.StopLimit}}, runtime.DoneStatus, nil
+		}
+	}
 	if notes := steerNotesFrom(ctx); notes != nil {
 		// The steers the lifecycle drained at its safe point enter the
 		// working history here, so the next request carries them.
@@ -628,6 +643,10 @@ func modelEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		env.flushDeltas(ctx)
 		env.reasoning = reasoning.String()
 		env.calls = calls
+		st, err = stashPendingBatchCalls(st, calls)
+		if err != nil {
+			return st, nil, runtime.Continue, err
+		}
 		return st, nil, runtime.Continue, nil
 	}
 
@@ -686,10 +705,11 @@ const nativeProgressVersion = 2
 // ToolCalls is the admitted total the reservations restore from. Retry
 // carries the retry attempts the retry turns already spent.
 type nativeProgress struct {
-	Version   int                      `json:"version"`
-	ToolCalls int                      `json:"tool_calls"`
-	Batch     *nativeBatchContinuation `json:"batch,omitempty"`
-	Retry     *nativeRetry             `json:"retry,omitempty"`
+	Version            int                      `json:"version"`
+	ToolCalls          int                      `json:"tool_calls"`
+	AssistantPersisted bool                     `json:"assistant_persisted,omitempty"`
+	Batch              *nativeBatchContinuation `json:"batch,omitempty"`
+	Retry              *nativeRetry             `json:"retry,omitempty"`
 }
 
 // nativeRetry is the durable retry-progress accounting: the truncation
@@ -702,10 +722,22 @@ type nativeRetry struct {
 }
 
 type nativeBatchContinuation struct {
-	Calls   []types.ToolUse    `json:"calls"`
-	Results []types.ToolResult `json:"results"`
-	Ready   bool               `json:"ready,omitempty"`
-	Taints  []types.ArgTaint   `json:"taints,omitempty"`
+	Calls         []types.ToolUse               `json:"calls"`
+	Results       []types.ToolResult            `json:"results"`
+	SuspendedCall string                        `json:"suspended_call,omitempty"`
+	Ready         bool                          `json:"ready,omitempty"`
+	Taints        []types.ArgTaint              `json:"taints,omitempty"`
+	Pending       map[string]nativePendingEntry `json:"pending,omitempty"`
+}
+
+// nativePendingEntry is the gate decision a still-pending batch call
+// carried when the batch gated it: an ask's taints or a control wait's
+// deadline. Entries are keyed by call id and removed as each call settles,
+// so a replay routes each queue head to its own checkpoint reason.
+type nativePendingEntry struct {
+	ControlWait bool             `json:"control_wait,omitempty"`
+	Taints      []types.ArgTaint `json:"taints,omitempty"`
+	WakeAt      time.Time        `json:"wake_at,omitempty"`
 }
 
 type nativeBackend struct {
@@ -769,6 +801,100 @@ func continuationEncodeError(reason types.SuspendReason, err error) error {
 	return fmt.Errorf("encode suspended batch continuation (suspension reason %s): %w", reason, err)
 }
 
+// selectPendingDecisions keeps only the decisions that belong to calls
+// still waiting in the queue, keyed by call id.
+func selectPendingDecisions(pending []types.ToolUse, decisions map[string]nativePendingEntry) map[string]nativePendingEntry {
+	if len(pending) == 0 || len(decisions) == 0 {
+		return nil
+	}
+	out := make(map[string]nativePendingEntry, len(pending))
+	for _, call := range pending {
+		if d, ok := decisions[call.ID]; ok {
+			out[call.ID] = d
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// pendingDecisionFor reports the recorded gate decision of one queued
+// call. Legacy continuations carry no decision metadata.
+func pendingDecisionFor(batch *nativeBatchContinuation, callID string) (nativePendingEntry, bool) {
+	if batch == nil || batch.Pending == nil {
+		return nativePendingEntry{}, false
+	}
+	d, ok := batch.Pending[callID]
+	return d, ok
+}
+
+// recordPendingDecision writes one queued call's gate decision into the
+// continuation.
+func recordPendingDecision(batch *nativeBatchContinuation, callID string, entry nativePendingEntry) {
+	if batch.Pending == nil {
+		batch.Pending = map[string]nativePendingEntry{}
+	}
+	batch.Pending[callID] = entry
+}
+
+// armPendingHead points the continuation at the current queue head: its
+// saved taints and readiness, and the suspension reason the client sees.
+// A legacy continuation without pending metadata keeps its old behavior.
+func armPendingHead(ctx context.Context, st *runtime.State) (*types.SuspendError, error) {
+	b, err := decodeNativeBackend(*st)
+	if err != nil {
+		return nil, err
+	}
+	if b.Driver == nil || b.Driver.Batch == nil || len(st.Pending) == 0 {
+		return nil, fmt.Errorf("%w: pending calls without a batch continuation", types.ErrCheckpointIncompatible)
+	}
+	batch := b.Driver.Batch
+	entry, ok := pendingDecisionFor(batch, st.Pending[0].ID)
+	if ok {
+		batch.Taints = slices.Clone(entry.Taints)
+		batch.Ready = entry.ControlWait
+	} else {
+		batch.Ready = false
+		if batch.Pending != nil {
+			batch.Taints = nil
+		}
+	}
+	enc, err := encodeNativeBackend(b)
+	if err != nil {
+		reason := types.HumanApproval
+		if ok && entry.ControlWait {
+			reason = types.AwaitingControl
+		}
+		return nil, continuationEncodeError(reason, err)
+	}
+	st.Backend = enc
+	if ok && entry.ControlWait {
+		return &types.SuspendError{Reason: types.AwaitingControl, WakeAt: entry.WakeAt}, nil
+	}
+	return &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}, nil
+}
+
+// bindSuspendedCall names the same batch slot as the head while a child
+// suspends under the approved ask, keeping the queue siblings, settled
+// results and child token untouched for the resumed chain routing.
+func bindSuspendedCall(st *runtime.State, callID string) error {
+	b, err := decodeNativeBackend(*st)
+	if err != nil {
+		return err
+	}
+	if b.Driver == nil || b.Driver.Batch == nil {
+		return fmt.Errorf("%w: suspended call %q without a batch continuation", types.ErrCheckpointIncompatible, callID)
+	}
+	b.Driver.Batch.SuspendedCall = callID
+	enc, err := encodeNativeBackend(b)
+	if err != nil {
+		return err
+	}
+	st.Backend = enc
+	return nil
+}
+
 // validateNativeContinuation refuses a driver record a resume cannot
 // honour: unknown versions, a batch whose settled slots contradict their
 // calls, or a pending ask without its own unresolved slot. A populated
@@ -822,6 +948,18 @@ func validateNativeContinuation(p *nativeProgress, pending []types.ToolUse) erro
 			return fmt.Errorf("%w: pending call %q has no unresolved batch slot", types.ErrCheckpointIncompatible, pu.ID)
 		}
 	}
+	if id := p.Batch.SuspendedCall; id != "" {
+		i, ok := slot[id]
+		if !ok || p.Batch.Results[i].ID != "" {
+			return fmt.Errorf("%w: suspended call %q has no unresolved batch slot", types.ErrCheckpointIncompatible, id)
+		}
+	}
+	for id := range p.Batch.Pending {
+		i, ok := slot[id]
+		if !ok || p.Batch.Results[i].ID != "" {
+			return fmt.Errorf("%w: pending decision for %q has no unresolved batch slot", types.ErrCheckpointIncompatible, id)
+		}
+	}
 	return nil
 }
 
@@ -837,6 +975,56 @@ func withPendingReplay(ctx context.Context) context.Context {
 func pendingReplayFrom(ctx context.Context) bool {
 	v, _ := ctx.Value(replayKey{}).(bool)
 	return v
+}
+
+// stashPendingBatchCalls writes a model turn's pending calls into the
+// durable driver record before the native runtime advances to the batch
+// phase, so a preemption between the two preserves them for resume. The
+// cumulative admitted total and retry progress carry through unchanged.
+func stashPendingBatchCalls(st runtime.State, calls []types.ToolUse) (runtime.State, error) {
+	rec, err := decodeNativeBackend(st)
+	if err != nil {
+		return st, err
+	}
+	admitted := 0
+	var priorRetry *nativeRetry
+	if rec.Driver != nil {
+		admitted = rec.Driver.ToolCalls
+		priorRetry = rec.Driver.Retry
+	}
+	b := nativeBackend{
+		Phase: "batch",
+		Driver: &nativeProgress{
+			Version:   nativeProgressVersion,
+			ToolCalls: admitted,
+			Batch: &nativeBatchContinuation{
+				Calls:   append([]types.ToolUse(nil), calls...),
+				Results: make([]types.ToolResult, len(calls)),
+			},
+			Retry: priorRetry,
+		},
+	}
+	enc, err := encodeNativeBackend(b)
+	if err != nil {
+		return st, err
+	}
+	st.Backend = enc
+	return st, nil
+}
+
+// pendingBatchUnstarted reports whether a driver batch record holds calls
+// that were never gated or executed: no pending ask names them and every
+// result slot is still unresolved.
+func pendingBatchUnstarted(b *nativeBatchContinuation) bool {
+	if b == nil || len(b.Calls) == 0 || len(b.Results) != len(b.Calls) {
+		return false
+	}
+	for _, res := range b.Results {
+		if res.ID != "" {
+			return false
+		}
+	}
+	return true
 }
 
 type appenderKey struct{}
@@ -862,6 +1050,27 @@ func withAdmittedToolTotal(ctx context.Context, total int) context.Context {
 func admittedToolTotalFrom(ctx context.Context) (int, bool) {
 	v, ok := ctx.Value(admittedToolKey{}).(int)
 	return v, ok
+}
+
+// countPrepaidCalls counts the batch calls whose ids a prior drive already
+// admitted, so replaying them spends no new tool-call slot.
+func countPrepaidCalls(calls []types.ToolUse, admitted []string) int {
+	if len(admitted) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, len(admitted))
+	for _, id := range admitted {
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	n := 0
+	for _, call := range calls {
+		if _, ok := seen[call.ID]; ok {
+			n++
+		}
+	}
+	return n
 }
 
 // batchEffect settles one turn's batch under the batch protocol: the gate
@@ -890,7 +1099,6 @@ func approvalStep(ctx context.Context) *types.StepApproval {
 func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.Event, runtime.Status, error) {
 	env := turnEnvFrom(ctx)
 	c := env.c
-	turn := env.turn
 	calls := env.calls
 	encode := c.encodeBackend
 	if encode == nil {
@@ -910,12 +1118,28 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		}
 		calls = st.Pending
 		env.calls = calls
+	} else if len(calls) == 0 && len(st.Pending) == 0 {
+		// A preempted drive re-enters the batch phase with the pending
+		// calls in the driver record and no approval queue; run the normal
+		// gate and execution path over them.
+		b, derr := decodeNativeBackend(st)
+		if derr != nil {
+			return st, nil, runtime.Continue, derr
+		}
+		if b.Driver != nil && b.Driver.Batch != nil && pendingBatchUnstarted(b.Driver.Batch) {
+			calls = append([]types.ToolUse(nil), b.Driver.Batch.Calls...)
+			env.calls = calls
+			if env.turn == 0 && st.Turn > 0 {
+				env.turn = st.Turn
+			}
+		}
 	}
 	if len(calls) == 0 {
 		// The batch already settled before the suspension (delivered or
 		// rejected pending calls): nothing to gate or execute.
 		return st, nil, runtime.Continue, nil
 	}
+	turn := env.turn
 	msgs := &env.msgs
 	used := env.used
 	limits := c.limits
@@ -928,11 +1152,29 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			return runtime.BatchDecision{Outcome: runtime.BatchAllow}
 		}
 	}
+	pendingDecisions := map[string]nativePendingEntry{}
+	baseGate := gate
+	gate = func(ctx context.Context, call types.ToolUse) runtime.BatchDecision {
+		decision := baseGate(ctx, call)
+		switch decision.Outcome {
+		case runtime.BatchAsk:
+			pendingDecisions[call.ID] = nativePendingEntry{Taints: slices.Clone(decision.Taints)}
+		case runtime.BatchControlWait:
+			pendingDecisions[call.ID] = nativePendingEntry{ControlWait: true, WakeAt: decision.WakeAt}
+		}
+		return decision
+	}
+	rec, derr := decodeNativeBackend(st)
+	if derr != nil {
+		return st, nil, runtime.Continue, derr
+	}
+	assistantPersisted := rec.Driver != nil && rec.Driver.AssistantPersisted
 	asst := types.Message{ID: assistantID(turn), Role: types.RoleAssistant}
 	retainReasoning(&asst, env.reasoning)
 	for _, cu := range calls {
 		asst.Blocks = append(asst.Blocks, cu)
 	}
+	asst = stampRuntimeRun(ctx, asst)
 	effects := make([]types.Effect, len(calls))
 	for i, call := range calls {
 		e := types.SideEffect
@@ -945,17 +1187,18 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		effects[i] = e
 	}
 	shape := ShapeFor(effects...)
-	*msgs = append(*msgs, asst)
-
-	if shape == ShapeBeforeBatch {
-		if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, asst); err != nil {
-			return st, nil, runtime.Continue, err
+	if assistantPersisted {
+		// The recovered batch's assistant turn is already durable: append
+		// results only and keep the loaded assistant in the working
+		// history instead of adding it a second time.
+		shape = ShapeBeforeBatch
+	} else {
+		*msgs = append(*msgs, asst)
+		if shape == ShapeBeforeBatch {
+			if err := appendHistory(ctx, historyAppenderFrom(ctx), &st, asst); err != nil {
+				return st, nil, runtime.Continue, err
+			}
 		}
-	}
-
-	rec, derr := decodeNativeBackend(st)
-	if derr != nil {
-		return st, nil, runtime.Continue, derr
 	}
 	admitted := 0
 	var priorRetry *nativeRetry
@@ -963,9 +1206,25 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		admitted = rec.Driver.ToolCalls
 		priorRetry = rec.Driver.Retry
 	}
+	base := admitted
+	prepaid := 0
+	if p := progressStateOf(c); p != nil {
+		p.ensure(ctx)
+		if len(p.admitted) > base {
+			base = len(p.admitted)
+		}
+		prepaid = countPrepaidCalls(calls, p.admitted)
+	}
+	if base > used {
+		used = base
+	}
+	used -= prepaid
+	if used < 0 {
+		used = 0
+	}
 	refund := func() {}
 	if c.reserve != nil {
-		ctx = withAdmittedToolTotal(ctx, admitted)
+		ctx = withAdmittedToolTotal(ctx, used)
 		rctx, r, err := c.reserve(ctx, len(calls))
 		if err != nil {
 			return st, nil, runtime.Continue, err
@@ -979,6 +1238,8 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		}
 	}
 
+	var suspendMu sync.Mutex
+	suspendedByErr := map[*types.SuspendError]string{}
 	report, err := runtime.Batch{
 		Calls:     calls,
 		Limits:    limits,
@@ -986,10 +1247,24 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 		Gate:      gate,
 		Scheduler: c.scheduler,
 		Exec: func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+			var res types.ToolResult
+			var err error
 			if shadowRun(ctx) {
-				return env.shadowCall(ctx, call)
+				res, err = env.shadowCall(ctx, call)
+			} else {
+				res, err = governedAskExec(ctx, env, exec, call)
 			}
-			return governedAskExec(ctx, env, exec, call)
+			if err == nil {
+				res.ID = call.ID
+			}
+			if susp, ok := errors.AsType[*types.SuspendError](err); ok {
+				suspendMu.Lock()
+				if _, seen := suspendedByErr[susp]; !seen {
+					suspendedByErr[susp] = call.ID
+				}
+				suspendMu.Unlock()
+			}
+			return res, err
 		},
 	}.Run(ctx)
 	if err != nil {
@@ -1001,25 +1276,120 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			}
 		}
 		// A tool raised the suspension itself, typically a sub-flow whose
-		// child level already parked under its own token: the checkpoint
-		// must carry the calls a resume settles, so record them pending
-		// with their batch slots when no earlier phase named them.
-		if susp, ok := errors.AsType[*types.SuspendError](err); ok && len(st.Pending) == 0 {
+		// child level already parked under its own token: persist the
+		// settled siblings, bind the exact suspended call as the only
+		// pending queue entry, and never record runtime.Batch's
+		// synthesized not-executed placeholder as its result.
+		if susp, ok := errors.AsType[*types.SuspendError](err); ok {
+			suspendMu.Lock()
+			suspID := suspendedByErr[susp]
+			suspendMu.Unlock()
+			if suspID == "" && len(calls) == 1 {
+				suspID = calls[0].ID
+			}
+			if suspID == "" {
+				return st, nil, runtime.Continue, fmt.Errorf("%w: suspended tool call has no batch slot", types.ErrCheckpointIncompatible)
+			}
+			var suspended types.ToolUse
+			for _, call := range calls {
+				if call.ID == suspID {
+					suspended = call
+					break
+				}
+			}
+			if suspended.ID == "" {
+				return st, nil, runtime.Continue, fmt.Errorf("%w: suspended tool call %q has no batch slot", types.ErrCheckpointIncompatible, suspID)
+			}
+			index := make(map[string]int, len(calls))
+			for i, call := range calls {
+				index[call.ID] = i
+			}
+			aligned := make([]types.ToolResult, len(calls))
+			results := types.Message{ID: resultID(turn), Role: types.RoleUser}
+			for _, br := range report.Results {
+				if br.Call.ID == "" || br.Call.ID == suspID {
+					continue
+				}
+				i, ok := index[br.Call.ID]
+				if !ok {
+					continue
+				}
+				res := br.Result
+				res.ID = br.Call.ID
+				aligned[i] = res
+				results.Blocks = append(results.Blocks, res)
+			}
+			results = stampRuntimeRun(ctx, results)
+			settled := make([]types.ToolResult, 0, len(results.Blocks))
+			for _, b := range results.Blocks {
+				if res, ok := b.(types.ToolResult); ok {
+					settled = append(settled, res)
+				}
+			}
+			if shape == ShapeBeforeBatch {
+				if len(settled) > 0 {
+					writeCtx, cancelWrite := completionContext(ctx)
+					aerr := appendHistory(writeCtx, historyAppenderFrom(ctx), &st, results)
+					cancelWrite()
+					if aerr != nil {
+						return st, nil, runtime.Continue, errors.Join(err, fmt.Errorf("append settled batch results: %w", aerr))
+					}
+				}
+			} else {
+				writeCtx, cancelWrite := completionContext(ctx)
+				msgsToAppend := []types.Message{asst}
+				if len(settled) > 0 {
+					msgsToAppend = append(msgsToAppend, results)
+				}
+				aerr := appendHistory(writeCtx, historyAppenderFrom(ctx), &st, msgsToAppend...)
+				cancelWrite()
+				if aerr != nil {
+					return st, nil, runtime.Continue, errors.Join(err, fmt.Errorf("append suspended batch: %w", aerr))
+				}
+				*msgs = append(*msgs, msgsToAppend...)
+			}
+			if env.sink != nil {
+				for _, res := range settled {
+					env.emitToolFinished(ctx, res)
+				}
+			}
+			total := used + len(calls)
+			pending := []types.ToolUse{suspended}
+			seen := map[string]bool{suspended.ID: true}
+			if report.Suspend != nil {
+				for _, p := range report.Suspend.Pending {
+					if seen[p.ID] {
+						continue
+					}
+					if i, ok := index[p.ID]; ok && aligned[i].ID != "" {
+						continue
+					}
+					pending = append(pending, p)
+					seen[p.ID] = true
+				}
+			}
 			b := nativeBackend{
 				Phase: "batch",
 				Driver: &nativeProgress{
-					Version:   nativeProgressVersion,
-					ToolCalls: admitted + len(calls),
-					Batch:     &nativeBatchContinuation{Calls: calls, Results: make([]types.ToolResult, len(calls))},
-					Retry:     priorRetry,
+					Version:            nativeProgressVersion,
+					ToolCalls:          total,
+					AssistantPersisted: assistantPersisted,
+					Batch: &nativeBatchContinuation{
+						Calls:         calls,
+						Results:       aligned,
+						SuspendedCall: suspID,
+						Pending:       selectPendingDecisions(pending, pendingDecisions),
+					},
+					Retry: priorRetry,
 				},
 			}
 			enc, encErr := encode(b)
 			if encErr != nil {
 				return st, nil, runtime.Continue, continuationEncodeError(susp.Reason, encErr)
 			}
-			st.Pending = append([]types.ToolUse(nil), calls...)
+			st.Pending = pending
 			st.Backend = enc
+			env.used = total
 			return st, nil, runtime.Continue, err
 		}
 		// The batch aborted mid-flight after the assistant message reached
@@ -1045,8 +1415,12 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 				Error:   &types.ToolError{Kind: types.Permanent, Message: runtime.NotExecutedPrefix + err.Error()},
 			})
 		}
+		aborted = stampRuntimeRun(ctx, aborted)
 		*msgs = append(*msgs, aborted)
-		if aerr := appendHistory(ctx, historyAppenderFrom(ctx), &st, batchAppendMessages(shape, asst, aborted)...); aerr != nil {
+		writeCtx, cancelWrite := completionContext(ctx)
+		aerr := appendHistory(writeCtx, historyAppenderFrom(ctx), &st, batchAppendMessages(shape, asst, aborted)...)
+		cancelWrite()
+		if aerr != nil {
 			return st, nil, runtime.Continue, errors.Join(err, fmt.Errorf("append aborted batch results: %w", aerr))
 		}
 		return st, nil, runtime.Continue, err
@@ -1167,12 +1541,16 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 			}
 		}
 	}
+	results = stampRuntimeRun(ctx, results)
 	*msgs = append(*msgs, results)
 	// Results persist before any acknowledgement or suspension: a result
 	// a resume cannot find in the session log was never settled. A
 	// step-end turn joins the assistant message and the results into one
 	// append.
-	if aerr := appendHistory(ctx, historyAppenderFrom(ctx), &st, batchAppendMessages(shape, asst, results)...); aerr != nil {
+	writeCtx, cancelWrite := completionContext(ctx)
+	aerr := appendHistory(writeCtx, historyAppenderFrom(ctx), &st, batchAppendMessages(shape, asst, results)...)
+	cancelWrite()
+	if aerr != nil {
 		return st, nil, runtime.Continue, aerr
 	}
 	if env.sink != nil {
@@ -1187,27 +1565,43 @@ func batchEffect(ctx context.Context, st runtime.State) (runtime.State, []types.
 	b := nativeBackend{
 		Phase: "batch",
 		Driver: &nativeProgress{
-			Version:   nativeProgressVersion,
-			ToolCalls: admitted + len(calls),
-			Batch:     &nativeBatchContinuation{Calls: calls, Results: aligned},
-			Retry:     priorRetry,
+			Version:            nativeProgressVersion,
+			ToolCalls:          used + len(calls),
+			AssistantPersisted: assistantPersisted,
+			Batch:              &nativeBatchContinuation{Calls: calls, Results: aligned},
+			Retry:              priorRetry,
 		},
 	}
 	if report.Suspend != nil {
 		b.Driver.Batch.Taints = report.Suspend.Taints
+		b.Driver.Batch.Pending = selectPendingDecisions(report.Suspend.Pending, pendingDecisions)
+		if report.Suspend.ControlWait {
+			b.Driver.Batch.Ready = true
+		}
 	}
 	enc, err := encode(b)
 	if err != nil {
 		if report.Suspend != nil {
-			return st, nil, runtime.Continue, continuationEncodeError(types.HumanApproval, err)
+			reason := types.HumanApproval
+			if report.Suspend.ControlWait {
+				reason = types.AwaitingControl
+			}
+			return st, nil, runtime.Continue, continuationEncodeError(reason, err)
 		}
 		return st, nil, runtime.Continue, err
 	}
 	st.Backend = enc
-	env.used += report.Spent
+	env.used = used + report.Spent
 	if report.Suspend != nil {
 		st.Pending = report.Suspend.Pending
+		if report.Suspend.ControlWait {
+			return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.AwaitingControl, WakeAt: report.Suspend.WakeAt}
+		}
 		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
+	}
+	if c.limits.MaxToolCalls > 0 && used+len(calls) >= c.limits.MaxToolCalls {
+		env.calls = nil
+		return st, []types.Event{types.Done{Reason: types.StopLimit}}, runtime.DoneStatus, nil
 	}
 	env.calls = nil
 	if c.poll == nil {
@@ -1257,7 +1651,30 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 		st.Backend = enc
 		return st, nil, runtime.Continue, nil
 	}
-	if !b.Driver.Batch.Ready {
+	batch := b.Driver.Batch
+	entry, hasEntry := pendingDecisionFor(batch, head.ID)
+	if !batch.Ready {
+		if hasEntry && entry.ControlWait {
+			// The queue head just became active with a recorded control
+			// wait: arm its saved deadline for the client and mark it
+			// ready for the wake resume that re-gates it.
+			batch.Ready = true
+			batch.Taints = nil
+			enc, cerr := encodeNativeBackend(b)
+			if cerr != nil {
+				return st, nil, runtime.Continue, continuationEncodeError(types.AwaitingControl, cerr)
+			}
+			st.Backend = enc
+			return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.AwaitingControl, WakeAt: entry.WakeAt}
+		}
+		if hasEntry {
+			batch.Taints = slices.Clone(entry.Taints)
+			enc, cerr := encodeNativeBackend(b)
+			if cerr != nil {
+				return st, nil, runtime.Continue, continuationEncodeError(types.HumanApproval, cerr)
+			}
+			st.Backend = enc
+		}
 		// The client never decided, or decided without reaching quorum:
 		// the same head asks again under a fresh token.
 		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
@@ -1271,13 +1688,25 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 	var res types.ToolResult
 	switch d := gate(ctx, head); d.Outcome {
 	case runtime.BatchAsk:
-		b.Driver.Batch.Ready = false
+		batch.Ready = false
+		recordPendingDecision(batch, head.ID, nativePendingEntry{Taints: slices.Clone(d.Taints)})
+		batch.Taints = slices.Clone(d.Taints)
 		enc, cerr := encodeNativeBackend(b)
 		if cerr != nil {
 			return st, nil, runtime.Continue, continuationEncodeError(types.HumanApproval, cerr)
 		}
 		st.Backend = enc
 		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
+	case runtime.BatchControlWait:
+		batch.Ready = true
+		recordPendingDecision(batch, head.ID, nativePendingEntry{ControlWait: true, WakeAt: d.WakeAt})
+		batch.Taints = nil
+		enc, cerr := encodeNativeBackend(b)
+		if cerr != nil {
+			return st, nil, runtime.Continue, continuationEncodeError(types.AwaitingControl, cerr)
+		}
+		st.Backend = enc
+		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.AwaitingControl, WakeAt: d.WakeAt}
 	case runtime.BatchDeny, runtime.BatchTaintDenied:
 		res = types.ToolResult{
 			ID:      head.ID,
@@ -1292,6 +1721,11 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 		}
 		res, err = runApprovedAsk(ctx, env, head)
 		if err != nil {
+			if _, ok := errors.AsType[*types.SuspendError](err); ok {
+				if berr := bindSuspendedCall(&st, head.ID); berr != nil {
+					return st, nil, runtime.Continue, errors.Join(err, berr)
+				}
+			}
 			return st, nil, runtime.Continue, err
 		}
 	}
@@ -1305,7 +1739,15 @@ func replayAskEffect(ctx context.Context, st runtime.State) (runtime.State, []ty
 		env.emitToolFinished(ctx, res)
 	}
 	if len(st.Pending) > 0 {
-		return st, nil, runtime.SuspendedStatus, &types.SuspendError{Reason: types.HumanApproval, Step: approvalStep(ctx)}
+		susp, aerr := armPendingHead(ctx, &st)
+		if aerr != nil {
+			return st, nil, runtime.Continue, aerr
+		}
+		return st, nil, runtime.SuspendedStatus, susp
+	}
+	if c.limits.MaxToolCalls > 0 && b.Driver.ToolCalls >= c.limits.MaxToolCalls {
+		env.calls = nil
+		return st, []types.Event{types.Done{Reason: types.StopLimit}}, runtime.DoneStatus, nil
 	}
 	env.calls = nil
 	if c.poll == nil {
@@ -1398,6 +1840,8 @@ func governedAskExec(ctx context.Context, env *turnEnv, exec func(context.Contex
 // session log agree on what is durable.
 func persistAskResult(ctx context.Context, st *runtime.State, res types.ToolResult) error {
 	msg := types.Message{ID: resultID(st.Turn) + "-" + res.ID, Role: types.RoleUser, Blocks: []types.Block{res}}
+	msg = stampRuntimeRun(ctx, msg)
+	msg = stampResumeSettlement(ctx, msg)
 	if err := appendHistory(ctx, historyAppenderFrom(ctx), st, msg); err != nil {
 		return fmt.Errorf("append ask result: %w", err)
 	}
@@ -1436,7 +1880,15 @@ func settleNativePending(st *runtime.State, res types.ToolResult) error {
 		return fmt.Errorf("%w: pending call %q has no batch slot", types.ErrCheckpointIncompatible, head.ID)
 	}
 	st.Pending = st.Pending[1:]
+	delete(b.Driver.Batch.Pending, head.ID)
 	b.Driver.Batch.Ready = false
+	if len(st.Pending) > 0 && b.Driver.Batch.Pending != nil {
+		if entry, ok := b.Driver.Batch.Pending[st.Pending[0].ID]; ok {
+			b.Driver.Batch.Taints = slices.Clone(entry.Taints)
+		} else {
+			b.Driver.Batch.Taints = nil
+		}
+	}
 	enc, err := encodeNativeBackend(b)
 	if err != nil {
 		return err

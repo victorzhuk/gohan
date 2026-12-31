@@ -48,21 +48,14 @@ func detachedContext(ctx context.Context, wall time.Duration) (context.Context, 
 
 // detachedDriveCtx copies the caller's principal, run identity and
 // idempotency key onto a fresh base context. The detached run re-issues its
-// credential instead of reusing the caller's token — one that may expire
-// before the run ends — and carries none when the build wires no source. The
-// caller's approval never crosses a detach boundary.
-func (c *conversation) detachedDriveCtx(ctx context.Context) context.Context {
+// credential on the bounded worker context instead of reusing the caller's
+// token — one that may expire before the run ends — and carries none when
+// the build wires no source. The caller's approval never crosses a detach
+// boundary.
+func detachedDriveCtx(ctx context.Context) context.Context {
 	det := context.Background()
 	if p, ok := PrincipalFrom(ctx); ok {
 		det = WithPrincipal(det, p)
-		if c.creds != nil {
-			cred, err := c.creds.Credentials(det, p)
-			if err != nil {
-				slog.WarnContext(ctx, "detached credential re-issue failed; run continues credential-free", "err", err)
-			} else {
-				det = WithCredential(det, cred)
-			}
-		}
 	}
 	if info, ok := RunInfoFrom(ctx); ok {
 		det = types.WithRunInfo(det, info)
@@ -71,6 +64,22 @@ func (c *conversation) detachedDriveCtx(ctx context.Context) context.Context {
 		det = WithIdempotencyKey(det, key)
 	}
 	return det
+}
+
+// resolveDetachedCredential re-issues the detached run's credential under
+// the bounded worker context. A source failure leaves the run
+// credential-free rather than aborting it.
+func (c *conversation) resolveDetachedCredential(ctx context.Context) context.Context {
+	p, ok := PrincipalFrom(ctx)
+	if !ok || c.creds == nil {
+		return ctx
+	}
+	cred, err := c.creds.Credentials(ctx, p)
+	if err != nil {
+		slog.WarnContext(ctx, "detached credential re-issue failed; run continues credential-free", "err", err)
+		return ctx
+	}
+	return WithCredential(ctx, cred)
 }
 
 // lifecycleRedaction returns the redaction wiring the conversation resolved
@@ -183,7 +192,9 @@ func (c *conversation) requestHandoff(ctx context.Context, sessionID string, hc 
 func (c *conversation) failRun(ctx context.Context, lease stores.Lease, recorded int64, emit func(Event, error) bool, err error) {
 	if c.events != nil {
 		te := TerminalFailure(err, lease.RunID, recorded+2)
-		if aerr := c.events.Append(ctx, lease.RunID, stores.Event{Payload: te, Meta: types.EventMeta{RunID: lease.RunID}}); aerr != nil {
+		wctx, cancel := completionContext(ctx)
+		defer cancel()
+		if aerr := c.events.Append(wctx, lease.RunID, stores.Event{Payload: te, Meta: types.EventMeta{RunID: lease.RunID}}); aerr != nil {
 			err = fmt.Errorf("record terminal error: %w", aerr)
 		}
 	}
@@ -219,12 +230,17 @@ func (c *conversation) run(ctx context.Context, lease stores.Lease, sessionID st
 		}
 		fail := func(err error) {
 			// The run is already acquired: close it as Failed so the
-			// lease never dangles behind the error tuple.
+			// lease never dangles behind the error tuple. The admission
+			// registration stays until the terminal state lands.
 			if ferr := lc.finishRun(ctx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
+				c.dropRun(lease.RunID, pre)
 				yield(nil, ferr)
 				return
 			}
-			c.failRun(ctx, lease, 0, yield, err)
+			c.failRun(ctx, lease, 0, func(ev Event, ferr error) bool {
+				c.dropRun(lease.RunID, pre)
+				return yield(ev, ferr)
+			}, err)
 		}
 		if c.foreignRun != nil {
 			rctx, frt, fag, ledger, err := c.foreignRun(ctx, sessionID, stores.History{}, 0, 0, input)
@@ -314,21 +330,28 @@ func (c *conversation) runPrepared(ctx context.Context, lease stores.Lease, lc *
 		capacity = c.stack.streamBuffer
 	}
 	q := newStreamHandoff(capacity)
+	guard.detach = q.detachDurable
+	stopWake := context.AfterFunc(runCtx, q.wake)
 	onBreak := func() {
 		if c.stallAction == StallPreempt {
 			pre.Preempt()
 		}
 	}
+	finishTrack := c.claimTrack(ctx, lease.RunID)
 	go func() {
 		defer q.close()
 		defer cancelRun()
 		// The stored row is terminal once drivePrepared returns, so notify
 		// before q.close lets a waiter replay the boundary immediately.
 		defer c.notify(lease.RunID)
-		defer c.dropRun(lease.RunID)
+		defer c.dropRun(lease.RunID, pre)
+		if finishTrack != nil {
+			defer finishTrack()
+		}
+		defer stopWake()
 		c.drivePrepared(runCtx, lease, lc, rt, ag, q.push)
 	}()
-	return guard.Watch(ctx, q.seq(onBreak))
+	return guard.Watch(runCtx, q.seq(onBreak))
 }
 
 // drivePrepared drives one prepared run under the lifecycle ordering and
@@ -337,26 +360,35 @@ func (c *conversation) drivePrepared(ctx context.Context, lease stores.Lease, lc
 	// recorded counts the events relayed so far, so the terminal error can
 	// name the sequence a reattaching client resumes from.
 	var recorded int64
+	var doneRelayed bool
 	fail := func(err error) {
 		c.failRun(ctx, lease, recorded, emit, err)
 	}
 	for ev, err := range DriveLifecycle(ctx, lc, rt, ag) {
 		if err != nil {
+			if doneRelayed && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				return
+			}
 			var gb *types.GuardBlockedError
 			if errors.As(err, &gb) {
+				tctx, cancelTerm := completionContext(ctx)
 				gbEv := types.GuardBlocked{Stage: gb.Stage, Reason: gb.Reason}
-				if !c.relay(ctx, lease.RunID, gbEv, emit) {
+				if !c.relay(tctx, lease.RunID, gbEv, emit) {
+					cancelTerm()
 					return
 				}
 				recorded++
 				if !emit(gbEv, nil) {
+					cancelTerm()
 					return
 				}
 				doneEv := types.Done{Reason: types.StopGuardBlocked}
-				if !c.relay(ctx, lease.RunID, doneEv, emit) {
+				if !c.relay(tctx, lease.RunID, doneEv, emit) {
+					cancelTerm()
 					return
 				}
 				recorded++
+				cancelTerm()
 				emit(doneEv, nil)
 				return
 			}
@@ -364,8 +396,22 @@ func (c *conversation) drivePrepared(ctx context.Context, lease stores.Lease, lc
 			return
 		}
 		payload, child := splitChildEvent(ev, lease.RunID)
-		if !c.relayChild(ctx, lease.RunID, payload, child, emit) {
+		rctx := ctx
+		var cancelRelay context.CancelFunc
+		switch payload.(type) {
+		case types.Done, types.ToolFinished:
+			// Settled results and terminal records must outlive caller cancellation.
+			rctx, cancelRelay = completionContext(ctx)
+		}
+		ok := c.relayChild(rctx, lease.RunID, payload, child, emit)
+		if cancelRelay != nil {
+			cancelRelay()
+		}
+		if !ok {
 			return
+		}
+		if _, ok := payload.(types.Done); ok {
+			doneRelayed = true
 		}
 		if child == nil {
 			if cr := adoptedFrom(ctx); cr != nil && childRelayable(payload) {
@@ -405,8 +451,10 @@ type streamHandoff struct {
 	term   runTuple
 	hasTer bool
 
-	closed bool
-	broken bool
+	closed   bool
+	broken   bool
+	detached bool
+	woken    bool
 }
 
 func newStreamHandoff(capacity int) *streamHandoff {
@@ -428,22 +476,28 @@ func (q *streamHandoff) push(ev Event, err error) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if err != nil {
-		for q.hasTer && !q.broken && !q.closed {
+		for q.hasTer && !q.broken && !q.closed && !q.detached && !q.woken {
 			q.space.Wait()
 		}
 		if q.broken || q.closed {
 			return !q.closed
+		}
+		if q.detached || q.hasTer {
+			return true
 		}
 		q.term = runTuple{ev, err}
 		q.hasTer = true
 		q.taken.Signal()
 		return true
 	}
-	for q.n == len(q.buf) && !q.broken && !q.closed {
+	for q.n == len(q.buf) && !q.broken && !q.closed && !q.detached && !q.woken {
 		q.space.Wait()
 	}
 	if q.broken || q.closed {
 		return !q.closed
+	}
+	if q.detached || (q.woken && q.n == len(q.buf)) {
+		return true
 	}
 	q.buf[(q.head+q.n)%len(q.buf)] = runTuple{ev, err}
 	q.n++
@@ -458,6 +512,26 @@ func (q *streamHandoff) close() {
 	q.mu.Unlock()
 	q.space.Broadcast()
 	q.taken.Broadcast()
+}
+
+// detachDurable switches the handoff to durable-only delivery: production
+// stops retaining tuples and any blocked wait wakes. The worker keeps
+// recording through emit, which drops past detachment.
+func (q *streamHandoff) detachDurable() {
+	q.mu.Lock()
+	q.detached = true
+	q.mu.Unlock()
+	q.space.Broadcast()
+}
+
+// wake unblocks a producer waiting on a full handoff when the worker
+// context ended. A full buffer drops further queued copies instead of
+// blocking the worker; the terminal slot still accepts the terminal tuple.
+func (q *streamHandoff) wake() {
+	q.mu.Lock()
+	q.woken = true
+	q.mu.Unlock()
+	q.space.Broadcast()
 }
 
 // abandon marks the consumer gone: production stops retaining tuples and

@@ -553,8 +553,8 @@ func TestRecoveryTailRedaction(t *testing.T) {
 func TestRuntimeResumeToolBudget(t *testing.T) {
 	t.Run("runtime.resume-tool-budget-cumulative", func(t *testing.T) {
 		// The approval Resume path: two fresh batches before the ask, the
-		// prepaid ask on resume, the next fresh batch refused against the
-		// cumulative admissions.
+		// prepaid ask settles the final slot on resume, so the run stops
+		// with StopLimit before any next model turn.
 		model := &batchSeqModel{steps: [][]types.ToolUse{
 			{nrrNote("n1"), nrrNote("n2")},
 			{nrrBook("b1")},
@@ -570,9 +570,31 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 			t.Fatalf("note executions after Send = %v, want [n1 n2]", ran)
 		}
 
-		_, resumeErr := driveApproval(t, stack, token)
-		if !errors.Is(resumeErr, types.ErrBatchOverrun) {
-			t.Fatalf("resume err = %v, want the MaxToolCalls refusal", resumeErr)
+		conv1, err := NewNativeConversation(stack, "chat",
+			WithConversationRuns(stack.stores.Runs),
+			WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+			WithConversationApprovalPolicy(nrrAllowPolicy{}),
+		)
+		if err != nil {
+			t.Fatalf("resume conversation: %v", err)
+		}
+		var resumeDone types.Done
+		var hasResumeDone bool
+		var resumeErr error
+		for ev, err := range conv1.Resume(nrrCtx(), token, Approve()) {
+			if d, ok := ev.(types.Done); ok {
+				resumeDone = d
+				hasResumeDone = true
+			}
+			if err != nil {
+				resumeErr = err
+			}
+		}
+		if resumeErr != nil {
+			t.Fatalf("resume err = %v, want a clean StopLimit", resumeErr)
+		}
+		if !hasResumeDone || resumeDone.Reason != types.StopLimit {
+			t.Fatalf("resume done = %+v (present %v), want StopLimit", resumeDone, hasResumeDone)
 		}
 		if ran := book.ran(); len(ran) != 1 || ran[0] != "b1" {
 			t.Fatalf("book executions = %v, want the prepaid b1 only", ran)
@@ -580,11 +602,17 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 		if ran := note.ran(); len(ran) != 2 {
 			t.Fatalf("note executions = %v, want no admission past the limit", ran)
 		}
+		model.mu.Lock()
+		emitted := model.emitted
+		model.mu.Unlock()
+		if emitted != 2 {
+			t.Fatalf("model turns emitted = %d, want 2 (third scripted batch never emitted)", emitted)
+		}
 
 		// The crash recovery path: the approval is consumed, the client
-		// dies before its resume lease, recovery completes the decision
-		// and refuses the next fresh batch against the same cumulative
-		// total.
+		// dies before its resume lease, recovery completes the decision,
+		// executes the prepaid call, and finishes with StopLimit against
+		// the same cumulative total.
 		model2 := &batchSeqModel{steps: [][]types.ToolUse{
 			{nrrNote("n5"), nrrNote("n6")},
 			{nrrBook("b2")},
@@ -600,6 +628,7 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 			}),
 		)
 		runs := memRuns
+		evlog2 := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
 		stack2, err := testBuild(
 			WithStores(stores.Stores{
 				SessionLog: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
@@ -609,6 +638,7 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 					stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom),
 					stores.WithMemoryCheckpointRuns(runs),
 				),
+				EventLog: evlog2,
 			}),
 			WithModels(model2),
 			WithNativeAgent(NativeSpec{
@@ -627,7 +657,7 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 		}
 		conv2, err := NewNativeConversation(stack2, "chat",
 			WithConversationRuns(runs),
-			WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))),
+			WithConversationEventLog(evlog2),
 			WithConversationApprovalPolicy(nrrAllowPolicy{}),
 		)
 		if err != nil {
@@ -642,22 +672,37 @@ func TestRuntimeResumeToolBudget(t *testing.T) {
 		if err != nil {
 			t.Fatalf("consume approval: %v", err)
 		}
-		recoverErr := stack2.Recover(nrrCtx(), 10)
-		if recoverErr == nil {
-			t.Fatal("recovery completed past the limit refusal")
+		if err := stack2.Recover(nrrCtx(), 10); err != nil {
+			t.Fatalf("recover err = %v, want a clean StopLimit", err)
 		}
-		var recOver *types.LimitExceededError
-		if !errors.As(recoverErr, &recOver) && !errors.Is(recoverErr, types.ErrBatchOverrun) {
-			t.Fatalf("recover err = %v, want the limit refusal", recoverErr)
+		if st := runState(t, runs, consumed.RunID); st != stores.Finished {
+			t.Fatalf("recovered run state = %v, want Finished", st)
 		}
-		if st := runState(t, runs, consumed.RunID); st != stores.Failed {
-			t.Fatalf("recovered run state = %v, want Failed on the limit refusal", st)
+		var recoveredDone types.Done
+		var hasRecoveredDone bool
+		for e, rerr := range evlog2.Read(nrrCtx(), consumed.RunID, 0) {
+			if rerr != nil {
+				t.Fatalf("read recovered events: %v", rerr)
+			}
+			if d, ok := e.Payload.(types.Done); ok {
+				recoveredDone = d
+				hasRecoveredDone = true
+			}
+		}
+		if !hasRecoveredDone || recoveredDone.Reason != types.StopLimit {
+			t.Fatalf("recovered done = %+v (present %v), want StopLimit", recoveredDone, hasRecoveredDone)
 		}
 		if ran := book2.ran(); len(ran) != 1 || ran[0] != "b2" {
 			t.Fatalf("book executions = %v, want the prepaid b2 only", ran)
 		}
 		if ran := note2.ran(); len(ran) != 2 {
 			t.Fatalf("note executions = %v, want no admission past the limit", ran)
+		}
+		model2.mu.Lock()
+		emitted2 := model2.emitted
+		model2.mu.Unlock()
+		if emitted2 != 2 {
+			t.Fatalf("model turns emitted = %d, want 2 (third scripted batch never emitted)", emitted2)
 		}
 	})
 }

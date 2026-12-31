@@ -244,11 +244,13 @@ func TestCheckpointEnvelopeDecode(t *testing.T) {
 // decodes nil.
 func TestCheckpointEnvelopeRowSeedPresence(t *testing.T) {
 	zero := int64(0)
+	zeroCost := 0.0
 	env := checkpointEnvelope{
 		Run:        types.RunInfo{SessionID: "s-1", RunID: "run-1", Flow: "flow-a"},
 		Generation: 1,
 		State:      runtime.State{Turn: 1, HistoryVersion: 2},
 		RowTokens:  &zero,
+		RowCost:    &zeroCost,
 	}
 	data, err := encodeCheckpoint(env)
 	if err != nil {
@@ -256,6 +258,9 @@ func TestCheckpointEnvelopeRowSeedPresence(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"row_tokens":0`) {
 		t.Fatalf("encoded envelope %s: want the captured zero seed", data)
+	}
+	if !strings.Contains(string(data), `"row_cost":0`) {
+		t.Fatalf("encoded envelope %s: want the captured zero cost seed", data)
 	}
 	cp := stores.Checkpoint{RunID: "run-1", SessionID: "s-1", Flow: "flow-a", Backend: "stub", Data: data}
 	got, _, err := decodeCheckpoint(cp, stubRuntime{}, "flow-a")
@@ -265,15 +270,38 @@ func TestCheckpointEnvelopeRowSeedPresence(t *testing.T) {
 	if got.RowTokens == nil || *got.RowTokens != 0 {
 		t.Fatalf("decoded row seed = %v, want a captured zero", got.RowTokens)
 	}
+	if got.RowCost == nil || *got.RowCost != 0 {
+		t.Fatalf("decoded row cost seed = %v, want a captured zero", got.RowCost)
+	}
+
+	cost := 1.25
+	nonzero := env
+	nonzero.RowCost = &cost
+	data, err = encodeCheckpoint(nonzero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Data = data
+	got, _, err = decodeCheckpoint(cp, stubRuntime{}, "flow-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RowCost == nil || *got.RowCost != cost {
+		t.Fatalf("decoded row cost seed = %v, want %v", got.RowCost, cost)
+	}
 
 	legacy := env
 	legacy.RowTokens = nil
+	legacy.RowCost = nil
 	data, err = encodeCheckpoint(legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(data), "row_tokens") {
 		t.Fatalf("encoded envelope %s: want no seed key on a legacy envelope", data)
+	}
+	if strings.Contains(string(data), "row_cost") {
+		t.Fatalf("encoded envelope %s: want no cost seed key on a legacy envelope", data)
 	}
 	cp.Data = data
 	got, _, err = decodeCheckpoint(cp, stubRuntime{}, "flow-a")
@@ -282,5 +310,8 @@ func TestCheckpointEnvelopeRowSeedPresence(t *testing.T) {
 	}
 	if got.RowTokens != nil {
 		t.Fatalf("decoded row seed = %v, want nil on a legacy envelope", got.RowTokens)
+	}
+	if got.RowCost != nil {
+		t.Fatalf("decoded row cost seed = %v, want nil on a legacy envelope", got.RowCost)
 	}
 }

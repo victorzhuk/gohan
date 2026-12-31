@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -17,16 +18,18 @@ const (
 	BatchDeny
 	BatchTaintDenied
 	BatchAsk
+	BatchControlWait
 )
 
 // BatchDecision carries the gate's verdict for one call before the batch
 // executes. Reason states the denial; it renders after notExecutedPrefix.
 // Taints names the origins that forced an ask, so the suspension can show
-// the approver where each argument came from.
+// the approver where each argument came from. WakeAt bounds a control wait.
 type BatchDecision struct {
 	Outcome BatchOutcome
 	Reason  string
 	Taints  []types.ArgTaint
+	WakeAt  time.Time
 }
 
 // BatchGate decides one call without running it. The driver wires the
@@ -58,9 +61,11 @@ type BatchResult struct {
 // ask in call order, starting with Call; they settle on resume, one at a time.
 // Taints are the origins that suspended the head.
 type BatchSuspend struct {
-	Call    types.ToolUse
-	Pending []types.ToolUse
-	Taints  []types.ArgTaint
+	Call        types.ToolUse
+	Pending     []types.ToolUse
+	Taints      []types.ArgTaint
+	ControlWait bool
+	WakeAt      time.Time
 }
 
 // BatchReport is the outcome of one batch. Results holds one entry per
@@ -98,7 +103,7 @@ func (b Batch) Run(ctx context.Context) (BatchReport, error) {
 				ID: call.ID, Outcome: types.Failed,
 				Error: &types.ToolError{Kind: types.Permanent, Message: NotExecutedPrefix + decisions[i].Reason},
 			}})
-		case BatchAsk:
+		case BatchAsk, BatchControlWait:
 			askSlot = append(askSlot, i)
 			askCalls = append(askCalls, call)
 		default:
@@ -108,7 +113,13 @@ func (b Batch) Run(ctx context.Context) (BatchReport, error) {
 		}
 	}
 	if len(askCalls) > 0 {
-		report.Suspend = &BatchSuspend{Call: askCalls[0], Pending: askCalls, Taints: decisions[askSlot[0]].Taints}
+		first := decisions[askSlot[0]]
+		suspend := &BatchSuspend{Call: askCalls[0], Pending: askCalls, Taints: first.Taints}
+		if first.Outcome == BatchControlWait {
+			suspend.ControlWait = true
+			suspend.WakeAt = first.WakeAt
+		}
+		report.Suspend = suspend
 	}
 	results, err := Schedule(ctx, allowed, ToolFunc(b.Exec), b.Scheduler)
 	for j, res := range results {

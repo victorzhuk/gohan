@@ -237,6 +237,8 @@ func (lc *Lifecycle) finishRun(ctx context.Context, st runtime.State, state stor
 	if lc.runs == nil {
 		return nil
 	}
+	ctx, cancel := completionContext(ctx)
+	defer cancel()
 	if lc.workspaceLive() {
 		if _, err := lc.handles.Publish(ctx, lc.sessionID, lc.sandboxOwner()); err != nil {
 			lc.resultRef = ""

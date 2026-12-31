@@ -36,6 +36,9 @@ func (s *Stack) recoverPreempted(ctx context.Context, limit int) error {
 }
 
 func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
+	if s.stores.Checkpoints == nil {
+		return nil
+	}
 	cp, in, err := s.stores.Checkpoints.PendingInput(ctx, run.RunID)
 	if err != nil {
 		// No checkpoint to re-drive.
@@ -64,6 +67,11 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	if !ok {
 		return nil
 	}
+	unlock, lerr := s.recoveryLock(ctx, run.Flow)
+	if lerr != nil {
+		return nil
+	}
+	defer unlock()
 	// Control is checked under the session gate before consuming the
 	// token and held through lease acquisition: a session under human
 	// control keeps its token for a human resume, and a takeover racing
@@ -113,7 +121,7 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	run.State = stores.Resuming
 	st, _, env, _, err := s.replayState(ctx, run, rt)
 	if err != nil {
-		return s.abandonRun(ctx, lease, run)
+		return s.abandonWith(ctx, lease, run, err)
 	}
 	rctx, cctx, p, err := s.recoveryContext(ctx, run, st, &cp)
 	if err != nil {

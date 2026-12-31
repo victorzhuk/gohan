@@ -224,6 +224,7 @@ type Run struct {
 	Pending        []ToolUse
 	Cost           float64
 	Tokens         int64
+	AdmittedCalls  []string
 	ResultRef      string
 	StartedAt      time.Time
 	Heartbeat      time.Time
@@ -1499,3 +1500,37 @@ ID: `stores.redis-eventlog-compaction-idempotent`
 ID: `stores.redis-conformance-parity`
 - WHEN the `storetest` suites run against the redis implementations with testcontainers
 - THEN the suites pass with the same sentinel refusals and envelope shapes as the memory and Postgres implementations
+
+### Requirement: Optional RunProgressRecorder and durable eviction retry discovery
+
+`Runs` MUST stay frozen. `RecordProgress` replaces totals and admissions under the current lease. A nil row list means unknown. Recording zero IDs stores a non-nil empty list. Without `RunProgressRecorder`, the driver records spend at suspension when `RunSpendRecorder` is available.
+
+`Maintain` discovers unfinished event cleanup from the store only when both `RunEvictionPendingLister` and `RunEvictionCompleter` are available. Otherwise, it retries from the same Stack's pending set. Discovery resumes an eviction that already passed the retention eligibility checks.
+
+When available, `RunEvictionCleaner` fences event cleanup. It calls `erase` only for requested IDs with pending cleanup and no other cleanup in flight. The store MUST refuse reuse of each ID while cleanup is pending or in flight. Successful erasure clears the pending record. Failure leaves it pending for retry. Without `RunEvictionCleaner`, `Maintain` uses the existing erase-then-complete sequence.
+
+```go
+type RunProgress struct {
+	Turn          int
+	Cost          float64
+	Tokens        int64
+	AdmittedCalls []string
+}
+
+type RunProgressRecorder interface {
+	RecordProgress(ctx context.Context, l Lease, progress RunProgress) error
+}
+
+type RunEvictionPendingLister interface {
+	PendingEvictions(ctx context.Context) ([]string, error)
+}
+
+type RunEvictionCleaner interface {
+	CleanupEvictions(ctx context.Context, runIDs []string, erase func(context.Context, []string) (int, error)) error
+}
+```
+
+#### Scenario: Eviction cleanup retry survives stack restart
+ID: `stores.eviction-retry-survives-restart`
+- **WHEN** `Stack.Maintain` evicts the last run of a session, event cleanup fails, and a new `Stack` runs `Maintain`
+- **THEN** the new stack discovers the pending run ID and finishes event cleanup. Failed cleanup keeps the ID pending. Successful cleanup clears it, and the next sweep finds no pending work

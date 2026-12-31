@@ -304,19 +304,29 @@ func approverRecorded(ap checkpointApproval, p types.Principal) bool {
 var errResumeRowReadRequired = errors.New("recorder-backed runs store cannot answer the run row")
 
 // resumeSeed resolves the spend seed a resumed drive restores onto its
-// fresh ledger: the token total the checkpoint pinned at suspend when it
-// carries one, the run row's recorded spend otherwise. Cost always seeds
-// from the row. A legacy envelope refuses when its row source fails or a
-// recorder-backed store cannot answer the row at all: a silent zero would
-// reset the tally a budget enforces against. A seeded checkpoint proceeds
-// on its pinned total, its zero seed included.
+// fresh ledger: the total the checkpoint pinned at suspend when it
+// carries one, the run row's recorded spend otherwise. Cost seeds from
+// the row when readable and from the pinned total otherwise. A legacy
+// envelope refuses when its row source fails or a recorder-backed store
+// cannot answer the row at all: a silent zero would reset the tally a
+// budget enforces against. A seeded checkpoint proceeds on its pinned
+// total, its zero seed included.
 func (c *conversation) resumeSeed(ctx context.Context, runID string, env checkpointEnvelope) (float64, int64, error) {
+	pinnedCost := func() float64 {
+		if env.RowCost == nil {
+			return 0
+		}
+		return *env.RowCost
+	}
 	rf, ok := c.runs.(runFinder)
 	if !ok {
 		if env.RowTokens != nil {
-			return 0, *env.RowTokens, nil
+			return pinnedCost(), *env.RowTokens, nil
 		}
 		if _, rec := c.runs.(stores.RunSpendRecorder); rec {
+			return 0, 0, errResumeRowReadRequired
+		}
+		if _, rec := c.runs.(stores.RunProgressRecorder); rec {
 			return 0, 0, errResumeRowReadRequired
 		}
 		return 0, 0, nil
@@ -324,7 +334,7 @@ func (c *conversation) resumeSeed(ctx context.Context, runID string, env checkpo
 	run, err := rf.ByID(ctx, runID)
 	if err != nil {
 		if env.RowTokens != nil {
-			return 0, *env.RowTokens, nil
+			return pinnedCost(), *env.RowTokens, nil
 		}
 		return 0, 0, err
 	}
@@ -332,6 +342,75 @@ func (c *conversation) resumeSeed(ctx context.Context, runID string, env checkpo
 		return run.Cost, *env.RowTokens, nil
 	}
 	return run.Cost, run.Tokens, nil
+}
+
+// progressSnapshot captures the checkpoint's recorded progress snapshot.
+// nil means the envelope carries none.
+func progressSnapshot(env *checkpointEnvelope) *stores.RunProgress {
+	if env == nil || env.Progress == nil {
+		return nil
+	}
+	return &stores.RunProgress{
+		Turn:          env.Progress.Turn,
+		AdmittedCalls: recordedIDs(env.Progress.AdmittedCalls),
+	}
+}
+
+// selectProgress picks the more current progress between a run row and the
+// checkpoint snapshot. A row without recorded admitted calls is absent, and
+// the row wins a tie. nil means neither source knows the admitted calls.
+func selectProgress(row stores.Run, captured *stores.RunProgress) *stores.RunProgress {
+	if row.AdmittedCalls == nil {
+		return captured
+	}
+	if captured != nil && (row.Turn < captured.Turn ||
+		(row.Turn == captured.Turn && len(row.AdmittedCalls) < len(captured.AdmittedCalls))) {
+		return captured
+	}
+	return &stores.RunProgress{Turn: row.Turn, AdmittedCalls: recordedIDs(row.AdmittedCalls)}
+}
+
+// resumeProgress resolves the live progress a resumed native drive
+// restores and a native chain settlement persists: the readable row's
+// progress when it carries admitted calls and does not predate the
+// checkpoint snapshot, the captured checkpoint snapshot otherwise. nil
+// means neither source knows the admitted calls.
+func resumeProgress(ctx context.Context, runs stores.Runs, runID string, env checkpointEnvelope) *stores.RunProgress {
+	captured := progressSnapshot(&env)
+	rf, ok := runs.(progressByID)
+	if !ok {
+		return captured
+	}
+	row, err := rf.ByID(ctx, runID)
+	if err != nil {
+		return captured
+	}
+	return selectProgress(row, captured)
+}
+
+// recordSettledSpend pins a settled run's post-resume spend on its row.
+// Known progress on a store that records it writes the turn and admitted
+// calls beside the ledger's row totals; an unknown admission list keeps
+// the legacy spend write instead of replacing admitted calls with an
+// empty list.
+func recordSettledSpend(ctx context.Context, runs stores.Runs, lease stores.Lease, ledger *chains.LimitsState, progress *stores.RunProgress) error {
+	if ledger == nil || runs == nil {
+		return nil
+	}
+	if progress != nil && progress.AdmittedCalls != nil {
+		if rec, ok := runs.(stores.RunProgressRecorder); ok {
+			return rec.RecordProgress(ctx, lease, stores.RunProgress{
+				Turn:          progress.Turn,
+				Cost:          ledger.RowCost(),
+				Tokens:        ledger.RowTokens(),
+				AdmittedCalls: recordedIDs(progress.AdmittedCalls),
+			})
+		}
+	}
+	if rec, ok := runs.(stores.RunSpendRecorder); ok {
+		return rec.RecordSpend(ctx, lease, ledger.RowCost(), ledger.RowTokens())
+	}
+	return nil
 }
 
 // restoreTokenWarnings re-marks the token warnings the checkpoint records
@@ -432,6 +511,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			yield(nil, err)
 			return
 		}
+		settledResults := scopedResumeResults(h, cp, st.Pending)
 		// Control gates the resume after ownership and before any effect:
 		// a session under human control refuses while the token stays
 		// pending and no run is admitted.
@@ -503,6 +583,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 			}
 			credCtx = WithCredential(credCtx, cred)
 		}
+		credCtx = withResumeSettlement(credCtx, cp)
 
 		switch {
 		case ownApproval && r.Verdict == stores.VerdictEdit:
@@ -566,7 +647,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		}
 		consumed, err := resumer.ConsumeIf(ctx, t, cp, r)
 		if err != nil {
-			c.dropRun(cp.RunID)
+			c.dropRun(cp.RunID, pre)
 			gate.Unlock()
 			yield(nil, err)
 			return
@@ -577,11 +658,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 					env.Approvals[i].ApprovedBy = append(slices.Clone(env.Approvals[i].ApprovedBy), approver)
 				}
 			}
-			if rerr := markAskReady(&st); rerr != nil {
-				c.dropRun(cp.RunID)
-				gate.Unlock()
-				yield(nil, rerr)
-				return
+			if len(settledResults) == 0 {
+				if rerr := markAskReady(&st); rerr != nil {
+					c.dropRun(cp.RunID, pre)
+					gate.Unlock()
+					yield(nil, rerr)
+					return
+				}
 			}
 		}
 		// The lease is bound to the exact token the checkpoint carried: a
@@ -590,7 +673,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		// completes the decision exactly once.
 		lease, err := fenced.ResumingCheckpoint(credCtx, consumed.RunID, t, stores.LeaseTTL)
 		if err != nil {
-			c.dropRun(cp.RunID)
+			c.dropRun(cp.RunID, pre)
 			gate.Unlock()
 			yield(nil, err)
 			return
@@ -605,11 +688,11 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		// nothing else will release the lease: the run finishes Failed
 		// instead of sitting Resuming behind a live lease.
 		prepFail := func(err error) {
-			c.dropRun(cp.RunID)
 			lc := NewLifecycle(c.verifyOptions([]LifecycleOption{WithLifecycleRuns(c.runs, lease), WithLifecycleNoticeEndpoint(c.noticeEndpoint), WithLifecycleApprovalPolicy(c.policySrc), WithLifecycleToolSpecs(c.toolSpecs)})...)
 			if ferr := lc.finishRun(credCtx, runtime.State{}, stores.Failed, nil, types.StopFailed); ferr != nil {
 				err = fmt.Errorf("release resumed lease: %w", errors.Join(err, ferr))
 			}
+			c.dropRun(cp.RunID, pre)
 			yield(nil, err)
 		}
 		// The resumed run drives a fresh runtime over the resolved
@@ -654,7 +737,12 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 		}
 		chainResume := cp.Child != ""
 		if !chainResume {
-			if aerr := applyResume(credCtx, c.log, cp.SessionID, &st, r, c.lifecycleRedaction()); aerr != nil {
+			if len(settledResults) > 0 {
+				if aerr := advanceSettledResume(&st, settledResults); aerr != nil {
+					prepFail(aerr)
+					return
+				}
+			} else if aerr := applyResume(credCtx, c.log, cp.SessionID, &st, r, c.lifecycleRedaction()); aerr != nil {
 				prepFail(aerr)
 				return
 			}
@@ -718,6 +806,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				return
 			}
 			runCtx, rt, ag, ledger = rctx, nrt, nag, nled
+			if p := progressStateFrom(rctx); p != nil {
+				if progress := resumeProgress(ctx, c.runs, consumed.RunID, env); progress != nil {
+					p.loaded = true
+					p.turn = progress.Turn
+					p.admitted = recordedIDs(progress.AdmittedCalls)
+				}
+			}
 			restoreTokenWarnings(ledger, env)
 		}
 		// A resumed level runs under the budget recorded at suspension,
@@ -767,18 +862,20 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				// and that recovery seeds from this row rather than the
 				// stale suspend-time total.
 				if ledger != nil {
-					if rec, ok := c.runs.(stores.RunSpendRecorder); ok {
-						if serr := rec.RecordSpend(ctx, lease, ledger.Cost(), ledger.RowTokens()); serr != nil {
-							prepFail(fmt.Errorf("resume: record settled child spend: %w", serr))
-							return
-						}
+					var progress *stores.RunProgress
+					if c.newResumeRun != nil {
+						progress = resumeProgress(ctx, c.runs, consumed.RunID, env)
+					}
+					if serr := recordSettledSpend(ctx, c.runs, lease, ledger, progress); serr != nil {
+						prepFail(fmt.Errorf("resume: record settled child spend: %w", serr))
+						return
 					}
 				}
 				res := types.ToolResult{
 					Outcome: types.Succeeded,
 					Content: []types.Block{types.Text{Text: string(out)}},
 				}
-				if aerr := appendResumeResults(credCtx, c.log, cp.SessionID, &st, res, c.lifecycleRedaction()); aerr != nil {
+				if aerr := settleChainResult(credCtx, c.log, cp.SessionID, &st, head, res, c.lifecycleRedaction()); aerr != nil {
 					prepFail(aerr)
 					return
 				}
@@ -910,10 +1007,20 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 // state's active ask, or the single call the driver record carries when the
 // suspension came from a tool error instead of a gate ask.
 func chainResumeHead(st *runtime.State) (types.ToolUse, error) {
+	b, err := decodeNativeBackend(*st)
+	if err == nil && b.Driver != nil && b.Driver.Batch != nil {
+		if id := b.Driver.Batch.SuspendedCall; id != "" {
+			for _, cu := range b.Driver.Batch.Calls {
+				if cu.ID == id {
+					return cu, nil
+				}
+			}
+			return types.ToolUse{}, fmt.Errorf("%w: suspended call %q has no batch slot", types.ErrCheckpointIncompatible, id)
+		}
+	}
 	if len(st.Pending) == 1 {
 		return st.Pending[0], nil
 	}
-	b, err := decodeNativeBackend(*st)
 	if err != nil || b.Driver == nil || b.Driver.Batch == nil || len(b.Driver.Batch.Calls) != 1 {
 		return types.ToolUse{}, fmt.Errorf("resume: child checkpoint without exactly one pending call: %w", types.ErrCheckpointIncompatible)
 	}
@@ -1031,6 +1138,92 @@ func appendReceipts(ctx context.Context, log stores.SessionLog, h stores.History
 	return nil
 }
 
+// advanceSettledResume reconciles a checkpointed state with results that
+// are already durable in the session history: the settled calls leave the
+// pending queue and native batch slots take their recorded result.
+func advanceSettledResume(st *runtime.State, settled map[string]types.ToolResult) error {
+	if len(settled) == 0 {
+		return nil
+	}
+	b, berr := decodeNativeBackend(*st)
+	nativeBatch := berr == nil && b.Driver != nil && b.Driver.Batch != nil
+	if len(st.Pending) == 0 && !nativeBatch {
+		return nil
+	}
+	settleSlot := func(id string, res types.ToolResult) error {
+		if !nativeBatch {
+			return nil
+		}
+		slot := -1
+		for i, cu := range b.Driver.Batch.Calls {
+			if cu.ID == id {
+				slot = i
+				break
+			}
+		}
+		if slot < 0 {
+			return fmt.Errorf("%w: settled call %q has no batch slot", types.ErrCheckpointIncompatible, id)
+		}
+		if cur := b.Driver.Batch.Results[slot]; cur.ID != "" && cur.ID != res.ID {
+			return fmt.Errorf("%w: batch slot for %q names call %q", types.ErrCheckpointIncompatible, id, cur.ID)
+		}
+		b.Driver.Batch.Results[slot] = res
+		if b.Driver.Batch.SuspendedCall == id {
+			b.Driver.Batch.SuspendedCall = ""
+		}
+		delete(b.Driver.Batch.Pending, id)
+		return nil
+	}
+	remaining := make([]types.ToolUse, 0, len(st.Pending))
+	seen := make(map[string]bool, len(settled))
+	for _, call := range st.Pending {
+		res, ok := settled[call.ID]
+		if !ok {
+			remaining = append(remaining, call)
+			continue
+		}
+		if err := settleSlot(call.ID, res); err != nil {
+			return err
+		}
+		seen[call.ID] = true
+	}
+	if nativeBatch {
+		for _, cu := range b.Driver.Batch.Calls {
+			if seen[cu.ID] {
+				continue
+			}
+			res, ok := settled[cu.ID]
+			if !ok {
+				continue
+			}
+			if err := settleSlot(cu.ID, res); err != nil {
+				return err
+			}
+		}
+		b.Driver.Batch.Ready = false
+		if len(remaining) > 0 {
+			if entry, ok := b.Driver.Batch.Pending[remaining[0].ID]; ok {
+				b.Driver.Batch.Taints = slices.Clone(entry.Taints)
+			} else {
+				b.Driver.Batch.Taints = nil
+			}
+		} else {
+			b.Driver.Batch.Taints = nil
+		}
+		enc, err := encodeNativeBackend(b)
+		if err != nil {
+			return err
+		}
+		st.Backend = enc
+	}
+	if len(remaining) == 0 {
+		st.Pending = nil
+	} else {
+		st.Pending = remaining
+	}
+	return nil
+}
+
 // applyResume replays the decision into the state a checkpoint carries: a
 // rejection becomes the pending calls' permanent error result, a delivery
 // becomes their tool result, edited arguments replace the pending calls'
@@ -1064,6 +1257,7 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 			res.ID = st.Pending[0].ID
 			if log != nil {
 				msg := types.Message{ID: resultID(st.Turn) + "-" + res.ID, Role: types.RoleUser, Blocks: []types.Block{res}}
+				msg = stampResumeSettlement(ctx, msg)
 				ver, err := redaction.appendMessages(ctx, log, sessionID, st.HistoryVersion, msg)
 				if err != nil {
 					return err
@@ -1109,6 +1303,30 @@ func applyResume(ctx context.Context, log stores.SessionLog, sessionID string, s
 	return nil
 }
 
+// settleChainResult binds a resumed child's outcome to the exact suspended
+// call, fills its native batch slot, clears the suspension marker, removes
+// the call's pending decision and retains the queue tail, then appends only
+// the settled call's result once; settled siblings already persisted at the
+// child suspension stay exactly once.
+func settleChainResult(ctx context.Context, log stores.SessionLog, sessionID string, st *runtime.State, head types.ToolUse, res types.ToolResult, redaction redactionBundle) error {
+	res.ID = head.ID
+	b, berr := decodeNativeBackend(*st)
+	if berr == nil && b.Driver != nil && b.Driver.Batch != nil {
+		if err := advanceSettledResume(st, map[string]types.ToolResult{head.ID: res}); err != nil {
+			return err
+		}
+		msg := types.Message{Role: types.RoleAssistant, Blocks: []types.Block{res}}
+		msg = stampResumeSettlement(ctx, msg)
+		ver, err := redaction.appendMessages(ctx, log, sessionID, st.HistoryVersion, msg)
+		if err != nil {
+			return err
+		}
+		st.HistoryVersion = ver
+		return nil
+	}
+	return appendResumeResults(ctx, log, sessionID, st, res, redaction)
+}
+
 // appendResumeResults appends one result per pending call in call order and
 // advances the state's history version.
 func appendResumeResults(ctx context.Context, log stores.SessionLog, sessionID string, st *runtime.State, res types.ToolResult, redaction redactionBundle) error {
@@ -1120,6 +1338,7 @@ func appendResumeResults(ctx context.Context, log stores.SessionLog, sessionID s
 		res.ID = use.ID
 		msg.Blocks = append(msg.Blocks, res)
 	}
+	msg = stampResumeSettlement(ctx, msg)
 	ver, err := redaction.appendMessages(ctx, log, sessionID, st.HistoryVersion, msg)
 	if err != nil {
 		return err

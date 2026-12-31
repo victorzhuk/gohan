@@ -74,22 +74,22 @@ The design target is evolution without rewrites: a service starts as a small, cl
 | `interop` | Interop: MCP client and server | 23 |
 | `languages` | Embedded languages and definitions | 10 |
 | `lifecycle` | Retirement, schema evolution and cost | 7 |
-| `limits` | Run limits and uncertainty | 30 |
+| `limits` | Run limits and uncertainty | 34 |
 | `messages` | Messages and blocks | 18 |
 | `model` | Model and profiles | 114 |
 | `performance` | Harness performance budgets | 9 |
 | `permission` | Permission gate and approvals | 31 |
-| `recovery` | Crash recovery | 26 |
+| `recovery` | Crash recovery | 31 |
 | `redaction` | Redaction, erasure and residency | 24 |
 | `release` | Release safety: shadow runs, release identity, evals | 44 |
 | `routing` | Routing | 9 |
-| `runtime` | Runtimes and stepper | 83 |
+| `runtime` | Runtimes and stepper | 89 |
 | `sandbox` | Sandboxed execution | 64 |
 | `skills` | Skills | 18 |
-| `stores` | Store ports | 138 |
-| `streams` | Events, cancellation and streams | 31 |
+| `stores` | Store ports | 139 |
+| `streams` | Events, cancellation and streams | 33 |
 | `structured-output` | Structured output | 23 |
-| `subflows` | Sub-flows | 32 |
+| `subflows` | Sub-flows | 34 |
 | `suspension` | Suspension and resume | 11 |
 | `taint` | Information-flow control (taint) | 21 |
 | `telemetry` | Telemetry and prompt sources | 29 |
@@ -102,7 +102,7 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 New capability specs require an approved proposal. Record candidates in the [backlog](backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](adr/0244-embedding-port.md)).
 
 <!-- scenario-exceptions:begin -->
-Total: 1147 scenarios in `openspec/scenarios.json`.
+Total: 1167 scenarios in `openspec/scenarios.json`.
 
 Every registered ID has a scenario block in its owning capability spec.
 <!-- scenario-exceptions:end -->

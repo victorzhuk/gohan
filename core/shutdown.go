@@ -31,10 +31,12 @@ func (e *ShutdownIncomplete) Is(target error) bool {
 // point lands and the fields move into Stack. A run registers through
 // beginRun before Runs.Start and clears through endRun at its safe point;
 // Shutdown arms every registered preemption request and waits for the safe
-// points to land.
+// points to land. Registrations are keyed by their preemption request so a
+// cleanup only clears the admission it started, never a replacement or an
+// active worker sharing the run id.
 type inflight struct {
 	mu   sync.Mutex
-	runs map[string]*Preemptor
+	runs map[string]map[*Preemptor]struct{}
 }
 
 type shutdownState struct {
@@ -42,6 +44,8 @@ type shutdownState struct {
 	shuttingDown bool
 	incomplete   bool
 	completed    bool
+	done         chan struct{}
+	result       error
 }
 
 var (
@@ -60,9 +64,9 @@ func (s *Stack) inflightRuns() *inflight {
 	if s.closed.Load() {
 		// Close released the registries: an empty detached registry
 		// keeps readers working without recreating an entry.
-		return &inflight{runs: make(map[string]*Preemptor)}
+		return &inflight{runs: make(map[string]map[*Preemptor]struct{})}
 	}
-	f := &inflight{runs: make(map[string]*Preemptor)}
+	f := &inflight{runs: make(map[string]map[*Preemptor]struct{})}
 	inflights[s] = f
 	return f
 }
@@ -74,9 +78,11 @@ func (s *Stack) getShutdownState() *shutdownState {
 		return st
 	}
 	if s.closed.Load() {
-		return &shutdownState{shuttingDown: true}
+		done := make(chan struct{})
+		close(done)
+		return &shutdownState{shuttingDown: true, completed: true, done: done}
 	}
-	st := &shutdownState{}
+	st := &shutdownState{done: make(chan struct{})}
 	shutdownStates[s] = st
 	return st
 }
@@ -106,17 +112,29 @@ func (s *Stack) beginRun(runID string, pre *Preemptor) error {
 	if st.shuttingDown {
 		return types.ErrShuttingDown
 	}
-	f.runs[runID] = pre
+	set := f.runs[runID]
+	if set == nil {
+		set = make(map[*Preemptor]struct{})
+		f.runs[runID] = set
+	}
+	set[pre] = struct{}{}
 	return nil
 }
 
-// endRun clears a run whose suspension landed at its persisted safe point.
-// A run the shutdown deadline cut short stays registered: Recover reclaims
-// it as stale.
-func (s *Stack) endRun(runID string) {
+// endRun clears the registration of one admission whose suspension landed
+// at its persisted safe point. A cleanup only removes its own preemption
+// request: a replacement or active worker sharing the run id stays
+// registered. A run the shutdown deadline cut short stays registered:
+// Recover reclaims it as stale.
+func (s *Stack) endRun(runID string, pre *Preemptor) {
 	f := s.inflightRuns()
 	f.mu.Lock()
-	delete(f.runs, runID)
+	if set := f.runs[runID]; set != nil {
+		delete(set, pre)
+		if len(set) == 0 {
+			delete(f.runs, runID)
+		}
+	}
 	f.mu.Unlock()
 }
 
@@ -125,37 +143,82 @@ func (s *Stack) endRun(runID string) {
 // has landed — the run persists its checkpoint and suspends itself, so the
 // wait is the flush of pending writes. When the ctx deadline passes with
 // runs still in flight it returns types.ErrShutdownIncomplete naming them.
-// Calls after the first return nil.
+// Concurrent or later callers wait for the first call to finish, bounded by
+// their own ctx, and receive the first call's outcome.
 func (s *Stack) Shutdown(ctx context.Context) error {
 	st := s.getShutdownState()
 	st.mu.Lock()
 	if st.shuttingDown {
+		done := st.done
 		st.mu.Unlock()
-		return nil
+		return waitShutdown(ctx, st, done)
 	}
 	st.shuttingDown = true
+	done := st.done
 	st.mu.Unlock()
 
 	f := s.inflightRuns()
 	f.mu.Lock()
-	for _, pre := range f.runs {
-		pre.Preempt()
+	for _, set := range f.runs {
+		for pre := range set {
+			pre.Preempt()
+		}
 	}
 	f.mu.Unlock()
 
 	if ids := s.waitInflight(ctx, f); len(ids) > 0 {
+		result := &ShutdownIncomplete{RunIDs: ids}
 		st.mu.Lock()
 		st.incomplete = true
+		st.result = result
+		close(done)
 		st.mu.Unlock()
-		return &ShutdownIncomplete{RunIDs: ids}
+		return result
 	}
 	inflightMu.Lock()
 	delete(inflights, s)
 	inflightMu.Unlock()
 	st.mu.Lock()
 	st.completed = true
+	st.result = nil
+	close(done)
 	st.mu.Unlock()
 	return nil
+}
+
+// waitShutdown blocks a later Shutdown caller until the first call completes
+// or the caller's ctx expires, then returns the shared result. A caller whose
+// ctx expires first returns its context error without interrupting the drain.
+func waitShutdown(ctx context.Context, st *shutdownState, done <-chan struct{}) error {
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done:
+		default:
+			return ctx.Err()
+		}
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.result
+}
+
+func (s *Stack) inflightRunIDs() []string {
+	inflightMu.Lock()
+	f := inflights[s]
+	inflightMu.Unlock()
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := make([]string, 0, len(f.runs))
+	for id := range f.runs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // ErrNotShutDown reports a Close that cannot run: no Shutdown completed,
@@ -217,6 +280,9 @@ func (s *Stack) Close() error {
 	shutdownMu.Lock()
 	delete(shutdownStates, s)
 	shutdownMu.Unlock()
+	probeMu.Lock()
+	delete(probes, s)
+	probeMu.Unlock()
 	return nil
 }
 

@@ -29,6 +29,22 @@ type checkpointEnvelope struct {
 	// Presence separates a captured seed, a captured zero included, from
 	// a legacy envelope whose resume falls back to the run row.
 	RowTokens *int64 `json:"row_tokens,omitempty"`
+	// RowCost pins the cost total the run row recorded at suspend.
+	// Presence separates a captured seed, a captured zero included, from
+	// a legacy envelope whose resume falls back to the run row.
+	RowCost *float64 `json:"row_cost,omitempty"`
+	// Progress pins the live turn and admitted call ids captured once at
+	// suspension. Presence separates a captured snapshot from a legacy
+	// envelope whose resume falls back to the run row.
+	Progress *envelopeProgress `json:"progress,omitempty"`
+}
+
+// envelopeProgress carries the suspension snapshot of the live progress
+// state. AdmittedCalls keeps a recorded empty list apart from an absent
+// record across the JSON round trip.
+type envelopeProgress struct {
+	Turn          int      `json:"turn"`
+	AdmittedCalls []string `json:"admitted_calls"`
 }
 
 // envelopeBudget carries a types.RunBudget across the checkpoint: jsonv2
@@ -82,6 +98,8 @@ var envelopeKeys = map[string]bool{
 	"budget":         true,
 	"token_warnings": true,
 	"row_tokens":     true,
+	"row_cost":       true,
+	"progress":       true,
 }
 
 // tokenLimitWarnings filters the warnings a checkpoint persists to the
@@ -195,6 +213,9 @@ func decodeEnvelope(cp stores.Checkpoint, spec string) (checkpointEnvelope, runt
 	}
 	if env.State.Turn < 0 || env.State.HistoryVersion < 0 {
 		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: negative turn or history version", types.ErrCheckpointIncompatible)
+	}
+	if env.Progress != nil && env.Progress.Turn < 0 {
+		return checkpointEnvelope{}, runtime.State{}, fmt.Errorf("%w: negative progress turn", types.ErrCheckpointIncompatible)
 	}
 	if err := validateForeignProgress(env.State.Foreign); err != nil {
 		return checkpointEnvelope{}, runtime.State{}, err

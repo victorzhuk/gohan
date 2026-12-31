@@ -33,6 +33,9 @@ var (
 	ErrShuttingDown       = errors.New("gohan: stack is shutting down")
 	ErrShutdownIncomplete = errors.New("gohan: shutdown deadline passed with runs in flight")
 
+	// streams
+	ErrTerminalEventMissing = errors.New("gohan: run ended without a terminal event")
+
 	// stores
 	ErrSessionIndexRequired   = errors.New("gohan: session listing needs a SessionIndex")
 	ErrSchemaTooOld           = errors.New("gohan: postgres schema older than this release supports")

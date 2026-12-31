@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"testing"
@@ -55,6 +56,7 @@ type lcRuntime struct {
 	starts   int
 	sawTurn  []int
 	stepWait time.Duration
+	onStep   func()
 }
 
 func (s *lcRuntime) Name() string                         { return "scripted" }
@@ -69,6 +71,9 @@ func (s *lcRuntime) Step(_ context.Context, st runtime.State) (runtime.State, []
 	s.sawTurn = append(s.sawTurn, st.Turn)
 	if s.stepWait > 0 {
 		time.Sleep(s.stepWait)
+	}
+	if s.onStep != nil {
+		s.onStep()
 	}
 	if s.steps >= len(s.script) {
 		return st, nil, runtime.DoneStatus, fmt.Errorf("gohan: script exhausted after %d steps", s.steps)
@@ -649,6 +654,266 @@ func TestRuntimeLifecycle(t *testing.T) {
 		}
 		rec.want(t, "runs.finish")
 	})
+
+	t.Run("runtime.cancel-persists-shielded-result", func(t *testing.T) {
+		rec := &order{}
+		cctx, cancel := context.WithCancel(context.Background())
+		effect := &cancelingEffect{cancel: cancel}
+		m := &scriptTurns{turns: [][]types.ModelChunk{
+			{toolCall("c1", "push"), {Finish: types.FinishToolUse}},
+			{turnTextChunk("done")},
+		}}
+		cfg := turnConfig{
+			model:    m.model(),
+			assemble: turnAssemble(nil),
+			tools:    turnToolset(effect),
+			maxTurns: 6,
+		}
+		app := &ctxCheckAppend{lcAppend: &lcAppend{rec: rec}}
+		runs := &ctxCheckRuns{lcRuns: lcRuns{rec: rec}, requireBound: true}
+		ag := nativeRun(cfg, nil, nil)
+		ag.Save = func(context.Context, stores.Checkpoint) (types.ResumeToken, error) { return "tok-1", nil }
+		lc := NewLifecycle(
+			WithLifecycleRuns(runs, stores.Lease{RunID: "run-1"}),
+			WithLifecycleAppender(app),
+			WithLifecycleSession("s1"),
+		)
+		var gotErr error
+		for _, err := range DriveLifecycle(cctx, lc, runtime.NewNative(), ag) {
+			if err != nil {
+				gotErr = err
+			}
+		}
+		if !errors.Is(gotErr, context.Canceled) {
+			t.Fatalf("drive err = %v, want the caller cancellation tail", gotErr)
+		}
+		res, ok, bounded := app.toolResult("c1")
+		if !ok {
+			t.Fatal("settled shielded result c1 did not persist after cancellation")
+		}
+		if !bounded {
+			t.Fatal("settled shielded result c1 appended without a bounded completion context")
+		}
+		if res.Outcome != types.Succeeded {
+			t.Fatalf("c1 outcome = %v, want succeeded", res.Outcome)
+		}
+		if len(res.Content) != 1 {
+			t.Fatalf("c1 content blocks = %d, want 1", len(res.Content))
+		}
+		if txt, ok := res.Content[0].(types.Text); !ok || txt.Text != "pushed" {
+			t.Fatalf("c1 content = %v, want pushed", res.Content[0])
+		}
+		if runs.finished != 1 {
+			t.Fatalf("terminal finish persisted %d times, want 1", runs.finished)
+		}
+		if runs.state != stores.Failed {
+			t.Fatalf("terminal state = %v, want Failed", runs.state)
+		}
+		if !runs.finishBounded {
+			t.Fatal("terminal finish ran without a bounded completion context")
+		}
+	})
+
+	t.Run("runtime.cancel-stop-reason-preserved", func(t *testing.T) {
+		rec := &order{}
+		rt := &lcRuntime{histVer: 1, script: []lcStep{{
+			status: runtime.DoneStatus,
+			events: []types.Event{types.Done{Reason: types.StopLimit}},
+		}}}
+		runs := &lifecycleReasonRuns{ctxCheckRuns: &ctxCheckRuns{lcRuns: lcRuns{rec: rec}}}
+		if err := runs.Signal(ctx, "run-1", stores.Signal{Kind: stores.SignalCancel}); err != nil {
+			t.Fatalf("Signal: %v", err)
+		}
+		lc := NewLifecycle(WithLifecycleRuns(runs, stores.Lease{RunID: "run-1"}))
+		evs, err := lcDrive(t, lc, rt, rec)
+		if err != nil {
+			t.Fatalf("drive: %v", err)
+		}
+		done, ok := evs[len(evs)-1].(types.Done)
+		if !ok || done.Reason != types.StopCancelled {
+			t.Fatalf("streamed Done = %v, want StopCancelled", evs[len(evs)-1])
+		}
+		if runs.stop != types.StopCancelled {
+			t.Fatalf("durable stop reason = %v, want StopCancelled", runs.stop)
+		}
+		rec.want(t, "runs.finish")
+	})
+
+	t.Run("canceled context bounds DoneStatus terminal writes", func(t *testing.T) {
+		rec := &order{}
+		cctx, cancel := context.WithCancel(context.Background())
+		rt := &lcRuntime{histVer: 1, onStep: cancel, script: []lcStep{{status: runtime.DoneStatus}}}
+		runs := &ctxCheckRuns{lcRuns: lcRuns{rec: rec}, requireBound: true}
+		lc := NewLifecycle(WithLifecycleRuns(runs, stores.Lease{RunID: "run-1"}))
+		var evs []types.Event
+		var gotErr error
+		for ev, err := range DriveLifecycle(cctx, lc, rt, runtime.AgentRun{}) {
+			if err != nil {
+				gotErr = err
+				continue
+			}
+			evs = append(evs, ev)
+		}
+		if !errors.Is(gotErr, context.Canceled) {
+			t.Fatalf("drive err = %v, want the caller cancellation tail", gotErr)
+		}
+		if len(evs) != 1 {
+			t.Fatalf("events = %v, want the completed Done", evs)
+		}
+		if done, ok := evs[0].(types.Done); !ok || done.Reason != types.StopCompleted {
+			t.Fatalf("event = %v, want Done completed", evs[0])
+		}
+		if runs.finished != 1 {
+			t.Fatalf("terminal finish persisted %d times, want 1", runs.finished)
+		}
+		if runs.state != stores.Finished {
+			t.Fatalf("terminal state = %v, want Finished", runs.state)
+		}
+		if !runs.finishBounded {
+			t.Fatal("terminal finish ran without a bounded completion context")
+		}
+		rec.want(t, "runs.finish")
+	})
+
+	t.Run("canceled context keeps drained StopCancelled", func(t *testing.T) {
+		rec := &order{}
+		cctx, cancel := context.WithCancel(context.Background())
+		rt := &lcRuntime{histVer: 1, onStep: cancel, script: []lcStep{{
+			status: runtime.DoneStatus,
+			events: []types.Event{types.Done{Reason: types.StopLimit}},
+		}}}
+		runs := &lifecycleReasonRuns{ctxCheckRuns: &ctxCheckRuns{
+			lcRuns:       lcRuns{rec: rec},
+			requireBound: true,
+		}}
+		if err := runs.Signal(context.Background(), "run-1", stores.Signal{Kind: stores.SignalCancel}); err != nil {
+			t.Fatalf("Signal: %v", err)
+		}
+		lc := NewLifecycle(WithLifecycleRuns(runs, stores.Lease{RunID: "run-1"}))
+		var evs []types.Event
+		var gotErr error
+		for ev, err := range DriveLifecycle(cctx, lc, rt, runtime.AgentRun{}) {
+			if err != nil {
+				gotErr = err
+				continue
+			}
+			evs = append(evs, ev)
+		}
+		if gotErr != nil {
+			t.Fatalf("drive err = %v, want nil after the explicit cancel", gotErr)
+		}
+		if len(evs) != 1 {
+			t.Fatalf("events = %v, want the cancelled Done", evs)
+		}
+		done, ok := evs[0].(types.Done)
+		if !ok || done.Reason != types.StopCancelled {
+			t.Fatalf("streamed Done = %v, want StopCancelled", evs[0])
+		}
+		if runs.stop != types.StopCancelled {
+			t.Fatalf("durable stop reason = %v, want StopCancelled", runs.stop)
+		}
+		rec.want(t, "runs.finish")
+	})
+}
+
+type cancelingEffect struct {
+	cancel context.CancelFunc
+	ran    int
+}
+
+func (t *cancelingEffect) Spec() types.ToolSpec {
+	return types.ToolSpec{Name: "push", Effect: types.SideEffect}
+}
+
+func (t *cancelingEffect) Call(context.Context, jsontext.Value) (types.ToolResult, error) {
+	t.ran++
+	t.cancel()
+	return types.ToolResult{Content: []types.Block{types.Text{Text: "pushed"}}, Outcome: types.Succeeded}, nil
+}
+
+type ctxCheckAppend struct {
+	*lcAppend
+	msgs    [][]types.Message
+	bounded []bool
+}
+
+func (a *ctxCheckAppend) Append(ctx context.Context, expected int64, msgs ...types.Message) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	_, bounded := ctx.Deadline()
+	a.bounded = append(a.bounded, bounded)
+	a.msgs = append(a.msgs, append([]types.Message(nil), msgs...))
+	return a.lcAppend.Append(ctx, expected, msgs...)
+}
+
+func (a *ctxCheckAppend) toolResult(id string) (types.ToolResult, bool, bool) {
+	for i, batch := range a.msgs {
+		for _, m := range batch {
+			for _, b := range m.Blocks {
+				if res, ok := b.(types.ToolResult); ok && res.ID == id {
+					return res, true, a.bounded[i]
+				}
+			}
+		}
+	}
+	return types.ToolResult{}, false, false
+}
+
+func checkCompletionContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("completion context has no deadline")
+	}
+	return nil
+}
+
+type ctxCheckRuns struct {
+	lcRuns
+	requireBound  bool
+	state         stores.RunState
+	finishBounded bool
+}
+
+func (s *ctxCheckRuns) checkContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !s.requireBound {
+		return nil
+	}
+	return checkCompletionContext(ctx)
+}
+
+func (s *ctxCheckRuns) Drain(ctx context.Context, l stores.Lease) ([]stores.Signal, error) {
+	if err := s.checkContext(ctx); err != nil {
+		return nil, err
+	}
+	return s.lcRuns.Drain(ctx, l)
+}
+
+func (s *ctxCheckRuns) Finish(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string) error {
+	if err := s.checkContext(ctx); err != nil {
+		return err
+	}
+	s.state = state
+	_, s.finishBounded = ctx.Deadline()
+	return s.lcRuns.Finish(ctx, l, state, uncertain, resultRef)
+}
+
+type lifecycleReasonRuns struct {
+	*ctxCheckRuns
+	stop types.StopReason
+}
+
+func (s *lifecycleReasonRuns) FinishWithReason(ctx context.Context, l stores.Lease, state stores.RunState, uncertain []types.CallKey, resultRef string, stop types.StopReason) error {
+	if err := s.checkContext(ctx); err != nil {
+		return err
+	}
+	s.stop = stop
+	return s.Finish(ctx, l, state, uncertain, resultRef)
 }
 
 // approvalRT suspends its first step with a HumanApproval SuspendError

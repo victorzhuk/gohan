@@ -34,7 +34,7 @@ func (s *Stack) RecipeModel(profile string) (RecipeCall, error) {
 		return RecipeCall{}, fmt.Errorf("gohan: recipe profile %q not configured", profile)
 	}
 	return RecipeCall{
-		Call:        withAttemptHandles(s, runModelChain(stackSteps(s.middleware), endpointTerminal(s, m))),
+		Call:        withAttemptHandles(s, s.recipeCallChain(stackSteps(s.middleware), m.Profile(), m, false)),
 		Provider:    m.Profile().Name,
 		Constrained: m.Profile().Caps.Constrained,
 	}, nil
@@ -83,16 +83,18 @@ func (s *Stack) attemptTerminalBuilder() chains.AttemptTerminalBuilder {
 // The registered tail dispatches the selected endpoint through the
 // context: a selected endpoint serves admitted and supervised only,
 // because the gate owns admission and the successor wrapper outside the
-// slot owns rerouting. Without a selection the direct terminal keeps the
-// legacy admission and deprecation reroute.
+// slot owns rerouting. Without a selection the direct terminal serves the
+// default endpoint through the context's successor wrapper when one is
+// installed, so reroutes stay outside the attempt.
 func endpointTerminal(s *Stack, def types.Model) types.ModelFunc {
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
-		m := def
 		if selected, ok := chains.AttemptModelFrom(ctx); ok {
 			return s.admittedAttempt(selected)(ctx, req)
 		}
-		succ, succProfile := s.successorAttempt(m.Profile())
-		return deprecatedRoute(s.telemetry, m.Profile(), s.admittedAttempt(m), succ, succProfile)(ctx, req)
+		if wrap, ok := chains.AttemptSuccessorFrom(ctx); ok {
+			return wrap(def, s.admittedAttempt(def), nil)(ctx, req)
+		}
+		return s.admittedAttempt(def)(ctx, req)
 	}
 }
 
@@ -115,6 +117,16 @@ func (s *Stack) successorAttempt(profile types.ModelProfile) (types.ModelFunc, t
 	return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 		return hook(succProfile, keyID, gen)(ctx, req)
 	}, succProfile
+}
+
+// successorModel resolves the configured successor profile's model, or
+// nil when the profile declares no successor that is configured.
+func (s *Stack) successorModel(profile types.ModelProfile) (types.Model, bool) {
+	if profile.Successor == "" {
+		return nil, false
+	}
+	m, ok := modelForProfile(s.models, profile.Successor)
+	return m, ok
 }
 
 // successorReroute resolves the configured successor's model and its

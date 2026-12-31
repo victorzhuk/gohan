@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"math"
 	"strings"
 	"testing"
@@ -291,6 +292,108 @@ func TestSubflowsLimits(t *testing.T) {
 		}
 		if grandBudget.WallClock <= 3*time.Minute || grandBudget.WallClock > 4*time.Minute {
 			t.Errorf("grandchild wall clock %s: want in (3m, 4m]", grandBudget.WallClock)
+		}
+	})
+
+	t.Run("subflows.share-fixed-unbounded-parent", func(t *testing.T) {
+		runs := stores.NewMemoryRuns(stores.WithMemoryRunClock(time.Now), stores.WithMemoryRunInfo(types.RunInfoFrom))
+		log := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+		events := stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(time.Now))
+		var modelRunID string
+		s, err := testBuild(
+			WithLimits("parent", subflowLimits(nil)),
+			WithLimits("childflow", subflowLimits(nil)),
+			WithStores(stores.Stores{SessionLog: log, Runs: runs, EventLog: events}),
+			WithModels(&funcModel{fn: func(ctx context.Context, _ types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				if info, ok := types.RunInfoFrom(ctx); ok {
+					modelRunID = info.RunID
+				}
+				return func(yield func(types.ModelChunk, error) bool) {
+					yield(types.ModelChunk{Kind: types.DeltaText, Delta: "child done"}, nil)
+					yield(types.ModelChunk{Finish: types.FinishStop}, nil)
+				}
+			}}),
+			WithNativeAgent(NativeSpec{
+				Request: FlowRequest{Name: "childflow"},
+				Profile: "native",
+				Assemble: func(_ context.Context, in types.AssembleInput) (types.ModelRequest, error) {
+					return types.ModelRequest{Messages: append(append([]types.Message{}, in.History...), in.Input...)}, nil
+				},
+			}),
+		)
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		var (
+			childRunID string
+			childDone  bool
+			childErr   error
+		)
+		child := FlowFunc[subflowIn, subflowOut]("childflow", func(ctx context.Context, _ subflowIn) (subflowOut, error) {
+			info, _ := types.RunInfoFrom(ctx)
+			childRunID = info.RunID
+			subflowCharge(ctx, 12)
+			conv, err := NewNativeConversation(s, "childflow",
+				WithConversationRuns(runs),
+				WithConversationEventLog(events),
+				WithConversationApprovalPolicy(subflowTaintApprovalPolicy{}),
+			)
+			if err != nil {
+				return subflowOut{}, err
+			}
+			for ev, sendErr := range conv.Send(ctx, info.SessionID, types.Message{
+				Role:   types.RoleUser,
+				Blocks: []types.Block{types.Text{Text: "go"}},
+			}) {
+				if sendErr != nil {
+					childErr = sendErr
+					return subflowOut{}, sendErr
+				}
+				if _, ok := ev.(types.Done); ok {
+					childDone = true
+				}
+			}
+			return subflowOut{}, nil
+		}, AllowAnonymousFlow())
+		tool, err := s.FlowAsTool("child", child,
+			WithDescription("child flow"),
+			WithChildEffect(types.ReadOnly),
+			WithChildLimits(types.ChildLimits{CostShare: types.ShareFixed, FixedCost: 0.10}),
+		)
+		if err != nil {
+			t.Fatalf("flow as tool: %v", err)
+		}
+		ctx := types.WithPrincipal(subflowParentCtx(0, "run-parent"), nrrOwner)
+		_, err = tool.Call(ctx, nil)
+		over, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || over.Limit != "MaxCost" {
+			t.Fatalf("err %v: want *LimitExceededError{Limit: MaxCost}", err)
+		}
+		if math.Abs(over.Value-0.12) > 1e-9 {
+			t.Fatalf("abort value = %v: want the child's 0.12 spend", over.Value)
+		}
+		if childDone {
+			t.Error("over-cap adopted child streamed a Done event")
+		}
+		childLimit, ok := errors.AsType[*types.LimitExceededError](childErr)
+		if !ok || childLimit.Limit != "MaxCost" {
+			t.Errorf("child stream err = %v: want *LimitExceededError{Limit: MaxCost}", childErr)
+		}
+		row, err := runs.ByID(context.Background(), childRunID)
+		if err != nil {
+			t.Fatalf("read child run %s: %v", childRunID, err)
+		}
+		if modelRunID != childRunID || childRunID == "" {
+			t.Fatalf("child model ran under run %q: want the adopted boundary run %q", modelRunID, childRunID)
+		}
+		if row.State == stores.Finished {
+			t.Fatal("over-cap child recorded a successful completion")
+		}
+		if row.State != stores.Failed {
+			t.Errorf("child run state %v: want Failed", row.State)
+		}
+		if math.Abs(row.Cost-0.12) > 1e-9 {
+			t.Errorf("child run cost %v: want 0.12 recorded once", row.Cost)
 		}
 	})
 

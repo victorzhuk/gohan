@@ -151,9 +151,9 @@ func (s *Stack) FlowAsTool[In, Out any](name string, f Flow[In, Out], opts ...Su
 	return flowSubtool[In, Out]{tool: inner, f: f, cfg: cfg, stack: s}, nil
 }
 
-// flowSubtool delegates Spec and Call to the inner tool and keeps the
-// concrete child flow, the config and the stack, so a later slice can
-// add a resume path.
+// flowSubtool delegates Spec to the inner tool and calls the child without
+// the tool default timeout; it keeps the concrete child flow, the config and
+// the stack, so a later slice can add a resume path.
 type flowSubtool[In, Out any] struct {
 	tool  *tool[In, Out]
 	f     Flow[In, Out]
@@ -164,7 +164,7 @@ type flowSubtool[In, Out any] struct {
 func (t flowSubtool[In, Out]) Spec() types.ToolSpec { return t.tool.Spec() }
 
 func (t flowSubtool[In, Out]) Call(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
-	return t.tool.Call(ctx, args)
+	return t.tool.callUnbounded(ctx, args)
 }
 
 // ResumeChild resumes the wrapped flow at a suspension token the child
@@ -288,6 +288,8 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 	cr := newChildRun(ctx, s, childInfo)
 	if cr != nil {
 		cr.branch = childLedger
+		cr.costCap = cost
+		cr.capped = parent.MaxCost > 0 || cfg.child.CostShare == types.ShareFixed
 	}
 	var lease stores.Lease
 	var cell *leaseCell
@@ -310,6 +312,14 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 	spent := childLedger.SubtreeCost()
 	if cr != nil {
 		cr.close()
+	}
+	// The cost cap binds a child whose parent budget bounds it or whose
+	// share is fixed, independent of whether the parent set MaxCost. A
+	// child that overruns the cap fails here, before its row can record
+	// a successful completion.
+	var capErr error
+	if callErr == nil && (parent.MaxCost > 0 || cfg.child.CostShare == types.ShareFixed) && spent > cost {
+		capErr = &types.LimitExceededError{Limit: "MaxCost", Value: spent}
 	}
 	var storeErr error
 	if stopHeartbeat != nil {
@@ -344,7 +354,7 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 				}
 			} else {
 				state := stores.Finished
-				if callErr != nil {
+				if callErr != nil || capErr != nil {
 					state = stores.Failed
 				}
 				if finErr := s.stores.Runs.Finish(ctx, cur, state, nil, ""); finErr != nil {
@@ -362,8 +372,8 @@ func runSubflow[In, Out any](ctx context.Context, s *Stack, f Flow[In, Out], cfg
 	if callErr != nil {
 		return zero, errors.Join(callErr, storeErr)
 	}
-	if parent.MaxCost > 0 && spent > cost {
-		return zero, &types.LimitExceededError{Limit: "MaxCost", Value: spent}
+	if capErr != nil {
+		return zero, errors.Join(capErr, storeErr)
 	}
 	if bound > 0 && s.tokenBoundary {
 		if total := ledger.TreeTokens(); total > int64(bound) {

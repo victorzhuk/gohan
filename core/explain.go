@@ -89,7 +89,11 @@ func (s *Stack) Explain(f any) chains.Explanation {
 		ex.SampleUnavailable = fmt.Sprintf("the flow binds the prompt %q (label %q); Explain renders no sample from a prompt source", cfg.promptRef.Name, cfg.promptRef.Label)
 		return ex
 	}
-	in := types.AssembleInput{Profile: cfg.profile, System: cfg.instruction, Tools: cfg.specs}
+	in := cloneAssembleInput(types.AssembleInput{
+		Profile: cfg.profile,
+		System:  cfg.instruction,
+		Tools:   cfg.specs,
+	})
 	req, err := previewAssemble(cfg.preview, context.Background(), in, s.prompts)
 	if err != nil {
 		ex.SampleUnavailable = "the safe preview failed"
