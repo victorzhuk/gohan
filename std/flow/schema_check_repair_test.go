@@ -48,6 +48,57 @@ func TestSchemaCheckRepair(t *testing.T) {
 		}
 	})
 
+	t.Run("typeless keyword constraints compiled", func(t *testing.T) {
+		schema := json.RawMessage(`{
+		  "type": "object",
+		  "properties": {
+		    "n": {"minimum": 1, "maximum": 3},
+		    "s": {"minLength": 2},
+		    "a": {"minItems": 1},
+		    "tag": {"enum": ["x", "y"]}
+		  },
+		  "additionalProperties": false
+		}`)
+		check, err := parseSchema(schema)
+		if err != nil {
+			t.Fatalf("parseSchema: %v", err)
+		}
+		if err := check([]byte(`{"n":2,"s":"ab","a":[1],"tag":"x"}`)); err != nil {
+			t.Fatalf("check(good): %v", err)
+		}
+		for _, tc := range []struct{ name, payload, want string }{
+			{"below minimum", `{"n":0,"s":"ab","a":[1],"tag":"x"}`, "below minimum"},
+			{"above maximum", `{"n":4,"s":"ab","a":[1],"tag":"x"}`, "above maximum"},
+			{"below min length", `{"n":2,"s":"a","a":[1],"tag":"x"}`, "below minLength"},
+			{"below min items", `{"n":2,"s":"ab","a":[],"tag":"x"}`, "below minItems"},
+			{"enum mismatch", `{"n":2,"s":"ab","a":[1],"tag":"z"}`, "not in enum"},
+		} {
+			err := check([]byte(tc.payload))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+			}
+		}
+		root, err := parseSchema(json.RawMessage(`{"minimum": 1}`))
+		if err != nil {
+			t.Fatalf("parseSchema(typeless root): %v", err)
+		}
+		if err := root([]byte(`0`)); err == nil || !strings.Contains(err.Error(), "below minimum") {
+			t.Fatalf("typeless root check(0) = %v, want below minimum", err)
+		}
+		if err := root([]byte(`2`)); err != nil {
+			t.Fatalf("typeless root check(2) = %v, want nil", err)
+		}
+		lax, err := parseSchema(json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatalf("parseSchema(lax): %v", err)
+		}
+		for _, payload := range []string{`0`, `"anything"`, `null`} {
+			if err := lax([]byte(payload)); err != nil {
+				t.Fatalf("lax check(%s) = %v, want nil", payload, err)
+			}
+		}
+	})
+
 	t.Run("unknown and empty types rejected", func(t *testing.T) {
 		for _, schema := range []string{
 			`{"type":"date"}`,

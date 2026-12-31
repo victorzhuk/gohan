@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -32,22 +33,34 @@ func Partial[Out any](acc string) (Out, error) {
 	return out, nil
 }
 
-// strictObject rejects a document missing a required key or carrying an
-// undeclared key against the strict schema derived for Out. A type without
-// a top-level object schema skips the structural check.
+// strictObject rejects a document missing a required key, carrying an
+// undeclared key or replacing a non-nullable node with null. The derived
+// shape is applied recursively to structs and to supported slice, array
+// and map destinations; nullable pointer nodes accept null. Scalar roots
+// and untyped collections skip the structural check, while a declared
+// shape that cannot be compiled fails closed.
 func strictObject[Out any](acc string) error {
-	t := reflect.TypeFor[Out]()
-	for t.Kind() == reflect.Pointer {
+	root := reflect.TypeFor[Out]()
+	t := root
+	for depth := 0; t.Kind() == reflect.Pointer; depth++ {
+		if depth >= maxStrictDepth {
+			return fmt.Errorf("parse structured output: %w: schema: exceeds maximum nesting depth %d", types.ErrStructuredOutput, maxStrictDepth)
+		}
 		t = t.Elem()
 	}
-	if t.Kind() != reflect.Struct {
+	if t == reflect.TypeFor[json.RawMessage]() {
 		return nil
 	}
-	schema, err := NewToolSchema(true).Schema(t)
-	if err != nil {
-		return fmt.Errorf("parse structured output: %w: %s", types.ErrStructuredOutput, err)
+	switch t.Kind() {
+	case reflect.Struct:
+	case reflect.Slice, reflect.Array, reflect.Map:
+		if untypedCollection(t) {
+			return nil
+		}
+	default:
+		return nil
 	}
-	rule, err := compileStrictSchema(schema)
+	rule, err := compileStrictType(root, 0)
 	if err != nil {
 		return fmt.Errorf("parse structured output: %w: %s", types.ErrStructuredOutput, err)
 	}
@@ -61,6 +74,98 @@ func strictObject[Out any](acc string) error {
 	return nil
 }
 
+// untypedCollection reports whether a collection carries no declared shape
+// because its values reach an empty interface without passing a struct.
+func untypedCollection(t reflect.Type) bool {
+	for depth := 0; t != nil; depth++ {
+		if depth > maxStrictDepth {
+			return false
+		}
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+			t = t.Elem()
+		case reflect.Interface:
+			return t.NumMethod() == 0
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// maxStrictDepth bounds the strict shape walker across pointers, containers
+// and struct fields. It mirrors the schema builder's nesting bound so a
+// recursive destination stops instead of walking forever.
+const maxStrictDepth = 4
+
+func compileStrictType(t reflect.Type, depth int) (*strictRule, error) {
+	if depth > maxStrictDepth {
+		return nil, fmt.Errorf("schema: exceeds maximum nesting depth %d", maxStrictDepth)
+	}
+	if t == reflect.TypeFor[json.RawMessage]() {
+		return nil, fmt.Errorf("schema: untyped %s", t)
+	}
+	if t.Kind() == reflect.Pointer {
+		rule, err := compileStrictType(t.Elem(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		rule.nullable = true
+		return rule, nil
+	}
+	switch t.Kind() {
+	case reflect.String, reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return &strictRule{}, nil
+	case reflect.Struct:
+		r := &strictRule{closed: true, props: map[string]*strictRule{}}
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			name := jsonTagName(f)
+			if name == "-" {
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			child, err := compileStrictType(f.Type, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			r.props[name] = child
+			if !strings.Contains(f.Tag.Get("json"), ",omitempty") {
+				r.required = append(r.required, name)
+			}
+		}
+		return r, nil
+	case reflect.Slice, reflect.Array:
+		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
+			return &strictRule{}, nil
+		}
+		elem, err := compileStrictType(t.Elem(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return &strictRule{items: elem}, nil
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("schema: map keys must be string, got %s", t.Key())
+		}
+		elem, err := compileStrictType(t.Elem(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return &strictRule{extra: elem}, nil
+	default:
+		return nil, fmt.Errorf("schema: unsupported type %s", t)
+	}
+}
+
 // strictRule is the structural subset of a derived strict schema: required
 // keys, declared properties, closed or map-typed objects and array items.
 type strictRule struct {
@@ -69,60 +174,16 @@ type strictRule struct {
 	closed   bool
 	extra    *strictRule
 	items    *strictRule
-}
-
-func compileStrictSchema(schema json.RawMessage) (*strictRule, error) {
-	var node map[string]any
-	if err := json.Unmarshal(schema, &node); err != nil {
-		return nil, err
-	}
-	return compileStrictNode(node)
-}
-
-func compileStrictNode(node map[string]any) (*strictRule, error) {
-	r := &strictRule{}
-	if req, ok := node["required"].([]any); ok {
-		for _, v := range req {
-			if s, ok := v.(string); ok {
-				r.required = append(r.required, s)
-			}
-		}
-	}
-	if props, ok := node["properties"].(map[string]any); ok {
-		r.props = make(map[string]*strictRule, len(props))
-		for name, p := range props {
-			pm, ok := p.(map[string]any)
-			if !ok {
-				continue
-			}
-			child, err := compileStrictNode(pm)
-			if err != nil {
-				return nil, err
-			}
-			r.props[name] = child
-		}
-	}
-	switch ap := node["additionalProperties"].(type) {
-	case bool:
-		r.closed = !ap
-	case map[string]any:
-		child, err := compileStrictNode(ap)
-		if err != nil {
-			return nil, err
-		}
-		r.extra = child
-	}
-	if items, ok := node["items"].(map[string]any); ok {
-		child, err := compileStrictNode(items)
-		if err != nil {
-			return nil, err
-		}
-		r.items = child
-	}
-	return r, nil
+	nullable bool
 }
 
 func (r *strictRule) check(v any, path string) error {
+	if v == nil {
+		if r.nullable {
+			return nil
+		}
+		return fmt.Errorf("%s: unexpected null", path)
+	}
 	switch v := v.(type) {
 	case map[string]any:
 		for _, key := range r.required {

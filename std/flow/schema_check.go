@@ -142,9 +142,7 @@ func compileSchema(raw any) (*schemaRule, error) {
 	if !ok {
 		return laxSchema, nil
 	}
-	_, hasType := obj["type"]
-	_, hasProps := obj["properties"]
-	if !hasType && !hasProps {
+	if !schemaConstrained(obj) {
 		return laxSchema, nil
 	}
 	r := &schemaRule{}
@@ -246,6 +244,23 @@ func compileSchema(raw any) (*schemaRule, error) {
 		r.items = child
 	}
 	return r, nil
+}
+
+// schemaConstrained reports whether a schema node declares any supported
+// keyword. A node without one constrains nothing and stays lax, while a
+// node that omits type but carries a keyword such as minimum still compiles
+// and enforces that keyword on values of its applicable JSON type.
+func schemaConstrained(obj map[string]any) bool {
+	for _, key := range [...]string{
+		"type", "properties", "required", "additionalProperties", "items",
+		"enum", "pattern", "minimum", "maximum", "exclusiveMinimum",
+		"exclusiveMaximum", "minLength", "maxLength", "minItems", "maxItems",
+	} {
+		if _, ok := obj[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // check walks one decoded JSON value against the compiled rule.

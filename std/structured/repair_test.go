@@ -14,6 +14,12 @@ type strictNested struct {
 	Code string `json:"code"`
 }
 
+type recursiveStrict []recursiveStrict
+
+type unsupportedStrict struct {
+	Any any `json:"any"`
+}
+
 type strictRepairDoc struct {
 	Total  int          `json:"total" min:"1"`
 	Note   string       `json:"note,omitempty"`
@@ -56,6 +62,116 @@ func TestSchemaPartialStrict(t *testing.T) {
 	t.Run("invalid json rejected", func(t *testing.T) {
 		if _, err := Partial[strictRepairDoc](`{"total":`); !errors.Is(err, types.ErrStructuredOutput) {
 			t.Fatalf("Partial = %v, want ErrStructuredOutput", err)
+		}
+	})
+}
+
+func TestPartialShapeRepair(t *testing.T) {
+	t.Run("nonnullable struct rejects null", func(t *testing.T) {
+		if _, err := Partial[strictRepairDoc](`null`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "unexpected null") {
+			t.Fatalf("Partial null = %v, want ErrStructuredOutput naming null", err)
+		}
+		got, err := Partial[*strictRepairDoc](`null`)
+		if err != nil || got != nil {
+			t.Fatalf("Partial pointer null = %v, %v, want nil pointer and no error", got, err)
+		}
+	})
+
+	t.Run("nested struct rejects null unless nullable", func(t *testing.T) {
+		if _, err := Partial[strictRepairDoc](`{"total":2,"nested":null}`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$.nested: unexpected null") {
+			t.Fatalf("nested null = %v, want $.nested null error", err)
+		}
+		type nullableNested struct {
+			Total  int           `json:"total"`
+			Nested *strictNested `json:"nested"`
+		}
+		got, err := Partial[nullableNested](`{"total":2,"nested":null}`)
+		if err != nil {
+			t.Fatalf("nullable nested null = %v", err)
+		}
+		if got.Nested != nil {
+			t.Fatalf("nested = %+v, want nil", got.Nested)
+		}
+	})
+
+	t.Run("scalar field rejects null", func(t *testing.T) {
+		type scalarDoc struct {
+			Total int `json:"total"`
+		}
+		if _, err := Partial[scalarDoc](`{"total":null}`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$.total: unexpected null") {
+			t.Fatalf("scalar null = %v, want $.total null error", err)
+		}
+	})
+
+	t.Run("top-level slice applies struct shape", func(t *testing.T) {
+		if _, err := Partial[[]strictNested](`[{}]`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$[0].code: missing required key") {
+			t.Fatalf("slice missing key = %v, want $[0].code missing", err)
+		}
+		if _, err := Partial[[]strictNested](`[null]`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$[0]: unexpected null") {
+			t.Fatalf("slice null element = %v, want $[0] null error", err)
+		}
+		got, err := Partial[[]strictNested](`[{"code":"A"}]`)
+		if err != nil || len(got) != 1 || got[0].Code != "A" {
+			t.Fatalf("slice valid = %+v, %v", got, err)
+		}
+		nullable, err := Partial[[]*strictNested](`[null]`)
+		if err != nil || len(nullable) != 1 || nullable[0] != nil {
+			t.Fatalf("slice pointer null = %+v, %v", nullable, err)
+		}
+	})
+
+	t.Run("top-level map applies struct shape", func(t *testing.T) {
+		if _, err := Partial[map[string]strictNested](`{"a":{}}`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$.a.code: missing required key") {
+			t.Fatalf("map missing key = %v, want $.a.code missing", err)
+		}
+		if _, err := Partial[map[string]strictNested](`{"a":null}`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$.a: unexpected null") {
+			t.Fatalf("map null value = %v, want $.a null error", err)
+		}
+		got, err := Partial[map[string]strictNested](`{"a":{"code":"A"}}`)
+		if err != nil || got["a"].Code != "A" {
+			t.Fatalf("map valid = %+v, %v", got, err)
+		}
+		nullable, err := Partial[map[string]*strictNested](`{"a":null}`)
+		if err != nil || len(nullable) != 1 || nullable["a"] != nil {
+			t.Fatalf("map pointer null = %+v, %v", nullable, err)
+		}
+	})
+
+	t.Run("pointer element applies struct shape", func(t *testing.T) {
+		if _, err := Partial[[]*strictNested](`[{}]`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$[0].code: missing required key") {
+			t.Fatalf("slice pointer missing key = %v, want $[0].code missing", err)
+		}
+		if _, err := Partial[map[string]*strictNested](`{"a":{}}`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$.a.code: missing required key") {
+			t.Fatalf("map pointer missing key = %v, want $.a.code missing", err)
+		}
+		if _, err := Partial[[]*strictNested](`[{"code":"A","x":1}]`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "$[0].x: undeclared key") {
+			t.Fatalf("slice pointer undeclared key = %v, want $[0].x undeclared", err)
+		}
+		got, err := Partial[[]*strictNested](`[null,{"code":"A"}]`)
+		if err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || got[1].Code != "A" {
+			t.Fatalf("slice pointer mixed null = %+v, %v", got, err)
+		}
+		mapped, err := Partial[map[string]*strictNested](`{"a":null,"b":{"code":"B"}}`)
+		if err != nil || len(mapped) != 2 || mapped["a"] != nil || mapped["b"] == nil || mapped["b"].Code != "B" {
+			t.Fatalf("map pointer mixed null = %+v, %v", mapped, err)
+		}
+	})
+
+	t.Run("recursive collection rejects over-depth shape", func(t *testing.T) {
+		if _, err := Partial[recursiveStrict](`[]`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "nesting depth") {
+			t.Fatalf("Partial recursive collection = %v, want ErrStructuredOutput naming nesting depth", err)
+		}
+	})
+
+	t.Run("strict root struct rejects unsupported shape", func(t *testing.T) {
+		if _, err := Partial[unsupportedStrict](`{}`); !errors.Is(err, types.ErrStructuredOutput) || !strings.Contains(err.Error(), "unsupported") {
+			t.Fatalf("Partial unsupported struct = %v, want ErrStructuredOutput naming unsupported shape", err)
+		}
+	})
+
+	t.Run("scalar root stays lax", func(t *testing.T) {
+		if _, err := Partial[string](`"ok"`); err != nil {
+			t.Fatalf("Partial scalar root = %v, want nil", err)
 		}
 	})
 }
