@@ -305,7 +305,7 @@ func TestNativeConsumerStallDetaches(t *testing.T) {
 		}
 	})
 
-	t.Run("runtime.stall-detach-survives-caller-cancel", func(t *testing.T) {
+	t.Run("stall-detach-survives-caller-cancel", func(t *testing.T) {
 		const stall = 10 * time.Millisecond
 		model := newStallBurstModel(4)
 		thirdYield := make(chan struct{})
@@ -361,7 +361,7 @@ func TestNativeConsumerStallDetaches(t *testing.T) {
 		}
 	})
 
-	t.Run("runtime.stall-detach-worker-deadline-wakes", func(t *testing.T) {
+	t.Run("stall-detach-worker-deadline-wakes", func(t *testing.T) {
 		limits := nativeStallLimits(time.Hour)
 		limits.MaxWallClock = 200 * time.Millisecond
 		model := newStallBurstModel(4)
