@@ -116,12 +116,15 @@ func Fallback(r *Router, chain ChainFunc, opts ...FallbackOption) types.ModelFun
 				lastErr   error
 				lastChunk types.ModelChunk
 			)
-			for _, m := range candidates {
+			for i, m := range candidates {
 				done, chunk, err := tryCandidate(ctx, chain(m), req, m, yield, r, &cfg, selfGated)
 				if done {
 					return
 				}
 				lastErr, lastChunk = err, chunk
+				if i+1 < len(candidates) {
+					countFailover(ctx, err, candidates[i+1].Profile().Name)
+				}
 			}
 			yield(lastChunk, lastErr)
 		}
@@ -176,6 +179,7 @@ func tryCandidate(
 		if !ok {
 			return false, types.ModelChunk{}, ErrAdmissionDenied
 		}
+		defer lease.Release()
 	}
 	// The probe's outcome is resolved exactly once: the gate settles an
 	// owned probe and reports it through the ledger; a plain chain settles
@@ -284,6 +288,51 @@ func served(ctx context.Context, r *Router, cfg *FallbackConfig, m types.Model, 
 	if cfg.Served != nil {
 		cfg.Served(m)
 	}
+}
+
+// metricModelFailover counts each hand-off to the next router candidate.
+const metricModelFailover = "gohan.model.failover"
+
+// countFailover records the hand-off from the failed candidate to target.
+// A run context without a telemetry sink emits nothing.
+func countFailover(ctx context.Context, err error, target string) {
+	tel := types.TelemetryFrom(ctx)
+	if tel == nil {
+		return
+	}
+	tel.Count(ctx, metricModelFailover, 1,
+		types.Attr{Key: "class", Value: failoverClass(err)},
+		types.Attr{Key: "target", Value: target},
+	)
+}
+
+// failoverClass names the failure class that moved the call to the next
+// candidate: the model error class, an admission refusal, or unknown.
+func failoverClass(err error) string {
+	if me, ok := errors.AsType[*types.ModelError](err); ok {
+		switch me.Class {
+		case types.ClassRateLimited:
+			return "rate_limited"
+		case types.ClassTransient:
+			return "transient"
+		case types.ClassContextOverflow:
+			return "context_overflow"
+		case types.ClassContentPolicy:
+			return "content_policy"
+		case types.ClassDeprecated:
+			return "deprecated"
+		case types.ClassAuth:
+			return "auth"
+		case types.ClassPermanent:
+			return "permanent"
+		case types.ClassVersionDrift:
+			return "version_drift"
+		}
+	}
+	if admissionRefusal(err) {
+		return "admission"
+	}
+	return "unknown"
 }
 
 // failoverEligible is the package's one failover class table, consulted by

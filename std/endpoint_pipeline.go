@@ -188,6 +188,7 @@ func (g admissionGate) probeAndStream(ctx context.Context, req types.ModelReques
 			yield(types.ModelChunk{}, route.ErrAdmissionDenied)
 			return
 		}
+		defer lease.Release()
 		cell, _ := route.ProbeLedgerFrom(ctx)
 		settle = func(stopped bool, streamErr error) {
 			switch {

@@ -349,3 +349,91 @@ func names(models []types.Model) []string {
 	}
 	return out
 }
+
+type failoverCount struct {
+	name  string
+	n     int64
+	attrs map[string]any
+}
+
+type failoverSink struct {
+	counts []failoverCount
+}
+
+func (s *failoverSink) StartSpan(ctx context.Context, _ string, _ ...types.Attr) (context.Context, func(...types.Attr)) {
+	return ctx, func(...types.Attr) {}
+}
+
+func (s *failoverSink) Count(_ context.Context, name string, n int64, attrs ...types.Attr) {
+	rec := failoverCount{name: name, n: n, attrs: make(map[string]any, len(attrs))}
+	for _, a := range attrs {
+		rec.attrs[a.Key] = a.Value
+	}
+	s.counts = append(s.counts, rec)
+}
+
+func (s *failoverSink) Record(context.Context, string, float64, ...types.Attr) {}
+
+func TestEndpointFailoverMetric(t *testing.T) {
+	t.Run("rate-limited-handoff", func(t *testing.T) {
+		primary := newFakeModel("primary", types.Interactive,
+			[]streamItem{{err: rateLimitedErr("primary")}},
+		)
+		secondary := newFakeModel("secondary", types.Interactive, okStream("ok"))
+		r, err := NewRouter([]types.Model{primary, secondary})
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		sink := &failoverSink{}
+		ctx := types.WithTelemetry(context.Background(), sink)
+		for _, streamErr := range Fallback(r, func(m types.Model) types.ModelFunc { return m.Generate })(ctx, types.ModelRequest{}) {
+			if streamErr != nil {
+				t.Fatalf("failover call: %v", streamErr)
+			}
+		}
+		if len(sink.counts) != 1 {
+			t.Fatalf("counts = %+v, want one failover metric", sink.counts)
+		}
+		got := sink.counts[0]
+		if got.name != "gohan.model.failover" || got.n != 1 {
+			t.Fatalf("metric = %+v, want one gohan.model.failover", got)
+		}
+		if got.attrs["class"] != "rate_limited" || got.attrs["target"] != "secondary" {
+			t.Fatalf("attrs = %v, want class=rate_limited target=secondary", got.attrs)
+		}
+	})
+}
+
+func TestEndpointFallbackLeaseReleasedOnPanic(t *testing.T) {
+	t.Run("half-open-probe-released", func(t *testing.T) {
+		primary := newFakeModel("primary", types.Interactive)
+		secondary := newFakeModel("secondary", types.Interactive)
+		breaker := NewBreaker(WithOpenThreshold(1), WithWindow(0), WithHalfOpenDelay(0))
+		r, err := NewRouter([]types.Model{primary, secondary}, WithBreaker("primary", breaker))
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		breaker.Record(transientErr("primary"))
+		chain := func(types.Model) types.ModelFunc {
+			return func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+				return func(func(types.ModelChunk, error) bool) {
+					panic("provider panic")
+				}
+			}
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("provider panic did not propagate")
+				}
+			}()
+			for range Fallback(r, chain)(context.Background(), types.ModelRequest{}) {
+			}
+		}()
+		lease, ok := breaker.Admit()
+		if !ok {
+			t.Fatal("half-open probe leaked after panic")
+		}
+		lease.Release()
+	})
+}

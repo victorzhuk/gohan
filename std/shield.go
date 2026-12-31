@@ -26,10 +26,13 @@ func Shield(lookup SpecLookup) chains.ToolMiddleware {
 			}
 			shielded := context.WithoutCancel(ctx)
 			res, err := next(shielded, call)
-			if ctx.Err() != nil {
-				return res, context.Canceled
+			if err != nil {
+				return res, err
 			}
-			return res, err
+			if ctx.Err() != nil {
+				return res, context.Cause(ctx)
+			}
+			return res, nil
 		}
 	}
 }

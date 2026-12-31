@@ -256,6 +256,43 @@ func stackSpyTerminal(t *testing.T, tr *pipelineTrace) chains.AttemptTerminalBui
 	}
 }
 
+// TestEndpointLeaseReleasedOnPanic proves the admission gate releases an
+// owned half-open probe when the provider panics.
+func TestEndpointLeaseReleasedOnPanic(t *testing.T) {
+	t.Run("half-open-probe-released", func(t *testing.T) {
+		breaker := route.NewBreaker(route.WithOpenThreshold(1), route.WithWindow(0), route.WithHalfOpenDelay(0))
+		boomed := newPricedModel("a", types.Pricing{}, map[string]pricedScript{
+			"a/1": func(context.Context, func(types.ModelChunk, error) bool) {
+				panic("provider panic")
+			},
+		})
+		r, err := route.NewRouter([]types.Model{boomed, capped("b", nil)}, route.WithBreaker("a", breaker))
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		breaker.Record(&types.ModelError{Class: types.ClassTransient, Provider: "a"})
+		mf := composeModelChain(ModelChain(r, WithHedgePolicy(hedge.HedgePolicy{Disabled: true})), func(context.Context, types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+			return func(yield func(types.ModelChunk, error) bool) {
+				yield(types.ModelChunk{}, errors.New("unexpected downstream"))
+			}
+		})
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("provider panic did not propagate")
+				}
+			}()
+			for range mf(context.Background(), types.ModelRequest{}) {
+			}
+		}()
+		lease, ok := breaker.Admit()
+		if !ok {
+			t.Fatal("half-open probe leaked after panic")
+		}
+		lease.Release()
+	})
+}
+
 // TestEndpointStandaloneCandidate proves the no-builder candidate serves
 // through its own model stream: the fallback moves a to b and every
 // candidate's terminal is bound to that candidate, never to the composed

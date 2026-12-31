@@ -143,13 +143,15 @@ func Journal(j stores.Journal, opts ...JournalOption) chains.ToolMiddleware {
 			args := json.RawMessage(call.Args)
 			fp := CanonicalFingerprint(call.Name, args)
 			pinned := false
-			if prior, err := j.ByFingerprint(ctx, session, fp); err == nil {
-				for _, e := range prior {
-					if e.State == stores.Reserved || e.Result.Outcome == types.Unknown {
-						key.CallID = e.Key
-						pinned = true
-						break
-					}
+			prior, err := j.ByFingerprint(ctx, session, fp)
+			if err != nil {
+				return types.ToolResult{}, fmt.Errorf("journal lookup: %w", err)
+			}
+			for _, e := range prior {
+				if e.State == stores.Reserved || e.Result.Outcome == types.Unknown {
+					key.CallID = e.Key
+					pinned = true
+					break
 				}
 			}
 			if !pinned {
@@ -157,19 +159,20 @@ func Journal(j stores.Journal, opts ...JournalOption) chains.ToolMiddleware {
 				// candidate pointer: rounding can collide unequal
 				// arguments, so the stored entry proves nothing until its
 				// complete arguments match the call exactly.
-				if prior, err := j.ByFingerprint(ctx, session, legacyFingerprint(call.Name, args)); err == nil {
-					for _, e := range prior {
-						if e.State != stores.Reserved && e.Result.Outcome != types.Unknown {
-							continue
-						}
-						if err := proveLegacyIntent(e.Args, args); err != nil {
-							// The refused intent must not run the effect.
-							return types.ToolResult{}, fmt.Errorf("journal intent %s: %w", call.Name, err)
-						}
-						key.CallID = e.Key
-						fp = e.Fingerprint
-						break
+				prior, err := j.ByFingerprint(ctx, session, legacyFingerprint(call.Name, args))
+				if err != nil {
+					return types.ToolResult{}, fmt.Errorf("journal lookup: %w", err)
+				}
+				for _, e := range prior {
+					if e.State != stores.Reserved && e.Result.Outcome != types.Unknown {
+						continue
 					}
+					if err := proveLegacyIntent(e.Args, args); err != nil {
+						continue
+					}
+					key.CallID = e.Key
+					fp = e.Fingerprint
+					break
 				}
 			}
 			entry, created, err := j.Reserve(ctx, key, call.Name, fp, args)
@@ -186,6 +189,17 @@ func Journal(j stores.Journal, opts ...JournalOption) chains.ToolMiddleware {
 			ctx = gohan.WithIdempotencyKey(ctx, entry.Key)
 			res, err := next(ctx, call)
 			if err != nil {
+				// A shielded SideEffect that finished before the caller
+				// disconnected still has a terminal result: record it
+				// without the cancelled context so the entry is not left
+				// open for Verify.
+				if callerCanceled(ctx, err) && (res.Outcome == types.Succeeded || res.Outcome == types.Failed) {
+					res.ID = entry.Key
+					if cerr := j.Complete(context.WithoutCancel(ctx), key, res); cerr != nil {
+						res.Outcome = types.Unknown
+					}
+					return res, err
+				}
 				// A dead run context and the control errors —
 				// cancellation, suspension, abort, handoff, limit
 				// termination, guard blocking — steer the run: the driver

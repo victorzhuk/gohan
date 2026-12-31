@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -26,6 +27,9 @@ type Verifier struct {
 // reports settled; a persistence failure leaves the entry Unknown and
 // reports the error, so the key stays in the uncertainty set.
 func (v *Verifier) Reconcile(ctx context.Context, tool string, args json.RawMessage, key types.CallKey, res types.ToolResult) (types.ToolResult, bool, error) {
+	if v.Journal == nil {
+		return res, false, errors.New("gohan: verify needs a journal")
+	}
 	if res.Outcome != types.Unknown || v.Specs == nil {
 		return res, false, nil
 	}
@@ -52,6 +56,9 @@ func (v *Verifier) Reconcile(ctx context.Context, tool string, args json.RawMess
 			return res, false, fmt.Errorf("complete verify: %w", err)
 		}
 	}
+	if outcome == types.Unknown {
+		return res, false, nil
+	}
 	verified := res
 	verified.Outcome = outcome
 	run, _ := gohan.RunInfoFrom(ctx)
@@ -60,9 +67,6 @@ func (v *Verifier) Reconcile(ctx context.Context, tool string, args json.RawMess
 		return res, false, fmt.Errorf("encode verify result: %w", err)
 	}
 	sum := sha256.Sum256(encoded)
-	if err := v.Journal.Complete(ctx, types.CallKey{SessionID: key.SessionID, CallID: res.ID}, verified); err != nil {
-		return res, false, fmt.Errorf("complete verified result: %w", err)
-	}
 	record := stores.AuditRecord{
 		Kind: stores.AuditToolOutcome, SessionID: key.SessionID, RunID: run.RunID,
 		RootRunID: run.RootRunID, Flow: run.Flow, Subject: run.Principal.Subject, Tenant: run.Principal.Tenant,
@@ -70,6 +74,9 @@ func (v *Verifier) Reconcile(ctx context.Context, tool string, args json.RawMess
 	}
 	if err := audit.Append(ctx, record); err != nil {
 		return res, false, fmt.Errorf("append verify audit: %w", err)
+	}
+	if err := v.Journal.Complete(ctx, types.CallKey{SessionID: key.SessionID, CallID: res.ID}, verified); err != nil {
+		return res, false, fmt.Errorf("complete verified result: %w", err)
 	}
 	return verified, true, nil
 }

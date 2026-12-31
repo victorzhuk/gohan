@@ -49,9 +49,9 @@ func TestUncertainty(t *testing.T) {
 
 	t.Run("stores.uncertainty-surfaced", func(t *testing.T) {
 		entries := []stores.Entry{
-			{Key: "c1", Result: types.ToolResult{Outcome: types.Unknown}},
-			{Key: "c2", Result: types.ToolResult{Outcome: types.Succeeded}},
-			{Key: "c3", Result: types.ToolResult{Outcome: types.Unknown}},
+			{Key: "c1", State: stores.Completed, Result: types.ToolResult{Outcome: types.Unknown}},
+			{Key: "c2", State: stores.Completed, Result: types.ToolResult{Outcome: types.Succeeded}},
+			{Key: "c3", State: stores.Completed, Result: types.ToolResult{Outcome: types.Unknown}},
 		}
 		keys := UncertainKeys("s1", entries)
 		want := []types.CallKey{{SessionID: "s1", CallID: "c1"}, {SessionID: "s1", CallID: "c3"}}
