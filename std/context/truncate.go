@@ -121,12 +121,13 @@ func (t Truncate) estimate(m types.Message, p types.ModelProfile) int {
 }
 
 // splitTurns groups messages into turns: one user message plus every
-// following non-user message. Assistant messages, their tool results and
-// system interjections travel together, so a turn is never split.
+// following non-user message. A RoleUser message carrying ToolResult blocks
+// stays with the turn holding its ToolUse, so tool pairs and system
+// interjections travel together and a turn is never split.
 func splitTurns(msgs []types.Message) [][]types.Message {
 	var turns [][]types.Message
 	for _, m := range msgs {
-		if m.Role == types.RoleUser || len(turns) == 0 {
+		if len(turns) == 0 || (m.Role == types.RoleUser && !carriesToolResult(m)) {
 			turns = append(turns, []types.Message{m})
 			continue
 		}
@@ -135,20 +136,38 @@ func splitTurns(msgs []types.Message) [][]types.Message {
 	return turns
 }
 
-// droppable reports whether a turn may leave the view. A ToolUse whose
-// result is not in the same turn is pending: the pair is covered together
-// or not at all.
+func carriesToolResult(m types.Message) bool {
+	for _, b := range m.Blocks {
+		if _, ok := b.(types.ToolResult); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// droppable reports whether a turn may leave the view. Its ToolUse and
+// ToolResult IDs must match exactly: a pending use, an unmatched result or a
+// mismatched pair stays with the history.
 func droppable(turn []types.Message) bool {
-	var uses, results int
+	uses := make(map[string]struct{})
+	results := make(map[string]struct{})
 	for _, m := range turn {
 		for _, b := range m.Blocks {
-			switch b.(type) {
+			switch v := b.(type) {
 			case types.ToolUse:
-				uses++
+				uses[v.ID] = struct{}{}
 			case types.ToolResult:
-				results++
+				results[v.ID] = struct{}{}
 			}
 		}
 	}
-	return uses == results
+	if len(uses) != len(results) {
+		return false
+	}
+	for id := range uses {
+		if _, ok := results[id]; !ok {
+			return false
+		}
+	}
+	return true
 }

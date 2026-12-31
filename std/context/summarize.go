@@ -77,8 +77,9 @@ func (s Summarize) Compact(ctx context.Context, h stores.History, p types.ModelP
 		if keep > len(newly) {
 			keep = len(newly)
 		}
-		retained = append([]types.Message(nil), newly[len(newly)-keep:]...)
-		forSource = newly[:len(newly)-keep]
+		cut := pairAlignedCut(newly, len(newly)-keep)
+		retained = append([]types.Message(nil), newly[cut:]...)
+		forSource = newly[:cut]
 	}
 	var blocks []types.Block
 	skipSource := s.policySource != nil && policy.KeepRecent > 0 && len(forSource) == 0
@@ -141,10 +142,10 @@ func uncoveredMessages(msgs []types.Message) ([]types.Message, []types.Block) {
 	for _, m := range msgs {
 		for _, b := range m.Blocks {
 			c, ok := b.(types.Compaction)
-			if !ok {
+			if !ok || c.Kind != types.CompactionText {
 				continue
 			}
-			if c.CoversUpTo > covered {
+			if c.CoversUpTo >= covered {
 				covered = c.CoversUpTo
 				prior = c.Summary
 			}
@@ -165,6 +166,48 @@ func uncoveredMessages(msgs []types.Message) ([]types.Message, []types.Block) {
 		newly = append(newly, m)
 	}
 	return newly, prior
+}
+
+// pairAlignedCut moves a KeepRecent cut left until no completed ToolUse and
+// its matching ToolResult sit on opposite sides of it.
+func pairAlignedCut(msgs []types.Message, cut int) int {
+	useAt := make(map[string]int)
+	resultAt := make(map[string]int)
+	for i, m := range msgs {
+		for _, b := range m.Blocks {
+			switch v := b.(type) {
+			case types.ToolUse:
+				if _, ok := useAt[v.ID]; !ok {
+					useAt[v.ID] = i
+				}
+			case types.ToolResult:
+				if _, ok := resultAt[v.ID]; !ok {
+					resultAt[v.ID] = i
+				}
+			}
+		}
+	}
+	for {
+		moved := false
+		for id, use := range useAt {
+			result, ok := resultAt[id]
+			if !ok {
+				continue
+			}
+			if (use < cut) == (result < cut) {
+				continue
+			}
+			if use < cut {
+				cut = use
+			} else {
+				cut = result
+			}
+			moved = true
+		}
+		if !moved {
+			return cut
+		}
+	}
 }
 
 // modelOrigin stamps the model origin onto the content blocks a source

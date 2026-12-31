@@ -130,14 +130,18 @@ func (c ClearToolResults) excluded() map[string]bool {
 	return ex
 }
 
-// clearBlocks never clears a result whose tool name is excluded; the tool
-// is found through the use with the matching ID.
+// clearBlocks never clears a result without a matching use or whose tool
+// name is excluded; the tool is found through the use with the matching ID.
 func clearBlocks(blocks []types.Block, nameByID map[string]string, retained map[string]bool, excluded map[string]bool) ([]types.Block, bool) {
 	out := blocks
 	replaced := false
 	for i, b := range out {
 		r, ok := b.(types.ToolResult)
-		if !ok || retained[r.ID] || excluded[nameByID[r.ID]] {
+		if !ok || retained[r.ID] {
+			continue
+		}
+		name, known := nameByID[r.ID]
+		if !known || excluded[name] {
 			continue
 		}
 		if !replaced {
