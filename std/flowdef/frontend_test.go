@@ -449,6 +449,16 @@ steps:
 `,
 			wantErr: "approval",
 		},
+		{
+			name:    "json mixed-case unknown key",
+			src:     `{"Name":"x","Steps":[],"Bogus":1}`,
+			wantErr: "Bogus",
+		},
+		{
+			name:    "json mixed-case approval unknown string",
+			src:     `{"Name":"x","Steps":[{"ID":"a","Kind":"call","Call":{"Kind":"tool","Name":"pay","Approval":"maybe"}}]}`,
+			wantErr: "Approval",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -583,11 +593,11 @@ steps:
 	}
 }
 
-func nestedStepsJSON(depth int) []byte {
+func nestedStepsJSONWithKeys(depth int, stepsKey, doKey string) []byte {
 	var b strings.Builder
-	b.WriteString(`{"name":"deep","steps":[`)
+	b.WriteString(`{"name":"deep","` + stepsKey + `":[`)
 	for range depth {
-		b.WriteString(`{"id":"s","kind":"do","do":[`)
+		b.WriteString(`{"id":"s","kind":"do","` + doKey + `":[`)
 	}
 	b.WriteString(`{"id":"leaf","kind":"wait","wait":{"duration":1}}`)
 	for range depth {
@@ -597,6 +607,10 @@ func nestedStepsJSON(depth int) []byte {
 	return []byte(b.String())
 }
 
+func nestedStepsJSON(depth int) []byte {
+	return nestedStepsJSONWithKeys(depth, "steps", "do")
+}
+
 func TestParseApprovalDepthCap(t *testing.T) {
 	if _, err := New().Parse(nestedStepsJSON(64)); err != nil {
 		t.Fatalf("Parse() at depth 64 error = %v", err)
@@ -604,5 +618,212 @@ func TestParseApprovalDepthCap(t *testing.T) {
 	_, err := New().Parse(nestedStepsJSON(65))
 	if !errors.Is(err, ErrDefinitionTooComplex) {
 		t.Fatalf("Parse() at depth 65 error = %v, want ErrDefinitionTooComplex", err)
+	}
+}
+
+func TestParseApprovalDepthCapMixedCase(t *testing.T) {
+	cases := []struct {
+		name     string
+		stepsKey string
+		doKey    string
+	}{
+		{name: "Steps and Do", stepsKey: "Steps", doKey: "Do"},
+		{name: "steps and DO", stepsKey: "steps", doKey: "DO"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New().Parse(nestedStepsJSONWithKeys(64, tc.stepsKey, tc.doKey)); err != nil {
+				t.Fatalf("Parse() at depth 64 error = %v", err)
+			}
+			_, err := New().Parse(nestedStepsJSONWithKeys(65, tc.stepsKey, tc.doKey))
+			if !errors.Is(err, ErrDefinitionTooComplex) {
+				t.Fatalf("Parse() at depth 65 error = %v, want ErrDefinitionTooComplex", err)
+			}
+		})
+	}
+}
+
+func TestParseMixedCaseApproval(t *testing.T) {
+	const src = `{
+		"Name": "mixed",
+		"Steps": [
+			{
+				"ID": "top",
+				"Kind": "call",
+				"Call": {
+					"Kind": "tool",
+					"Name": "pay",
+					"Approval": "required",
+					"In": {
+						"Name": "PayIn",
+						"Doc": {
+							"Call": {"Approval": "required"}
+						}
+					}
+				}
+			},
+			{
+				"ID": "block",
+				"Kind": "do",
+				"Do": [
+					{
+						"ID": "loop",
+						"Kind": "for",
+						"For": {
+							"Max": 1,
+							"Body": [
+								{"ID": "in-for", "Kind": "call", "Call": {"Kind": "tool", "Name": "a", "Approval": "optional"}}
+							]
+						}
+					},
+					{
+						"ID": "fan",
+						"Kind": "fork",
+						"Fork": {
+							"Parallelism": 1,
+							"Body": [
+								{"ID": "in-fork", "Kind": "call", "Call": {"Kind": "tool", "Name": "b", "Approval": "required"}}
+							]
+						}
+					},
+					{
+						"ID": "route",
+						"Kind": "switch",
+						"Switch": {
+							"Expr": "x",
+							"Cases": [
+								{
+									"Match": "a",
+									"Body": [
+										{"ID": "in-case", "Kind": "call", "Call": {"Kind": "tool", "Name": "c", "Approval": "optional"}}
+									]
+								}
+							]
+						}
+					},
+					{
+						"ID": "guard",
+						"Kind": "try",
+						"Try": {
+							"Body": [
+								{"ID": "in-try", "Kind": "call", "Call": {"Kind": "tool", "Name": "d", "Approval": "required"}}
+							],
+							"Catch": [
+								{"ID": "in-catch", "Kind": "call", "Call": {"Kind": "tool", "Name": "e", "Approval": "optional"}}
+							]
+						}
+					}
+				]
+			}
+		]
+	}`
+	def, err := New().Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	approvalOf := func(step model.Step) bool {
+		t.Helper()
+		if step.Call == nil {
+			t.Fatalf("step %q has no call payload", step.ID)
+		}
+		return step.Call.Approval
+	}
+	if len(def.Steps) != 2 {
+		t.Fatalf("steps = %d, want 2", len(def.Steps))
+	}
+	if !approvalOf(def.Steps[0]) {
+		t.Fatal("top call approval = false, want true")
+	}
+	do := def.Steps[1].Do
+	if len(do) != 4 {
+		t.Fatalf("nested steps = %d, want 4", len(do))
+	}
+	if approvalOf(do[0].For.Body[0]) {
+		t.Fatal("for body approval = true, want false")
+	}
+	if !approvalOf(do[1].Fork.Body[0]) {
+		t.Fatal("fork body approval = false, want true")
+	}
+	if approvalOf(do[2].Switch.Cases[0].Body[0]) {
+		t.Fatal("switch case approval = true, want false")
+	}
+	if !approvalOf(do[3].Try.Body[0]) {
+		t.Fatal("try body approval = false, want true")
+	}
+	if approvalOf(do[3].Try.Catch[0]) {
+		t.Fatal("try catch approval = true, want false")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(def.Steps[0].Call.In.Doc, &doc); err != nil {
+		t.Fatalf("decode doc: %v", err)
+	}
+	call, ok := doc["Call"].(map[string]any)
+	if !ok || call["Approval"] != "required" {
+		t.Fatalf("doc call approval = %v, want untouched string", doc["Call"])
+	}
+}
+
+func TestParseMixedCaseApprovalYAML(t *testing.T) {
+	const src = `name: mixed
+Steps:
+  - id: ask
+    kind: call
+    Call:
+      kind: tool
+      name: pay
+      Approval: required
+      in:
+        name: PayIn
+        doc:
+          Call:
+            Approval: required
+  - id: nested
+    kind: do
+    Do:
+      - id: inner
+        kind: call
+        Call:
+          kind: flow
+          name: child
+          Approval: optional
+`
+	def, err := New().Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if !def.Steps[0].Call.Approval {
+		t.Fatal("top call approval = false, want true")
+	}
+	if def.Steps[1].Do[0].Call.Approval {
+		t.Fatal("nested call approval = true, want false")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(def.Steps[0].Call.In.Doc, &doc); err != nil {
+		t.Fatalf("decode doc: %v", err)
+	}
+	call, ok := doc["Call"].(map[string]any)
+	if !ok || call["Approval"] != "required" {
+		t.Fatalf("doc call approval = %v, want untouched string", doc["Call"])
+	}
+}
+
+func TestParseApprovalWalkIgnoresArgs(t *testing.T) {
+	deep := nestedStepsJSONWithKeys(100, "Steps", "Do")
+	src := `{"Name":"x","Steps":[{"ID":"a","Kind":"call","Call":{"Kind":"tool","Name":"pay","In":{"Name":"PayIn","Doc":{"Call":{"Approval":"required"},"Nested":` + string(deep) + `}}}}]}`
+	def, err := New().Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(def.Steps[0].Call.In.Doc, &doc); err != nil {
+		t.Fatalf("decode doc: %v", err)
+	}
+	call, ok := doc["Call"].(map[string]any)
+	if !ok || call["Approval"] != "required" {
+		t.Fatalf("doc call approval = %v, want untouched string", doc["Call"])
+	}
+	nested, ok := doc["Nested"].(map[string]any)
+	if !ok || nested["name"] != "deep" {
+		t.Fatalf("doc nested = %v, want nested definition", doc["Nested"])
 	}
 }

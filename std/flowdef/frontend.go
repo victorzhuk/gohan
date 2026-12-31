@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	model "github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/std/internal/yamlmini"
@@ -153,7 +154,24 @@ func normalizeApproval(root any) error {
 	if !ok {
 		return nil
 	}
-	return normalizeSteps(def["steps"], 0)
+	for _, steps := range fieldValues(def, "steps") {
+		if err := normalizeSteps(steps, 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fieldValues returns every value under a key that encoding/json would match
+// to the field name by case folding.
+func fieldValues(m map[string]any, name string) []any {
+	var values []any
+	for key, value := range m {
+		if strings.EqualFold(key, name) {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 func normalizeSteps(v any, depth int) error {
@@ -169,12 +187,21 @@ func normalizeSteps(v any, depth int) error {
 		if !ok {
 			continue
 		}
-		if call, ok := step["call"].(map[string]any); ok {
-			switch call["approval"] {
-			case "required":
-				call["approval"] = true
-			case "optional":
-				call["approval"] = false
+		for _, call := range fieldValues(step, "call") {
+			callMap, ok := call.(map[string]any)
+			if !ok {
+				continue
+			}
+			for key, value := range callMap {
+				if !strings.EqualFold(key, "approval") {
+					continue
+				}
+				switch value {
+				case "required":
+					callMap[key] = true
+				case "optional":
+					callMap[key] = false
+				}
 			}
 		}
 		if err := normalizeChildren(step, depth+1); err != nil {
@@ -185,39 +212,63 @@ func normalizeSteps(v any, depth int) error {
 }
 
 func normalizeChildren(step map[string]any, depth int) error {
-	if do, ok := step["do"]; ok {
+	for _, do := range fieldValues(step, "do") {
 		if err := normalizeSteps(do, depth); err != nil {
 			return err
 		}
 	}
-	if f, ok := step["for"].(map[string]any); ok {
-		if err := normalizeSteps(f["body"], depth); err != nil {
-			return err
+	for _, name := range []string{"for", "fork"} {
+		for _, raw := range fieldValues(step, name) {
+			container, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if err := normalizeBody(container, depth); err != nil {
+				return err
+			}
 		}
 	}
-	if f, ok := step["fork"].(map[string]any); ok {
-		if err := normalizeSteps(f["body"], depth); err != nil {
-			return err
+	for _, raw := range fieldValues(step, "switch") {
+		sw, ok := raw.(map[string]any)
+		if !ok {
+			continue
 		}
-	}
-	if sw, ok := step["switch"].(map[string]any); ok {
-		if cases, ok := sw["cases"].([]any); ok {
+		for _, rawCases := range fieldValues(sw, "cases") {
+			cases, ok := rawCases.([]any)
+			if !ok {
+				continue
+			}
 			for _, item := range cases {
 				c, ok := item.(map[string]any)
 				if !ok {
 					continue
 				}
-				if err := normalizeSteps(c["body"], depth); err != nil {
+				if err := normalizeBody(c, depth); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	if tr, ok := step["try"].(map[string]any); ok {
-		if err := normalizeSteps(tr["body"], depth); err != nil {
+	for _, raw := range fieldValues(step, "try") {
+		tr, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if err := normalizeBody(tr, depth); err != nil {
 			return err
 		}
-		if err := normalizeSteps(tr["catch"], depth); err != nil {
+		for _, catch := range fieldValues(tr, "catch") {
+			if err := normalizeSteps(catch, depth); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeBody(container map[string]any, depth int) error {
+	for _, body := range fieldValues(container, "body") {
+		if err := normalizeSteps(body, depth); err != nil {
 			return err
 		}
 	}
