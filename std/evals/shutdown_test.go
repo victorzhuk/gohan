@@ -25,12 +25,13 @@ type blockingSink struct {
 	mu       sync.Mutex
 	attempts []*sinkAttempt
 	entered  chan struct{}
+	added    chan struct{}
 	once     sync.Once
 	release  chan struct{}
 }
 
 func newBlockingSink() *blockingSink {
-	return &blockingSink{entered: make(chan struct{}), release: make(chan struct{})}
+	return &blockingSink{entered: make(chan struct{}), added: make(chan struct{}, 1), release: make(chan struct{})}
 }
 
 func (s *blockingSink) Ingest(ctx context.Context, dest string, recs []types.ExportRecord) error {
@@ -38,6 +39,10 @@ func (s *blockingSink) Ingest(ctx context.Context, dest string, recs []types.Exp
 	s.mu.Lock()
 	s.attempts = append(s.attempts, a)
 	s.mu.Unlock()
+	select {
+	case s.added <- struct{}{}:
+	default:
+	}
 	s.once.Do(func() { close(s.entered) })
 	<-s.release
 	close(a.returned)
@@ -59,6 +64,22 @@ func (s *blockingSink) snapshot() []*sinkAttempt {
 }
 
 func (s *blockingSink) open() { close(s.release) }
+
+// waitAttempts waits until at least want ingest attempts are observable.
+func (s *blockingSink) waitAttempts(t *testing.T, want int) []*sinkAttempt {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		if attempts := s.snapshot(); len(attempts) >= want {
+			return attempts
+		}
+		select {
+		case <-s.added:
+		case <-deadline:
+			t.Fatalf("%d ingest attempts observed; want %d", len(s.snapshot()), want)
+		}
+	}
+}
 
 // gatingScoreModel answers its first call with the score at once and
 // blocks every later call on gate, honouring the call context. It reports
@@ -104,7 +125,7 @@ func TestOnlineShutdown(t *testing.T) {
 		m := &fixedModel{version: "judge-v1", delta: "0.8"}
 		judge := NewJudge(types.EvalQuality, m, "judge-v1",
 			Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(sink, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(sink, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -171,7 +192,7 @@ func TestOnlineShutdown(t *testing.T) {
 				m := &gatingScoreModel{score: "0.8", gate: make(chan struct{}), blocked: make(chan struct{})}
 				judge := NewJudge(types.EvalQuality, m, "judge-v1",
 					Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))
-				eng, err := NewOnline(1, []Judge{judge}, WithSink(sink, "dest-eval"),
+				eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(sink, "dest-eval"),
 					WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 				if err != nil {
 					t.Fatalf("NewOnline: %v", err)
@@ -213,7 +234,7 @@ func TestOnlineShutdown(t *testing.T) {
 				}
 
 				rates := eng.Rates()
-				attempts := sink.snapshot()
+				attempts := sink.waitAttempts(t, tc.wantAttempts)
 				if len(attempts) != tc.wantAttempts {
 					t.Fatalf("%d ingest attempts; want %d", len(attempts), tc.wantAttempts)
 				}

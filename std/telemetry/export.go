@@ -154,14 +154,15 @@ func NewPipeline(dests []types.ExportDestination, opts ...ExportOption) (*Pipeli
 			return nil, fmt.Errorf("gohan/telemetry: destination %q: %w", name, types.ErrIncompatibleReplay)
 		}
 		d := &destState{
-			dest:    dest,
-			name:    name,
-			caps:    caps,
-			limits:  cfg.limits,
-			dimVals: make(map[string]map[string]struct{}),
-			series:  make(map[string]struct{}),
-			queue:   make(chan types.ExportRecord, cfg.limits.MaxQueueDepth),
-			done:    make(chan struct{}),
+			dest:        dest,
+			name:        name,
+			caps:        caps,
+			limits:      cfg.limits,
+			dimVals:     make(map[string]map[string]struct{}),
+			series:      make(map[string]struct{}),
+			instruments: make(map[string]struct{}),
+			queue:       make(chan types.ExportRecord, cfg.limits.MaxQueueDepth),
+			done:        make(chan struct{}),
 		}
 		d.cond = sync.NewCond(&d.mu)
 		p.dests[name] = d
@@ -194,8 +195,9 @@ type destState struct {
 	drainCx   context.Context
 	lastErr   error
 
-	dimVals map[string]map[string]struct{}
-	series  map[string]struct{}
+	dimVals     map[string]map[string]struct{}
+	series      map[string]struct{}
+	instruments map[string]struct{}
 
 	done chan struct{}
 }
@@ -325,6 +327,10 @@ func admitRecord(ctx context.Context, rec *types.ExportRecord, content ContentMa
 					a.Value = hashAttr(a.Value)
 				case ContentRedacted:
 					a.Value = "[redacted]"
+				case ContentFull:
+				default:
+					keys = append(keys, a.Key)
+					continue
 				}
 			}
 			out = append(out, a)
@@ -340,6 +346,24 @@ func admitRecord(ctx context.Context, rec *types.ExportRecord, content ContentMa
 		dims, keys := apply(rec.Metric.Dimensions)
 		dropped = append(dropped, keys...)
 		rec.Metric.Dimensions = dropForbiddenDimensions(redactAttrs(ctx, dims, redactor, policy, diag))
+	}
+	if rec.Eval != nil && redactor != nil && len(rec.Eval.Results) > 0 {
+		eval := *rec.Eval
+		results := make([]types.EvalDimensionResult, len(eval.Results))
+		copy(results, eval.Results)
+		for i := range results {
+			if results[i].Reason == "" {
+				continue
+			}
+			reason, ok := redactText(ctx, "reason", results[i].Reason, redactor, policy, diag)
+			if !ok {
+				results[i].Reason = ""
+				continue
+			}
+			results[i].Reason = reason
+		}
+		eval.Results = results
+		rec.Eval = &eval
 	}
 	return dropped
 }
@@ -359,23 +383,31 @@ func redactAttrs(ctx context.Context, attrs []types.Attr, redactor types.Redacto
 			out = append(out, a)
 			continue
 		}
-		blocks, _, err := redactor.Redact(ctx, []types.Block{types.Text{Text: v}}, policy)
-		var t types.Text
-		var isText bool
-		if len(blocks) > 0 {
-			t, isText = blocks[0].(types.Text)
-		}
-		if err != nil || len(blocks) == 0 || !isText {
-			if err == nil {
-				err = errors.New("gohan/telemetry: redaction returned no usable result")
-			}
-			diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: a.Key, Err: err})
+		redacted, ok := redactText(ctx, a.Key, v, redactor, policy, diag)
+		if !ok {
 			continue
 		}
-		a.Value = t.Text
+		a.Value = redacted
 		out = append(out, a)
 	}
 	return out
+}
+
+func redactText(ctx context.Context, name, text string, redactor types.Redactor, policy types.RedactionPolicy, diag types.Diagnostics) (string, bool) {
+	blocks, _, err := redactor.Redact(ctx, []types.Block{types.Text{Text: text}}, policy)
+	var t types.Text
+	var isText bool
+	if len(blocks) > 0 {
+		t, isText = blocks[0].(types.Text)
+	}
+	if err != nil || len(blocks) == 0 || !isText {
+		if err == nil {
+			err = errors.New("gohan/telemetry: redaction returned no usable result")
+		}
+		diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagAdmissionRejected, Name: name, Err: err})
+		return "", false
+	}
+	return t.Text, true
 }
 
 func dropForbiddenDimensions(attrs []types.Attr) []types.Attr {
@@ -394,9 +426,14 @@ func dropForbiddenDimensions(attrs []types.Attr) []types.Attr {
 func (d *destState) reserve(recs []types.ExportRecord) error {
 	dimNew := map[string]map[string]struct{}{}
 	seriesNew := map[string]struct{}{}
+	instrumentsNew := map[string]struct{}{}
 	for _, rec := range recs {
 		if rec.Metric == nil {
 			continue
+		}
+		name := rec.Metric.Instrument.Name
+		if _, ok := d.instruments[name]; !ok {
+			instrumentsNew[name] = struct{}{}
 		}
 		for _, a := range rec.Metric.Dimensions {
 			seen := d.dimVals[a.Key]
@@ -426,6 +463,9 @@ func (d *destState) reserve(recs []types.ExportRecord) error {
 	if len(d.series)+len(seriesNew) > d.limits.MaxSeries {
 		return fmt.Errorf("gohan/telemetry: destination %q: %w", d.name, types.ErrSeriesLimit)
 	}
+	if len(d.instruments)+len(instrumentsNew) > d.limits.MaxInstruments {
+		return fmt.Errorf("gohan/telemetry: destination %q: %w", d.name, types.ErrInstrumentLimit)
+	}
 	if d.queued+d.inflight+len(d.backlog)+len(recs) > d.limits.MaxQueueDepth {
 		return fmt.Errorf("gohan/telemetry: destination %q: %w", d.name, types.ErrExportQueueFull)
 	}
@@ -440,6 +480,9 @@ func (d *destState) reserve(recs []types.ExportRecord) error {
 	}
 	for key := range seriesNew {
 		d.series[key] = struct{}{}
+	}
+	for name := range instrumentsNew {
+		d.instruments[name] = struct{}{}
 	}
 	return nil
 }
@@ -540,21 +583,20 @@ func (d *destState) work(p *Pipeline) {
 // collect takes the backlog plus everything queued into one attempt batch.
 func (d *destState) collect() []types.ExportRecord {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	batch := d.backlog
 	d.backlog = nil
-	take := d.queued
-	d.inflight = len(batch) + take
-	d.mu.Unlock()
-	for range take {
+drain:
+	for d.queued > 0 {
 		select {
 		case rec := <-d.queue:
-			d.mu.Lock()
-			d.queued--
-			d.mu.Unlock()
 			batch = append(batch, rec)
+			d.queued--
 		default:
+			break drain
 		}
 	}
+	d.inflight = len(batch)
 	return batch
 }
 
@@ -607,6 +649,9 @@ func (d *destState) drainWithin(ctx context.Context) int64 {
 		d.cond.Wait()
 	}
 	unresolved := int64(len(d.backlog) + d.queued)
+	if !d.drainDone {
+		unresolved += int64(d.inflight)
+	}
 	d.drainCx = nil
 	d.mu.Unlock()
 	return unresolved

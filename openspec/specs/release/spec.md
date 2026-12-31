@@ -53,13 +53,13 @@ func (m ReleaseManifest) ID() string
 ### `evals` module
 
 - **Datasets**: cases are `{Input|InputRaw, Expected|ExpectedRaw?, Meta?, Tags}` — `input` and `expected` accept a JSON string, decoding into the string fields, or any other JSON value, decoding into the raw fields — in array files or JSONL files (one case per non-empty line) with a SHA-256 recorded in the suite; a suite fails if a dataset hash changes without the recorded hash being updated. Recommended composition is documentation, not enforced.
-- **Delta gating**: `evals.Gate{Baseline, HardBlock: -0.05, Review: -0.02}`; a candidate score below `Baseline+HardBlock` fails, between `HardBlock` and `Review` returns `NeedsReview`, above passes. Absolute thresholds remain available (`MinScore`).
+- **Delta gating**: `evals.Gate{Baseline, HardBlock: -0.05, Review: -0.02}`; a candidate score below `Baseline+HardBlock` fails, between `HardBlock` and `Review` returns `NeedsReview`, above passes. Absolute thresholds remain available (`MinScore`). A `NaN` score or comparison fails the gate.
 - **Judges**: `Decider`s at temperature 0 with pinned `Version`; `evals.Judge{Repeat: 3}` takes the median and flags cases whose spread exceeds `0.10` as `Unstable`; judge fingerprint (profile version + instruction hash) is recorded in the report.
-- **Shadow runner**: `evals.Shadow(champion, challenger Flow, inputs)` runs both — from recorded inputs (cassettes) or live, with the challenger in `Shadow` mode — and reports pairwise per input (score delta, tool-sequence diff, cost, latency), never aggregate-only.
+- **Shadow runner**: `evals.Shadow(champion, challenger Flow, inputs)` runs both — from recorded inputs (cassettes) or live, with the challenger in `Shadow` mode — and reports pairwise per input (score delta, tool-sequence diff, cost, latency), never aggregate-only. Each error-free side supplies completion evidence to the scorers. Cancellation stops scoring and returns the context error.
 - **Import**: `evals.Import(ctx, h stores.History, opts ...ImportOption) ([]Case, error)` turns a recorded session into replayable cases through the `Redactor` (`EraseSubject` policy), preserving the tool sequence as a trajectory assertion. A production import without a redactor fails with `ErrImportRedactorRequired`.
 - **Import from feedback**: `evals.FromFeedback(store stores.FeedbackStore, sessionID, name string)` reads `store.Feedback(ctx, sessionID)` and selects the entry named `name`; its redacted `Correction` becomes the expected output and `Case.Tags` records `feedback:<name>` as provenance. `evals.Online` may weight sampling by feedback (`Rate` per score value); that selection bias is declared in the report.
 - **Operator turns**: `evals.IncludeOperator()` admits `types.OriginOperator` turns into an import. Without it, no operator turn becomes an expected output and the trajectory assertion ends at the last model turn before the handoff.
-- **Online**: `evals.Online{Rate, Window, Judges}` is a `Done` hook that samples finished primary runs, runs judges asynchronously outside the request path, and emits `gohan.eval.score{flow, variant, judge}` and `gohan.eval.unstable`.
+- **Online**: `evals.Online{Rate, Window, Judges}` is a `Done` hook that samples finished primary runs, runs judges asynchronously outside the request path, and emits `gohan.eval.score{flow, variant, judge}` and `gohan.eval.unstable`. The job run identity reaches the evidence redactor. Window rollover resets `Rates.Unknown` without releasing still-live jobs from admission limits. Lazy `Evaluate` enforces the same calibration gate as `Start`.
 - Reports carry `ReleaseID`, `Variant`, dataset hash and judge fingerprint.
 
 Metrics: `gohan.eval.score`, `gohan.eval.unstable`, `gohan.shadow.runs`, `gohan.shadow.suppressed{tool}`; all `gohan.*` metrics gain `release` and `variant` attributes.
@@ -398,3 +398,22 @@ ID: `release.cases-jsonl-line-error`
 - **THEN** loading stops with `CaseLineError` naming the path and line 3 counted over physical lines, returning zero cases with the error and no case run
 - **AND** the decode cause stays reachable by unwrapping `CaseLineError.Err`
 - **AND** a file with no case lines yields zero cases, which the run refuses before any case executes
+
+### Requirement: Online evaluation redaction identity, window rollover, and calibration bounds
+
+`Online` workers MUST attach `RunInfo` to each job context before redacting evidence, track live in-flight jobs separately from per-window `Rates.Unknown` so window rollover cannot drive `Unknown` negative, count synchronous `Ingest` errors as unresolved, and enforce the calibration policy documented in ADR-0255. `calibration` MUST accept exact `mae == MaxClassError` (including `0.0`) and reject `NaN`. `Gate.Decide` MUST fail closed on `NaN`.
+
+#### Scenario: Online worker redacts with shipped Redactor
+ID: `release.online-eval-redaction-identity`
+- **WHEN** `Online` runs an evaluation job wired with `std/redact.Redactor`
+- **THEN** evidence redaction receives `RunInfo` and succeeds without `ErrMissingIdentity`
+
+#### Scenario: Window rollover keeps Unknown non-negative
+ID: `release.online-window-roll-unknown-safe`
+- **WHEN** an online evaluation window rolls while prior-window jobs remain in flight and later complete
+- **THEN** `Rates().Unknown` never becomes negative and budget overshoot protection stays active
+
+#### Scenario: Calibration accepts exact boundary and zero error
+ID: `release.calibration-exact-boundary`
+- **WHEN** a judge achieves `mae == MaxClassError` (including `mae == 0.0` against `0.0`)
+- **THEN** calibration accepts the judge while rejecting `NaN`

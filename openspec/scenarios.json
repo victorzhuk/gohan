@@ -1,4 +1,49 @@
 {
+  "release.online-eval-redaction-identity": {
+    "capability": "release",
+    "origin": "ADR-0255",
+    "title": "Online worker redacts with shipped Redactor"
+  },
+  "release.online-window-roll-unknown-safe": {
+    "capability": "release",
+    "origin": "ADR-0255",
+    "title": "Window rollover keeps Unknown non-negative"
+  },
+  "release.calibration-exact-boundary": {
+    "capability": "release",
+    "origin": "ADR-0255",
+    "title": "Calibration accepts exact boundary and zero error"
+  },
+  "telemetry.spool-rollback-safe": {
+    "capability": "telemetry",
+    "origin": "ADR-0255",
+    "title": "Rollback and partial write leave segment valid"
+  },
+  "telemetry.spool-bounds-body-len": {
+    "capability": "telemetry",
+    "origin": "ADR-0255",
+    "title": "Corrupt huge body length fails recovery without OOM"
+  },
+  "telemetry.spool-no-deadlock-erasure": {
+    "capability": "telemetry",
+    "origin": "ADR-0255",
+    "title": "Concurrent erasure and append do not deadlock"
+  },
+  "telemetry.spool-erasure-complete": {
+    "capability": "telemetry",
+    "origin": "ADR-0255",
+    "title": "Spool erasure removes parked IDs and acked eval records"
+  },
+  "telemetry.export-unresolved-includes-inflight": {
+    "capability": "telemetry",
+    "origin": "ADR-0255",
+    "title": "Pipeline counts in-flight exports on shutdown timeout"
+  },
+  "telemetry.eval-reason-redacted-before-export": {
+    "capability": "telemetry",
+    "origin": "ADR-0255",
+    "title": "Eval reasons are redacted before export"
+  },
   "limits.recovery-keeps-live-progress": {
     "capability": "limits",
     "origin": "ADR-0254",

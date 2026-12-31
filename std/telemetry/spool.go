@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -72,9 +73,10 @@ func WithSpoolAdmissionDepth(n int) SpoolOption {
 }
 
 const (
-	spoolHeaderSize  = 20
-	spoolSegmentGlob = "seg-*"
-	spoolStateFile   = "state.json"
+	spoolHeaderSize    = 20
+	maxSpoolFrameBytes = 64 << 20
+	spoolSegmentGlob   = "seg-*"
+	spoolStateFile     = "state.json"
 )
 
 // spoolInventory lists every stream directory under the spool root: the
@@ -243,9 +245,12 @@ func OpenSpool(dir string, dests []types.ExportDestination, cfg SpoolConfig, opt
 		return nil, err
 	}
 	if hasTombstone {
-		if _, err := s.compactErasure(context.Background(), rule); err != nil {
+		s.walMu.Lock()
+		_, cerr := s.compactErasure(context.Background(), rule)
+		s.walMu.Unlock()
+		if cerr != nil {
 			_ = lock.Close()
-			return nil, fmt.Errorf("gohan/telemetry: open spool %s: complete interrupted erasure: %w", dir, err)
+			return nil, fmt.Errorf("gohan/telemetry: open spool %s: complete interrupted erasure: %w", dir, cerr)
 		}
 		if err := clearErasureTombstone(dir); err != nil {
 			_ = lock.Close()
@@ -298,11 +303,15 @@ type spoolStream struct {
 	// fault, set only by fault-injection tests, fails every frame write
 	// while armed so the rollback path is reachable without a full disk.
 	fault func() error
+	// dirDirty records that the open segment's directory entry is not yet
+	// durable; the next commit must sync the stream directory.
+	dirDirty bool
 }
 
 type admittedRec struct {
 	dest string
 	rec  types.ExportRecord
+	orig types.ExportRecord
 }
 
 type Spool struct {
@@ -313,6 +322,13 @@ type Spool struct {
 	dests map[string]*spoolStream
 	dds   map[string]*destDelivery
 
+	walMu        sync.Mutex
+	opMu         sync.Mutex
+	shutdownMu   sync.Mutex
+	shutdownDone bool
+	shutdownWork types.UnresolvedWork
+	shutdownErr  error
+
 	mu       sync.Mutex
 	seq      uint64
 	pending  int64
@@ -320,12 +336,25 @@ type Spool struct {
 	rejected int64
 	corrupt  CorruptionReport
 	shutdown bool
-	erasure  *SubjectErasure
+	erasing  *SubjectErasure
 
 	// failRemove, set only by fault-injection tests, fails every
 	// retired-segment unlink so the persist-before-unlink window is
 	// reachable.
 	failRemove func(name string) error
+	// syncDirHook, set only by fault-injection tests, observes or fails
+	// stream directory syncs.
+	syncDirHook func(path string) error
+	// beforeHandoff, set only by fault-injection tests, runs after a
+	// delivery batch is selected and before the handoff check.
+	beforeHandoff func()
+}
+
+func (s *Spool) fsyncDir(path string) error {
+	if s.syncDirHook != nil {
+		return s.syncDirHook(path)
+	}
+	return syncDir(path)
 }
 
 type SubjectErasure struct {
@@ -405,17 +434,17 @@ type SpoolHealth struct {
 // signal. Legacy span and metric signals keep their admission; an eval
 // record needs the destination to declare SignalEval. A recovered stream
 // without a live destination keeps the legacy admission.
-func (s *Spool) destinationAdmits(dest string, sig types.ExportSignalKind) bool {
+func destinationAdmits(dd *destDelivery, sig types.ExportSignalKind) bool {
 	if sig == types.SignalSpan || sig == types.SignalMetric {
 		return true
 	}
-	if dd, ok := s.dds[dest]; ok {
-		for _, ds := range dd.dest.Capabilities().Signals {
-			if ds == sig {
-				return true
-			}
-		}
+	if dd == nil {
 		return false
+	}
+	for _, ds := range dd.dest.Capabilities().Signals {
+		if ds == sig {
+			return true
+		}
 	}
 	return false
 }
@@ -426,26 +455,91 @@ func (s *Spool) Append(ctx context.Context, dest string, recs []types.ExportReco
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.shutdown {
+		s.mu.Unlock()
 		return fmt.Errorf("gohan/telemetry: spool append: %w", types.ErrExportShutdown)
 	}
 	st, ok := s.dests[dest]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("gohan/telemetry: spool append %q: %w", dest, types.ErrUnknownDestination)
 	}
-	for i := range recs {
-		if !s.destinationAdmits(dest, recs[i].Signal) {
-			return fmt.Errorf("gohan/telemetry: record %s: %w: %s", recs[i].ID, types.ErrExportUnsupportedSignal, recs[i].Signal)
+	dd := s.dds[dest]
+	rule := activeErasureLocked(s)
+	s.mu.Unlock()
+
+	if rule != nil {
+		kept := make([]types.ExportRecord, 0, len(recs))
+		orig := make([]types.ExportRecord, 0, len(recs))
+		for _, rec := range recs {
+			if matchErasure(*rule, rec) {
+				continue
+			}
+			kept = append(kept, rec)
+			orig = append(orig, erasureIdentity(rec))
 		}
-		if err := validateRecord(&recs[i]); err != nil {
-			return err
+		recs = kept
+		if len(recs) == 0 {
+			return nil
 		}
-		s.admitOne(ctx, &recs[i])
+		for i := range recs {
+			if !destinationAdmits(dd, recs[i].Signal) {
+				return fmt.Errorf("gohan/telemetry: record %s: %w: %s", recs[i].ID, types.ErrExportUnsupportedSignal, recs[i].Signal)
+			}
+			if err := validateRecord(&recs[i]); err != nil {
+				return err
+			}
+			s.admitOne(ctx, &recs[i])
+		}
+		s.mu.Lock()
+		if s.shutdown {
+			s.mu.Unlock()
+			return fmt.Errorf("gohan/telemetry: spool append: %w", types.ErrExportShutdown)
+		}
+		if _, ok := s.dests[dest]; !ok {
+			s.mu.Unlock()
+			return fmt.Errorf("gohan/telemetry: spool append %q: %w", dest, types.ErrUnknownDestination)
+		}
+		s.mu.Unlock()
+		kept = kept[:0]
+		for i := range recs {
+			if !matchErasure(*rule, orig[i]) {
+				kept = append(kept, recs[i])
+			}
+		}
+		recs = kept
+		if len(recs) == 0 {
+			return nil
+		}
+	} else {
+		for i := range recs {
+			if !destinationAdmits(dd, recs[i].Signal) {
+				return fmt.Errorf("gohan/telemetry: record %s: %w: %s", recs[i].ID, types.ErrExportUnsupportedSignal, recs[i].Signal)
+			}
+			if err := validateRecord(&recs[i]); err != nil {
+				return err
+			}
+			s.admitOne(ctx, &recs[i])
+		}
+		s.mu.Lock()
+		if s.shutdown {
+			s.mu.Unlock()
+			return fmt.Errorf("gohan/telemetry: spool append: %w", types.ErrExportShutdown)
+		}
+		if _, ok := s.dests[dest]; !ok {
+			s.mu.Unlock()
+			return fmt.Errorf("gohan/telemetry: spool append %q: %w", dest, types.ErrUnknownDestination)
+		}
+		s.mu.Unlock()
 	}
-	if err := s.writeRecords(ctx, st, recs); err != nil {
+	if _, err := s.writeRecords(ctx, st, recs); err != nil {
+		s.mu.Lock()
 		s.rejected++
+		s.mu.Unlock()
 		return err
 	}
 	return nil
@@ -457,34 +551,73 @@ func (s *Spool) Admit(ctx context.Context, dest string, recs []types.ExportRecor
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.shutdown {
+		s.mu.Unlock()
 		return fmt.Errorf("gohan/telemetry: spool admit: %w", types.ErrExportShutdown)
 	}
 	if _, ok := s.dests[dest]; !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("gohan/telemetry: spool admit %q: %w", dest, types.ErrUnknownDestination)
 	}
-	kept := make([]types.ExportRecord, 0, len(recs))
+	dd := s.dds[dest]
+	rule := activeErasureLocked(s)
+	s.mu.Unlock()
+	if rule != nil {
+		kept := make([]types.ExportRecord, 0, len(recs))
+		for _, rec := range recs {
+			if !matchErasure(*rule, rec) {
+				kept = append(kept, rec)
+			}
+		}
+		recs = kept
+	}
+	if len(recs) == 0 {
+		return nil
+	}
+	kept := make([]admittedRec, 0, len(recs))
 	for i := range recs {
-		if !s.destinationAdmits(dest, recs[i].Signal) {
+		if !destinationAdmits(dd, recs[i].Signal) {
 			return fmt.Errorf("gohan/telemetry: record %s: %w: %s", recs[i].ID, types.ErrExportUnsupportedSignal, recs[i].Signal)
 		}
 		if err := validateRecord(&recs[i]); err != nil {
 			return err
 		}
+		orig := erasureIdentity(recs[i])
 		s.admitOne(ctx, &recs[i])
 		if hasPayload(recs[i]) {
-			kept = append(kept, recs[i])
+			kept = append(kept, admittedRec{dest: dest, rec: recs[i], orig: orig})
 		}
+	}
+
+	s.mu.Lock()
+	if s.shutdown {
+		s.mu.Unlock()
+		return fmt.Errorf("gohan/telemetry: spool admit: %w", types.ErrExportShutdown)
+	}
+	if _, ok := s.dests[dest]; !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("gohan/telemetry: spool admit %q: %w", dest, types.ErrUnknownDestination)
+	}
+	if rule != nil {
+		filtered := kept[:0]
+		for _, a := range kept {
+			if !matchErasure(*rule, a.orig) {
+				filtered = append(filtered, a)
+			}
+		}
+		kept = filtered
 	}
 	if len(s.admitted)+len(kept) > s.sc.admission {
 		s.rejected++
+		s.mu.Unlock()
 		return fmt.Errorf("gohan/telemetry: spool admit %q: %w", dest, types.ErrExportQueueFull)
 	}
-	for _, rec := range kept {
-		s.admitted = append(s.admitted, admittedRec{dest: dest, rec: rec})
-	}
+	s.admitted = append(s.admitted, kept...)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -496,74 +629,106 @@ func (s *Spool) admitOne(ctx context.Context, rec *types.ExportRecord) {
 	}
 }
 
-// writeRecords frames and persists recs into the destination stream under
-// the spool lock. The quota check runs before any byte is written, so a
-// refusal leaves the stream unchanged; a failed write rolls the stream
-// back to its pre-call boundary.
-func (s *Spool) writeRecords(ctx context.Context, st *spoolStream, recs []types.ExportRecord) error {
+// writeRecords frames and persists recs into the destination stream. The
+// caller holds walMu. The quota check runs before any byte is written, so
+// a refusal leaves the stream unchanged; a failed write rolls the stream
+// back to its group boundary. committed is the number of records made
+// durable by earlier committed groups.
+func (s *Spool) writeRecords(ctx context.Context, st *spoolStream, recs []types.ExportRecord) (committed int, err error) {
 	if len(recs) == 0 {
-		return nil
+		return 0, nil
 	}
 	bodies := make([][]byte, len(recs))
 	var total int64
 	for i, rec := range recs {
-		body, err := json.Marshal(rec)
-		if err != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: marshal record: %w", st.name, err)
+		body, merr := json.Marshal(rec)
+		if merr != nil {
+			return 0, fmt.Errorf("gohan/telemetry: spool %s: marshal record: %w", st.name, merr)
+		}
+		if len(body) > maxSpoolFrameBytes {
+			return 0, fmt.Errorf("gohan/telemetry: spool %s: record %s: body size %d exceeds maximum %d", st.name, rec.ID, len(body), maxSpoolFrameBytes)
 		}
 		bodies[i] = body
 		total += int64(spoolHeaderSize + len(body))
 	}
-	if s.pending+total > s.cfg.ByteQuota {
-		return fmt.Errorf("gohan/telemetry: spool append %q: %w", st.name, ErrSpoolQuota)
+	s.mu.Lock()
+	pending := s.pending
+	s.mu.Unlock()
+	if pending+total > s.cfg.ByteQuota {
+		return 0, fmt.Errorf("gohan/telemetry: spool append %q: %w", st.name, ErrSpoolQuota)
 	}
 
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	boundary := st.size
 	basePending := len(st.pending)
-	created := false
+	st.mu.Unlock()
+	var groupBytes int64
+	groupRecs := 0
+	commitGroup := func() error {
+		if err := st.f.Sync(); err != nil {
+			return diskFullErr(st.name, err)
+		}
+		if st.dirDirty {
+			if err := s.fsyncDir(st.dir); err != nil {
+				return diskFullErr(st.name, err)
+			}
+			st.dirDirty = false
+		}
+		s.mu.Lock()
+		s.pending += groupBytes
+		s.mu.Unlock()
+		groupBytes = 0
+		committed += groupRecs
+		groupRecs = 0
+		st.mu.Lock()
+		basePending = len(st.pending)
+		boundary = st.size
+		st.mu.Unlock()
+		return nil
+	}
 	for i, body := range bodies {
 		framed := int64(spoolHeaderSize + len(body))
 		if st.f != nil && st.size > 0 && st.size+framed > s.cfg.SegmentBytes {
-			if err := st.roll(); err != nil {
-				return st.rollback(boundary, basePending, err)
+			if cerr := commitGroup(); cerr != nil {
+				return committed, st.rollback(boundary, basePending, cerr)
+			}
+			if rerr := st.roll(); rerr != nil {
+				return committed, st.rollback(boundary, basePending, rerr)
 			}
 			// The new segment starts empty: a later rollback must never
 			// truncate it toward the old segment's size.
 			boundary = 0
-			created = true
 		}
 		if st.f == nil {
-			if err := st.openSegment(); err != nil {
-				return st.rollback(boundary, basePending, err)
+			if oerr := st.openSegment(); oerr != nil {
+				return committed, st.rollback(boundary, basePending, oerr)
 			}
 			boundary = 0
-			created = true
 		}
 		if st.fault != nil {
-			if err := st.fault(); err != nil {
-				return st.rollback(boundary, basePending, diskFullErr(st.name, err))
+			if ferr := st.fault(); ferr != nil {
+				return committed, st.rollback(boundary, basePending, diskFullErr(st.name, ferr))
 			}
 		}
+		s.mu.Lock()
 		s.seq++
-		frame := spoolFrame(s.seq, body)
-		if _, err := st.f.Write(frame); err != nil {
-			return st.rollback(boundary, basePending, diskFullErr(st.name, err))
+		seq := s.seq
+		s.mu.Unlock()
+		frame := spoolFrame(seq, body)
+		if _, werr := st.f.Write(frame); werr != nil {
+			return committed, st.rollback(boundary, basePending, diskFullErr(st.name, werr))
 		}
 		st.size += framed
-		st.pending = append(st.pending, spoolRec{seq: s.seq, rec: recs[i], bytes: framed, at: time.Now()})
+		st.mu.Lock()
+		st.pending = append(st.pending, spoolRec{seq: seq, rec: recs[i], bytes: framed, at: time.Now()})
+		st.mu.Unlock()
+		groupBytes += framed
+		groupRecs++
 	}
-	if err := st.f.Sync(); err != nil {
-		return st.rollback(boundary, basePending, diskFullErr(st.name, err))
+	if cerr := commitGroup(); cerr != nil {
+		return committed, st.rollback(boundary, basePending, cerr)
 	}
-	if created {
-		if err := syncDir(st.dir); err != nil {
-			return st.rollback(boundary, basePending, diskFullErr(st.name, err))
-		}
-	}
-	s.pending += total
-	return nil
+	return committed, nil
 }
 
 func diskFullErr(name string, err error) error {
@@ -585,19 +750,17 @@ func spoolFrame(seq uint64, body []byte) []byte {
 
 func (st *spoolStream) openSegment() error {
 	path := filepath.Join(st.dir, fmt.Sprintf("seg-%08d", st.next))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL|syscall.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open segment: %w", err)
 	}
 	st.f = f
 	st.size = 0
+	st.dirDirty = true
 	return nil
 }
 
 func (st *spoolStream) roll() error {
-	if err := st.f.Sync(); err != nil {
-		return fmt.Errorf("gohan/telemetry: spool %s: sync segment before rotate: %w", st.name, diskFullErr(st.name, err))
-	}
 	if err := st.f.Close(); err != nil {
 		st.f = nil
 		st.next++
@@ -614,13 +777,18 @@ func (st *spoolStream) roll() error {
 // the segment start after every roll. The caller returns the write error;
 // the rollback error only overrides it if the undo itself failed.
 func (st *spoolStream) rollback(boundary int64, pendingTo int, werr error) error {
+	st.mu.Lock()
 	if len(st.pending) > pendingTo {
 		st.pending = st.pending[:pendingTo]
 	}
-	if st.size == boundary || st.f == nil {
+	st.size = boundary
+	st.mu.Unlock()
+	if st.f == nil {
 		return werr
 	}
-	st.size = boundary
+	if _, err := st.f.Seek(boundary, io.SeekStart); err != nil {
+		return fmt.Errorf("gohan/telemetry: spool rollback: %v (write error: %w)", err, werr)
+	}
 	if err := st.f.Truncate(boundary); err != nil {
 		return fmt.Errorf("gohan/telemetry: spool rollback: %v (write error: %w)", err, werr)
 	}
@@ -632,6 +800,11 @@ func (st *spoolStream) rollback(boundary int64, pendingTo int, werr error) error
 
 // Health snapshots the spool locally; it never enqueues records.
 func (s *Spool) Health() SpoolHealth {
+	type healthRef struct {
+		name string
+		st   *spoolStream
+		dd   *destDelivery
+	}
 	s.mu.Lock()
 	h := SpoolHealth{
 		PendingBytes:    s.pending,
@@ -640,31 +813,35 @@ func (s *Spool) Health() SpoolHealth {
 		Corruption:      s.corrupt,
 		Destinations:    make([]DestinationHealth, 0, len(s.dests)),
 	}
+	refs := make([]healthRef, 0, len(s.dests))
+	for _, name := range slices.Sorted(maps.Keys(s.dests)) {
+		refs = append(refs, healthRef{name: name, st: s.dests[name], dd: s.dds[name]})
+	}
 	s.mu.Unlock()
 	var oldest time.Time
-	for _, name := range slices.Sorted(maps.Keys(s.dests)) {
-		dd := s.dds[name]
-		dh := DestinationHealth{Name: name}
-		if dd != nil {
-			dd.mu.Lock()
-			dh.Cursor = DestinationCursor{Name: name, Acked: dd.acked}
-			dh.Retries = dd.retries
-			dh.Parked = sortedIDs(dd.parked)
-			dh.Expired = int64(len(dd.expired))
-			dd.mu.Unlock()
+	for _, ref := range refs {
+		dh := DestinationHealth{Name: ref.name}
+		if ref.dd != nil {
+			ref.dd.mu.Lock()
+			dh.Cursor = DestinationCursor{Name: ref.name, Acked: ref.dd.acked}
+			dh.Retries = ref.dd.retries
+			dh.Parked = sortedIDs(ref.dd.parked)
+			dh.Expired = int64(len(ref.dd.expired))
+			ref.dd.mu.Unlock()
 		}
-		st := s.dests[name]
-		st.mu.Lock()
-		dh.Pending = int64(len(st.pending))
-		for _, r := range st.pending {
-			if oldest.IsZero() || r.at.Before(oldest) {
-				oldest = r.at
+		if ref.st != nil {
+			ref.st.mu.Lock()
+			dh.Pending = int64(len(ref.st.pending))
+			for _, r := range ref.st.pending {
+				if oldest.IsZero() || r.at.Before(oldest) {
+					oldest = r.at
+				}
+				if age := time.Since(r.at); age > dh.Lag {
+					dh.Lag = age
+				}
 			}
-			if age := time.Since(r.at); age > dh.Lag {
-				dh.Lag = age
-			}
+			ref.st.mu.Unlock()
 		}
-		st.mu.Unlock()
 		h.Destinations = append(h.Destinations, dh)
 	}
 	if !oldest.IsZero() {
@@ -705,7 +882,14 @@ func (s *Spool) recoverStream(name string) (*spoolStream, int64, error) {
 	}
 	sort.Strings(segs)
 	sort.Strings(tmps)
-	st := &spoolStream{name: name, dir: dir, next: len(segs)}
+	next := 0
+	for _, seg := range segs {
+		n, perr := strconv.Atoi(strings.TrimPrefix(seg, "seg-"))
+		if perr == nil && n >= next {
+			next = n + 1
+		}
+	}
+	st := &spoolStream{name: name, dir: dir, next: next}
 	var recs []spoolRec
 	for i, seg := range segs {
 		path := filepath.Join(dir, seg)
@@ -822,6 +1006,14 @@ func scanSegment(path string, final bool) (bytes int64, maxSeq uint64, repaired 
 		crc := binary.LittleEndian.Uint32(header[16:20])
 		if version != CurrentSpoolRecordVersion {
 			return 0, 0, 0, nil, corruptErr(CorruptionVersion, path, offset, fmt.Errorf("envelope version %d, want %d", version, CurrentSpoolRecordVersion))
+		}
+		remaining := size - offset - spoolHeaderSize
+		if bodyLen > maxSpoolFrameBytes || bodyLen > remaining {
+			if final {
+				lost, terr := repairTail(f, offset, size)
+				return offset, maxSeq, lost, recs, terr
+			}
+			return 0, 0, 0, nil, corruptErr(CorruptionFraming, path, offset, fmt.Errorf("body length %d exceeds segment size", bodyLen))
 		}
 		body := make([]byte, bodyLen)
 		n, rerr = f.ReadAt(body, offset+spoolHeaderSize)

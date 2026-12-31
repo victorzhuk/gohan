@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -22,9 +23,19 @@ const spoolErasureFile = "erasure.json"
 // Scalar attribute values are normalized to their canonical string form
 // (the fmt.Sprint of string, bool and numeric kinds), so a rule value
 // matches the attribute whether it was admitted as a number or arrives
-// decoded from JSON as a float64. Non-scalar values never match.
+// decoded from JSON as a float64. Non-scalar values never match. Eval
+// records also match their session and run identity fields.
 func matchErasure(rule SubjectErasure, rec types.ExportRecord) bool {
 	var vals map[string]bool
+	match := func(s string) bool {
+		if vals == nil {
+			vals = make(map[string]bool, len(rule.Values))
+			for _, v := range rule.Values {
+				vals[v] = true
+			}
+		}
+		return vals[s]
+	}
 	hit := func(attrs []types.Attr) bool {
 		for _, a := range attrs {
 			if a.Key != rule.Attr {
@@ -34,13 +45,7 @@ func matchErasure(rule SubjectErasure, rec types.ExportRecord) bool {
 			if !ok {
 				continue
 			}
-			if vals == nil {
-				vals = make(map[string]bool, len(rule.Values))
-				for _, v := range rule.Values {
-					vals[v] = true
-				}
-			}
-			if vals[s] {
+			if match(s) {
 				return true
 			}
 		}
@@ -52,7 +57,19 @@ func matchErasure(rule SubjectErasure, rec types.ExportRecord) bool {
 	if rec.Span != nil && hit(rec.Span.Attrs) {
 		return true
 	}
-	return rec.Metric != nil && hit(rec.Metric.Dimensions)
+	if rec.Metric != nil && hit(rec.Metric.Dimensions) {
+		return true
+	}
+	if rec.Eval == nil {
+		return false
+	}
+	switch rule.Attr {
+	case types.KeySessionID:
+		return rec.Eval.SessionID != "" && match(rec.Eval.SessionID)
+	case types.KeyRunID:
+		return rec.Eval.RunID != "" && match(rec.Eval.RunID)
+	}
+	return false
 }
 
 // scalarString renders scalar attribute values the way JSON round-trips
@@ -68,6 +85,54 @@ func scalarString(v any) (string, bool) {
 		return fmt.Sprint(v), true
 	}
 	return "", false
+}
+
+// erasureIdentity snapshots the fields matchErasure inspects before
+// admission redaction can rewrite them.
+func erasureIdentity(rec types.ExportRecord) types.ExportRecord {
+	out := types.ExportRecord{
+		Resource: types.ResourceIdentity{Attrs: slices.Clone(rec.Resource.Attrs)},
+	}
+	if rec.Span != nil {
+		sp := *rec.Span
+		sp.Attrs = slices.Clone(rec.Span.Attrs)
+		out.Span = &sp
+	}
+	if rec.Metric != nil {
+		metric := *rec.Metric
+		metric.Dimensions = slices.Clone(rec.Metric.Dimensions)
+		out.Metric = &metric
+	}
+	if rec.Eval != nil {
+		eval := *rec.Eval
+		out.Eval = &eval
+	}
+	return out
+}
+
+func cloneSubjectErasure(rule SubjectErasure) SubjectErasure {
+	rule.Values = slices.Clone(rule.Values)
+	return rule
+}
+
+func sameSubjectErasure(a, b SubjectErasure) bool {
+	if a.Attr != b.Attr {
+		return false
+	}
+	av := slices.Clone(a.Values)
+	bv := slices.Clone(b.Values)
+	slices.Sort(av)
+	slices.Sort(bv)
+	return slices.Equal(av, bv)
+}
+
+// activeErasureLocked returns a copy of the active rule. Caller holds s.mu.
+func activeErasureLocked(s *Spool) *SubjectErasure {
+	if s.erasing == nil {
+		return nil
+	}
+	r := cloneSubjectErasure(*s.erasing)
+	return &r
 }
 
 func writeErasureTombstone(dir string, rule SubjectErasure) error {
@@ -135,25 +200,112 @@ func loadErasure(dir string) (SubjectErasure, bool, error) {
 	return rule, true, nil
 }
 
+// scanAckedMatches returns the matching records that remain in segment
+// files at or below the acknowledged cursor, keyed by sequence number
+// with their record ID and frame size. Those records are already absent
+// from the pending list, so only a disk scan finds them.
+type ackedErasureMatch struct {
+	id    types.RecordID
+	bytes int64
+}
+
+func scanAckedMatches(dir string, acked uint64, rule SubjectErasure) (map[uint64]ackedErasureMatch, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read stream dir: %w", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, "seg-") || strings.HasPrefix(name, "tmpseg-") {
+			files = append(files, name)
+		}
+	}
+	slices.Sort(files)
+	matches := make(map[uint64]ackedErasureMatch)
+	for i, name := range files {
+		_, _, _, recs, err := scanSegment(filepath.Join(dir, name), i == len(files)-1)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recs {
+			if r.seq > acked || !matchErasure(rule, r.rec) {
+				continue
+			}
+			if _, ok := matches[r.seq]; ok {
+				continue
+			}
+			matches[r.seq] = ackedErasureMatch{id: r.rec.ID, bytes: r.bytes}
+		}
+	}
+	return matches, nil
+}
+
 // compactErasure removes every pending record matching the rule from all
-// streams. Surviving records keep their sequence numbers and order and the
-// cursor compacts with them. Retired segments are unlinked and the stream
-// directory fsynced by compactStream before the stream counts as done.
+// streams, plus acked records still retained in segment files. Surviving
+// records keep their sequence numbers and order. Retired segments are
+// unlinked and the stream directory fsynced by compactStream before the
+// stream counts as done. Callers hold walMu.
 func (s *Spool) compactErasure(ctx context.Context, rule SubjectErasure) (ErasureResult, error) {
 	var res ErasureResult
+	removed := make(map[types.RecordID]bool)
+	defer func() { s.clearErasureState(removed) }()
+
+	type streamRef struct {
+		name string
+		st   *spoolStream
+		dd   *destDelivery
+	}
+	s.mu.Lock()
+	refs := make([]streamRef, 0, len(s.dests))
 	for _, name := range slices.Sorted(maps.Keys(s.dests)) {
+		refs = append(refs, streamRef{name: name, st: s.dests[name], dd: s.dds[name]})
+	}
+	allDDS := make([]*destDelivery, 0, len(s.dds))
+	for _, dd := range s.dds {
+		allDDS = append(allDDS, dd)
+	}
+	s.mu.Unlock()
+	for _, dd := range allDDS {
+		dd.cancelPendingBatch()
+	}
+
+	for _, ref := range refs {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		st := s.dests[name]
+		name, st, dd := ref.name, ref.st, ref.dd
+		s.mu.Lock()
+		seqNow := s.seq
+		s.mu.Unlock()
+		var acked int64
+		if dd != nil {
+			dd.mu.Lock()
+			acked = dd.acked
+			dd.mu.Unlock()
+		} else if a, ok := loadCursor(st.dir); ok {
+			acked = a
+		}
+
 		st.mu.Lock()
 		kept := make([]spoolRec, 0, len(st.pending))
-		var removed, bytes int64
+		var removedRecords, removedBytes, pendingBytes int64
 		var maxSeq uint64
+		streamRemoved := make(map[types.RecordID]bool)
+		seenSeq := make(map[uint64]bool)
 		for _, r := range st.pending {
 			if matchErasure(rule, r.rec) {
-				removed++
-				bytes += r.bytes
+				removedRecords++
+				removedBytes += r.bytes
+				pendingBytes += r.bytes
+				streamRemoved[r.rec.ID] = true
+				seenSeq[r.seq] = true
 				if r.seq > maxSeq {
 					maxSeq = r.seq
 				}
@@ -161,67 +313,75 @@ func (s *Spool) compactErasure(ctx context.Context, rule SubjectErasure) (Erasur
 			}
 			kept = append(kept, r)
 		}
-		if removed == 0 {
-			st.mu.Unlock()
+		st.mu.Unlock()
+		ackedMatches, err := scanAckedMatches(st.dir, uint64(acked), rule)
+		if err != nil {
+			return res, fmt.Errorf("gohan/telemetry: spool %s: scan segments: %w", name, err)
+		}
+		for seq, m := range ackedMatches {
+			if seenSeq[seq] {
+				continue
+			}
+			seenSeq[seq] = true
+			streamRemoved[m.id] = true
+			removedRecords++
+			removedBytes += m.bytes
+		}
+		if removedRecords == 0 {
 			continue
 		}
-		var acked int64
-		if dd := s.dds[name]; dd != nil {
-			dd.mu.Lock()
-			acked = dd.acked
-			dd.mu.Unlock()
-		} else if a, ok := loadCursor(st.dir); ok {
-			acked = a
+		// The high-water is durable before any original segment is
+		// unlinked: a crash inside the compaction window must never
+		// reuse the removed sequence numbers.
+		if serr := persistSpoolState(s.dir, max(seqNow, maxSeq)); serr != nil {
+			return res, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", name, serr)
 		}
-		if maxSeq > uint64(acked) {
-			// The high-water is durable before any original segment is
-			// unlinked: a crash inside the compaction window must never
-			// reuse the removed sequence numbers.
-			s.mu.Lock()
-			seq := s.seq
-			s.mu.Unlock()
-			if serr := persistSpoolState(s.dir, seq); serr != nil {
-				st.mu.Unlock()
-				return res, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", name, serr)
-			}
-		}
-		err := s.compactStream(st, kept)
-		if err == nil {
-			st.pending = kept
-		}
-		st.mu.Unlock()
-		if err != nil {
+		if err := s.compactStream(st, kept); err != nil {
 			return res, fmt.Errorf("gohan/telemetry: spool %s: erasure compaction: %w", name, err)
 		}
-		s.mu.Lock()
-		s.pending -= bytes
-		s.mu.Unlock()
-		res.Records += removed
-		res.Bytes += bytes
+		st.mu.Lock()
+		st.pending = kept
+		st.mu.Unlock()
+		if pendingBytes > 0 {
+			s.mu.Lock()
+			s.pending -= pendingBytes
+			s.mu.Unlock()
+		}
+		for id := range streamRemoved {
+			removed[id] = true
+		}
+		res.Records += removedRecords
+		res.Bytes += removedBytes
 	}
 	return res, nil
 }
 
 // clearErasureState drops in-memory parked and expired entries for records
 // the erasure removed, so no stream stays gated on vanished IDs.
-func (s *Spool) clearErasureState(rule SubjectErasure) {
+func (s *Spool) clearErasureState(removed map[types.RecordID]bool) {
+	if len(removed) == 0 {
+		return
+	}
+	s.mu.Lock()
+	dds := make([]*destDelivery, 0, len(s.dds))
 	for _, dd := range s.dds {
+		dds = append(dds, dd)
+	}
+	s.mu.Unlock()
+	for _, dd := range dds {
 		dd.mu.Lock()
-		st := dd.st
-		st.mu.Lock()
-		for _, r := range st.pending {
-			if matchErasure(rule, r.rec) {
-				delete(dd.parked, r.rec.ID)
-				delete(dd.expired, r.rec.ID)
-			}
+		for id := range removed {
+			delete(dd.parked, id)
+			delete(dd.expired, id)
 		}
-		st.mu.Unlock()
 		dd.mu.Unlock()
 	}
 }
 
 // EraseSubjects removes every record matching the erasure rule from all
 // streams, crash-safely, and never lets matching content replay again.
+// A failed rule stays durable and active until a retry succeeds or the
+// spool is reopened.
 func (s *Spool) EraseSubjects(ctx context.Context, subjects SubjectErasure) (ErasureResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ErasureResult{}, err
@@ -229,20 +389,56 @@ func (s *Spool) EraseSubjects(ctx context.Context, subjects SubjectErasure) (Era
 	if subjects.Attr == "" {
 		return ErasureResult{}, errors.New("gohan/telemetry: spool erasure: subject attribute key must not be empty")
 	}
+	subjects = cloneSubjectErasure(subjects)
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ErasureResult{}, err
+	}
+
+	existing, hasTombstone, err := loadErasure(s.dir)
+	if err != nil {
+		return ErasureResult{}, err
+	}
+
 	s.mu.Lock()
 	if s.shutdown {
 		s.mu.Unlock()
 		return ErasureResult{}, fmt.Errorf("gohan/telemetry: spool erasure: %w", types.ErrExportShutdown)
 	}
-	if err := writeErasureTombstone(s.dir, subjects); err != nil {
-		s.mu.Unlock()
-		return ErasureResult{}, err
+	var active SubjectErasure
+	hasActive := false
+	switch {
+	case hasTombstone:
+		active, hasActive = existing, true
+	case s.erasing != nil:
+		active, hasActive = cloneSubjectErasure(*s.erasing), true
 	}
-	s.erasure = &subjects
+	if hasActive && !sameSubjectErasure(active, subjects) {
+		if s.erasing == nil || !sameSubjectErasure(*s.erasing, active) {
+			r := cloneSubjectErasure(active)
+			s.erasing = &r
+		}
+		s.mu.Unlock()
+		return ErasureResult{}, fmt.Errorf("gohan/telemetry: spool erasure: rule for %q is still pending", active.Attr)
+	}
+	s.mu.Unlock()
+
+	if !hasActive || !hasTombstone {
+		if err := writeErasureTombstone(s.dir, subjects); err != nil {
+			return ErasureResult{}, err
+		}
+	}
+
+	s.mu.Lock()
+	if s.erasing == nil || !sameSubjectErasure(*s.erasing, subjects) {
+		r := cloneSubjectErasure(subjects)
+		s.erasing = &r
+	}
 	var admitted ErasureResult
 	kept := make([]admittedRec, 0, len(s.admitted))
 	for _, a := range s.admitted {
-		if matchErasure(subjects, a.rec) {
+		if matchErasure(subjects, a.orig) {
 			admitted.Records++
 			continue
 		}
@@ -252,16 +448,15 @@ func (s *Spool) EraseSubjects(ctx context.Context, subjects SubjectErasure) (Era
 	s.mu.Unlock()
 
 	res, err := s.compactErasure(ctx, subjects)
+	res.Records += admitted.Records
 	if err != nil {
 		return res, fmt.Errorf("gohan/telemetry: spool erasure: %w", err)
 	}
-	res.Records += admitted.Records
-	s.clearErasureState(subjects)
 	if err := clearErasureTombstone(s.dir); err != nil {
 		return res, err
 	}
 	s.mu.Lock()
-	s.erasure = nil
+	s.erasing = nil
 	s.mu.Unlock()
 	return res, nil
 }

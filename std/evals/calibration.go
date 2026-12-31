@@ -67,6 +67,9 @@ func (g CalibrationGate) Review(ctx context.Context, j Judge) (CalibrationApprov
 	if tol <= 0 {
 		tol = DefaultCalibrationTolerance
 	}
+	if math.IsNaN(tol) || math.IsNaN(g.Criteria.MinAgreement) {
+		return CalibrationApproval{}, fmt.Errorf("gohan/evals: calibration criteria contain NaN: %w", ErrCalibrationCriteria)
+	}
 	classes := make(map[string]bool)
 	for _, l := range g.Set.Labels {
 		classes[l.Class] = true
@@ -99,8 +102,9 @@ func (g CalibrationGate) Review(ctx context.Context, j Judge) (CalibrationApprov
 	}
 	for class := range classes {
 		mae := classErrSum[class] / float64(classN[class])
-		if mae+1e-9 > g.Criteria.MaxClassError[class] {
-			return CalibrationApproval{}, fmt.Errorf("gohan/evals: class %s: mean error %.2f above ceiling %.2f: %w", class, mae, g.Criteria.MaxClassError[class], ErrCalibrationCriteria)
+		ceiling := g.Criteria.MaxClassError[class]
+		if math.IsNaN(mae) || math.IsNaN(ceiling) || mae > ceiling+1e-9 {
+			return CalibrationApproval{}, fmt.Errorf("gohan/evals: class %s: mean error %.2f above ceiling %.2f: %w", class, mae, ceiling, ErrCalibrationCriteria)
 		}
 	}
 	return CalibrationApproval{

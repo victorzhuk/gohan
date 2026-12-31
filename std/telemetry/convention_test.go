@@ -91,6 +91,17 @@ func TestTelemetryConvention(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown content mapping drops content", func(t *testing.T) {
+		c := Convention{Content: ContentMapping(99)}
+		attrs := c.ApplyAttrs(
+			types.String("gen_ai.input.messages", "secret prompt"),
+			types.String(types.KeyToolName, "search"),
+		)
+		if len(attrs) != 1 || attrs[0].Key != types.KeyToolName {
+			t.Fatalf("unknown content mapping passed content: %+v", attrs)
+		}
+	})
+
 	t.Run("preset maps a sample of keys to the backend's spelling", func(t *testing.T) {
 		lf := Langfuse()
 		session := lf.Rename(types.KeySessionID)

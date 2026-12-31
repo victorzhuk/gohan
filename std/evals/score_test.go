@@ -24,6 +24,27 @@ func TestJudgeScore(t *testing.T) {
 			{"bare zero", "0", 0, true},
 			{"bare one", "1", 1, true},
 			{"labelled dot decimal", "Score: 0.", 0, true},
+			{"JSON object score", `{"score": 0.75}`, 0.75, true},
+			{"JSON object score in prose", `Verdict {"score": 1, "note": "ok"}`, 1, true},
+			{"JSON object ambiguous score keys", `{"score": 0.4, "rating": 0.9}`, 0, false},
+			{"markdown bold label and value", "**Score: 0.9**", 0.9, true},
+			{"markdown bold value after label", "Score: **0.7**", 0.7, true},
+			{"markdown code score", "`Score: 0.6`", 0.6, true},
+			{"markdown code value after label", "Score: `0.5`", 0.5, true},
+			{"key value score", "score=0.85", 0.85, true},
+			{"spaced key value score", "Score = 0.65", 0.65, true},
+			{"terminal zero dot", "Nothing matched. 0.", 0, true},
+			{"terminal one dot", "The answer is complete. 1.", 1, true},
+			{"scale range zero to one", "Rate the answer on a scale from 0 to 1.", 0, false},
+			{"scale range zero dotdot one", "Score on a 0..1 scale.", 0, false},
+			{"scale range between zero and one", "Use a value between 0 and 1 for each item.", 0, false},
+			{"list numbering only", "1. Accurate\n2. Clear", 0, false},
+			{"parenthesised list numbering with trailing punctuation", "1), Accurate\n2), Clear", 0, false},
+			{"JSON score out of range", `{"score": 1.5}`, 0, false},
+			{"key value out of range", "score=2", 0, false},
+			{"labelled out of range", "Score: 1.2", 0, false},
+			{"bare decimal out of range", "2.5", 0, false},
+			{"terminal sentence number not score", "Checked 3 items.", 0, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				score, ok := parseScore(tc.input)
@@ -36,12 +57,12 @@ func TestJudgeScore(t *testing.T) {
 			})
 		}
 
-		reply := "1. Accurate\n2. Clear\nScore: 0.8"
+		reply := "1. Accurate\n2. Clear\n{\"score\": 0.8}"
 		rec := &sinkRecorder{}
 		m := &fixedModel{version: "judge-v1", delta: reply}
 		judge := NewJudge(types.EvalQuality, m, "judge-v1",
 			Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -87,7 +108,7 @@ func TestJudgeScore(t *testing.T) {
 		m := &fixedModel{version: "judge-v1", delta: "Score: 0"}
 		judge := NewJudge(types.EvalQuality, m, "judge-v1",
 			Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -122,7 +143,7 @@ func TestJudgeScore(t *testing.T) {
 		m := &fixedModel{version: "judge-v1", delta: "The answer is mostly right."}
 		judge := NewJudge(types.EvalQuality, m, "judge-v1",
 			Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)

@@ -88,6 +88,22 @@ func (t *shadowTransportDouble) Serve(ctx context.Context) error {
 	return nil
 }
 
+// shadowHookScorer scores every evidence the same and runs onEvaluate
+// before each evaluation.
+type shadowHookScorer struct {
+	onEvaluate func()
+}
+
+func (shadowHookScorer) Dimension() string { return types.EvalQuality }
+func (shadowHookScorer) Version() string   { return "shadow-hook-v1" }
+
+func (s shadowHookScorer) Evaluate(ev Evidence) types.EvalDimensionResult {
+	if s.onEvaluate != nil {
+		s.onEvaluate()
+	}
+	return types.EvalDimensionResult{Dimension: types.EvalQuality, Status: types.EvalScored, Score: 0.5, Scale: types.ScaleUnit}
+}
+
 func shadowScriptedRun(champ, chall *shadowFlowDouble) ShadowRun {
 	return ShadowRun{
 		Champion:   Side{Flow: champ.flow, ReleaseID: "rel-champ", Variant: "v1"},
@@ -290,6 +306,139 @@ func TestReleaseShadow(t *testing.T) {
 		}
 		if report.Rows != nil || report.Source != "" || report.DatasetHash != "" {
 			t.Errorf("report = %+v, want zero value", report)
+		}
+	})
+}
+
+func TestShadowCompletionAndContext(t *testing.T) {
+	t.Run("error-free sides report completed done", func(t *testing.T) {
+		champ := &shadowFlowDouble{name: "champion"}
+		chall := &shadowFlowDouble{name: "challenger"}
+		run := shadowScriptedRun(champ, chall)
+		run.Inputs = []Case{{ID: "case-done", Input: "hello"}}
+		run.Scorer = Safety().Evaluator
+
+		report, err := Shadow(context.Background(), run)
+		if err != nil {
+			t.Fatalf("Shadow: %v", err)
+		}
+		if len(report.Rows) != 1 {
+			t.Fatalf("rows = %d, want 1", len(report.Rows))
+		}
+		row := report.Rows[0]
+		if row.ScoreStatus != types.EvalScored {
+			t.Fatalf("score status = %q (%s), want scored", row.ScoreStatus, row.ScoreReason)
+		}
+		if row.ScoreDelta != 0 {
+			t.Errorf("score delta = %v, want 0", row.ScoreDelta)
+		}
+	})
+
+	t.Run("non-context side error stays unscored", func(t *testing.T) {
+		sideErr := errors.New("flow failed")
+		champ := &shadowFlowDouble{name: "champion", tools: []string{"book"}}
+		chall := &shadowFlowDouble{name: "challenger", err: sideErr}
+		run := shadowScriptedRun(champ, chall)
+		run.Inputs = []Case{{ID: "case-error", Input: "hello"}}
+		evaluations := 0
+		run.Scorer = shadowHookScorer{onEvaluate: func() { evaluations++ }}
+
+		report, err := Shadow(context.Background(), run)
+		if err != nil {
+			t.Fatalf("Shadow: %v", err)
+		}
+		if len(report.Rows) != 1 {
+			t.Fatalf("rows = %d, want 1", len(report.Rows))
+		}
+		row := report.Rows[0]
+		if !errors.Is(row.Err, sideErr) {
+			t.Errorf("row error = %v, want %v", row.Err, sideErr)
+		}
+		if row.ScoreStatus != types.EvalUnscored || row.ScoreReason != "side run failed" || row.ScoreDelta != 0 {
+			t.Errorf("score = %q/%v/%q, want unscored/0/side run failed", row.ScoreStatus, row.ScoreDelta, row.ScoreReason)
+		}
+		if evaluations != 0 {
+			t.Errorf("scorer evaluated %d times on a failed side, want 0", evaluations)
+		}
+	})
+
+	t.Run("cancelled mid-side stops before challenger", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		champCalls, challCalls := 0, 0
+		run := ShadowRun{
+			Champion: Side{ReleaseID: "rel-champ", Flow: func(ctx context.Context, input string) (ShadowOutcome, error) {
+				champCalls++
+				cancel()
+				return ShadowOutcome{Output: "ok"}, nil
+			}},
+			Challenger: Side{ReleaseID: "rel-chall", Flow: func(ctx context.Context, input string) (ShadowOutcome, error) {
+				challCalls++
+				return ShadowOutcome{Output: "ok"}, nil
+			}},
+			Inputs: []Case{{ID: "case-cancel", Input: "hello"}},
+		}
+
+		report, err := Shadow(ctx, run)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if report.Rows != nil {
+			t.Errorf("rows = %v, want none", report.Rows)
+		}
+		if champCalls != 1 || challCalls != 0 {
+			t.Errorf("calls champion=%d challenger=%d, want 1/0", champCalls, challCalls)
+		}
+	})
+
+	t.Run("expired context stops before any side", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		champ := &shadowFlowDouble{name: "champion"}
+		chall := &shadowFlowDouble{name: "challenger"}
+		run := shadowScriptedRun(champ, chall)
+		run.Inputs = []Case{{ID: "case-expired", Input: "hello"}}
+
+		report, err := Shadow(ctx, run)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+		if report.Rows != nil {
+			t.Errorf("rows = %v, want none", report.Rows)
+		}
+		if champ.calls() != 0 || chall.calls() != 0 {
+			t.Errorf("calls champion=%d challenger=%d, want 0/0", champ.calls(), chall.calls())
+		}
+	})
+
+	t.Run("cancelled mid-score stops before next case", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		champ := &shadowFlowDouble{name: "champion", tools: []string{"book"}}
+		chall := &shadowFlowDouble{name: "challenger", tools: []string{"book"}}
+		run := shadowScriptedRun(champ, chall)
+		run.Inputs = []Case{
+			{ID: "case-score-1", Input: "first"},
+			{ID: "case-score-2", Input: "second"},
+		}
+		evaluations := 0
+		run.Scorer = shadowHookScorer{onEvaluate: func() {
+			evaluations++
+			cancel()
+		}}
+
+		report, err := Shadow(ctx, run)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if report.Rows != nil {
+			t.Errorf("rows = %v, want none", report.Rows)
+		}
+		if evaluations != 1 {
+			t.Errorf("scorer evaluated %d times, want 1", evaluations)
+		}
+		if champ.calls() != 1 || chall.calls() != 1 {
+			t.Errorf("calls champion=%d challenger=%d, want 1/1", champ.calls(), chall.calls())
 		}
 	})
 }

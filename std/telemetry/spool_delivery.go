@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,26 +44,32 @@ type spoolRec struct {
 
 // destDelivery is the delivery state of one destination stream. The worker
 // goroutine owns a pass at a time; Flush and Shutdown request passes by
-// bumping drainSeq.
+// bumping drainSeq. pendingBatch is a batch selected but not yet handed
+// off to Export, so an erasure can cancel it before it replays.
 type destDelivery struct {
 	dest types.ExportDestination
 	st   *spoolStream
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	acked   int64
-	parked  map[types.RecordID]bool
-	expired map[types.RecordID]bool
-	retries int64
-	headAtt int
+	mu           sync.Mutex
+	cond         *sync.Cond
+	acked        int64
+	parked       map[types.RecordID]bool
+	expired      map[types.RecordID]bool
+	retries      int64
+	headAtt      int
+	pendingBatch *batchHandoff
 
 	drainSeq      int
 	lastSeq       int
-	drainDone     bool
+	passSeq       int
 	drainCx       context.Context
 	passDelivered int64
 	stopped       bool
 	done          chan struct{}
+}
+
+type batchHandoff struct {
+	canceled bool
 }
 
 func newDestDelivery(dest types.ExportDestination, st *spoolStream, acked int64) *destDelivery {
@@ -93,20 +100,25 @@ func (s *Spool) workDest(dd *destDelivery) {
 			dd.cond.Wait()
 		}
 		if dd.stopped {
+			dd.drainCx = nil
+			dd.cond.Broadcast()
 			dd.mu.Unlock()
 			return
 		}
 		dd.lastSeq = dd.drainSeq
+		req := dd.lastSeq
 		cx := dd.drainCx
-		dd.passDelivered = 0
 		dd.mu.Unlock()
 		if cx == nil {
 			cx = context.Background()
 		}
-		s.deliverPass(cx, dd)
+		n := s.deliverPass(cx, dd)
 		dd.mu.Lock()
-		dd.drainCx = nil
-		dd.drainDone = true
+		dd.passDelivered = n
+		dd.passSeq = req
+		if dd.lastSeq == dd.drainSeq {
+			dd.drainCx = nil
+		}
 		dd.cond.Broadcast()
 		dd.mu.Unlock()
 	}
@@ -140,14 +152,16 @@ func (st *spoolStream) headBatch(acked int64, n int) []spoolRec {
 // deliverPass runs one bounded delivery pass: batches in strict sequence
 // order, the outcome state machine per record, retry with exponential
 // backoff within the pass, then cursor persistence before reclaim.
-func (s *Spool) deliverPass(ctx context.Context, dd *destDelivery) {
+func (s *Spool) deliverPass(ctx context.Context, dd *destDelivery) int64 {
 	var delivered int64
+pass:
 	for {
+		s.walMu.Lock()
 		s.mu.Lock()
 		var rule SubjectErasure
-		hasRule := s.erasure != nil
+		hasRule := s.erasing != nil
 		if hasRule {
-			rule = *s.erasure
+			rule = *s.erasing
 		}
 		s.mu.Unlock()
 
@@ -155,11 +169,13 @@ func (s *Spool) deliverPass(ctx context.Context, dd *destDelivery) {
 		head, ok := dd.head()
 		if !ok || dd.parked[head.rec.ID] || dd.expired[head.rec.ID] {
 			dd.mu.Unlock()
+			s.walMu.Unlock()
 			break
 		}
 		if time.Since(head.at) > s.cfg.MaxPendingAge {
 			dd.expired[head.rec.ID] = true
 			dd.mu.Unlock()
+			s.walMu.Unlock()
 			break
 		}
 		batch := dd.st.headBatch(dd.acked, DefaultSpoolBatchRecords)
@@ -168,10 +184,31 @@ func (s *Spool) deliverPass(ctx context.Context, dd *destDelivery) {
 				batch = batch[:m]
 			}
 		}
+		var handoff *batchHandoff
+		if len(batch) > 0 {
+			handoff = &batchHandoff{}
+			dd.pendingBatch = handoff
+		}
 		dd.mu.Unlock()
+		s.walMu.Unlock()
 		if len(batch) == 0 {
 			break
 		}
+		if s.beforeHandoff != nil {
+			s.beforeHandoff()
+		}
+		dd.mu.Lock()
+		if handoff.canceled {
+			if dd.pendingBatch == handoff {
+				dd.pendingBatch = nil
+			}
+			dd.mu.Unlock()
+			continue pass
+		}
+		if dd.pendingBatch == handoff {
+			dd.pendingBatch = nil
+		}
+		dd.mu.Unlock()
 
 		actx, cancel := context.WithTimeout(ctx, s.cfg.RequestDeadline)
 		outcomes, xerr := dd.dest.Export(actx, spoolRecBodies(batch))
@@ -194,14 +231,20 @@ func (s *Spool) deliverPass(ctx context.Context, dd *destDelivery) {
 		}
 		dd.headAtt++
 		exhausted := nd == 0 && dd.headAtt >= s.cfg.Retry.MaxAttempts
+		present := false
 		if exhausted {
-			dd.parked[head.rec.ID] = true
+			present = dd.st.hasSeq(head.seq)
+			if present {
+				dd.parked[head.rec.ID] = true
+			}
 		}
 		wait := s.backoffFor(dd.headAtt)
 		dd.mu.Unlock()
 		if exhausted {
-			s.report(ctx, types.ExportDiagnostic{Kind: types.DiagDeliveryDropped, Name: dd.st.name, Dropped: 1,
-				Err: fmt.Errorf("gohan/telemetry: spool %s: record %s: retry budget exhausted", dd.st.name, head.rec.ID)})
+			if present {
+				s.report(ctx, types.ExportDiagnostic{Kind: types.DiagDeliveryDropped, Name: dd.st.name, Dropped: 1,
+					Err: fmt.Errorf("gohan/telemetry: spool %s: record %s: retry budget exhausted", dd.st.name, head.rec.ID)})
+			}
 			break
 		}
 		if sleepCtx(ctx, wait) {
@@ -215,9 +258,7 @@ func (s *Spool) deliverPass(ctx context.Context, dd *destDelivery) {
 			s.reclaim(dd)
 		}
 	}
-	dd.mu.Lock()
-	dd.passDelivered += delivered
-	dd.mu.Unlock()
+	return delivered
 }
 
 // applyOutcomes maps one Export result onto the durable outcome machine.
@@ -230,8 +271,10 @@ func (s *Spool) applyOutcomes(ctx context.Context, dd *destDelivery, batch []spo
 		byID[o.ID] = o
 	}
 	dd.mu.Lock()
-	defer dd.mu.Unlock()
 	for _, r := range batch {
+		if !dd.st.hasSeq(r.seq) {
+			continue
+		}
 		o, ok := byID[r.rec.ID]
 		switch {
 		case ok && o.Status == types.OutcomeAccepted:
@@ -239,17 +282,33 @@ func (s *Spool) applyOutcomes(ctx context.Context, dd *destDelivery, batch []spo
 			delivered++
 		case ok && o.Status == types.OutcomePermanent:
 			dd.parked[r.rec.ID] = true
-			s.report(ctx, types.ExportDiagnostic{Kind: types.DiagDeliveryDropped, Name: dd.st.name, Err: messageErr(o.Message)})
+			diag := types.ExportDiagnostic{Kind: types.DiagDeliveryDropped, Name: dd.st.name, Err: messageErr(o.Message)}
+			dd.mu.Unlock()
+			s.report(ctx, diag)
 			return true, false, delivered
 		case ok && o.Status == types.OutcomeAmbiguous:
+			dd.mu.Unlock()
 			s.report(ctx, types.ExportDiagnostic{Kind: types.DiagDeliveryAmbiguous, Name: dd.st.name})
 			return true, false, delivered
 		default:
 			dd.retries++
+			dd.mu.Unlock()
 			return true, true, delivered
 		}
 	}
+	dd.mu.Unlock()
 	return false, false, delivered
+}
+
+func (st *spoolStream) hasSeq(seq uint64) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, r := range st.pending {
+		if r.seq == seq {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Spool) backoffFor(att int) time.Duration {
@@ -340,16 +399,19 @@ func loadCursor(dir string) (int64, bool) {
 // reclaim drops the acknowledged prefix from the stream: pending list and
 // segment files. The cursor is already durable at this point.
 func (s *Spool) reclaim(dd *destDelivery) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.walMu.Lock()
+	dd.mu.Lock()
+	acked := dd.acked
+	dd.mu.Unlock()
 	st := dd.st
 	st.mu.Lock()
 	drop := 0
-	for drop < len(st.pending) && int64(st.pending[drop].seq) <= dd.acked {
+	for drop < len(st.pending) && int64(st.pending[drop].seq) <= acked {
 		drop++
 	}
 	if drop == 0 {
 		st.mu.Unlock()
+		s.walMu.Unlock()
 		return
 	}
 	var bytes int64
@@ -357,26 +419,51 @@ func (s *Spool) reclaim(dd *destDelivery) {
 		bytes += r.bytes
 	}
 	kept := append([]spoolRec(nil), st.pending[drop:]...)
+	st.mu.Unlock()
 	err := s.compactStream(st, kept)
 	if err == nil {
+		st.mu.Lock()
 		st.pending = kept
+		st.mu.Unlock()
+		s.mu.Lock()
 		s.pending -= bytes
+		s.mu.Unlock()
+		s.walMu.Unlock()
+		return
 	}
-	st.mu.Unlock()
-	if err != nil {
-		s.report(context.Background(), types.ExportDiagnostic{Kind: DiagSpoolCorrupt, Name: st.name, Err: err})
-	}
+	s.walMu.Unlock()
+	s.report(context.Background(), types.ExportDiagnostic{Kind: DiagSpoolCorrupt, Name: st.name, Err: err})
 }
 
 // compactStream rewrites the stream to exactly kept records. Temp files
-// are fsynced and a first dir sync makes their directory entries durable
-// BEFORE the originals are unlinked; a second dir sync after the renames
-// makes the promoted segments durable. A crash mid-compaction leaves a
-// recoverable union of old and temp segments. Callers hold st.mu.
-func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
-	entries, err := os.ReadDir(st.dir)
-	if err != nil {
-		return fmt.Errorf("gohan/telemetry: spool %s: read stream dir: %w", st.name, err)
+// carry a fresh generation so a retry never truncates or unlinks its own
+// output. Temp files are fsynced and a first dir sync makes their directory
+// entries durable BEFORE the originals are unlinked; a second dir sync after
+// the renames makes the promoted segments durable. A crash mid-compaction
+// leaves a recoverable union of old and temp segments. Callers hold walMu.
+func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) (err error) {
+	st.mu.Lock()
+	if st.f != nil {
+		cerr := st.f.Close()
+		st.f = nil
+		st.size = 0
+		st.mu.Unlock()
+		if cerr != nil {
+			st.resetAfterCompaction()
+			return fmt.Errorf("gohan/telemetry: spool %s: close segment: %w", st.name, cerr)
+		}
+	} else {
+		st.size = 0
+		st.mu.Unlock()
+	}
+	defer func() {
+		if err != nil {
+			st.resetAfterCompaction()
+		}
+	}()
+	entries, rerr := os.ReadDir(st.dir)
+	if rerr != nil {
+		return fmt.Errorf("gohan/telemetry: spool %s: read stream dir: %w", st.name, rerr)
 	}
 	var old []string
 	for _, e := range entries {
@@ -384,6 +471,8 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 			old = append(old, e.Name())
 		}
 	}
+	gen := nextCompactionGen(entries)
+	tmpName := func(i int) string { return fmt.Sprintf("tmpseg-%d-%04d", gen, i) }
 	var cur *os.File
 	var curSize int64
 	count := 0
@@ -391,12 +480,12 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 		if cur == nil {
 			return nil
 		}
-		if err := cur.Sync(); err != nil {
+		if serr := cur.Sync(); serr != nil {
 			_ = cur.Close()
-			return fmt.Errorf("gohan/telemetry: spool %s: sync compacted segment: %w", st.name, err)
+			return fmt.Errorf("gohan/telemetry: spool %s: sync compacted segment: %w", st.name, serr)
 		}
-		if err := cur.Close(); err != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: close compacted segment: %w", st.name, err)
+		if cerr := cur.Close(); cerr != nil {
+			return fmt.Errorf("gohan/telemetry: spool %s: close compacted segment: %w", st.name, cerr)
 		}
 		cur = nil
 		return nil
@@ -410,12 +499,12 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 		frame := spoolFrame(r.seq, body)
 		framed := int64(len(frame))
 		if cur != nil && curSize > 0 && curSize+framed > s.cfg.SegmentBytes {
-			if err := closeCur(); err != nil {
-				return err
+			if cerr := closeCur(); cerr != nil {
+				return cerr
 			}
 		}
 		if cur == nil {
-			path := filepath.Join(st.dir, fmt.Sprintf("tmpseg-%04d", count))
+			path := filepath.Join(st.dir, tmpName(count))
 			f, oerr := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 			if oerr != nil {
 				_ = closeCur()
@@ -431,15 +520,20 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 		}
 		curSize += framed
 	}
-	if err := closeCur(); err != nil {
-		return err
+	if cerr := closeCur(); cerr != nil {
+		return cerr
 	}
 	if len(old) == 0 && count == 0 {
+		st.mu.Lock()
+		st.next = 0
+		st.size = 0
+		st.dirDirty = false
+		st.mu.Unlock()
 		return nil
 	}
 	if count > 0 {
-		if err := syncDir(st.dir); err != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: sync compacted temp segments: %w", st.name, err)
+		if serr := s.fsyncDir(st.dir); serr != nil {
+			return fmt.Errorf("gohan/telemetry: spool %s: sync compacted temp segments: %w", st.name, serr)
 		}
 	}
 	for _, name := range old {
@@ -448,45 +542,84 @@ func (s *Spool) compactStream(st *spoolStream, kept []spoolRec) error {
 				return fmt.Errorf("gohan/telemetry: spool %s: remove retired segment: %w", st.name, ferr)
 			}
 		}
-		if err := os.Remove(filepath.Join(st.dir, name)); err != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: remove retired segment: %w", st.name, err)
+		if rerr := os.Remove(filepath.Join(st.dir, name)); rerr != nil {
+			return fmt.Errorf("gohan/telemetry: spool %s: remove retired segment: %w", st.name, rerr)
 		}
 	}
 	for i := range count {
-		if err := os.Rename(filepath.Join(st.dir, fmt.Sprintf("tmpseg-%04d", i)), filepath.Join(st.dir, fmt.Sprintf("seg-%08d", i))); err != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: promote compacted segment: %w", st.name, err)
+		if rerr := os.Rename(filepath.Join(st.dir, tmpName(i)), filepath.Join(st.dir, fmt.Sprintf("seg-%08d", i))); rerr != nil {
+			return fmt.Errorf("gohan/telemetry: spool %s: promote compacted segment: %w", st.name, rerr)
 		}
 	}
-	if err := syncDir(st.dir); err != nil {
-		return err
+	if serr := s.fsyncDir(st.dir); serr != nil {
+		return serr
 	}
-	if st.f != nil {
-		if cerr := st.f.Close(); cerr != nil {
-			st.f = nil
-			return fmt.Errorf("gohan/telemetry: spool %s: close segment: %w", st.name, cerr)
-		}
-		st.f = nil
-	}
+	st.mu.Lock()
 	st.size = 0
+	st.next = count
+	st.dirDirty = false
+	st.mu.Unlock()
 	if count > 0 {
 		path := filepath.Join(st.dir, fmt.Sprintf("seg-%08d", count-1))
-		info, serr := os.Stat(path)
-		if serr != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: stat compacted segment: %w", st.name, serr)
+		if info, serr := os.Stat(path); serr == nil {
+			if f, oerr := os.OpenFile(path, os.O_WRONLY|syscall.O_APPEND, 0); oerr == nil {
+				st.mu.Lock()
+				st.f = f
+				st.size = info.Size()
+				st.mu.Unlock()
+			}
 		}
-		f, oerr := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-		if oerr != nil {
-			return fmt.Errorf("gohan/telemetry: spool %s: reopen compacted segment: %w", st.name, oerr)
-		}
-		st.f = f
-		st.size = info.Size()
 	}
-	st.next = count
 	return nil
 }
 
-// drainWithin requests one delivery pass and waits for it, allowing a
-// grace window past ctx for the in-flight Export to land.
+func nextCompactionGen(entries []os.DirEntry) int {
+	gen := 1
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "tmpseg-") {
+			continue
+		}
+		parts := strings.Split(strings.TrimPrefix(name, "tmpseg-"), "-")
+		if len(parts) != 2 {
+			continue
+		}
+		if n, err := strconv.Atoi(parts[0]); err == nil && n >= gen {
+			gen = n + 1
+		}
+	}
+	return gen
+}
+
+func (st *spoolStream) resetAfterCompaction() {
+	st.mu.Lock()
+	if st.f != nil {
+		_ = st.f.Close()
+		st.f = nil
+	}
+	st.size = 0
+	st.mu.Unlock()
+	next := 0
+	if entries, err := os.ReadDir(st.dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasPrefix(e.Name(), "seg-") {
+				continue
+			}
+			if n, perr := strconv.Atoi(strings.TrimPrefix(e.Name(), "seg-")); perr == nil && n >= next {
+				next = n + 1
+			}
+		}
+	}
+	st.mu.Lock()
+	st.next = next
+	st.size = 0
+	st.dirDirty = false
+	st.mu.Unlock()
+}
+
+// drainWithin requests one delivery pass and waits for that pass to reach
+// a terminal state, allowing a grace window past ctx for an in-flight
+// Export to land. A stopped worker is terminal.
 func (dd *destDelivery) drainWithin(ctx context.Context) (delivered int64, unresolved int64) {
 	finished := make(chan struct{})
 	var grace atomic.Bool
@@ -510,24 +643,35 @@ func (dd *destDelivery) drainWithin(ctx context.Context) (delivered int64, unres
 	defer close(finished)
 	dd.mu.Lock()
 	dd.drainSeq++
-	dd.drainDone = false
+	target := dd.drainSeq
 	dd.drainCx = ctx
 	dd.cond.Broadcast()
-	for !dd.drainDone && !grace.Load() {
+	for !dd.stopped && dd.passSeq < target && !grace.Load() {
 		dd.cond.Wait()
 	}
+	delivered = dd.passDelivered
+	dd.mu.Unlock()
 	dd.st.mu.Lock()
 	unresolved = int64(len(dd.st.pending))
 	dd.st.mu.Unlock()
-	delivered = dd.passDelivered
-	dd.mu.Unlock()
 	return delivered, unresolved
 }
 
-func (s *Spool) drainAll(ctx context.Context) (delivered map[string]int64, unresolved map[string]int64) {
-	delivered = make(map[string]int64, len(s.dds))
-	unresolved = make(map[string]int64, len(s.dds))
+func (s *Spool) registeredDests() map[string]*destDelivery {
+	s.mu.Lock()
+	reg := make(map[string]*destDelivery, len(s.dds))
 	for name, dd := range s.dds {
+		reg[name] = dd
+	}
+	s.mu.Unlock()
+	return reg
+}
+
+func (s *Spool) drainAll(ctx context.Context) (delivered map[string]int64, unresolved map[string]int64) {
+	reg := s.registeredDests()
+	delivered = make(map[string]int64, len(reg))
+	unresolved = make(map[string]int64, len(reg))
+	for name, dd := range reg {
 		d, u := dd.drainWithin(ctx)
 		delivered[name] = d
 		unresolved[name] = u
@@ -535,58 +679,88 @@ func (s *Spool) drainAll(ctx context.Context) (delivered map[string]int64, unres
 	return delivered, unresolved
 }
 
-// syncAdmitted writes queued records into their streams under the spool
-// lock and returns the count made durable plus per-destination failures.
+func (dd *destDelivery) cancelPendingBatch() {
+	dd.mu.Lock()
+	if dd.pendingBatch != nil {
+		dd.pendingBatch.canceled = true
+		dd.pendingBatch = nil
+	}
+	dd.mu.Unlock()
+}
+
+// syncAdmitted writes queued records into their streams and returns the
+// count made durable plus per-destination failures. Diagnostics fire
+// after the WAL lock is released.
 func (s *Spool) syncAdmitted(ctx context.Context) (synced int64, failed map[string]int64, errs []error) {
+	s.walMu.Lock()
+	s.mu.Lock()
 	if len(s.admitted) == 0 {
+		s.mu.Unlock()
+		s.walMu.Unlock()
 		return 0, nil, nil
 	}
-	byDest := make(map[string][]types.ExportRecord, len(s.dests))
-	for _, a := range s.admitted {
-		byDest[a.dest] = append(byDest[a.dest], a.rec)
-	}
+	admitted := s.admitted
 	s.admitted = nil
-	for dest, recs := range byDest {
-		if s.erasure != nil {
-			rule := *s.erasure
-			kept := make([]types.ExportRecord, 0, len(recs))
-			var erased int64
-			for _, rec := range recs {
-				if matchErasure(rule, rec) {
-					erased++
-					continue
-				}
-				kept = append(kept, rec)
+	rule := activeErasureLocked(s)
+	s.mu.Unlock()
+
+	byDest := make(map[string][]admittedRec, len(s.dests))
+	for _, a := range admitted {
+		byDest[a.dest] = append(byDest[a.dest], a)
+	}
+	dests := slices.Sorted(maps.Keys(byDest))
+	var dropped []types.ExportDiagnostic
+	for _, dest := range dests {
+		entries := byDest[dest]
+		recs := make([]types.ExportRecord, 0, len(entries))
+		var erased int64
+		for _, a := range entries {
+			if rule != nil && matchErasure(*rule, a.orig) {
+				erased++
+				continue
 			}
-			if erased > 0 {
-				s.report(ctx, types.ExportDiagnostic{Kind: types.DiagDeliveryDropped, Name: dest, Dropped: erased,
-					Err: errors.New("gohan/telemetry: spool: record matched active erasure rule")})
-				recs = kept
-			}
+			recs = append(recs, a.rec)
 		}
-		st, ok := s.dests[dest]
+		if erased > 0 {
+			dropped = append(dropped, types.ExportDiagnostic{Kind: types.DiagDeliveryDropped, Name: dest, Dropped: erased,
+				Err: errors.New("gohan/telemetry: spool: record matched active erasure rule")})
+		}
 		if len(recs) == 0 {
 			continue
 		}
+		s.mu.Lock()
+		st, ok := s.dests[dest]
 		if !ok {
 			s.rejected++
+			capacity := len(s.dests)
+			s.mu.Unlock()
 			if failed == nil {
-				failed = make(map[string]int64, len(s.dests))
+				failed = make(map[string]int64, capacity)
 			}
 			failed[dest] += int64(len(recs))
 			errs = append(errs, fmt.Errorf("gohan/telemetry: spool admit %q: %w", dest, types.ErrUnknownDestination))
 			continue
 		}
-		if err := s.writeRecords(ctx, st, recs); err != nil {
+		s.mu.Unlock()
+		committed, err := s.writeRecords(ctx, st, recs)
+		synced += int64(committed)
+		if err != nil {
+			s.mu.Lock()
 			s.rejected++
+			capacity := len(s.dests)
+			s.mu.Unlock()
 			if failed == nil {
-				failed = make(map[string]int64, len(s.dests))
+				failed = make(map[string]int64, capacity)
 			}
-			failed[dest] += int64(len(recs))
+			failed[dest] += int64(len(recs) - committed)
 			errs = append(errs, err)
 			continue
 		}
-		synced += int64(len(recs))
+		synced += int64(len(recs) - committed)
+	}
+	s.walMu.Unlock()
+	for _, d := range dropped {
+		s.report(ctx, d)
 	}
 	return synced, failed, errs
 }
@@ -599,8 +773,8 @@ func (s *Spool) Flush(ctx context.Context) (SpoolFlush, error) {
 		s.mu.Unlock()
 		return SpoolFlush{}, nil
 	}
-	synced, failed, errs := s.syncAdmitted(ctx)
 	s.mu.Unlock()
+	synced, failed, errs := s.syncAdmitted(ctx)
 
 	delivered, unresolved := s.drainAll(ctx)
 	s.closeCycle(ctx, false)
@@ -614,7 +788,17 @@ func (s *Spool) Flush(ctx context.Context) (SpoolFlush, error) {
 		}
 		undelivered.Records += n
 		if undelivered.ByDestination == nil {
-			undelivered.ByDestination = make(map[string]int64, len(unresolved))
+			undelivered.ByDestination = make(map[string]int64, len(unresolved)+len(failed))
+		}
+		undelivered.ByDestination[dest] = n
+	}
+	for dest, n := range failed {
+		if _, seen := unresolved[dest]; seen || n <= 0 {
+			continue
+		}
+		undelivered.Records += n
+		if undelivered.ByDestination == nil {
+			undelivered.ByDestination = make(map[string]int64, len(failed))
 		}
 		undelivered.ByDestination[dest] = n
 	}
@@ -644,64 +828,101 @@ func (s *Spool) closeCycle(ctx context.Context, shutdown bool) {
 }
 
 // Shutdown runs one final bounded drain, persists cursors, stops workers,
-// releases the exclusive lock and is idempotent. Undelivered records stay
-// durable for the next open.
+// closes segment files, releases the exclusive lock and is idempotent.
+// Undelivered records stay durable for the next open.
 func (s *Spool) Shutdown(ctx context.Context) (types.UnresolvedWork, error) {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.shutdownDone {
+		return s.shutdownWork, s.shutdownErr
+	}
+
+	s.walMu.Lock()
 	s.mu.Lock()
-	already := s.shutdown
 	s.shutdown = true
-	var work types.UnresolvedWork
+	s.mu.Unlock()
+	s.walMu.Unlock()
+
 	var errs []error
-	if !already {
-		_, failed, syncErrs := s.syncAdmitted(ctx)
-		errs = append(errs, syncErrs...)
-		work = workOf(failed)
-		s.mu.Unlock()
-		_, unresolved := s.drainAll(ctx)
-		for dest, n := range unresolved {
-			if n > 0 {
-				work.Records += n
-				if work.ByDestination == nil {
-					work.ByDestination = make(map[string]int64, len(unresolved))
-				}
-				work.ByDestination[dest] += n
-			}
-		}
-	} else {
-		s.mu.Unlock()
+	_, failed, syncErrs := s.syncAdmitted(ctx)
+	errs = append(errs, syncErrs...)
+	_, _ = s.drainAll(ctx)
+
+	reg := s.registeredDests()
+	dds := make([]*destDelivery, 0, len(reg))
+	for _, dd := range reg {
+		dds = append(dds, dd)
 	}
 	// The workers stop before the final cursor persist: a pass that
 	// outlived its drain grace can still be inside deliverPass, and its
 	// trailing persistCursor must not race the shutdown write on one
 	// fixed temp file.
-	for _, dd := range s.dds {
+	for _, dd := range dds {
+		dd.cancelPendingBatch()
 		dd.mu.Lock()
 		dd.stopped = true
 		dd.cond.Broadcast()
 		dd.mu.Unlock()
+	}
+	for _, dd := range dds {
 		<-dd.done
 	}
-	if !already {
-		var stopErrs []error
-		for _, dd := range s.dds {
-			if err := dd.persistCursor(); err != nil {
-				stopErrs = append(stopErrs, err)
-			}
+	for _, dd := range dds {
+		if err := dd.persistCursor(); err != nil {
+			errs = append(errs, err)
 		}
-		errs = append(errs, stopErrs...)
+	}
+	work := types.UnresolvedWork{}
+	counts := make(map[string]int64, len(dds)+len(failed))
+	for dest, n := range failed {
+		counts[dest] += n
+	}
+	for _, dd := range dds {
+		dd.st.mu.Lock()
+		pending := int64(len(dd.st.pending))
+		dd.st.mu.Unlock()
+		counts[dd.st.name] += pending
+	}
+	for _, n := range counts {
+		work.Records += n
+	}
+	if len(counts) > 0 {
+		work.ByDestination = counts
 	}
 	s.closeCycle(ctx, true)
+
+	s.walMu.Lock()
+	s.mu.Lock()
+	streams := make([]*spoolStream, 0, len(s.dests))
+	for _, st := range s.dests {
+		streams = append(streams, st)
+	}
+	s.mu.Unlock()
+	for _, st := range streams {
+		st.mu.Lock()
+		if st.f != nil {
+			if err := st.f.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("gohan/telemetry: spool %s: close segment: %w", st.name, err))
+			}
+			st.f = nil
+		}
+		st.mu.Unlock()
+	}
+	s.walMu.Unlock()
+
 	_ = syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)
 	if err := s.lock.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("close spool lock: %w", err))
-	}
-	if already {
-		return types.UnresolvedWork{}, nil
 	}
 	err := errors.Join(errs...)
 	if ctx.Err() != nil {
 		err = errors.Join(err, fmt.Errorf("gohan/telemetry: spool shutdown: %w", ctx.Err()))
 	}
+	s.shutdownDone = true
+	s.shutdownWork = work
+	s.shutdownErr = err
 	return work, err
 }
 
@@ -709,16 +930,34 @@ func (s *Spool) Shutdown(ctx context.Context) (types.UnresolvedWork, error) {
 // compaction and returns how many were removed. It is the required
 // disposition for parked and expired records.
 func (s *Spool) Discard(ctx context.Context, dest string, ids ...types.RecordID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.shutdown {
+		s.mu.Unlock()
 		return 0, fmt.Errorf("gohan/telemetry: spool discard: %w", types.ErrExportShutdown)
 	}
 	st, ok := s.dests[dest]
 	if !ok {
+		s.mu.Unlock()
 		return 0, fmt.Errorf("gohan/telemetry: spool discard %q: %w", dest, types.ErrUnknownDestination)
 	}
 	dd := s.dds[dest]
+	seq := s.seq
+	reg := make([]*destDelivery, 0, len(s.dds))
+	for _, d := range s.dds {
+		reg = append(reg, d)
+	}
+	s.mu.Unlock()
+	for _, d := range reg {
+		d.cancelPendingBatch()
+	}
 	idset := make(map[types.RecordID]bool, len(ids))
 	for _, id := range ids {
 		idset[id] = true
@@ -743,31 +982,23 @@ func (s *Spool) Discard(ctx context.Context, dest string, ids ...types.RecordID)
 		st.mu.Unlock()
 		return 0, nil
 	}
-	acked := int64(0)
-	if dd != nil {
-		dd.mu.Lock()
-		acked = dd.acked
-		dd.mu.Unlock()
-	} else if a, ok := loadCursor(st.dir); ok {
-		acked = a
-	}
-	if maxSeq > uint64(acked) {
-		// The high-water is durable before any original segment is
-		// unlinked: a crash inside the compaction window must never
-		// reuse the removed sequence numbers.
-		if serr := persistSpoolState(s.dir, s.seq); serr != nil {
-			st.mu.Unlock()
-			return removed, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", st.name, serr)
-		}
+	st.mu.Unlock()
+	// The high-water is durable before any original segment is unlinked:
+	// a crash inside the compaction window must never reuse removed
+	// sequence numbers.
+	if serr := persistSpoolState(s.dir, max(seq, maxSeq)); serr != nil {
+		return 0, fmt.Errorf("gohan/telemetry: spool %s: persist state: %w", st.name, serr)
 	}
 	err := s.compactStream(st, kept)
-	if err == nil {
-		st.pending = kept
-	}
-	st.mu.Unlock()
 	if err != nil {
-		return removed, err
+		return 0, err
 	}
+	st.mu.Lock()
+	st.pending = kept
+	st.mu.Unlock()
+	s.mu.Lock()
+	s.pending -= bytes
+	s.mu.Unlock()
 	if dd != nil {
 		dd.mu.Lock()
 		for id := range idset {
@@ -776,7 +1007,6 @@ func (s *Spool) Discard(ctx context.Context, dest string, ids ...types.RecordID)
 		}
 		dd.mu.Unlock()
 	}
-	s.pending -= bytes
 	return removed, nil
 }
 
@@ -789,34 +1019,71 @@ func (s *Spool) RemoveDestination(ctx context.Context, dest string, disposition 
 	default:
 		return fmt.Errorf("gohan/telemetry: spool remove %q: unknown backlog disposition %q", dest, disposition)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	if s.shutdown {
+		s.mu.Unlock()
+		return fmt.Errorf("gohan/telemetry: spool remove %q: %w", dest, types.ErrExportShutdown)
+	}
 	dd, ok := s.dds[dest]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("gohan/telemetry: spool remove %q: %w", dest, types.ErrUnknownDestination)
 	}
+	s.mu.Unlock()
+	dd.cancelPendingBatch()
 	dd.mu.Lock()
 	dd.stopped = true
 	dd.cond.Broadcast()
 	dd.mu.Unlock()
 	<-dd.done
 
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.dests[dest]
-	var bytes int64
+	if s.shutdown {
+		s.mu.Unlock()
+		return fmt.Errorf("gohan/telemetry: spool remove %q: %w", dest, types.ErrExportShutdown)
+	}
+	st, ok := s.dests[dest]
+	if !ok || s.dds[dest] != dd {
+		s.mu.Unlock()
+		return fmt.Errorf("gohan/telemetry: spool remove %q: %w", dest, types.ErrUnknownDestination)
+	}
+	if disposition == BacklogRetain {
+		delete(s.dds, dest)
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
 	st.mu.Lock()
+	f := st.f
+	st.mu.Unlock()
+	if f != nil {
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("gohan/telemetry: spool remove %q: close segment: %w", dest, err)
+		}
+	}
+	st.mu.Lock()
+	var bytes int64
 	for _, r := range st.pending {
 		bytes += r.bytes
 	}
+	st.pending = nil
+	st.f = nil
 	st.mu.Unlock()
+	s.mu.Lock()
 	delete(s.dds, dest)
-	switch disposition {
-	case BacklogDiscard:
-		delete(s.dests, dest)
-		s.pending -= bytes
-		if err := os.RemoveAll(st.dir); err != nil {
-			return fmt.Errorf("gohan/telemetry: spool remove %q: %w", dest, err)
-		}
-	case BacklogRetain:
+	delete(s.dests, dest)
+	s.pending -= bytes
+	s.mu.Unlock()
+	if err := os.RemoveAll(st.dir); err != nil {
+		return fmt.Errorf("gohan/telemetry: spool remove %q: %w", dest, err)
 	}
 	return nil
 }

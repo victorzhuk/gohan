@@ -3,6 +3,7 @@ package evals
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -63,6 +64,25 @@ func TestReleaseGate(t *testing.T) {
 		} {
 			if got := gate.Decide(tc.candidate); got != tc.want {
 				t.Errorf("Decide(%v) = %q, want %q", tc.candidate, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("gate-nan-fails-closed", func(t *testing.T) {
+		nan := math.NaN()
+		for _, tc := range []struct {
+			name  string
+			gate  Gate
+			score float64
+		}{
+			{"nan candidate", DefaultGate(0.90), nan},
+			{"nan baseline", Gate{Baseline: nan, HardBlock: -0.05, Review: -0.02}, 0.95},
+			{"nan hard block", Gate{Baseline: 0.90, HardBlock: nan, Review: -0.02}, 0.95},
+			{"nan review", Gate{Baseline: 0.90, HardBlock: -0.05, Review: nan}, 0.95},
+			{"nan min score", Gate{Baseline: 0.90, HardBlock: -0.05, Review: -0.02, MinScore: nan}, 0.95},
+		} {
+			if got := tc.gate.Decide(tc.score); got != GateFail {
+				t.Errorf("%s: Decide(%v) = %q; want %q", tc.name, tc.score, got, GateFail)
 			}
 		}
 	})

@@ -20,6 +20,8 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Run stores with progress recording preserve turn, cost, token and admitted-call progress at recoverable boundaries.
 - Recovery skips checkpoint-dependent work without a checkpoint store, propagates lookup errors, replays no settled resume decision and serializes concurrent re-drives.
 - A stalled consumer can detach instead of preempting. Cancellation keeps settled results and terminal records. Repeated shutdown shares one outcome. A replacement Stack can retry eviction cleanup when its run store retains pending IDs. Remote attach reports a missing terminal record.
+- Telemetry spool preserves synced records across failed appends and removes acknowledged records during subject erasure. Export counts in-flight work and redacts eval reasons.
+- Online evals preserve run identity and admission limits across score windows. Lazy startup requires the same judge calibration as `Start`. Calibration accepts exact error bounds, and release gates reject `NaN`.
 
 ### Integrations (separate modules)
 

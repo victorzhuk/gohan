@@ -211,12 +211,17 @@ func (m *Metrics) Count(ctx context.Context, name string, n int64, attrs ...type
 	m.tel.Count(ctx, name, n, out...)
 }
 
-// Gauge forwards a gauge observation when the wrapped sink implements
-// types.GaugeTelemetry. Otherwise the observation is dropped and
-// types.DiagGaugeUnsupported is reported under the diagnostic budget.
+// Gauge enforces the registration the same way Count does, then forwards
+// when the wrapped sink implements types.GaugeTelemetry. Otherwise the
+// observation is dropped and types.DiagGaugeUnsupported is reported under
+// the diagnostic budget.
 func (m *Metrics) Gauge(ctx context.Context, name string, v float64, attrs ...types.Attr) {
+	out := m.emit(name, attrs)
+	if out == nil {
+		return
+	}
 	if g, ok := m.tel.(types.GaugeTelemetry); ok {
-		g.Gauge(ctx, name, v, m.emit(name, attrs)...)
+		g.Gauge(ctx, name, v, out...)
 		return
 	}
 	m.diag.Report(ctx, types.ExportDiagnostic{Kind: types.DiagGaugeUnsupported, Name: name})

@@ -168,7 +168,7 @@ func TestBudget(t *testing.T) {
 		m, judge := scriptedJudge()
 		m.release = make(chan struct{}, k)
 		rec := &settleSink{settled: make(chan struct{}, n)}
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -261,7 +261,7 @@ func TestBudget(t *testing.T) {
 		const tokenBudget = int64(180)
 		_, judge := scriptedJudge()
 		rec := &settleSink{settled: make(chan struct{}, offers)}
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -329,7 +329,7 @@ func TestBudget(t *testing.T) {
 		gate := make(chan struct{})
 		m := &gateJudgeModel{gate: gate, entered: make(chan struct{})}
 		rec := &settleSink{settled: make(chan struct{}, c+2)}
-		eng, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -388,7 +388,7 @@ func TestBudget(t *testing.T) {
 		const maxRetries = 2
 		m := &failJudgeModel{}
 		rec := &settleSink{settled: make(chan struct{}, 1)}
-		eng, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, m, "fail-v1", Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 1, []Judge{NewJudge(types.EvalQuality, m, "fail-v1", Rubric{Version: "rub-v1", Instruction: "score"}, WithRepeat(1))}, WithSink(rec, "dest-eval"),
 			WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -438,7 +438,7 @@ func TestBudget(t *testing.T) {
 				gate := make(chan struct{})
 				m := &gateJudgeModel{gate: gate, entered: make(chan struct{})}
 				rec := &settleSink{settled: make(chan struct{}, 1)}
-				eng, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
+				eng, err := activatedOnline(t, 1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
 					WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 				if err != nil {
 					t.Fatalf("NewOnline: %v", err)
@@ -481,7 +481,7 @@ func TestBudget(t *testing.T) {
 			gate := make(chan struct{})
 			m := &gateJudgeModel{gate: gate, entered: make(chan struct{})}
 			rec := &settleSink{settled: make(chan struct{}, 1)}
-			eng, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{NewJudge(types.EvalQuality, m, "judge-v1", Rubric{Version: "rub-v1", Instruction: "score"})}, WithSink(rec, "dest-eval"),
 				WithRedactor(passRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)

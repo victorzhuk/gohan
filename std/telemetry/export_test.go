@@ -441,6 +441,109 @@ func TestExportFlushesLeakNoWatchers(t *testing.T) {
 	}
 }
 
+func TestExportUnknownContentMapping(t *testing.T) {
+	ctx := t.Context()
+	dest := newCapDest("mem")
+	p, err := NewPipeline([]types.ExportDestination{dest},
+		WithContentCapture(ContentMapping(99)),
+		DirectDelivery(),
+	)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	recs := []types.ExportRecord{
+		spanRec("s1",
+			types.String("gohan.content.input", "secret-body"),
+			types.String("flow", "chat"),
+		),
+		metricRec("m1",
+			types.String("gohan.content.input", "secret-metric"),
+			types.String("flow", "chat"),
+		),
+	}
+	if err := p.Ingest(ctx, dest.name, recs); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	got := dest.records()
+	if len(got) != 2 {
+		t.Fatalf("admitted %d records, want 2", len(got))
+	}
+	for _, rec := range got {
+		if rec.Span != nil {
+			for _, a := range rec.Span.Attrs {
+				if isContentKey(a.Key) || strings.Contains(fmtAttr(a), "secret-body") {
+					t.Fatalf("content key survived an unknown mapping: %v", rec.Span.Attrs)
+				}
+			}
+			if a, ok := attrByKey([]types.ExportRecord{rec}, "flow"); !ok || a.Value != "chat" {
+				t.Fatalf("non-content span attr = %v, want flow=chat", rec.Span.Attrs)
+			}
+		}
+		if rec.Metric != nil {
+			for _, a := range rec.Metric.Dimensions {
+				if isContentKey(a.Key) || strings.Contains(fmtAttr(a), "secret-metric") {
+					t.Fatalf("content dimension survived an unknown mapping: %v", rec.Metric.Dimensions)
+				}
+			}
+			if len(rec.Metric.Dimensions) != 1 || rec.Metric.Dimensions[0].Key != "flow" {
+				t.Fatalf("dimensions = %v, want only flow", rec.Metric.Dimensions)
+			}
+		}
+	}
+	if _, err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestExportInstrumentLimit(t *testing.T) {
+	ctx := t.Context()
+	dest := newCapDest("mem")
+	p, err := NewPipeline([]types.ExportDestination{dest},
+		WithExportBounds(types.ExportLimits{MaxInstruments: 2}),
+		DirectDelivery(),
+	)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	metricWith := func(id, instrument string) types.ExportRecord {
+		rec := metricRec(id)
+		rec.Metric.Instrument.Name = instrument
+		return rec
+	}
+	if err := p.Ingest(ctx, dest.name, []types.ExportRecord{
+		metricWith("m1", "gohan.a"),
+		metricWith("m2", "gohan.a"),
+	}); err != nil {
+		t.Fatalf("Ingest repeated instrument: %v", err)
+	}
+	err = p.Ingest(ctx, dest.name, []types.ExportRecord{
+		metricWith("m3", "gohan.b"),
+		metricWith("m4", "gohan.c"),
+	})
+	if !errors.Is(err, types.ErrInstrumentLimit) {
+		t.Fatalf("Ingest err = %v, want ErrInstrumentLimit", err)
+	}
+	if got := len(dest.records()); got != 2 {
+		t.Fatalf("admitted %d records after refusal, want 2", got)
+	}
+	if err := p.Ingest(ctx, dest.name, []types.ExportRecord{metricWith("m5", "gohan.c")}); err != nil {
+		t.Fatalf("Ingest second instrument: %v", err)
+	}
+	err = p.Ingest(ctx, dest.name, []types.ExportRecord{metricWith("m6", "gohan.b")})
+	if !errors.Is(err, types.ErrInstrumentLimit) {
+		t.Fatalf("Ingest past instrument limit err = %v, want ErrInstrumentLimit", err)
+	}
+	if err := p.Ingest(ctx, dest.name, []types.ExportRecord{metricWith("m7", "gohan.a")}); err != nil {
+		t.Fatalf("Ingest existing instrument at cap: %v", err)
+	}
+	if got := len(dest.records()); got != 4 {
+		t.Fatalf("admitted %d records, want 4", got)
+	}
+	if _, err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
 func TestExportRenamedIdentityDimensionsDropped(t *testing.T) {
 	ctx := t.Context()
 	dest := newCapDest("mem")

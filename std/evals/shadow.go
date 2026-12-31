@@ -354,11 +354,16 @@ type ShadowRun struct {
 // own ReleaseID and Variant. Every input yields one pairwise row; a
 // failed side keeps its row unscored with the error. A structured case
 // drives CaseFlow on a side, a text case drives Flow. A non-nil
-// CallerTransport fails with ErrCallerServing before any run starts.
+// CallerTransport fails with ErrCallerServing before any run starts. A
+// cancelled or expired context stops the run and returns the context
+// error.
 func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 	logger := run.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
+	}
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
 	}
 	if run.CallerTransport != nil {
 		return Report{}, fmt.Errorf("%w: candidate transport %T", ErrCallerServing, run.CallerTransport)
@@ -441,8 +446,17 @@ func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 	}
 
 	for i, c := range run.Inputs {
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
 		champOutcome, champInfo, champErr := runSide(ctx, logger, types.Primary, run.Champion, ids[i], c)
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
 		challOutcome, challInfo, challErr := runSide(ctx, logger, types.Shadow, run.Challenger, ids[i], c)
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
 
 		row := Row{
 			CaseID:              ids[i],
@@ -463,10 +477,17 @@ func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 		if challErr != nil {
 			row.Err = errors.Join(row.Err, fmt.Errorf("challenger run failed: %w", challErr))
 		}
-		row.ScoreStatus, row.ScoreDelta, row.ScoreReason = scorePair(run.Scorer,
-			Evidence{Info: champInfo.info, History: champOutcome.History},
-			Evidence{Info: challInfo.info, History: challOutcome.History},
+		var scoreErr error
+		row.ScoreStatus, row.ScoreDelta, row.ScoreReason, scoreErr = scorePair(ctx, run.Scorer,
+			sideEvidence(champInfo.info, champOutcome, champErr),
+			sideEvidence(challInfo.info, challOutcome, challErr),
 			champErr, challErr)
+		if scoreErr != nil {
+			return Report{}, scoreErr
+		}
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
 		report.Rows = append(report.Rows, row)
 	}
 	return report, nil
@@ -475,6 +496,16 @@ func Shadow(ctx context.Context, run ShadowRun) (Report, error) {
 type sideResult struct {
 	info    types.RunInfo
 	latency time.Duration
+}
+
+// sideEvidence builds one side's evidence. An error-free side reports
+// completion so evaluators can treat it as functionally successful.
+func sideEvidence(info types.RunInfo, outcome ShadowOutcome, err error) Evidence {
+	ev := Evidence{Info: info, History: outcome.History}
+	if err == nil {
+		ev.Done = types.Done{Reason: types.StopCompleted}
+	}
+	return ev
 }
 
 // runSide drives one side over one case with the side's run identity
@@ -513,22 +544,25 @@ func runSide(ctx context.Context, logger *slog.Logger, mode types.RunMode, side 
 // scorePair settles one row's score from the two sides' evidence. Both
 // evaluations must return EvalScored for a delta; anything else stays
 // unscored with the reason.
-func scorePair(scorer Evaluator, champ, chall Evidence, champErr, challErr error) (types.EvalStatus, float64, string) {
+func scorePair(ctx context.Context, scorer Evaluator, champ, chall Evidence, champErr, challErr error) (types.EvalStatus, float64, string, error) {
 	if champErr != nil || challErr != nil {
-		return types.EvalUnscored, 0, "side run failed"
+		return types.EvalUnscored, 0, "side run failed", nil
 	}
 	if scorer == nil {
-		return types.EvalUnscored, 0, "no scorer configured"
+		return types.EvalUnscored, 0, "no scorer configured", nil
 	}
 	champRes := scorer.Evaluate(champ)
+	if err := ctx.Err(); err != nil {
+		return types.EvalUnscored, 0, "", err
+	}
 	challRes := scorer.Evaluate(chall)
 	if champRes.Status != types.EvalScored {
-		return types.EvalUnscored, 0, "champion unscored: " + champRes.Reason
+		return types.EvalUnscored, 0, "champion unscored: " + champRes.Reason, nil
 	}
 	if challRes.Status != types.EvalScored {
-		return types.EvalUnscored, 0, "challenger unscored: " + challRes.Reason
+		return types.EvalUnscored, 0, "challenger unscored: " + challRes.Reason, nil
 	}
-	return types.EvalScored, challRes.Score - champRes.Score, ""
+	return types.EvalScored, challRes.Score - champRes.Score, "", nil
 }
 
 // toolSequence collects ToolUse block names in message order.

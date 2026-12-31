@@ -76,6 +76,9 @@ func (c Convention) ApplyAttrs(attrs ...types.Attr) []types.Attr {
 				a.Value = hashAttr(a.Value)
 			case ContentRedacted:
 				a.Value = "[redacted]"
+			case ContentFull:
+			default:
+				continue
 			}
 		}
 		for _, n := range names {

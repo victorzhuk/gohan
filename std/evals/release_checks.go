@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -222,8 +223,12 @@ func DefaultGate(baseline float64) Gate {
 	return Gate{Baseline: baseline, HardBlock: -0.05, Review: -0.02}
 }
 
-// Decide returns the band for one candidate score.
+// Decide returns the band for one candidate score. Any NaN input fails
+// closed.
 func (g Gate) Decide(candidate float64) GateResult {
+	if math.IsNaN(candidate) || math.IsNaN(g.Baseline) || math.IsNaN(g.HardBlock) || math.IsNaN(g.Review) || math.IsNaN(g.MinScore) {
+		return GateFail
+	}
 	if candidate < g.Baseline+g.HardBlock || (g.MinScore != 0 && candidate < g.MinScore) {
 		return GateFail
 	}

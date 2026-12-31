@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -124,6 +125,8 @@ type Online struct {
 	approvals   map[string]CalibrationApproval
 	pending     chan *evalJob
 	live        int
+	inflight    int
+	windowSeq   uint64
 	cancel      context.CancelFunc
 	runCtx      context.Context
 	shutdownCtx context.Context
@@ -209,17 +212,29 @@ func validateJudges(js []Judge) error {
 	return nil
 }
 
-// Start validates and starts the worker pool; Evaluate calls it lazily
-// once. Idempotent.
+// Start validates and starts the worker pool; Evaluate calls ensureStarted
+// lazily. Idempotent.
 func (o *Online) Start() error {
-	return o.start(true)
-}
-
-// start runs the Start sequence; enforce gates the calibration activation
-// check, which the lazy admission path defers to an explicit Start.
-func (o *Online) start(enforce bool) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.startLocked()
+}
+
+// ensureStarted starts the worker pool on the lazy Evaluate path, skipping
+// repeated validation once running. Explicit Start and Validate always
+// recheck the configuration.
+func (o *Online) ensureStarted() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state == stateRunning {
+		return nil
+	}
+	return o.startLocked()
+}
+
+// startLocked runs the Start sequence, including the calibration activation
+// gate. Caller holds o.mu.
+func (o *Online) startLocked() error {
 	if o.Rate < 0 || o.Rate > 1 {
 		return ErrSamplingRate
 	}
@@ -229,10 +244,8 @@ func (o *Online) start(enforce bool) error {
 	if err := o.validateRedactorLocked(); err != nil {
 		return err
 	}
-	if enforce {
-		if err := o.validateCalibrationLocked(); err != nil {
-			return err
-		}
+	if err := o.validateCalibrationLocked(); err != nil {
+		return err
 	}
 	switch o.state {
 	case stateRunning:
@@ -357,6 +370,7 @@ type evalJob struct {
 	startedAt time.Time
 	info      types.RunInfo
 	done      types.Done
+	window    uint64
 	history   func(context.Context) (stores.History, error)
 	// loadedVersion is the history version the loader actually returned.
 	loadedVersion int64
@@ -375,12 +389,12 @@ func (o *Online) admitLocked() bool {
 		o.rates.Skipped++
 		return false
 	}
+	o.rollWindowLocked()
 	o.rates.Eligible++
 	if o.Rate <= 0 {
 		o.rates.Skipped++
 		return false
 	}
-	o.rollWindowLocked()
 	if o.tokensUsed >= o.limits.TokenBudget || o.costUsed >= o.limits.CostBudget {
 		o.rates.Skipped++
 		return false
@@ -390,8 +404,8 @@ func (o *Online) admitLocked() bool {
 	// jobs are outstanding the window cannot promise budget room, so
 	// admission refuses once spend has accrued, and outstanding admitted
 	// work never exceeds the Workers+QueueCapacity bound.
-	if o.rates.Unknown >= int64(o.limits.Workers+o.limits.QueueCapacity) ||
-		(o.rates.Unknown > 0 && (o.tokensUsed > 0 || o.costUsed > 0)) {
+	if o.inflight >= o.limits.Workers+o.limits.QueueCapacity ||
+		(o.inflight > 0 && (o.tokensUsed > 0 || o.costUsed > 0)) {
 		o.rates.Skipped++
 		return false
 	}
@@ -419,7 +433,7 @@ func (o *Online) Evaluate(ctx context.Context, c gohan.RunCompletion) error {
 		o.mu.Unlock()
 		return nil
 	}
-	if err := o.start(false); err != nil {
+	if err := o.ensureStarted(); err != nil {
 		return err
 	}
 	o.mu.Lock()
@@ -434,10 +448,12 @@ func (o *Online) Evaluate(ctx context.Context, c gohan.RunCompletion) error {
 		startedAt: time.Now(),
 		info:      c.Info,
 		done:      c.Done,
+		window:    o.windowSeq,
 		history:   c.History,
 	}
 	if o.live < o.limits.Workers {
 		o.live++
+		o.inflight++
 		o.rates.Unknown++
 		o.wg.Add(1)
 		ctx := o.runCtx
@@ -447,6 +463,7 @@ func (o *Online) Evaluate(ctx context.Context, c gohan.RunCompletion) error {
 	}
 	select {
 	case o.pending <- job:
+		o.inflight++
 		o.rates.Unknown++
 	default:
 		o.rates.Skipped++
@@ -467,6 +484,7 @@ func (o *Online) drawSample() float64 {
 func (o *Online) rollWindowLocked() {
 	if o.window > 0 && time.Since(o.windowStart) >= o.window {
 		o.windowStart = time.Now()
+		o.windowSeq++
 		o.tokensUsed = 0
 		o.costUsed = 0
 		o.rates = Rates{}
@@ -527,6 +545,7 @@ type evidenceErr struct {
 // single settle-to-record handoff. A deadline bounds the whole job
 // including retries.
 func (o *Online) run(parent context.Context, job *evalJob) {
+	parent = types.WithRunInfo(parent, job.info)
 	jobCtx, cancel := context.WithTimeout(parent, o.jobDeadline())
 	defer cancel()
 
@@ -743,29 +762,52 @@ func usageDelta(u, committed types.Usage) types.Usage {
 	return delta
 }
 
-// parseScore reads the judge's score on the 0..1 scale. A token labelled
-// score, scores or rating wins over a later bare value; list numbering
-// such as "1." or "1)" never counts as a score. ok is false when no
-// admissible score token exists.
+// parseScore reads the judge's score on the 0..1 scale. A JSON object score,
+// or a token labelled score, scores or rating, wins over a later bare value.
+// Markdown emphasis, code spans, key=value pairs and terminal "0." or "1."
+// count; list numbering, range endpoints in scale descriptions and values
+// outside the unit interval never count. ok is false when no admissible
+// score token exists.
 func parseScore(text string) (score float64, ok bool) {
+	text, jsonScore, jsonOK, haveJSONScore := extractJSONScore(text)
+	if haveJSONScore {
+		return jsonScore, jsonOK
+	}
+	fields := strings.Fields(text)
+	ranged := scoreRangeFields(fields)
 	var labelled, unlabelled float64
 	haveLabelled, haveUnlabelled := false, false
-	fields := strings.Fields(text)
 	for i, f := range fields {
-		stem := strings.TrimSuffix(strings.Trim(f, ",;:()[]"), ".")
+		if ranged[i] {
+			continue
+		}
+		tok := cleanToken(f)
+		if tok == "" {
+			continue
+		}
+		if val, found := splitScoreKV(tok); found {
+			if v, valid := scoreValue(val); valid {
+				labelled, haveLabelled = v, true
+			}
+			continue
+		}
 		labelledToken := false
 		if i > 0 {
-			prev := strings.ToLower(strings.TrimSuffix(strings.Trim(fields[i-1], ",;:()[]"), "."))
-			labelledToken = prev == "score" || prev == "scores" || prev == "rating"
+			prev := strings.ToLower(cleanToken(fields[i-1]))
+			labelledToken = isScoreLabel(prev)
+			if !labelledToken && i > 1 && (prev == "=" || prev == ":") &&
+				isScoreLabel(strings.ToLower(cleanToken(fields[i-2]))) {
+				labelledToken = true
+			}
 		}
-		if !labelledToken && (strings.HasSuffix(f, ".") || strings.HasSuffix(f, ")")) && isDigits(stem) {
-			continue
+		base, dot, marker := listMarker(f)
+		if marker && !labelledToken {
+			if !dot || (base != "0" && base != "1") || i != len(fields)-1 {
+				continue
+			}
 		}
-		if !isDecimal(stem) {
-			continue
-		}
-		v, err := strconv.ParseFloat(stem, 64)
-		if err != nil || v < 0 || v > 1 {
+		v, valid := scoreValue(tok)
+		if !valid {
 			continue
 		}
 		if labelledToken {
@@ -781,6 +823,158 @@ func parseScore(text string) (score float64, ok bool) {
 		return unlabelled, true
 	}
 	return 0, false
+}
+
+// extractJSONScore finds the first decodable JSON object and returns its
+// score key when present. Multiple recognized score keys are ambiguous and
+// refused. The object span is removed from the text so its other numbers
+// never act as bare scores.
+func extractJSONScore(text string) (rest string, score float64, ok, found bool) {
+	for search := 0; search < len(text); {
+		idx := strings.IndexByte(text[search:], '{')
+		if idx < 0 {
+			break
+		}
+		start := search + idx
+		dec := json.NewDecoder(strings.NewReader(text[start:]))
+		dec.UseNumber()
+		var obj map[string]any
+		if err := dec.Decode(&obj); err != nil {
+			search = start + 1
+			continue
+		}
+		rest = text[:start] + " " + text[start+int(dec.InputOffset()):]
+		var scoreVal any
+		matches := 0
+		for k, v := range obj {
+			if isScoreLabel(strings.ToLower(k)) {
+				scoreVal = v
+				matches++
+			}
+		}
+		switch matches {
+		case 0:
+			return rest, 0, false, false
+		case 1:
+			switch n := scoreVal.(type) {
+			case json.Number:
+				f, err := n.Float64()
+				if err == nil && f >= 0 && f <= 1 {
+					return rest, f, true, true
+				}
+			case string:
+				f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+				if err == nil && f >= 0 && f <= 1 {
+					return rest, f, true, true
+				}
+			}
+			return rest, 0, false, true
+		default:
+			return rest, 0, false, true
+		}
+	}
+	return text, 0, false, false
+}
+
+// scoreRangeFields marks tokens that form a verbal or symbolic range such
+// as "0 to 1", "between 0 and 1" or "0 - 1".
+func scoreRangeFields(fields []string) []bool {
+	ranged := make([]bool, len(fields))
+	toks := make([]string, len(fields))
+	for i, f := range fields {
+		toks[i] = strings.ToLower(cleanToken(f))
+	}
+	isNum := func(s string) bool {
+		return isDecimal(strings.TrimSuffix(s, "."))
+	}
+	isConnector := func(s string) bool {
+		switch s {
+		case "to", "through", "until", "-", "–", "—", "..":
+			return true
+		}
+		return false
+	}
+	for i := 1; i+1 < len(fields); i++ {
+		if isNum(toks[i-1]) && isConnector(toks[i]) && isNum(toks[i+1]) {
+			ranged[i-1], ranged[i], ranged[i+1] = true, true, true
+		}
+	}
+	for i := 0; i+3 < len(fields); i++ {
+		if toks[i] != "between" && toks[i] != "from" {
+			continue
+		}
+		if isNum(toks[i+1]) && (toks[i+2] == "and" || isConnector(toks[i+2])) && isNum(toks[i+3]) {
+			ranged[i+1], ranged[i+2], ranged[i+3] = true, true, true
+		}
+	}
+	return ranged
+}
+
+func cleanToken(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		next := strings.Trim(s, "`*_\"'“”‘’")
+		next = strings.Trim(next, ",;:()[]{}")
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+func isScoreLabel(s string) bool {
+	return s == "score" || s == "scores" || s == "rating"
+}
+
+func splitScoreKV(tok string) (val string, ok bool) {
+	for _, sep := range []string{"=", ":"} {
+		idx := strings.Index(tok, sep)
+		if idx <= 0 {
+			continue
+		}
+		k := strings.ToLower(cleanToken(tok[:idx]))
+		if isScoreLabel(k) {
+			return cleanToken(tok[idx+1:]), true
+		}
+	}
+	return "", false
+}
+
+// listMarker reports whether raw is list numbering such as "1." or "1)".
+// dot is true when the marker ended with a period.
+func listMarker(raw string) (base string, dot, ok bool) {
+	s := strings.TrimSpace(raw)
+	for {
+		next := strings.Trim(s, "`*_\"'“”‘’")
+		next = strings.TrimRight(next, ",;:")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	if strings.HasSuffix(s, ".") {
+		if b := strings.Trim(strings.TrimSuffix(s, "."), "`*_\"'“”‘’()[],;:{}"); isDigits(b) {
+			return b, true, true
+		}
+	}
+	if strings.HasSuffix(s, ")") {
+		if b := strings.Trim(strings.TrimSuffix(s, ")"), "`*_\"'“”‘’()[],;:{}"); isDigits(b) {
+			return b, false, true
+		}
+	}
+	return "", false, false
+}
+
+func scoreValue(tok string) (float64, bool) {
+	tok = strings.TrimSuffix(cleanToken(tok), ".")
+	if !isDecimal(tok) {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(tok, 64)
+	if err != nil || v < 0 || v > 1 {
+		return 0, false
+	}
+	return v, true
 }
 
 // isDigits reports whether s is one or more ASCII digits.
@@ -837,11 +1031,14 @@ func (o *Online) settle(ctx context.Context, job *evalJob, results []types.EvalD
 	}
 	rec := o.buildRecord(job, results, completed)
 	o.mu.Lock()
-	o.rates.Unknown--
-	if scored {
-		o.rates.Evaluated++
-	} else {
-		o.rates.Failed++
+	o.inflight--
+	if job.window == o.windowSeq {
+		o.rates.Unknown--
+		if scored {
+			o.rates.Evaluated++
+		} else {
+			o.rates.Failed++
+		}
 	}
 	o.mu.Unlock()
 	o.emitMetrics(results, job.info.Flow)
@@ -855,7 +1052,7 @@ func (o *Online) settle(ctx context.Context, job *evalJob, results []types.EvalD
 // unacknowledged, counts as unresolved at shutdown and is never retried.
 func (o *Online) export(ctx context.Context, job *evalJob, rec types.ExportRecord) {
 	if shut := o.shutdownContext(); shut != nil {
-		ctx = shut
+		ctx = types.WithRunInfo(shut, job.info)
 	}
 	entered := make(chan struct{})
 	acked := make(chan error, 1)
@@ -867,30 +1064,39 @@ func (o *Online) export(ctx context.Context, job *evalJob, rec types.ExportRecor
 	select {
 	case err = <-acked:
 	case <-ctx.Done():
-		// The attempt must reach the sink before this export gives up:
-		// an abandoned record is then an observable attempt, and a sink
-		// that acknowledges at once is still counted as delivered.
+		// Wait for the attempt goroutine to start so an abandoned record
+		// is still an observable sink attempt. The acknowledgement counts
+		// as delivered only if the sink completed before this check;
+		// otherwise the record is unresolved and is never retried.
 		<-entered
 		select {
 		case err = <-acked:
 		default:
-			o.mu.Lock()
-			o.unresolved++
-			o.mu.Unlock()
+			o.markUnresolved()
 			return
 		}
 	}
 	if err != nil {
+		o.markUnresolved()
 		o.logger.Warn("gohan/evals: eval record ingest failed", "evaluation_id", job.evalID, "err", err)
 	}
+}
+
+func (o *Online) markUnresolved() {
+	o.mu.Lock()
+	o.unresolved++
+	o.mu.Unlock()
 }
 
 // settleUnfinished accounts an owned job Shutdown settles as skipped
 // under CloseSkipped.
 func (o *Online) settleUnfinished(job *evalJob) {
 	o.mu.Lock()
-	o.rates.Unknown--
-	o.rates.Skipped++
+	o.inflight--
+	if job.window == o.windowSeq {
+		o.rates.Unknown--
+		o.rates.Skipped++
+	}
 	o.mu.Unlock()
 }
 

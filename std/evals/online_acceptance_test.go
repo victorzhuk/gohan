@@ -135,7 +135,7 @@ func TestReleaseOnline(t *testing.T) {
 			defer close(gate)
 			blocked := NewJudge(types.EvalQuality, &gateModel{gate: gate}, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
-			eng, err := NewOnline(1, []Judge{blocked}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{blocked}, WithSink(rec, "dest-eval"),
 				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)
@@ -146,7 +146,7 @@ func TestReleaseOnline(t *testing.T) {
 			// judge model is still blocked, at the cost of an admission-only
 			// call (the no-evaluator delay bound).
 			recBase := &sinkRecorder{}
-			baseline, err := NewOnline(1, []Judge{Faithfulness()}, WithSink(recBase, "dest-eval"))
+			baseline, err := activatedOnline(t, 1, []Judge{Faithfulness()}, WithSink(recBase, "dest-eval"))
 			if err != nil {
 				t.Fatalf("NewOnline baseline: %v", err)
 			}
@@ -220,7 +220,7 @@ func TestReleaseOnline(t *testing.T) {
 			rec3 := &sinkRecorder{}
 			gate3 := make(chan struct{})
 			model3 := &gateModel{gate: gate3}
-			eng3, err := NewOnline(1, []Judge{NewJudge(types.EvalQuality, model3, "judge-v1",
+			eng3, err := activatedOnline(t, 1, []Judge{NewJudge(types.EvalQuality, model3, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"})}, WithSink(rec3, "dest-eval"),
 				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
@@ -258,7 +258,7 @@ func TestReleaseOnline(t *testing.T) {
 			defer close(gate)
 			blocked := NewJudge(types.EvalQuality, &gateModel{gate: gate}, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
-			eng, err := NewOnline(1, []Judge{Faithfulness(), ContextRecall(), blocked}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{Faithfulness(), ContextRecall(), blocked}, WithSink(rec, "dest-eval"),
 				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)
@@ -355,7 +355,7 @@ func TestReleaseOnline(t *testing.T) {
 			counter := &countingModel{}
 			judge := NewJudge(types.EvalQuality, counter, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"})
-			eng, err := NewOnline(1, []Judge{Faithfulness(), judge}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{Faithfulness(), judge}, WithSink(rec, "dest-eval"),
 				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)
@@ -431,7 +431,7 @@ func TestReleaseOnline(t *testing.T) {
 			gate := make(chan struct{})
 			judge := NewJudge(types.EvalQuality, &gateModel{gate: gate}, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
-			eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)
@@ -491,12 +491,12 @@ func TestReleaseOnline(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					rec := &sinkRecorder{}
+					sink := newBlockingSink()
 					gate := make(chan struct{})
 					defer close(gate)
 					judge := NewJudge(types.EvalQuality, &gateModel{gate: gate}, "judge-v1",
 						Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
-					eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+					eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(sink, "dest-eval"),
 						WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 					if err != nil {
 						t.Fatalf("NewOnline: %v", err)
@@ -514,34 +514,53 @@ func TestReleaseOnline(t *testing.T) {
 
 					shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 					defer cancel()
-					if err := eng.Shutdown(shutdownCtx); err != nil {
-						t.Fatalf("Shutdown: %v", err)
+					shutdownErr := eng.Shutdown(shutdownCtx)
+					switch tc.closure {
+					case CloseUnscored:
+						var uerr *UnresolvedRecordsError
+						if !errors.As(shutdownErr, &uerr) {
+							t.Fatalf("Shutdown err = %v; want *UnresolvedRecordsError for the unacknowledged export", shutdownErr)
+						}
+						if uerr.Records != 1 {
+							t.Errorf("unresolved records = %d; want the one settled record", uerr.Records)
+						}
+					case CloseSkipped:
+						if shutdownErr != nil {
+							t.Fatalf("Shutdown err = %v; want nil under CloseSkipped", shutdownErr)
+						}
 					}
 					synctest.Wait()
 
 					rates := eng.Rates()
-					records := rec.snapshot()
 					if rates.Unknown != 0 || eng.live != 0 {
 						t.Fatalf("after Shutdown Unknown = %d, live workers = %d; the cancelled job must be fully retired", rates.Unknown, eng.live)
-					}
-					if len(records) != tc.wantRecords {
-						t.Fatalf("%d eval records settled; want %d", len(records), tc.wantRecords)
 					}
 					if rates.Eligible != 1 || rates.Evaluated != 0 || rates.Failed != tc.wantFailed || rates.Skipped != tc.wantSkipped {
 						t.Errorf("Rates() = %+v; want Eligible 1, Evaluated 0, Failed %d, Skipped %d", rates, tc.wantFailed, tc.wantSkipped)
 					}
-					for _, r := range records {
-						ev := r.Eval
-						if ev == nil {
-							t.Fatal("settled record carries no eval payload")
-						}
-						for _, res := range ev.Results {
-							if res.Status != types.EvalUnscored || res.ErrorCategory != types.EvalErrTimeout || res.Reason == "" {
-								t.Errorf("cancelled result = %+v; want unscored timeout with a reason", res)
+
+					// The sink was held until Shutdown returned; release it so
+					// the handoff attempt completes, then inspect the payloads.
+					sink.open()
+					synctest.Wait()
+					attempts := sink.snapshot()
+					if len(attempts) != tc.wantRecords {
+						t.Fatalf("%d ingest attempts; want %d", len(attempts), tc.wantRecords)
+					}
+					for _, a := range attempts {
+						for _, r := range a.recs {
+							ev := r.Eval
+							if ev == nil {
+								t.Fatal("settled record carries no eval payload")
 							}
-						}
-						if settle := ev.CompletedAt.Sub(ev.StartedAt); settle >= time.Hour {
-							t.Errorf("cancelled job settled after %v; the shutdown deadline must cancel it before the %v JobDeadline", settle, time.Hour)
+							for _, res := range ev.Results {
+								if res.Status != types.EvalUnscored || res.ErrorCategory != types.EvalErrTimeout || res.Reason == "" {
+									t.Errorf("cancelled result = %+v; want unscored timeout with a reason", res)
+								}
+							}
+							if settle := ev.CompletedAt.Sub(ev.StartedAt); settle >= time.Hour {
+								t.Errorf("cancelled job settled after %v; the shutdown deadline must cancel it before the %v JobDeadline", settle, time.Hour)
+							}
 						}
 					}
 				})
@@ -554,7 +573,7 @@ func TestReleaseOnline(t *testing.T) {
 			rec := &sinkRecorder{}
 			judge := NewJudge(types.EvalQuality, &countingModel{}, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"})
-			eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 				WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)
@@ -645,7 +664,7 @@ func TestReleaseOnline(t *testing.T) {
 		judge := NewJudge(types.EvalQuality, &fixedModel{version: "judge-v1", delta: "0.8"}, "judge-v1",
 			Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
 		capture := &captureSink{inner: telemetry.SpoolSink(spool)}
-		eng, err := NewOnline(1, []Judge{judge}, WithSink(capture, "dest-eval"), WithMetrics(met),
+		eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(capture, "dest-eval"), WithMetrics(met),
 			WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)
@@ -849,7 +868,7 @@ func TestReleaseOnline(t *testing.T) {
 			red := &pseudonymRedactor{entity: entity, pseudonym: "[person-1]", secret: secret}
 			judge := NewJudge(types.EvalQuality, &fixedModel{version: "judge-v1", delta: "0.8"}, "judge-v1",
 				Rubric{Version: "rub-v1", Instruction: "score quality"}, WithRepeat(DefaultJudgeRepeat))
-			eng, err := NewOnline(1, []Judge{judge}, WithSink(rec, "dest-eval"),
+			eng, err := activatedOnline(t, 1, []Judge{judge}, WithSink(rec, "dest-eval"),
 				WithRedactor(red, types.RedactionPolicy{Detectors: []types.Detector{red}}))
 			if err != nil {
 				t.Fatalf("NewOnline: %v", err)
@@ -1017,10 +1036,12 @@ func TestReleaseOnline(t *testing.T) {
 		miss := set
 		miss.Labels = append([]CalibratedLabel(nil), set.Labels...)
 		miss.Labels[0] = set.Labels[0]
-		miss.Labels[0].Expected = map[string]float64{types.EvalQuality: 1.0}
+		miss.Labels[0].Expected = map[string]float64{types.EvalQuality: 0.5}
 		missGate := CalibrationGate{Set: miss, Criteria: criteria}
 		if _, err := missGate.Review(context.Background(), judge); !errors.Is(err, ErrCalibrationCriteria) {
 			t.Errorf("Review with a label outside tolerance: err = %v; want errors.Is ErrCalibrationCriteria naming the failing class", err)
+		} else if !strings.Contains(err.Error(), "easy") {
+			t.Errorf("refusal for the label outside tolerance: err = %v; want the error to name the failing class easy", err)
 		}
 
 		// A review over a set that names no version is refused.
@@ -1070,7 +1091,7 @@ func TestReleaseOnline(t *testing.T) {
 		const judgeDelay = 300 * time.Millisecond
 		judge := NewJudge(types.EvalQuality, slowJudgeModel{delay: judgeDelay}, "judge-v1",
 			Rubric{Version: "rub-v1", Instruction: "score quality"})
-		eng, err := NewOnline(0.1, []Judge{judge}, WithSink(rec, "dest-eval"),
+		eng, err := activatedOnline(t, 0.1, []Judge{judge}, WithSink(rec, "dest-eval"),
 			WithRedactor(passthroughRedactor{}, types.RedactionPolicy{}), WithMetrics(metrics))
 		if err != nil {
 			t.Fatalf("NewOnline: %v", err)

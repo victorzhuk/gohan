@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,32 @@ func (s *recordingSink) Count(_ context.Context, name string, n int64, attrs ...
 
 func (s *recordingSink) Record(_ context.Context, name string, v float64, attrs ...types.Attr) {
 	s.records = append(s.records, observation{name: name, v: v, attrs: attrs})
+}
+
+type gaugeSink struct {
+	recordingSink
+	gauges []observation
+}
+
+func (s *gaugeSink) Gauge(_ context.Context, name string, v float64, attrs ...types.Attr) {
+	s.gauges = append(s.gauges, observation{name: name, v: v, attrs: attrs})
+}
+
+type gaugeDiag struct {
+	mu   sync.Mutex
+	reps []types.ExportDiagnostic
+}
+
+func (d *gaugeDiag) Report(_ context.Context, diag types.ExportDiagnostic) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.reps = append(d.reps, diag)
+}
+
+func (d *gaugeDiag) snapshot() []types.ExportDiagnostic {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]types.ExportDiagnostic(nil), d.reps...)
 }
 
 func findMetric(t *testing.T, obs []observation, name string) observation {
@@ -148,6 +175,34 @@ func TestTelemetryMetrics(t *testing.T) {
 		}
 		if got := attrValue(t, c.attrs, "tool"); got != "search" {
 			t.Errorf("tool label = %q, want search", got)
+		}
+	})
+
+	t.Run("unregistered gauge emits and reports nothing", func(t *testing.T) {
+		diags := &gaugeDiag{}
+		gsink := &gaugeSink{}
+		metrics, err := Build(gsink, []Metric{
+			{Name: MetricModelInFlight, Labels: []string{"profile"}},
+		}, WithDiagnostics(diags))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		metrics.Gauge(ctx, MetricModelInFlight, 1)
+		if len(gsink.gauges) != 1 {
+			t.Fatalf("registered gauge emitted %d observations, want 1", len(gsink.gauges))
+		}
+		metrics.Gauge(ctx, "gohan.unregistered", 1)
+		if len(gsink.gauges) != 1 {
+			t.Errorf("unregistered gauge emitted; total %d, want 1", len(gsink.gauges))
+		}
+		plain := &recordingSink{}
+		metrics, err = Build(plain, nil, WithDiagnostics(diags))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		metrics.Gauge(ctx, MetricModelInFlight, 1)
+		if len(diags.snapshot()) != 0 {
+			t.Errorf("unregistered gauge reported %d diagnostics", len(diags.snapshot()))
 		}
 	})
 
