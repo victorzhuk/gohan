@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"slices"
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/chains"
@@ -49,6 +50,11 @@ func RAG[In, Out any](s *gohan.Stack, retriever types.Tool, answer gohan.Flow[[]
 		spec := retriever.Spec()
 		if spec.Effect != types.ReadOnly {
 			return zero, fmt.Errorf("flow.rag: retriever %s must be ReadOnly", spec.Name)
+		}
+		if p, ok := types.PrincipalFrom(ctx); ok {
+			ri, _ := types.RunInfoFrom(ctx)
+			ri.Principal = p
+			ctx = types.WithRunInfo(ctx, ri)
 		}
 		raw, err := json.Marshal(in)
 		if err != nil {
@@ -107,6 +113,6 @@ func RAG[In, Out any](s *gohan.Stack, retriever types.Tool, answer gohan.Flow[[]
 		if err != nil {
 			return zero, err
 		}
-		return answer.Invoke(ctx, append(provided, rendered...))
+		return answer.Invoke(ctx, slices.Concat(provided, rendered))
 	}}
 }

@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
@@ -14,6 +15,7 @@ import (
 // run carries telemetry. Construction problems surface at Invoke, before
 // any child runs.
 func Route[In, Out any](s *gohan.Stack, d types.Decider[In, string], routes map[string]gohan.Flow[In, Out]) gohan.Flow[In, Out] {
+	snapshot := maps.Clone(routes)
 	return fanFlow[In, Out]{fn: func(ctx context.Context, in In) (Out, error) {
 		var zero Out
 		if s == nil {
@@ -36,8 +38,8 @@ func Route[In, Out any](s *gohan.Stack, d types.Decider[In, string], routes map[
 			types.String(types.KeyRouterDecision, dec.Value),
 			types.Float(types.KeyRouterConfidence, dec.Confidence),
 		)
-		child, ok := routes[dec.Value]
-		if !ok {
+		child, ok := snapshot[dec.Value]
+		if !ok || child == nil {
 			return zero, &types.ModelError{
 				Class: types.ClassPermanent,
 				Err:   fmt.Errorf("gohan: flow.route: unknown route %q", dec.Value),

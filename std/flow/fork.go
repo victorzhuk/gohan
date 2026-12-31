@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 
@@ -78,24 +79,30 @@ func Fork[In, Out any](child gohan.Flow[In, Out], opts ...FanOption) gohan.Flow[
 // wave defaults to the run's resolved MaxParallelChildren. A recipe with
 // no run-limit context and no explicit cap keeps the shared construction
 // semaphore.
-func fanWave(ctx context.Context, c fanConfig, sem chan struct{}) (*chains.TreeGate, chan struct{}) {
+func fanWave(ctx context.Context, c fanConfig, sem chan struct{}) (*chains.TreeGate, chan struct{}, error) {
 	gate, hasGate := chains.TreeGateFrom(ctx)
 	waveCap := c.parallelism
 	if !c.explicit {
 		if limits, ok := chains.RunLimitsFrom(ctx); ok && limits.MaxParallelChildren > 0 {
-			waveCap = min(waveCap, limits.MaxParallelChildren)
+			waveCap = limits.MaxParallelChildren
 		}
 	}
 	if hasGate {
-		return gate, make(chan struct{}, min(waveCap, gate.Capacity()))
+		waveCap = min(waveCap, gate.Capacity())
+	}
+	if waveCap <= 0 {
+		return nil, nil, errors.New("flow.fork: zero run-tree gate capacity")
+	}
+	if hasGate {
+		return gate, make(chan struct{}, waveCap), nil
 	}
 	if c.explicit {
-		return nil, sem
+		return nil, sem, nil
 	}
 	if limits, ok := chains.RunLimitsFrom(ctx); ok && limits.MaxParallelChildren > 0 {
-		return nil, make(chan struct{}, waveCap)
+		return nil, make(chan struct{}, waveCap), nil
 	}
-	return nil, sem
+	return nil, sem, nil
 }
 
 // runFan invokes child for every input under the wave's cap. Under FailFast
@@ -108,7 +115,10 @@ func fanWave(ctx context.Context, c fanConfig, sem chan struct{}) (*chains.TreeG
 // cancellation, so overlapping waves never exceed the tree cap and
 // cancellation leaks no slot.
 func runFan[In, Mid any](ctx context.Context, c fanConfig, sem chan struct{}, in []In, child func(context.Context, int, In) (Mid, error)) ([]Mid, error) {
-	gate, wave := fanWave(ctx, c, sem)
+	gate, wave, err := fanWave(ctx, c, sem)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]Mid, len(in))
 	errs := make([]error, len(in))
 	runCtx, cancel := context.WithCancel(ctx)
@@ -120,10 +130,21 @@ func runFan[In, Mid any](ctx context.Context, c fanConfig, sem chan struct{}, in
 	)
 launch:
 	for i := range in {
+		if ctx.Err() != nil {
+			break
+		}
 		select {
 		case wave <- struct{}{}:
-		case <-runCtx.Done():
-			break launch
+		default:
+			select {
+			case wave <- struct{}{}:
+			case <-runCtx.Done():
+				break launch
+			}
+			if c.onError == types.FailFast && runCtx.Err() != nil {
+				<-wave
+				break launch
+			}
 		}
 		wg.Add(1)
 		go func(i int) {
