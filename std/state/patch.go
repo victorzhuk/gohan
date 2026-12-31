@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -11,9 +12,10 @@ import (
 
 // Patch returns the RFC 6902 operations that transform prev into next.
 // Both values go through JSON encoding, so anything not JSON-serialisable
-// is an error. Object members diff key by key with JSON Pointer escaping;
-// arrays that differ are replaced whole, which keeps the op set minimal to
-// specify and order-independent for the client to apply.
+// is an error. Number literals keep their exact textual form. Object
+// members diff key by key with JSON Pointer escaping; arrays that differ
+// are replaced whole, which keeps the op set minimal to specify and
+// order-independent for the client to apply.
 func Patch(prev, next any) ([]types.PatchOp, error) {
 	a, err := decode(prev)
 	if err != nil {
@@ -31,8 +33,10 @@ func decode(v any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := dec.Decode(&out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -44,12 +48,9 @@ func diff(path string, a, b any) []types.PatchOp {
 	if equal(a, b) {
 		return nil
 	}
-	am, _ := a.(map[string]any)
-	bm, _ := b.(map[string]any)
-	if bm != nil && (am != nil || a == nil && len(bm) > 0) {
-		// A nil previous is the empty object: a nonempty target adds its
-		// members instead of replacing the whole value. An empty target
-		// replaces, since no member op can materialise the object.
+	am, aok := a.(map[string]any)
+	bm, bok := b.(map[string]any)
+	if aok && bok {
 		return diffObjects(path, am, bm)
 	}
 	// Mismatched shapes and scalars replace at the path; RFC 6902 allows

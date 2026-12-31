@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -45,11 +46,11 @@ func runSharedStateVersioned(t *testing.T) {
 	if events[0].Version != 1 || events[1].Version != 2 {
 		t.Fatalf("versions %d then %d, want monotonically increasing 1, 2", events[0].Version, events[1].Version)
 	}
-	if len(events[0].Patch) != 4 {
-		t.Fatalf("first update patch has %d ops, want one add per member: %+v", len(events[0].Patch), events[0].Patch)
+	if p := events[0].Patch; len(p) != 1 || p[0].Op != "replace" || p[0].Path != "" {
+		t.Fatalf("first update patch %+v, want one replace of the document", p)
 	}
 	patch := events[1].Patch
-	if len(patch) != 1 || patch[0].Op != "replace" || patch[0].Path != "/count" || patch[0].Value != float64(3) {
+	if len(patch) != 1 || patch[0].Op != "replace" || patch[0].Path != "/count" || patch[0].Value != json.Number("3") {
 		t.Fatalf("second update patch %+v, want one replace of /count", patch)
 	}
 }
@@ -66,8 +67,8 @@ func TestStatePatch(t *testing.T) {
 		}
 		want := []types.PatchOp{
 			{Op: "remove", Path: "/a"},
-			{Op: "add", Path: "/d", Value: float64(4)},
-			{Op: "replace", Path: "/c", Value: float64(30)},
+			{Op: "add", Path: "/d", Value: json.Number("4")},
+			{Op: "replace", Path: "/c", Value: json.Number("30")},
 		}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("ops %+v, want %+v", ops, want)
@@ -100,7 +101,7 @@ func TestStatePatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Patch: %v", err)
 		}
-		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": float64(1)}}}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": json.Number("1")}}}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("ops %+v, want %+v", ops, want)
 		}
@@ -111,26 +112,37 @@ func TestStatePatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Patch: %v", err)
 		}
-		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": float64(1)}}}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": json.Number("1")}}}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("ops %+v, want %+v", ops, want)
 		}
 	})
 
-	t.Run("null-to-object-adds-members", func(t *testing.T) {
+	t.Run("null-to-object-replaces", func(t *testing.T) {
 		ops, err := Patch(map[string]any{"x": nil}, map[string]any{"x": map[string]any{"a": 1}})
 		if err != nil {
 			t.Fatalf("Patch: %v", err)
 		}
-		want := []types.PatchOp{{Op: "add", Path: "/x/a", Value: float64(1)}}
+		want := []types.PatchOp{{Op: "replace", Path: "/x", Value: map[string]any{"a": json.Number("1")}}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
+	t.Run("nested-nil-to-object-replaces", func(t *testing.T) {
+		prev := map[string]any{"x": map[string]any{"y": nil}}
+		next := map[string]any{"x": map[string]any{"y": map[string]any{"a": 1}}}
+		ops, err := Patch(prev, next)
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "replace", Path: "/x/y", Value: map[string]any{"a": json.Number("1")}}}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("ops %+v, want %+v", ops, want)
 		}
 	})
 
 	t.Run("null-to-empty-object-replaces", func(t *testing.T) {
-		// No member op can materialise the empty object, so the member
-		// diff cannot stand in for nil and {}.
 		ops, err := Patch(map[string]any{"x": nil}, map[string]any{"x": map[string]any{}})
 		if err != nil {
 			t.Fatalf("Patch: %v", err)
@@ -149,6 +161,19 @@ func TestStatePatch(t *testing.T) {
 			t.Fatalf("Patch: %v", err)
 		}
 		want := []types.PatchOp{{Op: "replace", Path: "/tags", Value: []any{"x", "z"}}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("ops %+v, want %+v", ops, want)
+		}
+	})
+
+	t.Run("int64-preserved-exactly", func(t *testing.T) {
+		prev := map[string]any{"n": int64(1)}
+		next := map[string]any{"n": int64(9007199254740993)}
+		ops, err := Patch(prev, next)
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		want := []types.PatchOp{{Op: "replace", Path: "/n", Value: json.Number("9007199254740993")}}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("ops %+v, want %+v", ops, want)
 		}

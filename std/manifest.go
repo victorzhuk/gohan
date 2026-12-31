@@ -64,6 +64,15 @@ func ParseManifest(data []byte) (map[string]string, error) {
 	}
 	m := make(map[string]string, len(pm.Tools))
 	for _, t := range pm.Tools {
+		if t.Name == "" {
+			return nil, fmt.Errorf("parse pinned manifest: empty tool name")
+		}
+		if t.Hash == "" {
+			return nil, fmt.Errorf("parse pinned manifest: %q has an empty hash", t.Name)
+		}
+		if _, dup := m[t.Name]; dup {
+			return nil, fmt.Errorf("parse pinned manifest: duplicate tool %q", t.Name)
+		}
 		m[t.Name] = t.Hash
 	}
 	return m, nil

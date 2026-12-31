@@ -48,7 +48,10 @@ func NewProvider(values map[string]any) *Provider {
 func (p *Provider) Bool(ctx context.Context, key string, def bool, fc types.FlagContext) (bool, types.Freshness, error) {
 	if raw, ok := os.LookupEnv(EnvPrefix + strings.ToUpper(key)); ok {
 		v, err := strconv.ParseBool(raw)
-		return v, freshNow(), err
+		if err != nil {
+			return v, types.Freshness{}, err
+		}
+		return v, freshNow(), nil
 	}
 	if v, ok := p.values[key].(bool); ok {
 		return v, freshNow(), nil
@@ -69,7 +72,10 @@ func (p *Provider) String(ctx context.Context, key string, def string, fc types.
 func (p *Provider) Int(ctx context.Context, key string, def int64, fc types.FlagContext) (int64, types.Freshness, error) {
 	if raw, ok := os.LookupEnv(EnvPrefix + strings.ToUpper(key)); ok {
 		v, err := strconv.ParseInt(raw, 10, 64)
-		return v, freshNow(), err
+		if err != nil {
+			return v, types.Freshness{}, err
+		}
+		return v, freshNow(), nil
 	}
 	switch v := p.values[key].(type) {
 	case int64:
@@ -120,7 +126,19 @@ func (c *Control) Check(ctx context.Context, inv *permission.ToolInvocation) (ty
 	return action, reason
 }
 
+type controlVerdict struct {
+	action  types.TaintAction
+	reason  string
+	waiting bool
+	wakeAt  time.Time
+}
+
 func (c *Control) evaluate(ctx context.Context) (types.TaintAction, string, bool) {
+	v := c.verdict(ctx)
+	return v.action, v.reason, v.waiting
+}
+
+func (c *Control) verdict(ctx context.Context) controlVerdict {
 	limit := c.FreshnessLimit
 	if limit <= 0 {
 		limit = DefaultFreshnessLimit
@@ -129,35 +147,78 @@ func (c *Control) evaluate(ctx context.Context) (types.TaintAction, string, bool
 	if wait <= 0 {
 		wait = DefaultMaxControlWait
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if len(c.Keys) == 0 {
+		return controlVerdict{action: types.TaintAllow}
+	}
+	if c.Flags == nil {
+		return controlVerdict{action: types.TaintDeny, reason: "flag provider unavailable"}
+	}
+	now := c.now()
+	type keyState struct {
+		key   string
+		value bool
+		fresh types.Freshness
+		err   error
+	}
+	states := make([]keyState, 0, len(c.Keys))
 	for _, key := range c.Keys {
 		v, fr, err := c.Flags.Bool(ctx, key, false, c.FC)
-		if err != nil {
-			return types.TaintDeny, fmt.Sprintf("flag %s unavailable: %v", key, err), false
-		}
-		stale := fr.FromDefault || c.now().Sub(fr.EvaluatedAt) > limit
-		if !stale {
-			delete(c.staleAt, key)
-			if v {
-				return types.TaintDeny, "disabled by kill switch " + key, false
+		states = append(states, keyState{key: key, value: v, fresh: fr, err: err})
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.staleAt == nil {
+		c.staleAt = make(map[string]time.Time)
+	}
+	var denyReason string
+	var expiredReason string
+	var firstStale time.Time
+	var haveFirst bool
+	var anyStale bool
+	for _, st := range states {
+		if st.err != nil {
+			if denyReason == "" {
+				denyReason = fmt.Sprintf("flag %s unavailable: %v", st.key, st.err)
 			}
 			continue
 		}
-		if c.staleAt == nil {
-			c.staleAt = make(map[string]time.Time)
+		stale := st.fresh.FromDefault || now.Sub(st.fresh.EvaluatedAt) > limit
+		if !stale {
+			delete(c.staleAt, st.key)
+			if st.value && denyReason == "" {
+				denyReason = "disabled by kill switch " + st.key
+			}
+			continue
 		}
-		first, seen := c.staleAt[key]
+		anyStale = true
+		first, seen := c.staleAt[st.key]
 		if !seen {
-			c.staleAt[key] = c.now()
-			return types.TaintAsk, permission.ControlWaitReason, true
+			first = now
+			c.staleAt[st.key] = now
 		}
-		if c.now().Sub(first) > wait {
-			return types.TaintDeny, fmt.Sprintf("no fresh state for %s within the control wait", key), false
+		if !haveFirst || first.Before(firstStale) {
+			firstStale = first
+			haveFirst = true
 		}
-		return types.TaintAsk, permission.ControlWaitReason, true
+		if now.Sub(first) >= wait && expiredReason == "" {
+			expiredReason = fmt.Sprintf("no fresh state for %s within the control wait", st.key)
+		}
 	}
-	return types.TaintAllow, "", false
+	if denyReason != "" {
+		return controlVerdict{action: types.TaintDeny, reason: denyReason}
+	}
+	if expiredReason != "" {
+		return controlVerdict{action: types.TaintDeny, reason: expiredReason}
+	}
+	if anyStale {
+		return controlVerdict{
+			action:  types.TaintAsk,
+			reason:  permission.ControlWaitReason,
+			waiting: true,
+			wakeAt:  firstStale.Add(wait),
+		}
+	}
+	return controlVerdict{action: types.TaintAllow}
 }
 
 // Fresh reports whether every kill-switch key currently evaluates fresh
@@ -182,18 +243,14 @@ func ModelStep(c *Control) chains.Step[types.ModelMiddleware] {
 		Use: func(next types.ModelFunc) types.ModelFunc {
 			return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 				return func(yield func(types.ModelChunk, error) bool) {
-					action, reason, waiting := c.evaluate(ctx)
+					v := c.verdict(ctx)
 					switch {
-					case action == types.TaintDeny:
-						yield(types.ModelChunk{}, fmt.Errorf("gohan: model call blocked by flag: %s", reason))
-					case waiting:
-						wait := c.MaxControlWait
-						if wait <= 0 {
-							wait = DefaultMaxControlWait
-						}
+					case v.action == types.TaintDeny:
+						yield(types.ModelChunk{}, fmt.Errorf("gohan: model call blocked by flag: %s", v.reason))
+					case v.waiting:
 						yield(types.ModelChunk{}, &types.SuspendError{
 							Reason: types.AwaitingControl,
-							WakeAt: c.now().Add(wait),
+							WakeAt: v.wakeAt,
 						})
 					default:
 						next(ctx, req)(func(ch types.ModelChunk, err error) bool {
@@ -206,8 +263,9 @@ func ModelStep(c *Control) chains.Step[types.ModelMiddleware] {
 	}
 }
 
-// Watcher polls a control until fresh state arrives, then resumes the
-// suspended run with the empty wake the AwaitingControl reason accepts.
+// Watcher polls a control until a non-waiting verdict arrives, then
+// resumes the suspended run with the empty wake the AwaitingControl
+// reason accepts.
 type Watcher struct {
 	Control *Control
 	// Interval paces the poll; the default is one second.
@@ -216,7 +274,7 @@ type Watcher struct {
 	Resume func(ctx context.Context) error
 }
 
-// Run polls until fresh state or the context ends.
+// Run polls until a non-waiting verdict or the context ends.
 func (w Watcher) Run(ctx context.Context) error {
 	interval := w.Interval
 	if interval <= 0 {
@@ -225,7 +283,7 @@ func (w Watcher) Run(ctx context.Context) error {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if w.Control.Fresh(ctx) {
+		if !w.Control.verdict(ctx).waiting {
 			return w.Resume(ctx)
 		}
 		select {

@@ -2,6 +2,7 @@ package std
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -18,23 +19,40 @@ import (
 // access control.
 func ExplainHandler(stack *gohan.Stack) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			writeProblem(w, http.StatusMethodNotAllowed, "method "+r.Method+" is not allowed")
+		head := r.Method == http.MethodHead
+		if r.Method != http.MethodGet && !head {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeProblem(w, head, types.Problem{
+				Code:   "method_not_allowed",
+				Status: http.StatusMethodNotAllowed,
+				Title:  "Method not allowed",
+				Detail: "method " + r.Method + " is not allowed",
+			})
+			return
+		}
+		if stack == nil {
+			slog.ErrorContext(r.Context(), "explain handler: stack is nil")
+			writeProblem(w, head, types.ProblemOf(nil))
 			return
 		}
 		flow := r.URL.Query().Get("flow")
 		if flow == "" {
-			writeProblem(w, types.ProblemOf(types.ErrInputInvalid).Status, "the flow query parameter is required")
+			p := types.ProblemOf(types.ErrInputInvalid)
+			p.Detail = "the flow query parameter is required"
+			writeProblem(w, head, p)
 			return
 		}
 		ex := stack.Explain(flow)
 		if ex.Flow == "" {
-			writeProblem(w, types.ProblemOf(types.ErrInputInvalid).Status, "no registered flow named "+strconv.Quote(flow))
+			p := types.ProblemOf(types.ErrInputInvalid)
+			p.Detail = "no registered flow named " + strconv.Quote(flow)
+			writeProblem(w, head, p)
 			return
 		}
 		sample, err := json.Marshal(ex.Sample) //nolint:staticcheck // MarshalJSONTo strips Verify, which has no wire form
 		if err != nil {
-			writeProblem(w, http.StatusInternalServerError, err.Error())
+			slog.ErrorContext(r.Context(), "explain handler: sample encode failed", "err", err)
+			writeProblem(w, head, types.ProblemOf(nil))
 			return
 		}
 		body, err := json.Marshal(struct {
@@ -75,18 +93,24 @@ func ExplainHandler(stack *gohan.Stack) http.Handler {
 			Warnings:          ex.Warnings,
 		})
 		if err != nil {
-			writeProblem(w, http.StatusInternalServerError, err.Error())
+			slog.ErrorContext(r.Context(), "explain handler: response encode failed", "err", err)
+			writeProblem(w, head, types.ProblemOf(nil))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
+		if head {
+			return
+		}
 		_, _ = w.Write(body)
 	})
 }
 
-func writeProblem(w http.ResponseWriter, status int, detail string) {
-	p := types.ProblemOf(types.ErrInputInvalid)
-	p.Status = status
+func writeProblem(w http.ResponseWriter, head bool, p types.Problem) {
+	status := p.Status
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
 	body, err := json.Marshal(struct {
 		Type   string `json:"type"`
 		Code   string `json:"code"`
@@ -98,13 +122,18 @@ func writeProblem(w http.ResponseWriter, status int, detail string) {
 		Code:   string(p.Code),
 		Title:  p.Title,
 		Status: status,
-		Detail: detail,
+		Detail: p.Detail,
 	})
 	if err != nil {
-		http.Error(w, http.StatusText(status), status)
+		if !head {
+			http.Error(w, http.StatusText(status), status)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
+	if head {
+		return
+	}
 	_, _ = w.Write(body)
 }

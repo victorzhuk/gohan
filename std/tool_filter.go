@@ -3,6 +3,7 @@ package std
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -17,22 +18,22 @@ var ErrToolFilterWidened = errors.New("gohan.std: tool filter widened the tool s
 // the recomputed set on replay deterministic.
 type ToolFilter func(specs []types.ToolSpec, turn int) []types.ToolSpec
 
-// NarrowTools applies filter to base for one turn. The result is a
-// deterministic subset of base, emitted in base order regardless of the
-// order the filter returned. A filter naming a tool outside base fails
-// with ErrToolFilterWidened.
+// NarrowTools applies filter to base for one turn. The base slice is
+// copied, so neither the filter nor the caller can mutate the other's
+// backing array. The result is a deterministic subset of base, emitted in
+// base order regardless of the order the filter returned. A filter naming
+// a tool outside base fails with ErrToolFilterWidened naming the first such
+// tool in filter output order.
 func NarrowTools(base []types.ToolSpec, filter ToolFilter, turn int) ([]types.ToolSpec, error) {
 	if filter == nil {
-		return base, nil
+		return slices.Clone(base), nil
 	}
 	chosen := make(map[string]struct{}, len(base))
-	for _, s := range filter(base, turn) {
-		chosen[s.Name] = struct{}{}
-	}
-	for name := range chosen {
-		if !registered(base, name) {
-			return nil, fmt.Errorf("%w: %q", ErrToolFilterWidened, name)
+	for _, s := range filter(slices.Clone(base), turn) {
+		if !registered(base, s.Name) {
+			return nil, fmt.Errorf("%w: %q", ErrToolFilterWidened, s.Name)
 		}
+		chosen[s.Name] = struct{}{}
 	}
 	out := make([]types.ToolSpec, 0, len(chosen))
 	for _, s := range base {

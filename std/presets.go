@@ -45,11 +45,6 @@ type Preset struct {
 	// without one, a hand-built literal, admits through a registry each
 	// Options call creates.
 	bulkhead func(profile types.ModelProfile, credentialID string, next types.ModelFunc) types.ModelFunc
-
-	// noLimits marks a WithoutLimits copy: Options drops the automatic
-	// token boundary checks with the limit step, while a caller's
-	// re-composed limit middleware stays in force.
-	noLimits bool
 }
 
 // Interactive bundles the low-latency class.
@@ -104,7 +99,6 @@ func (p Preset) WithoutLimits() Preset {
 		ch = append(ch, s)
 	}
 	p.ToolChain = ch
-	p.noLimits = true
 	return p
 }
 
@@ -150,8 +144,9 @@ func Defaults() []gohan.Option {
 // a named WithLimits entry resolves from, while the middleware charges
 // against the run's resolved value. The preset's MaxInFlight bulkhead
 // crosses as WithAttemptAdmission and follows the limit opt-out: without
-// the limit step no admission installs. The registry comes from the
-// preset value: limitsPreset creates it once, so builds over the value
+// the limit step no admission installs, and without a limit step Options
+// also drops the automatic token boundary checks. The registry comes from
+// the preset value: limitsPreset creates it once, so builds over the value
 // and its copies share the bound per endpoint, and a preset value
 // without one, a hand-built literal, admits through a registry each
 // Options call creates. It is a local in-process limiter
@@ -161,15 +156,13 @@ func Defaults() []gohan.Option {
 // composes it.
 func (p Preset) Options() []gohan.Option {
 	opts := append(Defaults(), gohan.WithPrompts(p.Prompts))
-	if p.noLimits {
-		opts = append(opts, gohan.WithTokenBoundary(false))
+	mw, limited := p.LimitsMiddleware()
+	if !limited {
+		return append(opts, gohan.WithTokenBoundary(false))
 	}
-	if mw, ok := p.LimitsMiddleware(); ok {
-		admit := p.bulkhead
-		if admit == nil {
-			admit = limit.Bulkhead()
-		}
-		opts = append(opts, gohan.WithModelMiddleware(mw), gohan.WithLimitBaseline(p.Limits), gohan.WithAttemptAdmission(admit))
+	admit := p.bulkhead
+	if admit == nil {
+		admit = limit.Bulkhead()
 	}
-	return opts
+	return append(opts, gohan.WithModelMiddleware(mw), gohan.WithLimitBaseline(p.Limits), gohan.WithAttemptAdmission(admit))
 }

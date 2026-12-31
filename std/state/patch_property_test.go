@@ -41,11 +41,8 @@ func jsonValueGen() *rapid.Generator[any] {
 }
 
 // applyPatch is the oracle's own RFC 6902 reader: it applies ops to doc so
-// the property can hold Patch against an independent implementation. It
-// extends strict RFC 6902 in one point: a nil node materialises as an empty
-// object only while an add walks through or lands below it, which keeps the
-// null-to-nonempty-object member adds applicable; replace and remove require
-// the existing structure.
+// the property can hold Patch against an independent implementation. Every
+// node the operations walk through must already be the required container.
 func applyPatch(doc any, ops []types.PatchOp) (any, error) {
 	for _, op := range ops {
 		tokens, err := pointerTokens(op.Path)
@@ -59,7 +56,7 @@ func applyPatch(doc any, ops []types.PatchOp) (any, error) {
 			doc = op.Value
 			continue
 		}
-		parent, err := parentMap(&doc, op.Op, tokens[:len(tokens)-1])
+		parent, err := parentMap(&doc, tokens[:len(tokens)-1])
 		if err != nil {
 			return nil, err
 		}
@@ -108,32 +105,17 @@ func pointerTokens(path string) ([]string, error) {
 	return tokens, nil
 }
 
-// parentMap walks tokens from the document root. The nil extension applies
-// only when the operation being applied is an add; replace and remove need
-// the existing structure.
-func parentMap(doc *any, op string, tokens []string) (map[string]any, error) {
+// parentMap walks tokens from the document root. The document root and
+// every intermediate member must already be a JSON object.
+func parentMap(doc *any, tokens []string) (map[string]any, error) {
 	node, ok := (*doc).(map[string]any)
 	if !ok {
-		if *doc != nil {
-			return nil, fmt.Errorf("oracle: parent of %q is not an object", tokens[len(tokens)-1])
-		}
-		if op != "add" {
-			return nil, fmt.Errorf("oracle: %s of %q into a null document", op, tokens[len(tokens)-1])
-		}
-		node = map[string]any{}
-		*doc = node
+		return nil, fmt.Errorf("oracle: document root is not an object")
 	}
 	for _, tk := range tokens {
 		child, ok := node[tk]
 		if !ok {
 			return nil, fmt.Errorf("oracle: missing parent member %q", tk)
-		}
-		if child == nil {
-			if op != "add" {
-				return nil, fmt.Errorf("oracle: parent member %q is null", tk)
-			}
-			child = map[string]any{}
-			node[tk] = child
 		}
 		m, ok := child.(map[string]any)
 		if !ok {
