@@ -246,7 +246,7 @@ func ToolLimits(l types.RunLimits) types.ToolMiddleware {
 			callCtx, cancel := context.WithTimeout(ctx, remaining)
 			defer cancel()
 			res, err = next(callCtx, call)
-			if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
+			if callCtx.Err() != nil && ctx.Err() == nil {
 				return types.ToolResult{}, &types.LimitExceededError{Limit: "MaxWallClock", Value: limits.MaxWallClock.Seconds()}
 			}
 			return res, err

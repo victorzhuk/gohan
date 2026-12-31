@@ -68,9 +68,12 @@ func (r *Registry) AdmissionFor(profile types.ModelProfile, credentialID string)
 		}
 		r.recordWait(ctx, profile, queued)
 		r.observeInFlight(ctx, profile, end)
+		var once sync.Once
 		return func() {
-			release()
-			r.observeInFlight(ctx, profile, end)
+			once.Do(func() {
+				release()
+				r.observeInFlight(ctx, profile, end)
+			})
 		}, nil
 	}, nil
 }

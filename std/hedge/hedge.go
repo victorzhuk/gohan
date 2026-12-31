@@ -28,6 +28,8 @@ const (
 const (
 	MetricBudgetExhausted = "gohan.hedge.budget_exhausted"
 	MetricRefused         = "gohan.hedge.refused"
+	MetricFired           = "gohan.hedge.fired"
+	MetricWon             = "gohan.hedge.won"
 	MetricLoserUsage      = "gohan.usage.hedge_loser"
 )
 
@@ -37,6 +39,10 @@ type HedgePolicy struct {
 	// second attempt starts. Zero reads the latency source's rolling P90,
 	// clamped to DefaultAfterFloor.
 	After time.Duration
+	// Candidates, when set, is the router's full live candidate view. Its
+	// first entry names the primary endpoint; Targets remains the
+	// closed-only secondary supplier.
+	Candidates func() []types.Model
 	// Targets is the router's ordered candidate supplier, read live at
 	// admission time. The first candidate whose profile name differs from
 	// the in-flight endpoint's is the hedge target.
@@ -44,7 +50,8 @@ type HedgePolicy struct {
 	// Budget is a token bucket of hedges per base call, capped at one
 	// token, refilled by this rate on each base model call.
 	Budget float64
-	// MaxExtra bounds the extra attempts a single call may start.
+	// MaxExtra bounds the extra attempts a single call may start. New
+	// clamps values above one to one; zero or negative uses one.
 	MaxExtra int
 	// BudgetByTag resolves the refill rate from the run's cost tags. When
 	// nil, Budget applies. A zero rate never hedges.
@@ -113,14 +120,21 @@ type step struct {
 // New returns the hedge step as model middleware. The step is inert when
 // the target supplier offers no endpoint other than the one in flight.
 func New(p HedgePolicy, opts ...Option) types.ModelMiddleware {
+	return newStep(p, opts...).middleware
+}
+
+func newStep(p HedgePolicy, opts ...Option) *step {
 	if p.Budget <= 0 {
 		p.Budget = DefaultBudget
+	}
+	if p.MaxExtra <= 0 || p.MaxExtra > 1 {
+		p.MaxExtra = 1
 	}
 	s := &step{policy: p, buckets: make(map[string]*bucket), now: time.Now}
 	for _, opt := range opts {
 		opt(s)
 	}
-	return s.middleware
+	return s
 }
 
 func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
@@ -137,15 +151,16 @@ func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
 			if sink := sinkFrom(ctx); sink != nil {
 				sink.Record(1, "")
 			}
-			targets := []types.Model(nil)
+			var targets []types.Model
 			if s.policy.Targets != nil {
 				targets = s.policy.Targets()
 			}
-			if len(targets) == 0 {
+			primary, ok := s.primaryModel(targets)
+			if !ok {
 				forward(next(ctx, req), yield)
 				return
 			}
-			inflight := targets[0].Profile()
+			inflight := primary.Profile()
 			if reason, ok := ineligible(req, inflight); ok {
 				s.refuse(ctx, reason)
 				forward(next(ctx, req), yield)
@@ -155,12 +170,12 @@ func (s *step) middleware(next types.ModelFunc) types.ModelFunc {
 				forward(next(ctx, req), yield)
 				return
 			}
-			if !s.spend(ctx) {
+			if !s.ready(ctx) {
 				s.count(ctx, MetricBudgetExhausted)
 				forward(next(ctx, req), yield)
 				return
 			}
-			s.run(ctx, req, next, targets[0], yield)
+			s.run(ctx, req, next, primary, yield)
 		}
 	}
 }
@@ -197,10 +212,51 @@ func (s *step) targets(candidates []types.Model, inflight string) []types.Model 
 	return out
 }
 
-// spend takes one token from the run's bucket, refilling by the resolved
-// rate and capping at one. The middleware forwards calls without a run ID
-// before reaching spend, so info always carries the bucket key.
-func (s *step) spend(ctx context.Context) bool {
+// primaryModel selects the in-flight endpoint: when the policy carries a
+// full candidate view its first entry is the primary, otherwise the
+// closed-only target view's first entry stands in.
+func (s *step) primaryModel(targets []types.Model) (types.Model, bool) {
+	if s.policy.Candidates != nil {
+		if candidates := s.policy.Candidates(); len(candidates) > 0 {
+			return candidates[0], true
+		}
+	}
+	if len(targets) > 0 {
+		return targets[0], true
+	}
+	return nil, false
+}
+
+// fireTargets filters the live target view for the secondary attempt: never
+// the in-flight endpoint and never a profile the hedge refuses. Each refused
+// profile increments gohan.hedge.refused.
+func (s *step) fireTargets(ctx context.Context, req types.ModelRequest, candidates []types.Model, inflight string) []types.Model {
+	limit := s.policy.MaxExtra
+	if limit <= 0 {
+		limit = 1
+	}
+	var out []types.Model
+	for _, m := range candidates {
+		if m.Profile().Name == inflight {
+			continue
+		}
+		if reason, refused := ineligible(req, m.Profile()); refused {
+			s.refuse(ctx, reason)
+			continue
+		}
+		out = append(out, m)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// ready refills the run's bucket by the resolved rate, capped at one, and
+// reports whether a hedge token is available without taking it. The
+// middleware forwards calls without a run ID before reaching ready, so info
+// always carries the bucket key.
+func (s *step) ready(ctx context.Context) bool {
 	info, _ := types.RunInfoFrom(ctx)
 	rate := s.policy.Budget
 	if s.policy.BudgetByTag != nil {
@@ -221,8 +277,8 @@ func (s *step) spend(ctx context.Context) bool {
 		}
 	}
 	b.last = now
-	// One LRU tail entry retires per spend: the expired tail, or the
-	// least recently spent entry when this spend's insert passed the cap.
+	// One LRU tail entry retires per call: the expired tail, or the
+	// least recently spent entry when this call's insert passed the cap.
 	if e := s.lru.Back(); e != nil {
 		id := e.Value.(string)
 		if len(s.buckets) > maxBuckets || now.Sub(s.buckets[id].last) > bucketTTL {
@@ -239,7 +295,18 @@ func (s *step) spend(ctx context.Context) bool {
 	if b.tokens > 1 {
 		b.tokens = 1
 	}
-	if b.tokens < 1 {
+	return b.tokens >= 1
+}
+
+// debit consumes the ready token when the hedge timer fires and a secondary
+// starts. It never refills: another call may have spent the token since the
+// entry check.
+func (s *step) debit(ctx context.Context) bool {
+	info, _ := types.RunInfoFrom(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.buckets[info.RunID]
+	if b == nil || b.tokens < 1 {
 		return false
 	}
 	b.tokens -= 1
@@ -402,6 +469,9 @@ func (s *step) run(
 		if outer != nil {
 			outer.Serve(w.profile)
 		}
+		if w != p {
+			s.count(ctx, MetricWon, types.Attr{Key: "target", Value: w.profile.Name})
+		}
 		if w == p {
 			if sec != nil {
 				sec.cancel()
@@ -498,8 +568,7 @@ func (s *step) run(
 				}
 			}
 			if sec != nil && len(sec.pending) > 0 {
-				if last := sec.pending[len(sec.pending)-1]; last.err != nil &&
-					(len(p.pending) == 0 || p.pending[len(p.pending)-1].err == nil) {
+				if last := sec.pending[len(sec.pending)-1]; last.err != nil && len(p.pending) == 0 {
 					if ctx.Err() == nil {
 						yield(types.ModelChunk{}, last.err)
 						return
@@ -551,22 +620,27 @@ func (s *step) run(
 				if prof, ok := inner.Served(); ok {
 					liveName = prof.Name
 				}
-				fire := s.targets(live, liveName)
+				fire := s.fireTargets(ctx, req, live, liveName)
 				if len(fire) > 0 {
-					sctx, scancel := context.WithCancel(secondaryCtx)
-					secInner = chains.NewAttempt()
-					secInner.Serve(fire[0].Profile())
-					sctx = chains.WithAttempt(sctx, secInner)
-					sctx = route.WithTarget(sctx, fire[0].Profile().Name)
-					sec = &attempt{
-						profile: fire[0].Profile(),
-						cancel:  scancel,
-						ch:      make(chan item, 8),
-					}
-					go stream(next(sctx, req), sec.ch)
-					sc = sec.ch
-					if sink != nil {
-						sink.Record(2, "")
+					if !s.debit(ctx) {
+						s.count(ctx, MetricBudgetExhausted)
+					} else {
+						sctx, scancel := context.WithCancel(secondaryCtx)
+						secInner = chains.NewAttempt()
+						secInner.Serve(fire[0].Profile())
+						sctx = chains.WithAttempt(sctx, secInner)
+						sctx = route.WithTarget(sctx, fire[0].Profile().Name)
+						sec = &attempt{
+							profile: fire[0].Profile(),
+							cancel:  scancel,
+							ch:      make(chan item, 8),
+						}
+						go stream(next(sctx, req), sec.ch)
+						sc = sec.ch
+						s.count(ctx, MetricFired, types.Attr{Key: "target", Value: fire[0].Profile().Name})
+						if sink != nil {
+							sink.Record(2, "")
+						}
 					}
 				}
 			}

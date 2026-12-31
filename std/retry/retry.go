@@ -108,6 +108,7 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 	return func(next types.ModelFunc) types.ModelFunc {
 		return func(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 			return func(yield func(types.ModelChunk, error) bool) {
+				var lastRetryErr *types.ModelError
 				for attempt := 0; ; attempt++ {
 					var (
 						emitted    bool
@@ -138,12 +139,18 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					if emitted {
 						chunks = 1
 					}
+					me, ok := errors.AsType[*types.ModelError](attemptErr)
 					if !retryableBeforeFirstChunk(attemptErr, chunks, p.retryHTTP429) || attempt >= p.maxRetries {
+						if chunks == 0 && !ok && lastRetryErr != nil {
+							yield(errChunk, lastRetryErr)
+							return
+						}
 						yield(errChunk, attemptErr)
 						return
 					}
-					me, ok := errors.AsType[*types.ModelError](attemptErr)
-					if !ok {
+					if ok {
+						lastRetryErr = me
+					} else {
 						me = &types.ModelError{}
 					}
 					wait := delay(me, attempt, p)
@@ -205,8 +212,17 @@ func exponentialDelay(me *types.ModelError, attempt int, p policy) time.Duration
 			return d
 		}
 	}
-	d := p.backoff << attempt
-	if d > p.maxBackoff || d <= 0 {
+	if p.backoff <= 0 {
+		return 0
+	}
+	d := p.backoff
+	for range attempt {
+		if d > p.maxBackoff/2 {
+			return p.maxBackoff
+		}
+		d *= 2
+	}
+	if d > p.maxBackoff {
 		return p.maxBackoff
 	}
 	return d
@@ -225,7 +241,7 @@ func retryAfterDelay(me *types.ModelError, _ int, p policy) time.Duration {
 	if d, ok := cappedRetryAfter(me, p); ok {
 		return d
 	}
-	return p.backoff
+	return min(p.backoff, p.maxBackoff)
 }
 
 // sleep waits d or the context's end, whichever comes first. It reports

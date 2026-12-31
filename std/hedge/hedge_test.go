@@ -70,11 +70,11 @@ func TestBucketTTLSweep(t *testing.T) {
 	}
 	ctx1 := types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"})
 	ctx2 := types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r2"})
-	if !s.spend(ctx1) {
+	if !s.take(ctx1) {
 		t.Fatal("r1 first spend must fire on a full bucket")
 	}
 	now = base.Add(2 * bucketTTL)
-	if !s.spend(ctx2) {
+	if !s.take(ctx2) {
 		t.Fatal("r2 spend must fire on a fresh full bucket")
 	}
 	if len(s.buckets) != 1 {
@@ -83,7 +83,7 @@ func TestBucketTTLSweep(t *testing.T) {
 	if _, ok := s.buckets["r2"]; !ok {
 		t.Fatal("the active r2 bucket must survive")
 	}
-	if !s.spend(ctx1) {
+	if !s.take(ctx1) {
 		t.Fatal("a retired run gets a fresh full bucket")
 	}
 
@@ -95,18 +95,18 @@ func TestBucketTTLSweep(t *testing.T) {
 		buckets: map[string]*bucket{},
 		now:     func() time.Time { return now },
 	}
-	if !s2.spend(runCtx("e1")) {
+	if !s2.take(runCtx("e1")) {
 		t.Fatal("e1 first spend must fire on a full bucket")
 	}
 	now = base.Add(bucketTTL)
-	if !s2.spend(runCtx("e2")) {
+	if !s2.take(runCtx("e2")) {
 		t.Fatal("e2 spend must fire on a fresh full bucket")
 	}
 	if len(s2.buckets) != 2 {
 		t.Fatalf("buckets = %d, want 2: a tail idle exactly bucketTTL must not retire", len(s2.buckets))
 	}
 	now = now.Add(time.Nanosecond)
-	if !s2.spend(runCtx("e3")) {
+	if !s2.take(runCtx("e3")) {
 		t.Fatal("e3 spend must fire on a fresh full bucket")
 	}
 	if len(s2.buckets) != 2 {
@@ -129,21 +129,21 @@ func TestBucketTTLSweep(t *testing.T) {
 		now:     func() time.Time { return bnow },
 	}
 	bctx := runCtx("b1")
-	if !bnd.spend(bctx) {
+	if !bnd.take(bctx) {
 		t.Fatal("b1 first spend must fire on a full bucket")
 	}
-	if bnd.spend(bctx) {
+	if bnd.take(bctx) {
 		t.Fatal("b1 immediate re-spend must refuse at a sub-one refill rate")
 	}
 	bnow = base.Add(bucketTTL)
-	if bnd.spend(bctx) {
+	if bnd.take(bctx) {
 		t.Fatal("a bucket idle exactly bucketTTL must not reset")
 	}
 	bnow = bnow.Add(bucketTTL + time.Nanosecond)
-	if !bnd.spend(bctx) {
+	if !bnd.take(bctx) {
 		t.Fatal("a bucket idle past bucketTTL must reset to a full token")
 	}
-	if bnd.spend(bctx) {
+	if bnd.take(bctx) {
 		t.Fatal("the reset earns exactly one fresh token")
 	}
 }
@@ -586,7 +586,7 @@ func TestHedgeBudget(t *testing.T) {
 		now := base
 		clock := func() time.Time { return now }
 		spendRun := func(s *step, id string) bool {
-			return s.spend(types.WithRunInfo(context.Background(), types.RunInfo{RunID: id}))
+			return s.take(types.WithRunInfo(context.Background(), types.RunInfo{RunID: id}))
 		}
 		// Entry counts at two bounded loads: 2000 and then 8000 total
 		// spends, one spend operation per run, capped at maxBuckets

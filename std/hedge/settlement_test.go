@@ -412,8 +412,8 @@ func TestHedgeTerminalErrorSettlement(t *testing.T) {
 		st := chains.NewLimitsState()
 		ctx := chains.WithLimitsState(types.WithRunInfo(context.Background(), types.RunInfo{RunID: "r1"}), st)
 		_, err := collectSettled(mw(hedgeMW(dispatchTarget(primary.Generate, primary, standby)))(ctx, types.ModelRequest{}))
-		if !errors.Is(err, errSecondary) {
-			t.Fatalf("err = %v, want the secondary's failure", err)
+		if err != nil {
+			t.Fatalf("err = %v, want nil from the clean primary", err)
 		}
 		want := chains.UsageCost(primaryUsage, pricingA) + chains.UsageCost(secondaryUsage, pricingB)
 		if got := st.Cost(); math.Abs(got-want) > 1e-9 {

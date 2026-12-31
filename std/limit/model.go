@@ -20,13 +20,20 @@ type Endpoint struct {
 }
 
 // Acquire blocks until a slot is free or ctx is done. The returned release
-// function frees the slot; call it exactly once on both the success and the
-// error path.
+// function frees the slot; repeated calls are no-ops. A caller whose context
+// already ended never takes a slot.
 func (e *Endpoint) Acquire(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	select {
 	case e.slots <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-e.slots
+			return nil, err
+		}
 		e.inFlight.Add(1)
-		return e.release, nil
+		return e.releaser(), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -38,7 +45,7 @@ func (e *Endpoint) TryAcquire() (func(), error) {
 	select {
 	case e.slots <- struct{}{}:
 		e.inFlight.Add(1)
-		return e.release, nil
+		return e.releaser(), nil
 	default:
 		return nil, &types.LimitExceededError{Limit: "max_in_flight", Value: float64(cap(e.slots))}
 	}
@@ -46,6 +53,11 @@ func (e *Endpoint) TryAcquire() (func(), error) {
 
 // InFlight reports the current number of in-flight calls.
 func (e *Endpoint) InFlight() int { return int(e.inFlight.Load()) }
+
+func (e *Endpoint) releaser() func() {
+	var once sync.Once
+	return func() { once.Do(e.release) }
+}
 
 func (e *Endpoint) release() {
 	<-e.slots
