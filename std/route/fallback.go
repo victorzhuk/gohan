@@ -7,6 +7,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/internal/admission"
 	"github.com/victorzhuk/gohan/std/retry"
 )
 
@@ -247,7 +248,7 @@ func tryCandidate(
 			yield(chunk, streamErr)
 			return true, chunk, streamErr
 		}
-		if chunks == 0 && admissionRefusal(streamErr) {
+		if chunks == 0 && admission.IsRefusal(streamErr) {
 			if e, probed := probeOutcome(); probed {
 				// A later refusal in an attempt whose probe already
 				// resolved must not mask the genuine provider failure.
@@ -329,7 +330,7 @@ func failoverClass(err error) string {
 			return "version_drift"
 		}
 	}
-	if admissionRefusal(err) {
+	if admission.IsRefusal(err) {
 		return "admission"
 	}
 	return "unknown"
@@ -343,24 +344,6 @@ func failoverClass(err error) string {
 func failoverEligible(err error) bool {
 	e, ok := retry.Eligible(err)
 	return ok && e.Failover
-}
-
-// inFlightLimit is the limit name the local bulkhead denies admission with
-// (std/limit's max_in_flight slot denial). A limit error of any other name
-// is a genuine provider outcome, not a refusal of this attempt.
-const inFlightLimit = "max_in_flight"
-
-// admissionRefusal reports whether streamErr is an admission refusal: the
-// breaker's half-open slot or the local bulkhead's maximum in-flight
-// denied the attempt before the provider was entered. Such a refusal is no
-// endpoint failure: nothing is recorded and, before the first chunk, the
-// call moves to the next candidate.
-func admissionRefusal(err error) bool {
-	if errors.Is(err, ErrAdmissionDenied) {
-		return true
-	}
-	e, ok := errors.AsType[*types.LimitExceededError](err)
-	return ok && e.Limit == inFlightLimit
 }
 
 // callerCanceled reports whether streamErr is the caller's own

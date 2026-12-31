@@ -1,50 +1,101 @@
 package retry
 
 import (
-	"errors"
+	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/internal/admission"
 )
 
 func TestRetryRepairErrorPreservation(t *testing.T) {
-	t.Run("admission-refusal-after-transient-surfaces-transient", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			first := transientErr(0)
-			admission := errors.New("admission refused")
-			var attempts int
-			rec := recording{attempt: func() { attempts++ }}
-			next := Exponential(
-				WithMaxRetries(2),
-				WithBackoff(time.Millisecond),
-			)(rec.model([]error{first, admission}, 0))
-			_, err := consume(next)
-			if attempts != 2 {
-				t.Fatalf("attempts = %d, want 2", attempts)
-			}
-			if err != first {
-				t.Fatalf("err = %v, want the preserved retryable error %v", err, first)
-			}
+	refusals := []struct {
+		name string
+		err  error
+	}{
+		{"admission-sentinel-after-transient-surfaces-transient", admission.ErrAdmissionDenied},
+		{"wrapped-admission-sentinel-after-transient-surfaces-transient", fmt.Errorf("gate: %w", admission.ErrAdmissionDenied)},
+		{"max-in-flight-limit-after-transient-surfaces-transient", &types.LimitExceededError{Limit: "max_in_flight", Value: 1}},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				first := transientErr(0)
+				var attempts int
+				rec := recording{attempt: func() { attempts++ }}
+				next := Exponential(
+					WithMaxRetries(2),
+					WithBackoff(time.Millisecond),
+				)(rec.model([]error{first, tc.err}, 0))
+				_, err := consume(next)
+				if attempts != 2 {
+					t.Fatalf("attempts = %d, want 2", attempts)
+				}
+				if err != first {
+					t.Fatalf("err = %v, want the preserved retryable error %v", err, first)
+				}
+			})
 		})
-	})
+	}
 
 	t.Run("admission-refusal-without-transient-surfaces-unchanged", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			admission := errors.New("admission refused")
+			refusal := admission.ErrAdmissionDenied
 			var attempts int
 			rec := recording{attempt: func() { attempts++ }}
 			next := Exponential(
 				WithMaxRetries(2),
 				WithBackoff(time.Millisecond),
-			)(rec.model([]error{admission}, 0))
+			)(rec.model([]error{refusal}, 0))
 			_, err := consume(next)
 			if attempts != 1 {
 				t.Fatalf("attempts = %d, want 1", attempts)
 			}
-			if err != admission {
+			if err != refusal {
 				t.Fatalf("err = %v, want the admission error unchanged", err)
+			}
+		})
+	})
+
+	t.Run("suspension-after-transient-surfaces-unchanged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			first := transientErr(0)
+			suspended := &types.SuspendError{Reason: types.AwaitingControl}
+			var attempts int
+			rec := recording{attempt: func() { attempts++ }}
+			next := Exponential(
+				WithMaxRetries(2),
+				WithBackoff(time.Millisecond),
+			)(rec.model([]error{first, suspended}, 0))
+			_, err := consume(next)
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts)
+			}
+			if err != suspended {
+				t.Fatalf("err = %v, want the suspension surfaced unchanged", err)
+			}
+		})
+	})
+
+	t.Run("canceled-attempt-after-transient-surfaces-unchanged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			first := transientErr(0)
+			canceled := fmt.Errorf("attempt stopped: %w", context.Canceled)
+			var attempts int
+			rec := recording{attempt: func() { attempts++ }}
+			next := Exponential(
+				WithMaxRetries(2),
+				WithBackoff(time.Millisecond),
+			)(rec.model([]error{first, canceled}, 0))
+			_, err := consume(next)
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts)
+			}
+			if err != canceled {
+				t.Fatalf("err = %v, want the cancellation surfaced unchanged", err)
 			}
 		})
 	})

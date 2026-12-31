@@ -31,6 +31,28 @@ func (f *lockProbeFlags) Int(context.Context, string, int64, types.FlagContext) 
 	return 0, types.Freshness{}, nil
 }
 
+type delayedFlags struct {
+	clock *time.Time
+	reads map[string]func(*time.Time) (bool, types.Freshness)
+}
+
+func (f *delayedFlags) Bool(_ context.Context, key string, _ bool, _ types.FlagContext) (bool, types.Freshness, error) {
+	read, ok := f.reads[key]
+	if !ok {
+		return false, types.Freshness{}, nil
+	}
+	v, fr := read(f.clock)
+	return v, fr, nil
+}
+
+func (f *delayedFlags) String(context.Context, string, string, types.FlagContext) (string, types.Freshness, error) {
+	return "", types.Freshness{}, nil
+}
+
+func (f *delayedFlags) Int(context.Context, string, int64, types.FlagContext) (int64, types.Freshness, error) {
+	return 0, types.Freshness{}, nil
+}
+
 func TestFlagsControlRepair(t *testing.T) {
 	ctx := context.Background()
 	base := time.Unix(1700000000, 0)
@@ -72,6 +94,36 @@ func TestFlagsControlRepair(t *testing.T) {
 		}
 		if action != types.TaintAllow {
 			t.Fatalf("evaluate = %v, want allow", action)
+		}
+	})
+
+	t.Run("slow read expires prior false flag", func(t *testing.T) {
+		clock := base
+		flags := &delayedFlags{
+			clock: &clock,
+			reads: map[string]func(*time.Time) (bool, types.Freshness){
+				"prior": func(*time.Time) (bool, types.Freshness) {
+					return false, types.Freshness{EvaluatedAt: base}
+				},
+				"slow": func(c *time.Time) (bool, types.Freshness) {
+					*c = base.Add(2 * time.Minute)
+					return false, types.Freshness{EvaluatedAt: *c}
+				},
+			},
+		}
+		control := &Control{
+			Flags:          flags,
+			Keys:           []string{"prior", "slow"},
+			FreshnessLimit: time.Minute,
+			MaxControlWait: time.Minute,
+			Now:            func() time.Time { return clock },
+		}
+		v := control.verdict(ctx)
+		if v.action != types.TaintAsk || !v.waiting {
+			t.Fatalf("verdict = %+v, want control wait after prior flag expired", v)
+		}
+		if want := base.Add(3 * time.Minute); !v.wakeAt.Equal(want) {
+			t.Fatalf("wakeAt = %v, want %v", v.wakeAt, want)
 		}
 	})
 

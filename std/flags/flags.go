@@ -153,7 +153,6 @@ func (c *Control) verdict(ctx context.Context) controlVerdict {
 	if c.Flags == nil {
 		return controlVerdict{action: types.TaintDeny, reason: "flag provider unavailable"}
 	}
-	now := c.now()
 	type keyState struct {
 		key   string
 		value bool
@@ -165,6 +164,7 @@ func (c *Control) verdict(ctx context.Context) controlVerdict {
 		v, fr, err := c.Flags.Bool(ctx, key, false, c.FC)
 		states = append(states, keyState{key: key, value: v, fresh: fr, err: err})
 	}
+	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.staleAt == nil {

@@ -6,9 +6,10 @@
 package route
 
 import (
-	"errors"
 	"sync"
 	"time"
+
+	"github.com/victorzhuk/gohan/std/internal/admission"
 )
 
 // Frozen: no spec pins these values.
@@ -70,7 +71,7 @@ func NewBreaker(opts ...BreakerOption) *Breaker {
 // provider was entered: the half-open probe was held or a limiter denied
 // admission. The fallback treats it as failover-skippable and records no
 // failure.
-var ErrAdmissionDenied = errors.New("admission denied")
+var ErrAdmissionDenied = admission.ErrAdmissionDenied
 
 // BreakerState is the read-only view of a breaker: Closed admits freely,
 // Open refuses, HalfOpen has a probe pending or in flight. Reading it

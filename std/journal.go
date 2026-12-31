@@ -163,16 +163,25 @@ func Journal(j stores.Journal, opts ...JournalOption) chains.ToolMiddleware {
 				if err != nil {
 					return types.ToolResult{}, fmt.Errorf("journal lookup: %w", err)
 				}
+				var proofErr error
+				matched := false
 				for _, e := range prior {
 					if e.State != stores.Reserved && e.Result.Outcome != types.Unknown {
 						continue
 					}
 					if err := proveLegacyIntent(e.Args, args); err != nil {
+						if proofErr == nil {
+							proofErr = err
+						}
 						continue
 					}
 					key.CallID = e.Key
 					fp = e.Fingerprint
+					matched = true
 					break
+				}
+				if !matched && proofErr != nil {
+					return types.ToolResult{}, fmt.Errorf("journal lookup: %w", proofErr)
 				}
 			}
 			entry, created, err := j.Reserve(ctx, key, call.Name, fp, args)

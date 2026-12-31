@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/internal/admission"
 )
 
 // Policy is frozen: no spec pins these values.
@@ -141,7 +142,11 @@ func newMiddleware(delay func(*types.ModelError, int, policy) time.Duration, opt
 					}
 					me, ok := errors.AsType[*types.ModelError](attemptErr)
 					if !retryableBeforeFirstChunk(attemptErr, chunks, p.retryHTTP429) || attempt >= p.maxRetries {
-						if chunks == 0 && !ok && lastRetryErr != nil {
+						// An admission refusal during backoff is no provider
+						// failure: surface the prior retryable error so the
+						// router can fail over. A suspension or cancellation
+						// surfaces unchanged.
+						if chunks == 0 && !ok && lastRetryErr != nil && admission.IsRefusal(attemptErr) {
 							yield(errChunk, lastRetryErr)
 							return
 						}
