@@ -103,15 +103,18 @@ func Extract[Out any](s *gohan.Stack, profile string, opts ...Option) gohan.Flow
 // offered.
 func Classify[L ~string](s *gohan.Stack, profile string, labels []L, opts ...Option) gohan.Flow[[]types.Block, L] {
 	c := newConfig(opts)
-	schema, schemaErr := labelSchema(labels)
-	rc, repair, buildErr := bind(s, profile, "flow.classify", c)
+	rc, repair, bindErr := bind(s, profile, "flow.classify", c)
+	buildErr := bindErr
+	if len(labels) == 0 {
+		buildErr = errors.New("flow.classify: labels must not be empty")
+	}
+	var schema json.RawMessage
+	var check func([]byte) error
 	if buildErr == nil {
-		buildErr = schemaErr
+		schema, buildErr = labelSchema(labels)
 	}
 	if buildErr == nil {
-		if err := types.ValidateStrictSchema(schema); err != nil {
-			buildErr = &types.ModelError{Class: types.ClassPermanent, Provider: rc.Provider, Err: err}
-		}
+		check, buildErr = schemaCheck(schema, rc.Provider)
 	}
 	return gohan.FlowFunc[[]types.Block, L]("flow.classify", func(ctx context.Context, in []types.Block) (L, error) {
 		if buildErr != nil {
@@ -119,17 +122,27 @@ func Classify[L ~string](s *gohan.Stack, profile string, labels []L, opts ...Opt
 			return zero, buildErr
 		}
 		out, err := call(ctx, rc, repair, schema, in, c, rc.Constrained, func(text string) (L, error) {
+			checkErr := check([]byte(text))
 			var choice struct {
 				Label L `json:"label"`
 			}
-			if err := json.Unmarshal([]byte(text), &choice); err != nil {
-				var zero L
-				return zero, err
-			}
+			decodeErr := json.Unmarshal([]byte(text), &choice)
 			for _, l := range labels {
-				if choice.Label == l {
+				if decodeErr == nil && choice.Label == l {
+					if checkErr != nil {
+						var zero L
+						return zero, checkErr
+					}
 					return choice.Label, nil
 				}
+			}
+			if decodeErr != nil {
+				if checkErr != nil {
+					var zero L
+					return zero, checkErr
+				}
+				var zero L
+				return zero, decodeErr
 			}
 			var zero L
 			return zero, outOfSetError{fmt.Errorf("label %q outside the label set", choice.Label)}
@@ -235,32 +248,40 @@ func call[Out any](ctx context.Context, rc gohan.RecipeCall, repair string, sche
 			lastErr = fmt.Errorf("structured output: %w: %s", types.ErrStructuredOutput, err)
 		}
 		if constrained {
-			req.Messages = append(req.Messages,
-				types.Message{Role: types.RoleAssistant, Blocks: []types.Block{types.Text{Text: text}}},
-			)
-		} else {
-			id := callID
-			if id == "" {
-				id = "call_gohan_respond"
+			blocks := []types.Block{types.Text{Text: lastErr.Error()}}
+			if repair != "" {
+				blocks = append(blocks, types.Text{Text: repair})
 			}
 			req.Messages = append(req.Messages,
-				types.Message{Role: types.RoleAssistant, Blocks: []types.Block{types.ToolUse{
-					ID:   id,
-					Name: "gohan_respond",
-					Args: json.RawMessage(text),
-				}}},
-				types.Message{Role: types.RoleUser, Blocks: []types.Block{types.ToolResult{
-					ID:      id,
-					Content: []types.Block{types.Text{Text: lastErr.Error()}},
-					Error:   &types.ToolError{Kind: types.Retryable, Message: lastErr.Error()},
-				}}},
+				types.Message{Role: types.RoleAssistant, Blocks: []types.Block{types.Text{Text: text}}},
+				types.Message{Role: types.RoleUser, Blocks: blocks},
 			)
+			continue
 		}
+		id := callID
+		if id == "" {
+			id = "call_gohan_respond"
+		}
+		args := json.RawMessage(text)
+		if !json.Valid(args) {
+			args = json.RawMessage("null")
+		}
+		blocks := []types.Block{types.ToolResult{
+			ID:      id,
+			Content: []types.Block{types.Text{Text: lastErr.Error()}},
+			Error:   &types.ToolError{Kind: types.Retryable, Message: lastErr.Error()},
+		}}
 		if repair != "" {
-			req.Messages = append(req.Messages,
-				types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: repair}}},
-			)
+			blocks = append(blocks, types.Text{Text: repair})
 		}
+		req.Messages = append(req.Messages,
+			types.Message{Role: types.RoleAssistant, Blocks: []types.Block{types.ToolUse{
+				ID:   id,
+				Name: "gohan_respond",
+				Args: args,
+			}}},
+			types.Message{Role: types.RoleUser, Blocks: blocks},
+		)
 	}
 	return zero, lastErr
 }

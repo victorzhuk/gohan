@@ -2,6 +2,7 @@ package structured
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -9,6 +10,19 @@ import (
 // baseToolOutputTokens is the output allowance the first turn grants a tool
 // call; the single retry doubles it.
 const baseToolOutputTokens = 4096
+
+// RetryOutputTokens returns the output allowance for a truncation retry:
+// twice the prior allowance, or twice the base allowance when no prior
+// ceiling is known. Saturation keeps an extreme prior from overflowing.
+func RetryOutputTokens(prior int) int {
+	if prior <= 0 {
+		return baseToolOutputTokens * 2
+	}
+	if prior > math.MaxInt/2 {
+		return math.MaxInt
+	}
+	return prior * 2
+}
 
 // TruncationDecision is what one truncated tool-call turn yields to the
 // runtime. The Drive loop executes the retry turn this decides; this package
@@ -53,7 +67,7 @@ func DecideTruncated(tu types.ToolUse, finish types.FinishReason, attempt int) T
 		return d
 	}
 	d.Retry = true
-	d.MaxTokens = baseToolOutputTokens * 2
+	d.MaxTokens = RetryOutputTokens(0)
 	d.ToolResult = types.ToolResult{
 		ID:      tu.ID,
 		Content: []types.Block{types.Text{Text: msg}},

@@ -7,7 +7,9 @@ import (
 	"math/big"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/structured"
@@ -81,15 +83,58 @@ var laxSchema = &schemaRule{lax: true}
 
 // schemaRule is one compiled schema node.
 type schemaRule struct {
-	types    []string
-	required []string
-	props    map[string]*schemaRule
-	closed   bool
-	extra    *schemaRule
-	items    *schemaRule
-	enum     []any
-	pattern  *regexp.Regexp
-	lax      bool
+	types            []string
+	required         []string
+	props            map[string]*schemaRule
+	closed           bool
+	extra            *schemaRule
+	items            *schemaRule
+	enum             []any
+	pattern          *regexp.Regexp
+	minimum          *numberBound
+	maximum          *numberBound
+	exclusiveMinimum *numberBound
+	exclusiveMaximum *numberBound
+	minLength        *int
+	maxLength        *int
+	minItems         *int
+	maxItems         *int
+	lax              bool
+}
+
+// numberBound carries a compiled numeric keyword value together with its
+// original spelling for error messages.
+type numberBound struct {
+	value decimal
+	text  string
+}
+
+func compileNumber(obj map[string]any, key string) (*numberBound, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return nil, nil
+	}
+	n, ok := raw.(json.Number)
+	if !ok {
+		return nil, fmt.Errorf("parse response schema: %s must be a number", key)
+	}
+	return &numberBound{value: parseDecimal(n), text: string(n)}, nil
+}
+
+func compileCount(obj map[string]any, key string) (*int, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return nil, nil
+	}
+	n, ok := raw.(json.Number)
+	if !ok {
+		return nil, fmt.Errorf("parse response schema: %s must be an integer", key)
+	}
+	v, err := strconv.Atoi(string(n))
+	if err != nil {
+		return nil, fmt.Errorf("parse response schema: %s must be an integer", key)
+	}
+	return &v, nil
 }
 
 func compileSchema(raw any) (*schemaRule, error) {
@@ -108,9 +153,52 @@ func compileSchema(raw any) (*schemaRule, error) {
 		r.types = []string{t}
 	case []any:
 		for _, v := range t {
-			if s, ok := v.(string); ok {
-				r.types = append(r.types, s)
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("parse response schema: unsupported type %q", fmt.Sprint(v))
 			}
+			r.types = append(r.types, s)
+		}
+	case nil:
+		if _, ok := obj["type"]; ok {
+			return nil, fmt.Errorf("parse response schema: unsupported type %q", "<nil>")
+		}
+	default:
+		return nil, fmt.Errorf("parse response schema: unsupported type %q", fmt.Sprint(t))
+	}
+	for _, t := range r.types {
+		if !knownJSONType(t) {
+			return nil, fmt.Errorf("parse response schema: unsupported type %q", t)
+		}
+	}
+	if _, ok := obj["type"]; ok && len(r.types) == 0 {
+		return nil, fmt.Errorf("parse response schema: unsupported type %q", "")
+	}
+	var err error
+	for _, bound := range []struct {
+		key string
+		dst **numberBound
+	}{
+		{"minimum", &r.minimum},
+		{"maximum", &r.maximum},
+		{"exclusiveMinimum", &r.exclusiveMinimum},
+		{"exclusiveMaximum", &r.exclusiveMaximum},
+	} {
+		if *bound.dst, err = compileNumber(obj, bound.key); err != nil {
+			return nil, err
+		}
+	}
+	for _, bound := range []struct {
+		key string
+		dst **int
+	}{
+		{"minLength", &r.minLength},
+		{"maxLength", &r.maxLength},
+		{"minItems", &r.minItems},
+		{"maxItems", &r.maxItems},
+	} {
+		if *bound.dst, err = compileCount(obj, bound.key); err != nil {
+			return nil, err
 		}
 	}
 	if e, ok := obj["enum"].([]any); ok {
@@ -176,6 +264,36 @@ func (r *schemaRule) check(v any, path string) error {
 			return fmt.Errorf("%s: value %q does not match pattern %q", path, s, r.pattern.String())
 		}
 	}
+	if n, ok := v.(json.Number); ok {
+		d := parseDecimal(n)
+		switch {
+		case r.minimum != nil && d.cmp(r.minimum.value) < 0:
+			return fmt.Errorf("%s: value %v below minimum %s", path, v, r.minimum.text)
+		case r.maximum != nil && d.cmp(r.maximum.value) > 0:
+			return fmt.Errorf("%s: value %v above maximum %s", path, v, r.maximum.text)
+		case r.exclusiveMinimum != nil && d.cmp(r.exclusiveMinimum.value) <= 0:
+			return fmt.Errorf("%s: value %v not above exclusiveMinimum %s", path, v, r.exclusiveMinimum.text)
+		case r.exclusiveMaximum != nil && d.cmp(r.exclusiveMaximum.value) >= 0:
+			return fmt.Errorf("%s: value %v not below exclusiveMaximum %s", path, v, r.exclusiveMaximum.text)
+		}
+	}
+	if s, ok := v.(string); ok {
+		n := utf8.RuneCountInString(s)
+		if r.minLength != nil && n < *r.minLength {
+			return fmt.Errorf("%s: length %d below minLength %d", path, n, *r.minLength)
+		}
+		if r.maxLength != nil && n > *r.maxLength {
+			return fmt.Errorf("%s: length %d above maxLength %d", path, n, *r.maxLength)
+		}
+	}
+	if arr, ok := v.([]any); ok {
+		if r.minItems != nil && len(arr) < *r.minItems {
+			return fmt.Errorf("%s: item count %d below minItems %d", path, len(arr), *r.minItems)
+		}
+		if r.maxItems != nil && len(arr) > *r.maxItems {
+			return fmt.Errorf("%s: item count %d above maxItems %d", path, len(arr), *r.maxItems)
+		}
+	}
 	switch v := v.(type) {
 	case map[string]any:
 		for _, key := range r.required {
@@ -209,6 +327,14 @@ func (r *schemaRule) check(v any, path string) error {
 		}
 	}
 	return nil
+}
+
+func knownJSONType(t string) bool {
+	switch t {
+	case "object", "array", "string", "number", "integer", "boolean", "null":
+		return true
+	}
+	return false
 }
 
 func (r *schemaRule) matchesType(v any) bool {
@@ -303,6 +429,43 @@ func (d decimal) equal(o decimal) bool {
 		return d.digits == o.digits
 	}
 	return d.neg == o.neg && d.digits == o.digits && d.point.Cmp(&o.point) == 0
+}
+
+// cmp orders two decimals by their exact mathematical value without
+// expanding arbitrary exponents.
+func (d decimal) cmp(o decimal) int {
+	if d.digits == "0" && o.digits == "0" {
+		return 0
+	}
+	if d.digits == "0" {
+		if o.neg {
+			return 1
+		}
+		return -1
+	}
+	if o.digits == "0" {
+		if d.neg {
+			return -1
+		}
+		return 1
+	}
+	if d.neg != o.neg {
+		if d.neg {
+			return -1
+		}
+		return 1
+	}
+	c := d.point.Cmp(&o.point)
+	if c == 0 {
+		n := max(len(d.digits), len(o.digits))
+		ad := d.digits + strings.Repeat("0", n-len(d.digits))
+		bd := o.digits + strings.Repeat("0", n-len(o.digits))
+		c = strings.Compare(ad, bd)
+	}
+	if d.neg {
+		return -c
+	}
+	return c
 }
 
 // integer reports whether the value has no fractional part: 3, 3.0 and

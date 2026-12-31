@@ -478,8 +478,19 @@ func TestStructuredOutputHardening(t *testing.T) {
 	})
 
 	t.Run("structured-output.repair-fresh-decode", func(t *testing.T) {
+		// The explicit schema omits the derived numeric bound so both attempts
+		// reach the typed decode; the min tag still rejects the first value.
+		freshSchema := json.RawMessage(`{
+		  "type": "object",
+		  "properties": {
+		    "total": {"type": "integer"},
+		    "note": {"type": "string"}
+		  },
+		  "required": ["total"],
+		  "additionalProperties": false
+		}`)
 		m := newConstrainedTextModel("cheap", `{"total":0,"note":"leaked"}`, `{"total":5}`)
-		f := Extract[freshDoc](recipeStack(t, chains.PromptSet{}, m), "cheap")
+		f := Extract[freshDoc](recipeStack(t, chains.PromptSet{}, m), "cheap", WithSchema(freshSchema))
 		before := freshDecodes.Load()
 		got, err := f.Invoke(gohanctx(), nil)
 		if err != nil {

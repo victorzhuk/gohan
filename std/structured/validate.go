@@ -106,7 +106,7 @@ func isRefusalPhrase(s string) bool {
 }
 
 func value(v reflect.Value) reflect.Value {
-	for v.Kind() == reflect.Pointer {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
 			return v
 		}
@@ -115,8 +115,16 @@ func value(v reflect.Value) reflect.Value {
 	return v
 }
 
+func jsonTagName(f reflect.StructField) string {
+	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+	return name
+}
+
 func validateBounds(v reflect.Value, path string) error {
 	v = value(v)
+	if v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		return nil
+	}
 	switch v.Kind() {
 	case reflect.Invalid:
 		return nil
@@ -124,7 +132,7 @@ func validateBounds(v reflect.Value, path string) error {
 		t := v.Type()
 		for i := range t.NumField() {
 			f := t.Field(i)
-			if !f.IsExported() || f.Tag.Get("json") == "-" {
+			if !f.IsExported() || jsonTagName(f) == "-" {
 				continue
 			}
 			fp := f.Name
@@ -153,6 +161,9 @@ func validateBounds(v reflect.Value, path string) error {
 
 func checkFieldBounds(v reflect.Value, f reflect.StructField, path string) error {
 	v = value(v)
+	if v.Kind() == reflect.Invalid || v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		return nil
+	}
 	if raw, ok := f.Tag.Lookup("min"); ok {
 		if err := checkBound(v, path, "min", raw, true); err != nil {
 			return err
@@ -225,7 +236,15 @@ func boundQuantity(v reflect.Value) (float64, bool) {
 }
 
 func checkEnum(v reflect.Value, path, tag string) error {
-	s := fmt.Sprint(v.Interface())
+	var s string
+	switch v.Kind() {
+	case reflect.Float32:
+		s = strconv.FormatFloat(v.Float(), 'g', -1, 32)
+	case reflect.Float64:
+		s = strconv.FormatFloat(v.Float(), 'g', -1, 64)
+	default:
+		s = fmt.Sprint(v.Interface())
+	}
 	for _, want := range strings.Split(tag, ",") {
 		if s == want {
 			return nil

@@ -6,7 +6,6 @@ import (
 
 	gohan "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
-	"github.com/victorzhuk/gohan/std/structured"
 )
 
 type judgeScore struct {
@@ -18,6 +17,7 @@ type judgeDecider[In any] struct {
 	repair   string
 	rubric   string
 	schema   json.RawMessage
+	check    func([]byte) error
 	buildErr error
 }
 
@@ -39,14 +39,7 @@ func (d judgeDecider[In]) Decide(ctx context.Context, in In) (types.Decision[flo
 	}
 	out, err := call(ctx, d.rc, d.repair, d.schema, blocks, newConfig(nil), d.rc.Constrained,
 		func(s string) (judgeScore, error) {
-			var v judgeScore
-			if err := json.Unmarshal([]byte(s), &v); err != nil {
-				return judgeScore{}, err
-			}
-			if err := structured.Validate(v); err != nil {
-				return judgeScore{}, err
-			}
-			return v, nil
+			return decodeValidated[judgeScore](s, d.check)
 		})
 	if err != nil {
 		return zero, err
@@ -73,5 +66,11 @@ func Judge[In any](s *gohan.Stack, profile string, rubric string) types.Decider[
 		return d
 	}
 	d.schema = schema
+	check, err := schemaCheck(schema, rc.Provider)
+	if err != nil {
+		d.buildErr = err
+		return d
+	}
+	d.check = check
 	return d
 }

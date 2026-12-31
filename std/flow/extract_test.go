@@ -162,10 +162,13 @@ func TestFlowRecipes(t *testing.T) {
 				t.Fatalf("model calls = %d, want the one repair turn", m.calls)
 			}
 			repairMsg := m.requests[1].Messages[len(m.requests[1].Messages)-1]
-			if repairMsg.Role != types.RoleUser || len(repairMsg.Blocks) != 1 {
-				t.Fatalf("repair turn = %+v, want one user block", repairMsg)
+			if repairMsg.Role != types.RoleUser || len(repairMsg.Blocks) != 2 {
+				t.Fatalf("repair turn = %+v, want the tool result and one text block", repairMsg)
 			}
-			if got := repairMsg.Blocks[0].(types.Text).Text; got != tc.instruction {
+			if _, ok := repairMsg.Blocks[0].(types.ToolResult); !ok {
+				t.Fatalf("repair block[0] = %T, want types.ToolResult", repairMsg.Blocks[0])
+			}
+			if got := repairMsg.Blocks[1].(types.Text).Text; got != tc.instruction {
 				t.Errorf("repair text = %q, want the caller's RepairInstruction %q", got, tc.instruction)
 			}
 		}
@@ -183,11 +186,14 @@ func TestFlowRecipes(t *testing.T) {
 			}
 		}
 		repairReq := m.requests[1]
-		if n := len(repairReq.Messages); n != 2 {
-			t.Fatalf("repair turn messages = %d, want only the answer and its predecessor", n)
+		if n := len(repairReq.Messages); n != 3 {
+			t.Fatalf("repair turn messages = %d, want the answer, its reply and the error", n)
 		}
 		if repairReq.Messages[1].Role != types.RoleAssistant {
 			t.Errorf("second message role = %s, want the assistant turn", repairReq.Messages[1].Role)
+		}
+		if repairReq.Messages[2].Role != types.RoleUser || len(repairReq.Messages[2].Blocks) != 1 {
+			t.Fatalf("repair user turn = %+v, want only the validation error", repairReq.Messages[2])
 		}
 	})
 
