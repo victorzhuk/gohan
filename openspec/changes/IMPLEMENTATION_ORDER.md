@@ -257,3 +257,14 @@ Wave 6 starts only after Wave 5 archives: `std/sandbox/` ownership hands off to 
 |---|---|
 | `ADR-0261` | `repair-std-settlement-and-accounting` (telemetry cache-hit `version` label; chains failover label parenthetical) |
 | `ADR-0262` | `repair-declarative-replay` (CallFlow cycle rejection at admission) |
+
+### Grill 6 wave 6 status (2027-01-01)
+
+Wave 6 implementation and the integration join landed in `3a4657222d` (code, scenario registration, bindings, overview ledger, types index, CHANGELOG) and `90c0db3a34` (archive). `just lint`, `just test`, and `just spec` are green: 1222 registered scenarios, 1215 covered, `missing_in_scope=0`, `failed_legs=0`; the `-race` lane over `core/`, `std/`, `testkit/` passes. Seven changes archived: core-recovery-followups, declarative-replay, std-settlement-and-accounting, provider-adapters, runtime-and-language-adapters, interop-and-transport-adapters, sandbox-adapters-and-examples. The docker non-short conformance regressions (exec-timeout kill probe, egress fixture networks) are fixed and the full docker lane passes.
+
+Remaining before wave 7 exit:
+
+- `repair-storage-and-postgres-qualification` stays active: tasks 3.2-3.5 (full erasure, locking, and cursor hardening beyond the parity fixes), 4.3 (bloat lane wiring and performance), 6.2 (isolated qualification). The parity slices closed the grill6 failure cluster but not the full hardening scope.
+- `stores.bloat-bound` and `stores.bloat-bound-strict` are deferred `post-v1` to a dedicated non-short qualification lane. The 2x1M soak exceeds the 30m lane budget on the current single-session harness; task 4.3 pool sizing and `deadTupleBound` work must land before a terminal soak pass.
+- `just api-check` fails loading `adapter/anthropic` against its pinned root `v0.4.6`: the stream consumes `types.DeltaSignature` (ADR-0257), which is unreleased. Release the root with `DeltaSignature` first, then bump the anthropic pin and `expectedRootVersions`. This is a wave 7 release-ordering prerequisite, not a wave 6 code defect; `go.work` builds and tests pass.
+- `just adapters-verify` and the full `just test-race` CI legs run at wave 7.
