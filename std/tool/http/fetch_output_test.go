@@ -3,6 +3,7 @@ package http_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -135,24 +136,33 @@ func runFetchTool(t *testing.T, tool gohan.Tool, rawURL string, outputsStore sto
 	return run
 }
 
-func readStored(t *testing.T, store stores.OutputStore, ref string) string {
+func readStored(t *testing.T, store stores.OutputStore, ref string, want string) string {
 	t.Helper()
 	reader, err := outputs.NewReadOutput(store)
 	if err != nil {
 		t.Fatalf("create read_output: %v", err)
 	}
-	result, err := reader.Call(context.Background(), []byte(`{"ref":"`+ref+`"}`))
-	if err != nil {
-		t.Fatalf("read_output: %v", err)
-	}
-	if result.Error != nil {
-		t.Fatalf("read_output failed: %s", result.Error.Message)
-	}
 	var b strings.Builder
-	for _, block := range result.Content {
-		if text, ok := block.(types.Text); ok {
-			b.WriteString(text.Text)
+	for offset := 0; offset < len(want); offset += outputs.DefaultMaxOutput {
+		result, err := reader.Call(context.Background(), []byte(fmt.Sprintf(
+			`{"ref":%q,"range":{"offset":%d,"limit":%d}}`, ref, offset, outputs.DefaultMaxOutput)))
+		if err != nil {
+			t.Fatalf("read_output: %v", err)
 		}
+		if result.Error != nil {
+			t.Fatalf("read_output failed: %s", result.Error.Message)
+		}
+		var page strings.Builder
+		for _, block := range result.Content {
+			if text, ok := block.(types.Text); ok {
+				page.WriteString(text.Text)
+			}
+		}
+		end := min(offset+outputs.DefaultMaxOutput, len(want))
+		if got := page.String(); got != want[offset:end] {
+			t.Fatalf("stored page at offset %d: got %d bytes, want %d", offset, len(got), end-offset)
+		}
+		b.WriteString(page.String())
 	}
 	return b.String()
 }
@@ -186,7 +196,7 @@ func TestFetchOutput(t *testing.T) {
 			t.Fatalf("inline text %d bytes exceeds cap plus marker", len(run.text))
 		}
 		full := "HTTP 200 OK\n" + body
-		if got := readStored(t, store, run.ref); got != full {
+		if got := readStored(t, store, run.ref, full); got != full {
 			t.Fatalf("stored document mismatch: got %d bytes, want %d", len(got), len(full))
 		}
 		if tel.total("gohan.output.stored") != 1 {

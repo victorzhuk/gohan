@@ -10,8 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	gohan "github.com/victorzhuk/gohan/core"
+	"github.com/victorzhuk/gohan/core/guards"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -61,46 +64,58 @@ func New(store stores.NotesStore, opts ...Option) (*Notes, error) {
 	}
 	write, err := gohan.NewTool("notes_write",
 		"Record durable notes for the session: progress, constraints and decisions that must survive a context reset",
-		func(ctx context.Context, args writeArgs) (string, error) {
-			ri, _ := types.RunInfoFrom(ctx)
+		func(ctx context.Context, args writeArgs) (types.ToolResult, error) {
+			ri, ok := types.RunInfoFrom(ctx)
+			if !ok {
+				return types.ToolResult{}, fmt.Errorf("notes_write: no run identity")
+			}
+			d, err := newContextGuard.Decide(ctx, guards.GuardInput{
+				Stage:  types.StageContext,
+				Origin: types.Origin{Kind: types.OriginTool, Name: "notes_write"},
+				Blocks: []types.Block{types.Text{Text: args.Notes}},
+				Run:    ri,
+			})
+			if err != nil {
+				return types.ToolResult{}, fmt.Errorf("notes_write: guard: %w", guards.BlockedFromError(types.StageContext, err))
+			}
+			if guards.Undecided(d) {
+				d.Value.Action = guards.Block
+				d.Value.Reason = "undecided guard verdict"
+			}
+			switch d.Value.Action {
+			case guards.Block:
+				countContextRejected(ctx)
+				return deniedWrite("notes_write denied: " + d.Value.Reason), nil
+			case guards.Rewrite:
+				text, ok := firstText(d.Value.Blocks)
+				if !ok {
+					return types.ToolResult{}, fmt.Errorf("notes_write: guard rewrite returned no text block")
+				}
+				args.Notes = text
+			}
 			key := sessionKey(ri)
 			_, version, err := store.Read(ctx, key)
 			if err != nil {
-				return "", fmt.Errorf("notes_write: read notes: %w", err)
+				return types.ToolResult{}, fmt.Errorf("notes_write: read notes: %w", err)
 			}
 			if args.ExpectedVersion != 0 {
 				version = args.ExpectedVersion
 			}
-			if cfg.redactor != nil && len(cfg.redactionPolicy.Detectors) > 0 {
-				info, _ := types.RunInfoFrom(ctx)
-				blocks, m, err := cfg.redactor.Redact(ctx, []types.Block{types.Text{Text: args.Notes}}, cfg.redactionPolicy)
+			if cfg.redactor != nil {
+				text, err := redactText(ctx, &cfg, ri, args.Notes)
 				if err != nil {
-					return "", fmt.Errorf("notes_write: redact: %w", err)
+					return types.ToolResult{}, fmt.Errorf("notes_write: redact: %w", err)
 				}
-				if cfg.redactionMaps == nil {
-					return "", fmt.Errorf("notes_write: redaction map store missing")
-				}
-				m.Tenant, m.Session = info.Principal.Tenant, info.SessionID
-				if old, err := cfg.redactionMaps.Get(ctx, m.Tenant, m.Session); err == nil {
-					for token, entity := range old.Entries {
-						if m.Entries == nil {
-							m.Entries = make(map[string]types.Entity)
-						}
-						m.Entries[token] = entity
-					}
-				} else if !errors.Is(err, stores.ErrRedactionMapNotFound) {
-					return "", fmt.Errorf("notes_write: load redaction map: %w", err)
-				}
-				if err := cfg.redactionMaps.Put(ctx, m.Tenant, m.Session, m); err != nil {
-					return "", fmt.Errorf("notes_write: store redaction map: %w", err)
-				}
-				args.Notes = blocks[0].(types.Text).Text
+				args.Notes = text
 			}
 			next, err := store.Write(ctx, key, version, args.Notes)
 			if err != nil {
-				return "", fmt.Errorf("notes_write: %w", err)
+				return types.ToolResult{}, fmt.Errorf("notes_write: %w", err)
 			}
-			return fmt.Sprintf("notes saved at version %d", next), nil
+			return types.ToolResult{
+				Content: []types.Block{types.Text{Text: fmt.Sprintf("notes saved at version %d", next)}},
+				Outcome: types.Succeeded,
+			}, nil
 		},
 		gohan.WithEffect(types.ReadOnly),
 	)
@@ -148,11 +163,81 @@ func (n *Notes) Provide(ctx context.Context, ri types.RunInfo) ([]types.Block, e
 	if notes == "" {
 		return nil, nil
 	}
-	if len(notes) > n.max {
-		notes = notes[:n.max]
-	}
+	notes = truncateNotes(notes, n.max)
 	return []types.Block{types.Text{
 		BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginTool, Name: "notes"}},
 		Text:      notes,
 	}}, nil
+}
+
+func countContextRejected(ctx context.Context) {
+	if tel := types.TelemetryFrom(ctx); tel != nil {
+		tel.Count(ctx, "gohan.guard.context_rejected", 1, types.String("provider", "notes"))
+	}
+}
+
+func firstText(blocks []types.Block) (string, bool) {
+	for _, b := range blocks {
+		if t, ok := b.(types.Text); ok {
+			return t.Text, true
+		}
+	}
+	return "", false
+}
+
+// redactText redacts one text block and records the pseudonyms in the
+// session's map.
+func redactText(ctx context.Context, cfg *config, ri types.RunInfo, text string) (string, error) {
+	blocks, m, err := cfg.redactor.Redact(ctx, []types.Block{types.Text{Text: text}}, cfg.redactionPolicy)
+	if err != nil {
+		return "", fmt.Errorf("redact: %w", err)
+	}
+	if len(blocks) == 0 {
+		return "", fmt.Errorf("redactor returned no blocks")
+	}
+	redacted, ok := blocks[0].(types.Text)
+	if !ok {
+		return "", fmt.Errorf("redactor returned %T, want Text", blocks[0])
+	}
+	if cfg.redactionMaps == nil {
+		return "", fmt.Errorf("redaction map store missing")
+	}
+	m.Tenant, m.Session = ri.Principal.Tenant, ri.SessionID
+	if old, err := cfg.redactionMaps.Get(ctx, m.Tenant, m.Session); err == nil {
+		for token, entity := range old.Entries {
+			if m.Entries == nil {
+				m.Entries = make(map[string]types.Entity)
+			}
+			m.Entries[token] = entity
+		}
+	} else if !errors.Is(err, stores.ErrRedactionMapNotFound) {
+		return "", fmt.Errorf("load redaction map: %w", err)
+	}
+	if err := cfg.redactionMaps.Put(ctx, m.Tenant, m.Session, m); err != nil {
+		return "", fmt.Errorf("store redaction map: %w", err)
+	}
+	return redacted.Text, nil
+}
+
+// truncateNotes caps notes at max bytes without splitting a UTF-8 rune or
+// a secret marker.
+func truncateNotes(notes string, max int) string {
+	if max <= 0 {
+		max = DefaultMaxNotes
+	}
+	if len(notes) <= max {
+		return notes
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(notes[cut]) {
+		cut--
+	}
+	const marker = "<gohan:secret:"
+	if i := strings.LastIndex(notes[:cut], "<"); i >= 0 && strings.HasPrefix(notes[i:], marker) {
+		end := strings.IndexByte(notes[i:], '>')
+		if end < 0 || i+end >= cut {
+			cut = i
+		}
+	}
+	return notes[:cut]
 }

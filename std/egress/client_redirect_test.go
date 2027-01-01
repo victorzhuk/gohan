@@ -66,3 +66,51 @@ func TestEgressSameEndpointKeepsCredentials(t *testing.T) {
 		t.Fatal("credentials dropped on a same-endpoint redirect")
 	}
 }
+
+// TestEgressMultiHopPortRedirectStripsCredentials pins the chain-origin
+// rule: after a chain changes port, later hops keep both credentials
+// stripped even when a hop matches its immediate predecessor.
+func TestEgressMultiHopPortRedirectStripsCredentials(t *testing.T) {
+	client := Client(types.EgressPolicy{
+		Allow:   []string{"origin.test:8080", "origin.test:9090"},
+		Schemes: []string{"http"},
+	})
+	first, _ := http.NewRequest(http.MethodGet, "http://origin.test:8080/x", nil)
+	middle, _ := http.NewRequest(http.MethodGet, "http://origin.test:9090/y", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://origin.test:9090/z", nil)
+	req.Header.Set("Authorization", "secret")
+	req.Header.Set("Cookie", "sid=1")
+	if err := client.CheckRedirect(req, []*http.Request{first, middle}); err != nil {
+		t.Fatalf("check redirect: %v", err)
+	}
+	if req.Header.Get("Authorization") != "" {
+		t.Fatal("authorization forwarded across a port-changing redirect chain")
+	}
+	if req.Header.Get("Cookie") != "" {
+		t.Fatal("cookie forwarded across a port-changing redirect chain")
+	}
+}
+
+// TestEgressSubdomainRedirectStripsCredentials pins the origin rule: a
+// chain that reaches a subdomain is an origin change, so later hops on the
+// subdomain keep both credentials stripped even though it is an allowed host.
+func TestEgressSubdomainRedirectStripsCredentials(t *testing.T) {
+	client := Client(types.EgressPolicy{
+		Allow:   []string{"origin.test", "*.origin.test"},
+		Schemes: []string{"http"},
+	})
+	root, _ := http.NewRequest(http.MethodGet, "http://origin.test/x", nil)
+	sub, _ := http.NewRequest(http.MethodGet, "http://sub.origin.test/y", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://sub.origin.test/z", nil)
+	req.Header.Set("Authorization", "secret")
+	req.Header.Set("Cookie", "sid=1")
+	if err := client.CheckRedirect(req, []*http.Request{root, sub}); err != nil {
+		t.Fatalf("check redirect: %v", err)
+	}
+	if req.Header.Get("Authorization") != "" {
+		t.Fatal("authorization forwarded to a subdomain redirect")
+	}
+	if req.Header.Get("Cookie") != "" {
+		t.Fatal("cookie forwarded to a subdomain redirect")
+	}
+}

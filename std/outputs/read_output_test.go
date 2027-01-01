@@ -103,6 +103,208 @@ func TestReadOutput(t *testing.T) {
 	})
 }
 
+func TestReadOutputRangeOverflow(t *testing.T) {
+	ctx := context.Background()
+	store := stores.NewMemoryOutputs()
+	tool, err := NewReadOutput(store)
+	if err != nil {
+		t.Fatalf("build read_output: %v", err)
+	}
+	head := "head-"
+	tail := "tail"
+	ref := putOutputText(t, store, head+tail)
+
+	res, err := tool.Call(ctx, json.RawMessage(fmt.Sprintf(
+		`{"ref":%q,"range":{"offset":%d,"limit":%d}}`, ref, len(head), int64(1<<63-1))))
+	if err != nil {
+		t.Fatalf("call with max limit: %v", err)
+	}
+	if got := textOf(t, res); got != tail {
+		t.Fatalf("overflow-limit read returned %q, want %q", got, tail)
+	}
+}
+
+func TestReadOutputPageCap(t *testing.T) {
+	ctx := context.Background()
+	store := stores.NewMemoryOutputs()
+	content := strings.Repeat("a", DefaultMaxOutput) + "tail"
+	ref := putOutputText(t, store, content)
+	tool, err := NewReadOutput(store)
+	if err != nil {
+		t.Fatalf("build read_output: %v", err)
+	}
+
+	res, err := tool.Call(ctx, json.RawMessage(fmt.Sprintf(`{"ref":%q}`, ref)))
+	if err != nil {
+		t.Fatalf("call without range: %v", err)
+	}
+	if got := textOf(t, res); got != content[:DefaultMaxOutput] {
+		t.Fatalf("unranged read returned %d bytes, want %d", len(got), DefaultMaxOutput)
+	}
+
+	res, err = tool.Call(ctx, json.RawMessage(fmt.Sprintf(
+		`{"ref":%q,"range":{"offset":1,"limit":%d}}`, ref, DefaultMaxOutput+100)))
+	if err != nil {
+		t.Fatalf("call with oversized limit: %v", err)
+	}
+	if got := textOf(t, res); got != content[1:1+DefaultMaxOutput] {
+		t.Fatalf("ranged read returned %d bytes, want %d", len(got), DefaultMaxOutput)
+	}
+
+	zeroCap := &readOutputTool{
+		store: store,
+		spec:  types.ToolSpec{Timeout: 10 * time.Second},
+	}
+	res, err = zeroCap.Call(ctx, json.RawMessage(fmt.Sprintf(`{"ref":%q}`, ref)))
+	if err != nil {
+		t.Fatalf("call with zero MaxOutput: %v", err)
+	}
+	if got := textOf(t, res); got != content[:DefaultMaxOutput] {
+		t.Fatalf("zero-cap read returned %d bytes, want %d", len(got), DefaultMaxOutput)
+	}
+}
+
+func TestReadOutputPageUTF8Boundary(t *testing.T) {
+	ctx := context.Background()
+	store := stores.NewMemoryOutputs()
+	prefix := strings.Repeat("a", DefaultMaxOutput-1)
+	ref := putOutputText(t, store, prefix+"é")
+	tool, err := NewReadOutput(store)
+	if err != nil {
+		t.Fatalf("build read_output: %v", err)
+	}
+
+	res, err := tool.Call(ctx, json.RawMessage(fmt.Sprintf(`{"ref":%q}`, ref)))
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	first := textOf(t, res)
+	if first != prefix {
+		t.Fatalf("UTF-8 capped read returned %d bytes, want %d", len(first), len(prefix))
+	}
+
+	res, err = tool.Call(ctx, json.RawMessage(fmt.Sprintf(
+		`{"ref":%q,"range":{"offset":%d,"limit":%d}}`, ref, len(first), DefaultMaxOutput)))
+	if err != nil {
+		t.Fatalf("next page call: %v", err)
+	}
+	if got, want := first+textOf(t, res), prefix+"é"; got != want {
+		t.Fatalf("UTF-8 paged read reconstructed %q, want %q", got, want)
+	}
+}
+
+func TestReadOutputPageSecretMarker(t *testing.T) {
+	ctx := context.Background()
+	store := stores.NewMemoryOutputs()
+	const marker = "<gohan:secret:"
+	token := marker + strings.Repeat("a", 24) + ">"
+	prefix := strings.Repeat("x", DefaultMaxOutput-len(marker)-4)
+	content := prefix + token + " tail"
+	ref := putOutputText(t, store, content)
+	tool, err := NewReadOutput(store)
+	if err != nil {
+		t.Fatalf("build read_output: %v", err)
+	}
+
+	res, err := tool.Call(ctx, json.RawMessage(fmt.Sprintf(`{"ref":%q}`, ref)))
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	first := textOf(t, res)
+	if first != prefix {
+		t.Fatalf("marker capped read returned %d bytes, want %d", len(first), len(prefix))
+	}
+
+	res, err = tool.Call(ctx, json.RawMessage(fmt.Sprintf(
+		`{"ref":%q,"range":{"offset":%d,"limit":%d}}`, ref, len(first), DefaultMaxOutput)))
+	if err != nil {
+		t.Fatalf("next page call: %v", err)
+	}
+	if got := first + textOf(t, res); got != content {
+		t.Fatalf("marker paged read reconstructed %q, want %q", got, content)
+	}
+}
+
+func TestReadOutputRangeStartRune(t *testing.T) {
+	ctx := context.Background()
+	store := stores.NewMemoryOutputs()
+	ref := putOutputText(t, store, "abécd")
+	tool, err := NewReadOutput(store)
+	if err != nil {
+		t.Fatalf("build read_output: %v", err)
+	}
+
+	cases := []struct {
+		name          string
+		offset, limit int64
+		want          string
+	}{
+		{name: "aligns to next rune", offset: 3, limit: 3, want: "cd"},
+		{name: "short interval inside rune", offset: 3, limit: 1, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := tool.Call(ctx, json.RawMessage(fmt.Sprintf(
+				`{"ref":%q,"range":{"offset":%d,"limit":%d}}`, ref, tc.offset, tc.limit)))
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if got := textOf(t, res); got != tc.want {
+				t.Fatalf("rune-offset read returned %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadOutputRangeStartMarker(t *testing.T) {
+	ctx := context.Background()
+	store := stores.NewMemoryOutputs()
+	const marker = "<gohan:secret:"
+	token := marker + strings.Repeat("a", 24) + ">"
+	prefix := "head-"
+	tail := " tail"
+	content := prefix + token + tail
+	ref := putOutputText(t, store, content)
+	tool, err := NewReadOutput(store)
+	if err != nil {
+		t.Fatalf("build read_output: %v", err)
+	}
+	inside := int64(len(prefix) + len(marker) + 4)
+
+	cases := []struct {
+		name          string
+		offset, limit int64
+		want          string
+	}{
+		{name: "skips to token end", offset: inside, limit: int64(len(content)) - inside, want: tail},
+		{name: "interval ends inside token", offset: inside, limit: 2, want: ""},
+		{name: "closing bracket ends interval", offset: inside, limit: int64(len(prefix+token)) - inside, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := tool.Call(ctx, json.RawMessage(fmt.Sprintf(
+				`{"ref":%q,"range":{"offset":%d,"limit":%d}}`, ref, tc.offset, tc.limit)))
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if got := textOf(t, res); got != tc.want {
+				t.Fatalf("marker-offset read returned %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func putOutputText(t *testing.T, store stores.OutputStore, text string) string {
+	t.Helper()
+	ref, err := store.Put(context.Background(), types.RunInfo{SessionID: "s1"}, []types.Block{
+		types.Text{BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginTool}}, Text: text},
+	})
+	if err != nil {
+		t.Fatalf("put output: %v", err)
+	}
+	return ref
+}
+
 func textOf(t *testing.T, res types.ToolResult) string {
 	t.Helper()
 	if len(res.Content) != 1 {

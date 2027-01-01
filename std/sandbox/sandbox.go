@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -227,9 +228,17 @@ func readFile(ctx context.Context, w types.Workspace, sp spiller, a readFileArgs
 		return nil, fmt.Errorf("read %s: %w", a.Path, err)
 	}
 	defer func() { _ = r.Close() }()
-	data, err := io.ReadAll(r)
+	limit := int64(max(sp.max, outputs.DefaultMaxOutput))
+	readLimit := limit
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(r, readLimit))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", a.Path, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("read %s: file exceeds %d-byte size limit", a.Path, limit)
 	}
 	return sp.file(ctx, a.Path, data)
 }

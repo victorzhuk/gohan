@@ -65,7 +65,7 @@ func (c Consolidation) Run(ctx context.Context, ri types.RunInfo) error {
 		return fmt.Errorf("memory consolidation: %w", err)
 	}
 	key := memoryKey(ri)
-	if err := mem.Put(ctx, key, stores.MemoryEntry{ID: "consolidated-" + ri.RunID, Value: value, RunID: ri.RunID}); err != nil {
+	if err := mem.Put(ctx, key, stores.MemoryEntry{ID: "consolidated-" + ri.RunID, Value: value, Origins: blockOrigins(blocks), RunID: ri.RunID}); err != nil {
 		return fmt.Errorf("memory consolidation: %w", err)
 	}
 	if c.Audit != nil {

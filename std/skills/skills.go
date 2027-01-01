@@ -293,7 +293,7 @@ func (s *set) readResource(ctx context.Context, a readResourceArgs) (types.ToolR
 	if err != nil {
 		return types.ToolResult{}, fmt.Errorf("read skill resource %q/%q: %w", a.Name, a.Path, err)
 	}
-	data, readErr := io.ReadAll(rc)
+	data, readErr := readBounded(rc, maxResourceBytes)
 	closeErr := rc.Close()
 	if readErr != nil {
 		return types.ToolResult{}, fmt.Errorf("read skill resource %q/%q: %w", a.Name, a.Path, readErr)

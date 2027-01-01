@@ -54,6 +54,43 @@ func newReadOutputForTest(store stores.OutputStore) (types.Tool, error) {
 	return outputs.NewReadOutput(store)
 }
 
+type outputCount struct {
+	name  string
+	n     int64
+	attrs []types.Attr
+}
+
+type outputTelemetry struct {
+	calls []outputCount
+}
+
+func (t *outputTelemetry) StartSpan(ctx context.Context, _ string, _ ...types.Attr) (context.Context, func(...types.Attr)) {
+	return ctx, func(...types.Attr) {}
+}
+
+func (t *outputTelemetry) Count(_ context.Context, name string, n int64, attrs ...types.Attr) {
+	t.calls = append(t.calls, outputCount{name: name, n: n, attrs: attrs})
+}
+
+func (t *outputTelemetry) Record(context.Context, string, float64, ...types.Attr) {}
+
+func (t *outputTelemetry) storedTools() []string {
+	var tools []string
+	for _, c := range t.calls {
+		if c.name != "gohan.output.stored" {
+			continue
+		}
+		for _, a := range c.attrs {
+			if a.Key == types.KeyToolName {
+				if tool, ok := a.Value.(string); ok {
+					tools = append(tools, tool)
+				}
+			}
+		}
+	}
+	return tools
+}
+
 func TestOutputSpill(t *testing.T) {
 	t.Run("overflow to store", func(t *testing.T) {
 		sb, _ := newBig(false, false)
@@ -79,6 +116,12 @@ func TestOutputSpill(t *testing.T) {
 		}
 		if got := readBack(t, store, file.Blob.Ref); got != "0123456789ABCDEF" {
 			t.Errorf("read_output = %q, want the full stream", got)
+		}
+		if got := head.BlockOrigin().Kind; got != types.OriginModel {
+			t.Errorf("head origin = %v, want OriginModel", got)
+		}
+		if got := file.BlockOrigin().Kind; got != types.OriginModel {
+			t.Errorf("file origin = %v, want OriginModel", got)
 		}
 	})
 	t.Run("truncated flag spills fitting bytes", func(t *testing.T) {
@@ -118,6 +161,54 @@ func TestOutputSpill(t *testing.T) {
 		}
 		if len(res.Content) != 1 {
 			t.Fatalf("content = %d blocks, want one inline text block", len(res.Content))
+		}
+		if got := res.Content[0].BlockOrigin().Kind; got != types.OriginModel {
+			t.Errorf("inline origin = %v, want OriginModel", got)
+		}
+	})
+	t.Run("no-store overflow keeps model origin", func(t *testing.T) {
+		sb, _ := newBig(false, false)
+		ts, err := New(sb, types.SandboxPolicy{Lifecycle: types.PerCall}, WithMaxOutput(8))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		res, err := ts.Tools()[0].Call(context.Background(), args(t, runCodeArgs{Code: "x"}))
+		if err != nil {
+			t.Fatalf("run_code: %v", err)
+		}
+		if len(res.Content) != 1 {
+			t.Fatalf("content = %d blocks, want one inline text block", len(res.Content))
+		}
+		if got := res.Content[0].BlockOrigin().Kind; got != types.OriginModel {
+			t.Errorf("inline origin = %v, want OriginModel", got)
+		}
+	})
+	t.Run("spill carries tool and telemetry", func(t *testing.T) {
+		sb, _ := newBig(false, false)
+		store := stores.NewMemoryOutputs()
+		ts, err := New(sb, types.SandboxPolicy{Lifecycle: types.PerCall}, WithOutputStore(store), WithMaxOutput(8))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		tel := &outputTelemetry{}
+		ctx := types.WithTelemetry(context.Background(), tel)
+		if _, err := ts.Tools()[0].Call(ctx, args(t, runCodeArgs{Code: "x"})); err != nil {
+			t.Fatalf("run_code: %v", err)
+		}
+		if got := tel.storedTools(); len(got) != 1 || got[0] != "run_code" {
+			t.Fatalf("gohan.output.stored tools = %v, want [run_code]", got)
+		}
+
+		sb, _ = newFake(false)
+		ts, err = New(sb, types.SandboxPolicy{Lifecycle: types.PerCall}, WithOutputStore(store), WithMaxOutput(4))
+		if err != nil {
+			t.Fatalf("New read_file: %v", err)
+		}
+		if _, err := ts.Tools()[2].Call(ctx, args(t, readFileArgs{Path: "data.csv"})); err != nil {
+			t.Fatalf("read_file: %v", err)
+		}
+		if got := tel.storedTools(); len(got) != 2 || got[1] != "read_file" {
+			t.Fatalf("gohan.output.stored tools = %v, want [run_code read_file]", got)
 		}
 	})
 }

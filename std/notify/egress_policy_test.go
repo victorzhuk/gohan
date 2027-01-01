@@ -9,10 +9,35 @@ import (
 	"testing"
 	"time"
 
+	gohan "github.com/victorzhuk/gohan/core"
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/egress"
 	"github.com/victorzhuk/gohan/std/notify/webhook"
 )
+
+type inertTransport struct {
+	hits atomic.Int64
+}
+
+func (t *inertTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.hits.Add(1)
+	return nil, errors.New("inert transport reached")
+}
+
+type okTransport struct {
+	hits atomic.Int64
+}
+
+func (t *okTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.hits.Add(1)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       http.NoBody,
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
 
 func TestEgressPolicyBinding(t *testing.T) {
 	t.Run("binds the lane policy when no client is supplied", func(t *testing.T) {
@@ -55,6 +80,52 @@ func TestEgressPolicyBinding(t *testing.T) {
 		}
 	})
 
+	t.Run("binds the lane policy to a sink built with the default client", func(t *testing.T) {
+		f := newFixture(t)
+		audit := stores.NewMemoryAuditLog()
+		inert := &inertTransport{}
+		defaultClient := *http.DefaultClient
+		defaultClient.Transport = inert
+		p := types.EgressPolicy{
+			Schemes: []string{"https"},
+			Allow:   []string{"example.com"},
+		}
+		sender := webhook.New(
+			func(string) (string, string, bool) {
+				return "https://blocked.example.test/hook", "whsec_" + b64("tenant-secret"), true
+			},
+			&defaultClient,
+		)
+		seedFinish(t, f, "acme")
+		d := New(f.runs, sender, nil, WithEgressPolicy(p), WithTelemetry(f.tel), WithClock(func() time.Time { return *f.dispNow }))
+		ctx := gohan.WithDecisionAudit(t.Context(), audit)
+		if err := d.Deliver(ctx); err != nil {
+			t.Fatalf("Deliver() error = %v", err)
+		}
+		if hits := inert.hits.Load(); hits != 0 {
+			t.Fatalf("policy-bypassing client reached the inert transport %d times", hits)
+		}
+		if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
+			t.Fatal("refused notice stayed pending")
+		}
+		if f.tel.total(metricEgress) != 1 || f.tel.total(metricRetried) != 0 || f.tel.total(metricDead) != 0 {
+			t.Fatalf("egress = %d, retried = %d, dead = %d; want 1, 0, 0",
+				f.tel.total(metricEgress), f.tel.total(metricRetried), f.tel.total(metricDead))
+		}
+		var denied []stores.AuditRecord
+		for rec, err := range audit.Read(ctx, "s-acme") {
+			if err != nil {
+				t.Fatalf("audit read: %v", err)
+			}
+			if rec.Kind == stores.AuditEgressDenied {
+				denied = append(denied, rec)
+			}
+		}
+		if len(denied) != 1 || denied[0].Host != "blocked.example.test" || denied[0].Reason == "" {
+			t.Fatalf("egress_denied records = %+v, want one carrying host and reason", denied)
+		}
+	})
+
 	t.Run("refuses a policy bound alongside an explicit client", func(t *testing.T) {
 		f := newFixture(t)
 		seedFinish(t, f, "acme")
@@ -75,6 +146,81 @@ func TestEgressPolicyBinding(t *testing.T) {
 		}
 		if pending, _ := f.runs.Notices(t.Context(), 10); len(pending) != 1 {
 			t.Fatalf("conflict pass touched the outbox: %d notices", len(pending))
+		}
+	})
+
+	t.Run("keeps each lane's client when lanes share a notifier", func(t *testing.T) {
+		fA := newFixture(t)
+		fB := newFixture(t)
+		laneA, laneB := &okTransport{}, &okTransport{}
+		sender := webhook.New(
+			func(string) (string, string, bool) {
+				return "http://notice.example.test/hook", "whsec_" + b64("tenant-secret"), true
+			},
+			nil,
+		)
+		seedFinish(t, fA, "acme")
+		seedFinish(t, fB, "acme")
+		dA := New(fA.runs, sender, &http.Client{Transport: laneA}, WithClock(func() time.Time { return *fA.dispNow }))
+		dB := New(fB.runs, sender, &http.Client{Transport: laneB}, WithClock(func() time.Time { return *fB.dispNow }))
+		if err := dA.Deliver(t.Context()); err != nil {
+			t.Fatalf("lane A Deliver() error = %v", err)
+		}
+		if err := dB.Deliver(t.Context()); err != nil {
+			t.Fatalf("lane B Deliver() error = %v", err)
+		}
+		if got := laneA.hits.Load(); got != 1 {
+			t.Fatalf("lane A transport hits = %d, want 1", got)
+		}
+		if got := laneB.hits.Load(); got != 1 {
+			t.Fatalf("lane B transport hits = %d, want 1", got)
+		}
+	})
+
+	t.Run("keeps each lane's policy when lanes share a notifier", func(t *testing.T) {
+		fA := newFixture(t)
+		fB := newFixture(t)
+		var hits atomic.Int64
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(server.Close)
+		sender := webhook.New(
+			func(string) (string, string, bool) {
+				return server.URL, "whsec_" + b64("tenant-secret"), true
+			},
+			nil,
+		)
+		allow := egressAllowAll()
+		deny := types.EgressPolicy{Schemes: []string{"http"}, Allow: []string{"example.com"}}
+		seedFinish(t, fA, "acme")
+		seedFinish(t, fB, "acme")
+		dA := New(fA.runs, sender, nil, WithEgressPolicy(allow), WithClock(func() time.Time { return *fA.dispNow }))
+		dB := New(fB.runs, sender, nil, WithEgressPolicy(deny), WithClock(func() time.Time { return *fB.dispNow }))
+		if err := dB.Deliver(t.Context()); err != nil {
+			t.Fatalf("denied lane Deliver() error = %v", err)
+		}
+		if err := dA.Deliver(t.Context()); err != nil {
+			t.Fatalf("allowed lane Deliver() error = %v", err)
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("allowed lane receiver hits = %d, want 1", got)
+		}
+	})
+
+	t.Run("fails construction when a policy cannot bind its sink", func(t *testing.T) {
+		f := newFixture(t)
+		seedFinish(t, f, "acme")
+		d := New(f.runs, f.sink, nil, WithEgressPolicy(egressAllowAll()), WithClock(func() time.Time { return *f.dispNow }))
+		if err := d.Deliver(t.Context()); !errors.Is(err, ErrPolicyUnbound) {
+			t.Fatalf("Deliver() error = %v, want ErrPolicyUnbound", err)
+		}
+		if pending, _ := f.runs.Notices(t.Context(), 10); len(pending) != 1 {
+			t.Fatalf("unbound pass touched the outbox: %d notices", len(pending))
+		}
+		if got := f.sink.notices(); len(got) != 0 {
+			t.Fatalf("unbound policy delivered %d notices", len(got))
 		}
 	})
 }

@@ -67,3 +67,99 @@ func TestNotesWriteRedactsBeforeStore(t *testing.T) {
 type notesDetector struct{}
 
 func (notesDetector) Detect(context.Context, []types.Block) ([]types.Span, error) { return nil, nil }
+
+func TestNotesWriteRedactsWithEmptyDetectors(t *testing.T) {
+	store := &stores.MemoryNotes{}
+	maps := stores.NewMemoryRedactionMaps()
+	n, err := New(store, WithRedaction(notesRedactor{}, types.RedactionPolicy{}, maps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := runInfo("empty-detectors")
+	ctx := types.WithRunInfo(context.Background(), info)
+	args, err := json.Marshal(writeArgs{Notes: "Contact anna@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Call(ctx, args); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := store.Read(ctx, sessionKey(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "anna@example.com") {
+		t.Fatalf("stored notes contain raw entity: %q", got)
+	}
+	if !strings.Contains(got, "[email:1]") {
+		t.Fatalf("stored notes = %q, want pseudonym", got)
+	}
+}
+
+func TestMemoryWriteRedaction(t *testing.T) {
+	store := stores.NewMemoryNotes()
+	maps := stores.NewMemoryRedactionMaps()
+	write, read, err := Memory(store, stores.MemoryPolicy{}, WithRedaction(notesRedactor{}, types.RedactionPolicy{}, maps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := runInfo("memory-redacted")
+	ctx := types.WithRunInfo(context.Background(), info)
+	res, err := write.Call(ctx, json.RawMessage(`{"id":"contact","value":{"email":"anna@example.com"}}`))
+	if err != nil {
+		t.Fatalf("memory_write: %v", err)
+	}
+	if res.Outcome != types.Succeeded {
+		t.Fatalf("memory_write outcome = %d, want succeeded", res.Outcome)
+	}
+	res, err = read.Call(ctx, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("memory_read: %v", err)
+	}
+	text := res.Content[0].(types.Text).Text
+	if strings.Contains(text, "anna@example.com") {
+		t.Fatalf("recalled memory contains raw entity: %q", text)
+	}
+	if !strings.Contains(text, "[email:1]") {
+		t.Fatalf("recalled memory = %q, want pseudonym", text)
+	}
+	if _, err := maps.Get(ctx, "acme", "memory-redacted"); err != nil {
+		t.Fatalf("redaction map: %v", err)
+	}
+}
+
+type badResultRedactor struct{ blocks []types.Block }
+
+func (r badResultRedactor) Redact(context.Context, []types.Block, types.RedactionPolicy) ([]types.Block, types.RedactionMap, error) {
+	return r.blocks, types.RedactionMap{}, nil
+}
+
+func (r badResultRedactor) Rehydrate(_ context.Context, blocks []types.Block, _ types.RedactionMap) ([]types.Block, error) {
+	return blocks, nil
+}
+
+func TestNotesWriteRedactionResultGuard(t *testing.T) {
+	cases := map[string][]types.Block{
+		"empty result":    nil,
+		"non-text result": {types.ToolResult{}},
+	}
+	for name, blocks := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := &stores.MemoryNotes{}
+			maps := stores.NewMemoryRedactionMaps()
+			n, err := New(store, WithRedaction(badResultRedactor{blocks: blocks}, types.RedactionPolicy{}, maps))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := runInfo("bad-redaction")
+			ctx := types.WithRunInfo(context.Background(), info)
+			args, err := json.Marshal(writeArgs{Notes: "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := n.Call(ctx, args); err == nil {
+				t.Fatal("notes_write accepted a malformed redaction result")
+			}
+		})
+	}
+}

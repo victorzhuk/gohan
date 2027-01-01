@@ -44,16 +44,31 @@ const (
 	// DeadLetterAfter is the total retry budget. A notice the budget
 	// exhausts is dropped with the notice_dead audit record, never retried.
 	DeadLetterAfter = 72 * time.Hour
-	// claimBatch bounds one Deliver pass's claim; the poll cadence of the
-	// Run loop.
-	claimBatch = 16
-	pollEvery  = time.Second
+	// claimBatch bounds one claim call and claimCeiling bounds the growing
+	// claim; the poll cadence of the Run loop.
+	claimBatch   = 16
+	claimCeiling = 4096
+	pollEvery    = time.Second
 )
+
+// ClientBinder is a Notifier that returns a copy configured with the
+// dispatcher's delivery client, leaving the receiver untouched so lanes
+// can share one sink.
+type ClientBinder interface {
+	BindClient(*http.Client) types.Notifier
+}
+
+var _ ClientBinder = (*webhook.Notifier)(nil)
 
 // ErrPolicyClientConflict reports a dispatcher carrying both a
 // WithEgressPolicy policy and an explicit client: the two could disagree
 // on which policy governs the notice lane.
 var ErrPolicyClientConflict = errors.New("gohan: notice dispatcher carries both an egress policy and an explicit client")
+
+// ErrPolicyUnbound reports a non-nil notice sink that cannot accept the
+// lane's egress policy: the sink cannot bind the policy-built client, so
+// its deliveries would bypass the policy.
+var ErrPolicyUnbound = errors.New("gohan: notice sink cannot bind the egress policy")
 
 // Dispatcher claims pending notices from the runs store and hands each to
 // the stack's Notifier, acknowledging only on success.
@@ -112,17 +127,22 @@ func WithClock(now func() time.Time) Option {
 // WithEgressPolicy binds the lane's delivery policy: the dispatcher builds
 // its client with egress.Client from it, so no unchecked client can enter
 // the notice lane. A dispatcher must not also carry an explicit client;
-// New refuses that composition with ErrPolicyClientConflict.
+// New refuses that composition with ErrPolicyClientConflict. A non-nil
+// sink must accept the policy-built client; New refuses one that cannot
+// with ErrPolicyUnbound.
 func WithEgressPolicy(p types.EgressPolicy) Option {
 	return func(d *Dispatcher) { d.policy = &p }
 }
 
 // New builds the dispatcher over the runs outbox, the stack's sink and the
 // client the stack resolved from its EgressPolicy; the sender posts every
-// notice through that client. A lane that binds WithEgressPolicy instead
-// gets a dispatcher-built egress client. New refuses to carry both a
-// policy and an explicit client: every Deliver and Run then fails with
-// ErrPolicyClientConflict until the composition is fixed.
+// notice through a lane-specific copy bound to that client. A lane that
+// binds WithEgressPolicy instead gets a dispatcher-built egress client.
+// New refuses to carry both a policy and an explicit client: every
+// Deliver and Run then fails with ErrPolicyClientConflict until the
+// composition is fixed. A non-nil sink that cannot accept the policy
+// fails the same way with ErrPolicyUnbound. Without a policy an arbitrary
+// sink keeps its own wiring.
 func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Option) *Dispatcher {
 	d := &Dispatcher{
 		runs:     runs,
@@ -142,6 +162,17 @@ func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Opt
 			d.client = egress.Client(*d.policy)
 		}
 	}
+	if d.buildErr == nil && d.sink != nil && d.client != nil {
+		if binder, ok := d.sink.(ClientBinder); ok {
+			if bound := binder.BindClient(d.client); bound != nil {
+				d.sink = bound
+			} else if d.policy != nil {
+				d.buildErr = ErrPolicyUnbound
+			}
+		} else if d.policy != nil {
+			d.buildErr = ErrPolicyUnbound
+		}
+	}
 	return d
 }
 
@@ -155,7 +186,7 @@ func (d *Dispatcher) Deliver(ctx context.Context) error {
 	if d.sink == nil || d.runs == nil {
 		return nil
 	}
-	notices, err := d.runs.Notices(ctx, claimBatch)
+	notices, err := d.claim(ctx)
 	if err != nil {
 		return fmt.Errorf("claim notices: %w", err)
 	}
@@ -172,6 +203,29 @@ func (d *Dispatcher) Deliver(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// claim pulls pending notices in growing batches up to claimCeiling, so
+// parked notices at the head of the outbox cannot hide due ones behind them.
+func (d *Dispatcher) claim(ctx context.Context) ([]types.RunNotice, error) {
+	var claimed []types.RunNotice
+	seen := make(map[string]bool)
+	for limit := claimBatch; ; limit = min(limit*2, claimCeiling) {
+		batch, err := d.runs.Notices(ctx, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, notice := range batch {
+			if seen[notice.ID] {
+				continue
+			}
+			seen[notice.ID] = true
+			claimed = append(claimed, notice)
+		}
+		if len(batch) < limit || limit == claimCeiling {
+			return claimed, nil
+		}
+	}
 }
 
 // Run loops Deliver until ctx is cancelled.

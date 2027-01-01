@@ -74,6 +74,16 @@ func TestRunProcess(t *testing.T) {
 		}
 	})
 
+	t.Run("clean exit beats expired context", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		res := processResult{}
+		applyWaitResult(&res, ctx, nil)
+		if res.TimedOut || res.Err != nil || res.ExitErr != nil {
+			t.Fatalf("result = %+v, want a clean exit to win over the expired context", res)
+		}
+	})
+
 	t.Run("timeout kills the child too", func(t *testing.T) {
 		pidFile := filepath.Join(t.TempDir(), "child.pid")
 		res := runProcess(context.Background(), runConfig{

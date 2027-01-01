@@ -3,6 +3,7 @@ package notes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -49,6 +50,22 @@ func windowOrigins(ctx context.Context) []types.Origin {
 	for _, b := range blocks {
 		o := b.BlockOrigin()
 		if o == (types.Origin{}) || seen[o] {
+			continue
+		}
+		seen[o] = true
+		out = append(out, o)
+	}
+	return out
+}
+
+// blockOrigins collects the distinct origins of blocks, keeping first-seen
+// order.
+func blockOrigins(blocks []types.Block) []types.Origin {
+	var out []types.Origin
+	seen := map[types.Origin]bool{}
+	for _, b := range blocks {
+		o := b.BlockOrigin()
+		if seen[o] {
 			continue
 		}
 		seen[o] = true
@@ -105,27 +122,70 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 			d, err := g.Decide(ctx, guards.GuardInput{
 				Stage:  types.StageContext,
 				Origin: types.Origin{Kind: types.OriginTool, Name: "memory_write"},
-				Blocks: []types.Block{types.Text{Text: string(args.Value)}},
-				Run:    ri,
+				Blocks: []types.Block{
+					types.Text{Text: string(args.Value)},
+					types.Text{Text: args.ID},
+				},
+				Run: ri,
 			})
 			if err != nil {
 				return types.ToolResult{}, fmt.Errorf("memory_write: guard: %w", guards.BlockedFromError(types.StageContext, err))
 			}
 			if guards.Undecided(d) {
-				countWriteDenied(ctx, ri.Principal.Tenant)
-				return deniedWrite("memory_write denied: undecided guard verdict"), nil
+				d.Value.Action = guards.Block
+				d.Value.Reason = "undecided guard verdict"
 			}
-			if d.Value.Action == guards.Block || (!cfg.allowUntrusted && untrustedWindow(window)) {
+			if d.Value.Action == guards.Block {
+				countWriteDenied(ctx, ri.Principal.Tenant)
+				return deniedWrite("memory_write denied: " + d.Value.Reason), nil
+			}
+			value := args.Value
+			if d.Value.Action == guards.Rewrite {
+				if len(d.Value.Blocks) == 0 {
+					return types.ToolResult{}, fmt.Errorf("memory_write: guard rewrite returned no blocks")
+				}
+				rewritten, ok := d.Value.Blocks[0].(types.Text)
+				if !ok {
+					return types.ToolResult{}, fmt.Errorf("memory_write: guard rewrite returned %T, want Text", d.Value.Blocks[0])
+				}
+				if !json.Valid([]byte(rewritten.Text)) {
+					return deniedWrite("memory_write denied: " + types.ErrMemoryWriteInvalid.Error()), nil
+				}
+				value = json.RawMessage(rewritten.Text)
+				if len(d.Value.Blocks) > 1 {
+					id, ok := d.Value.Blocks[1].(types.Text)
+					if !ok {
+						return types.ToolResult{}, fmt.Errorf("memory_write: guard rewrite returned %T, want Text", d.Value.Blocks[1])
+					}
+					args.ID = id.Text
+				}
+			}
+			if !cfg.allowUntrusted && untrustedWindow(window) {
 				countWriteDenied(ctx, ri.Principal.Tenant)
 				return deniedWrite("memory_write denied: untrusted context"), nil
 			}
+			if cfg.redactor != nil {
+				redacted, err := redactText(ctx, &cfg, ri, string(value))
+				if err != nil {
+					return types.ToolResult{}, fmt.Errorf("memory_write: redact: %w", err)
+				}
+				value = json.RawMessage(redacted)
+			}
+			if len(policy.Schema) > 0 {
+				if err := stores.ValidateMemoryValue(policy.Schema, value); err != nil {
+					return deniedWrite("memory_write denied: " + err.Error()), nil
+				}
+			}
 			entry := stores.MemoryEntry{
 				ID:      args.ID,
-				Value:   args.Value,
+				Value:   value,
 				Origins: windowOrigins(ctx),
 				RunID:   ri.RunID,
 			}
 			if err := mem.Put(ctx, memoryKey(ri), entry); err != nil {
+				if errors.Is(err, types.ErrMemoryWriteInvalid) {
+					return deniedWrite("memory_write denied: " + err.Error()), nil
+				}
 				return types.ToolResult{}, fmt.Errorf("memory_write: %w", err)
 			}
 			return types.ToolResult{
@@ -166,10 +226,25 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 				if err != nil {
 					return types.ToolResult{}, fmt.Errorf("memory_read: %w", err)
 				}
-				content = append(content, types.Text{
-					BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginTool, Name: "memory_read"}},
-					Text:      string(b),
-				})
+				text := string(b)
+				origins := make([]types.Origin, 0, len(e.Origins))
+				seen := map[types.Origin]bool{}
+				for _, o := range e.Origins {
+					if o == (types.Origin{}) || seen[o] {
+						continue
+					}
+					seen[o] = true
+					origins = append(origins, o)
+				}
+				if len(origins) == 0 {
+					origins = []types.Origin{{Kind: types.OriginTool, Name: "memory_read"}}
+				}
+				for _, o := range origins {
+					content = append(content, types.Text{
+						BlockBase: types.BlockBase{Origin: o},
+						Text:      text,
+					})
+				}
 			}
 			return types.ToolResult{Content: content, Outcome: types.Succeeded}, nil
 		},

@@ -737,3 +737,49 @@ func TestHostAllowed(t *testing.T) {
 		}
 	})
 }
+
+func TestEgressHostAllowedLiteralsAndDefaultPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		host     string
+		port     string
+		patterns []string
+		want     bool
+	}{
+		{"ipv4-explicit-default-port", "203.0.113.30", "443", []string{"203.0.113.30:443"}, true},
+		{"ipv4-wrong-port", "203.0.113.30", "443", []string{"203.0.113.30:80"}, false},
+		{"ipv4-portless-matches-any-port", "203.0.113.30", "8443", []string{"203.0.113.30"}, true},
+		{"ipv6-bracketed-portless", "2001:db8::1", "443", []string{"[2001:db8::1]"}, true},
+		{"ipv6-bracketed-explicit-port", "2001:db8::1", "8443", []string{"[2001:db8::1]:8443"}, true},
+		{"ipv6-bracketed-wrong-port", "2001:db8::1", "443", []string{"[2001:db8::1]:8443"}, false},
+		{"hostname-explicit-default-port", "api.example.com", "443", []string{"api.example.com:443"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hostAllowed(tc.host, tc.port, tc.patterns); got != tc.want {
+				t.Fatalf("hostAllowed(%q, %q, %q) = %v, want %v", tc.host, tc.port, tc.patterns, got, tc.want)
+			}
+		})
+	}
+
+	resetNetworkFuncs(t)
+	resolveHost = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("203.0.113.9")}}, nil
+	}
+	t.Run("ipv6-literal-explicit-default-port", func(t *testing.T) {
+		p := types.EgressPolicy{Allow: []string{"[2001:db8::1]:443"}, Schemes: []string{"https"}}
+		if err := CheckURL(t.Context(), p, mustURL(t, "https://[2001:db8::1]/")); err != nil {
+			t.Fatalf("CheckURL ipv6 literal: %v", err)
+		}
+	})
+	t.Run("hostname-explicit-default-port", func(t *testing.T) {
+		p := types.EgressPolicy{Allow: []string{"api.example.com:443"}, Schemes: []string{"https"}}
+		if err := CheckURL(t.Context(), p, mustURL(t, "https://api.example.com/")); err != nil {
+			t.Fatalf("CheckURL hostname default port: %v", err)
+		}
+	})
+	t.Run("hostname-explicit-wrong-port-denied", func(t *testing.T) {
+		p := types.EgressPolicy{Allow: []string{"api.example.com:8443"}, Schemes: []string{"https"}}
+		err := CheckURL(t.Context(), p, mustURL(t, "https://api.example.com/"))
+		assertDenied(t, err, "host not allowed")
+	})
+}

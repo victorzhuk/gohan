@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -225,4 +226,211 @@ func TestTenantKeySource(t *testing.T) {
 			t.Fatalf("both tenants received the same token: %q", tokens["tenant-a"])
 		}
 	})
+}
+
+type fixedSpansDetector []types.Span
+
+func (d fixedSpansDetector) Detect(context.Context, []types.Block) ([]types.Span, error) {
+	return append([]types.Span(nil), d...), nil
+}
+
+func TestNestedBlocksRedactAndRehydrate(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	email := "nested@" + "example" + ".com"
+	blocks := []types.Block{
+		types.Document{
+			BlockBase: types.BlockBase{Seq: 1},
+			Source:    "upload",
+			Meta:      map[string]string{"k": "v"},
+			Content: []types.Block{
+				types.Text{BlockBase: types.BlockBase{Seq: 2}, Text: "doc " + email},
+				types.ToolResult{
+					BlockBase: types.BlockBase{Seq: 3},
+					ID:        "call-1",
+					Content: []types.Block{
+						types.Text{BlockBase: types.BlockBase{Seq: 4}, Text: "tool " + email},
+					},
+				},
+			},
+		},
+		types.Reasoning{BlockBase: types.BlockBase{Seq: 5}, Text: "think " + email, Provider: "p"},
+		types.Text{BlockBase: types.BlockBase{Seq: 6}, Text: "top " + email},
+	}
+	redacted, mapping, err := r.Redact(ctx, blocks, types.RedactionPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, ok := redacted[0].(types.Document)
+	if !ok {
+		t.Fatalf("redacted[0] is %T, want types.Document", redacted[0])
+	}
+	if doc.Source != "upload" || doc.Meta["k"] != "v" {
+		t.Fatalf("document metadata lost: %+v", doc)
+	}
+	texts := []string{
+		doc.Content[0].(types.Text).Text,
+		doc.Content[1].(types.ToolResult).Content[0].(types.Text).Text,
+		redacted[1].(types.Reasoning).Text,
+		redacted[2].(types.Text).Text,
+	}
+	for _, text := range texts {
+		if strings.Contains(text, email) {
+			t.Fatalf("plaintext survived in nested block: %q", text)
+		}
+		if !strings.Contains(text, "<gohan:email:") {
+			t.Fatalf("redaction token missing: %q", text)
+		}
+	}
+	if got := doc.Content[1].(types.ToolResult).ID; got != "call-1" {
+		t.Fatalf("tool result id = %q", got)
+	}
+	if got := redacted[1].(types.Reasoning).Provider; got != "p" {
+		t.Fatalf("reasoning provider = %q", got)
+	}
+	if got := blocks[2].(types.Text).Text; got != "top "+email {
+		t.Fatalf("input block mutated: %q", got)
+	}
+	restored, err := r.Rehydrate(ctx, redacted, mapping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored, blocks) {
+		t.Fatalf("rehydrated = %#v, want %#v", restored, blocks)
+	}
+}
+
+func TestOverlappingSpansKeepUnionBytes(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	original := "abcdef"
+	detector := fixedSpansDetector{
+		{Block: 0, Start: 0, End: 3, Kind: types.EntityEmail},
+		{Block: 0, Start: 2, End: 5, Kind: types.EntityCustom},
+	}
+	redacted, mapping, err := r.Redact(ctx, []types.Block{types.Text{Text: original}}, types.RedactionPolicy{Detectors: []types.Detector{detector}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUnion := tokenFor([]byte("fixed-key"), "s1", types.EntityEmail, canonical(types.EntityEmail, "abcde"))
+	if text := redacted[0].(types.Text).Text; text != wantUnion+"f" {
+		t.Fatalf("redacted text = %q, want union token %q plus suffix", text, wantUnion)
+	}
+	values := map[string]bool{}
+	for _, entity := range mapping.Entries {
+		values[entity.Value] = true
+	}
+	for _, want := range []string{"abc", "cde", "abcde"} {
+		if !values[want] {
+			t.Fatalf("entries missing %q: %+v", want, mapping.Entries)
+		}
+	}
+	restored, err := r.Rehydrate(ctx, redacted, mapping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restored[0].(types.Text).Text; got != original {
+		t.Fatalf("rehydrated = %q, want %q", got, original)
+	}
+}
+
+func TestRehydratePrefixTokensDeterministic(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	mapping := types.RedactionMap{
+		Tenant:  "t1",
+		Session: "s1",
+		Entries: map[string]types.Entity{
+			"tok":   {Kind: types.EntityEmail, Value: "short"},
+			"token": {Kind: types.EntityEmail, Value: "tok"},
+		},
+	}
+	input := []types.Block{types.Text{Text: "token tok"}}
+	for range 32 {
+		restored, err := r.Rehydrate(ctx, input, mapping)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := restored[0].(types.Text).Text; got != "tok short" {
+			t.Fatalf("rehydrated = %q, want single-pass longest-first %q", got, "tok short")
+		}
+	}
+}
+
+func TestEmptyDetectorsUseDefaultRules(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	email := "default@" + "example" + ".com"
+	wantToken := tokenFor([]byte("fixed-key"), "s1", types.EntityEmail, canonical(types.EntityEmail, email))
+	for _, detectors := range [][]types.Detector{nil, {}} {
+		redacted, mapping, err := r.Redact(ctx, []types.Block{types.Text{Text: "Contact " + email}}, types.RedactionPolicy{Mode: types.HMACToken, Detectors: detectors})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := redacted[0].(types.Text).Text
+		if strings.Contains(text, email) || !strings.Contains(text, "<gohan:email:") {
+			t.Fatalf("empty detectors skipped default redaction: %q", text)
+		}
+		if _, ok := mapping.Entries[wantToken]; !ok {
+			t.Fatalf("entries = %+v, want default email token %q", mapping.Entries, wantToken)
+		}
+	}
+}
+
+type metadataSpanDetector struct{}
+
+func (metadataSpanDetector) Detect(_ context.Context, blocks []types.Block) ([]types.Span, error) {
+	if len(blocks) != 2 {
+		return nil, fmt.Errorf("blocks = %d, want 2 original blocks", len(blocks))
+	}
+	doc, ok := blocks[0].(types.Document)
+	if !ok || doc.Meta["tag"] != "upload" {
+		return nil, fmt.Errorf("container metadata = %#v", blocks[0])
+	}
+	return []types.Span{{Block: 1, Start: 0, End: len("secret"), Kind: types.EntityCustom}}, nil
+}
+
+func TestCustomDetectorUsesOriginalBlockCoordinates(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	blocks := []types.Block{
+		types.Document{
+			BlockBase: types.BlockBase{Seq: 1},
+			Meta:      map[string]string{"tag": "upload"},
+			Content: []types.Block{
+				types.Text{BlockBase: types.BlockBase{Seq: 2}, Text: "first nested"},
+				types.Text{BlockBase: types.BlockBase{Seq: 3}, Text: "second nested"},
+			},
+		},
+		types.Text{BlockBase: types.BlockBase{Seq: 4}, Text: "secret tail"},
+	}
+	redacted, mapping, err := r.Redact(ctx, blocks, types.RedactionPolicy{Mode: types.HMACToken, Detectors: []types.Detector{metadataSpanDetector{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, ok := redacted[0].(types.Document)
+	if !ok {
+		t.Fatalf("redacted[0] is %T, want types.Document", redacted[0])
+	}
+	if got := doc.Content[0].(types.Text).Text; got != "first nested" {
+		t.Fatalf("nested text rewritten as %q", got)
+	}
+	if got := doc.Content[1].(types.Text).Text; got != "second nested" {
+		t.Fatalf("nested text rewritten as %q", got)
+	}
+	wantToken := tokenFor([]byte("fixed-key"), "s1", types.EntityCustom, canonical(types.EntityCustom, "secret"))
+	if got := redacted[1].(types.Text).Text; got != wantToken+" tail" {
+		t.Fatalf("redacted text = %q, want %q", got, wantToken+" tail")
+	}
+	entity, ok := mapping.Entries[wantToken]
+	if !ok || entity.Kind != types.EntityCustom || entity.Value != "secret" {
+		t.Fatalf("entries = %+v, want custom entity %q", mapping.Entries, wantToken)
+	}
+	restored, err := r.Rehydrate(ctx, redacted, mapping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored, blocks) {
+		t.Fatalf("rehydrated = %#v, want %#v", restored, blocks)
+	}
 }

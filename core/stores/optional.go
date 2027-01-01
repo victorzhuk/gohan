@@ -119,7 +119,7 @@ func (s *MemoryNotes) Put(ctx context.Context, key NotesKey, e MemoryEntry) erro
 		policy.MaxEntries = DefaultMemoryMaxEntries
 	}
 	if len(policy.Schema) > 0 {
-		if err := validateMemoryValue(policy.Schema, e.Value); err != nil {
+		if err := ValidateMemoryValue(policy.Schema, e.Value); err != nil {
 			return fmt.Errorf("put memory %v: %w", key, err)
 		}
 	}

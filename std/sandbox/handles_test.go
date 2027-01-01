@@ -15,8 +15,17 @@ import (
 // coordWorkspace is one opened workspace carrying its resource identity.
 type coordWorkspace struct {
 	fakeWorkspace
-	resource    types.WorkspaceRef
-	snapshotRef types.WorkspaceRef
+	resource         types.WorkspaceRef
+	snapshotRef      types.WorkspaceRef
+	closeCtxErr      error
+	closeHasDeadline bool
+}
+
+func (w *coordWorkspace) Close(ctx context.Context) error {
+	w.closes++
+	w.closeCtxErr = ctx.Err()
+	_, w.closeHasDeadline = ctx.Deadline()
+	return w.closeErr
 }
 
 func (w *coordWorkspace) ResourceRef() types.WorkspaceRef { return w.resource }
@@ -55,6 +64,10 @@ func (s *coordSandbox) Open(_ context.Context, ref types.WorkspaceRef, _ types.S
 	return w, nil
 }
 
+func (s *coordSandbox) Enumerate(context.Context) ([]types.WorkspaceRef, error) {
+	return nil, nil
+}
+
 func (s *coordSandbox) CloseByRef(_ context.Context, ref types.WorkspaceRef) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -80,7 +93,15 @@ type metaFake struct {
 	active   map[types.WorkspaceOwner]bool
 	setErr   error
 	recorded []stores.WorkspaceCleanupRecord
+	aborts   int
 	validate func(sessionID string, owner types.WorkspaceOwner) error
+
+	completeErr         error
+	onClaim             func()
+	completeCtxErr      error
+	completeHasDeadline bool
+	abortCtxErr         error
+	abortHasDeadline    bool
 }
 
 func newMetaFake(live ...types.WorkspaceOwner) *metaFake {
@@ -191,12 +212,20 @@ func (f *metaFake) ClaimWorkspaceCleanup(_ context.Context, rec stores.Workspace
 		return false, nil
 	}
 	f.claims[f.claimKey(rec)] = true
+	if f.onClaim != nil {
+		f.onClaim()
+	}
 	return true, nil
 }
 
-func (f *metaFake) CompleteWorkspaceCleanup(_ context.Context, rec stores.WorkspaceCleanupRecord) error {
+func (f *metaFake) CompleteWorkspaceCleanup(ctx context.Context, rec stores.WorkspaceCleanupRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.completeCtxErr = ctx.Err()
+	_, f.completeHasDeadline = ctx.Deadline()
+	if f.completeErr != nil {
+		return f.completeErr
+	}
 	for i, got := range f.cleanups {
 		if got == rec {
 			f.cleanups = append(f.cleanups[:i], f.cleanups[i+1:]...)
@@ -207,9 +236,12 @@ func (f *metaFake) CompleteWorkspaceCleanup(_ context.Context, rec stores.Worksp
 	return nil
 }
 
-func (f *metaFake) AbortWorkspaceCleanup(_ context.Context, rec stores.WorkspaceCleanupRecord) error {
+func (f *metaFake) AbortWorkspaceCleanup(ctx context.Context, rec stores.WorkspaceCleanupRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.aborts++
+	f.abortCtxErr = ctx.Err()
+	_, f.abortHasDeadline = ctx.Deadline()
 	delete(f.claims, f.claimKey(rec))
 	return nil
 }
@@ -415,6 +447,316 @@ func TestSandboxHandleFenced(t *testing.T) {
 			t.Fatalf("durable snapshot = %+v ok = %v err = %v, want snap-a at generation 1", m, ok, err)
 		}
 	})
+}
+
+func TestSandboxReleaseCloseFailure(t *testing.T) {
+	sb := &coordSandbox{}
+	meta := newMetaFake(ownerA(1))
+	h := newCoord(t, sb, meta)
+	ctx := context.Background()
+
+	w, err := h.Acquire(ctx, "s1", ownerA(1))
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	sb.mu.Lock()
+	ws := sb.ws[0]
+	sb.mu.Unlock()
+	ws.closeErr = errors.New("close failed")
+
+	if err := h.Release(ctx, "s1", ownerA(1)); err == nil {
+		t.Fatal("release succeeded, want the close error")
+	}
+	meta.mu.Lock()
+	aborts := meta.aborts
+	records := len(meta.cleanups)
+	meta.mu.Unlock()
+	if aborts != 0 {
+		t.Fatalf("AbortWorkspaceCleanup calls = %d, want 0 on a failed close", aborts)
+	}
+	if records != 1 {
+		t.Fatalf("cleanup records = %d, want 1 retained after a failed close", records)
+	}
+	again, err := h.Acquire(ctx, "s1", ownerA(1))
+	if err != nil {
+		t.Fatalf("acquire after failed release: %v", err)
+	}
+	if again != w {
+		t.Fatal("failed release dropped the live handle")
+	}
+	sb.mu.Lock()
+	opens := sb.opens
+	sb.mu.Unlock()
+	if opens != 1 {
+		t.Fatalf("opens = %d, want 1: the live handle stayed tracked", opens)
+	}
+}
+
+func TestSandboxReleaseDetachedFromCanceledContext(t *testing.T) {
+	sb := &coordSandbox{}
+	meta := newMetaFake(ownerA(1))
+	h := newCoord(t, sb, meta)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	if _, err := h.Acquire(ctx, "s1", ownerA(1)); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	cancel()
+	if err := h.Release(ctx, "s1", ownerA(1)); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	sb.mu.Lock()
+	ws := sb.ws[0]
+	sb.mu.Unlock()
+	if ws.closes != 1 {
+		t.Fatalf("closes = %d, want 1", ws.closes)
+	}
+	if ws.closeCtxErr != nil {
+		t.Fatalf("Close context error = %v, want a live detached context", ws.closeCtxErr)
+	}
+	if !ws.closeHasDeadline {
+		t.Fatal("Close context has no deadline, want the close timeout")
+	}
+}
+
+type barrierSandbox struct {
+	started chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	opens   int
+}
+
+func (s *barrierSandbox) Open(_ context.Context, _ types.WorkspaceRef, _ types.SandboxPolicy) (types.Workspace, error) {
+	s.mu.Lock()
+	s.opens++
+	n := s.opens
+	s.mu.Unlock()
+	s.started <- struct{}{}
+	<-s.release
+	return &coordWorkspace{
+		resource:    types.WorkspaceRef(fmt.Sprintf("res-%d", n)),
+		snapshotRef: types.WorkspaceRef(fmt.Sprintf("snap-%d", n)),
+	}, nil
+}
+
+func TestSandboxAcquireConcurrentOwners(t *testing.T) {
+	sb := &barrierSandbox{started: make(chan struct{}, 2), release: make(chan struct{})}
+	owners := []types.WorkspaceOwner{
+		ownerA(1),
+		{RunID: "run-2", LeaseGeneration: 1},
+	}
+	meta := newMetaFake(owners...)
+	h, err := NewHandles(sb, types.SandboxPolicy{Lifecycle: types.PerSession}, meta, WithCleanupStore(meta))
+	if err != nil {
+		t.Fatalf("NewHandles: %v", err)
+	}
+	ctx := context.Background()
+	type result struct {
+		w   types.Workspace
+		err error
+	}
+	results := make(chan result, len(owners))
+	var wg sync.WaitGroup
+	for _, owner := range owners {
+		wg.Add(1)
+		go func(owner types.WorkspaceOwner) {
+			defer wg.Done()
+			w, err := h.Acquire(ctx, "s1", owner)
+			results <- result{w: w, err: err}
+		}(owner)
+	}
+	for i := range owners {
+		select {
+		case <-sb.started:
+		case <-time.After(2 * time.Second):
+			close(sb.release)
+			wg.Wait()
+			t.Fatalf("Acquire held the global lock across Open: %d of %d owners opened concurrently", i, len(owners))
+		}
+	}
+	close(sb.release)
+	wg.Wait()
+	close(results)
+	seen := make(map[types.Workspace]bool)
+	for res := range results {
+		if res.err != nil {
+			t.Fatalf("acquire: %v", res.err)
+		}
+		if seen[res.w] {
+			t.Fatal("two owners received the same live handle")
+		}
+		seen[res.w] = true
+	}
+}
+
+func TestSandboxSweepStaleResourceClosesByRef(t *testing.T) {
+	sb := &coordSandbox{}
+	meta := newMetaFake(ownerA(1))
+	h := newCoord(t, sb, meta)
+	ctx := context.Background()
+
+	w, err := h.Acquire(ctx, "s1", ownerA(1))
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	stale := stores.WorkspaceCleanupRecord{SessionID: "s1", Owner: ownerA(1), ResourceRef: "res-old"}
+	meta.mu.Lock()
+	meta.cleanups = []stores.WorkspaceCleanupRecord{stale}
+	meta.mu.Unlock()
+
+	if err := h.Sweep(ctx, 10); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	sb.mu.Lock()
+	ws := sb.ws[0]
+	opens := sb.opens
+	closed := sb.closed["res-old"]
+	sb.mu.Unlock()
+	if ws.closes != 0 {
+		t.Fatalf("local handle closes = %d, want 0 for a stale cleanup record", ws.closes)
+	}
+	if closed != 1 {
+		t.Fatalf("CloseByRef(res-old) calls = %d, want 1", closed)
+	}
+	again, err := h.Acquire(ctx, "s1", ownerA(1))
+	if err != nil || again != w {
+		t.Fatalf("acquire after stale sweep = %v, %v, want the live handle", again, err)
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if sb.opens != opens {
+		t.Fatalf("sweep opened a workspace: opens = %d, want %d", sb.opens, opens)
+	}
+}
+
+func TestSandboxSweepCanceledAfterClaim(t *testing.T) {
+	t.Run("completion uses a detached bounded context", func(t *testing.T) {
+		sb := &coordSandbox{}
+		meta := newMetaFake(ownerA(1))
+		h := newCoord(t, sb, meta)
+		ctx, cancel := context.WithCancel(context.Background())
+		if _, err := h.Acquire(ctx, "s1", ownerA(1)); err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		meta.onClaim = cancel
+		if err := h.Sweep(ctx, 10); err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+		meta.mu.Lock()
+		completeCtxErr := meta.completeCtxErr
+		deadline := meta.completeHasDeadline
+		records := len(meta.cleanups)
+		claims := len(meta.claims)
+		aborts := meta.aborts
+		meta.mu.Unlock()
+		if aborts != 0 {
+			t.Fatalf("aborts = %d, want 0 on a successful close", aborts)
+		}
+		if completeCtxErr != nil {
+			t.Fatalf("Complete context error = %v, want a live detached context", completeCtxErr)
+		}
+		if !deadline {
+			t.Fatal("Complete context has no deadline, want the close timeout")
+		}
+		if records != 0 || claims != 0 {
+			t.Fatalf("records = %d claims = %d, want both cleared", records, claims)
+		}
+	})
+
+	t.Run("close failure aborts with a detached bounded context", func(t *testing.T) {
+		sb := &coordSandbox{}
+		meta := newMetaFake(ownerA(1))
+		h := newCoord(t, sb, meta)
+		ctx, cancel := context.WithCancel(context.Background())
+		if _, err := h.Acquire(ctx, "s1", ownerA(1)); err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		sb.mu.Lock()
+		ws := sb.ws[0]
+		sb.mu.Unlock()
+		ws.closeErr = errors.New("close failed")
+		meta.onClaim = cancel
+		if err := h.Sweep(ctx, 10); err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+		meta.mu.Lock()
+		aborts := meta.aborts
+		abortCtxErr := meta.abortCtxErr
+		abortDeadline := meta.abortHasDeadline
+		records := len(meta.cleanups)
+		claims := len(meta.claims)
+		meta.mu.Unlock()
+		if aborts != 1 {
+			t.Fatalf("aborts = %d, want 1 after a failed close", aborts)
+		}
+		if abortCtxErr != nil {
+			t.Fatalf("Abort context error = %v, want a live detached context", abortCtxErr)
+		}
+		if !abortDeadline {
+			t.Fatal("Abort context has no deadline, want the close timeout")
+		}
+		if records != 1 || claims != 0 {
+			t.Fatalf("records = %d claims = %d, want the record retained and the claim released", records, claims)
+		}
+
+		ws.closeErr = nil
+		meta.mu.Lock()
+		meta.onClaim = nil
+		meta.mu.Unlock()
+		if err := h.Sweep(context.Background(), 10); err != nil {
+			t.Fatalf("retry sweep: %v", err)
+		}
+		meta.mu.Lock()
+		defer meta.mu.Unlock()
+		if len(meta.cleanups) != 0 {
+			t.Fatalf("records after retry = %d, want 0", len(meta.cleanups))
+		}
+	})
+}
+
+func TestSandboxSweepCompleteFailureReleasesClaim(t *testing.T) {
+	sb := &coordSandbox{}
+	meta := newMetaFake(ownerA(1))
+	h := newCoord(t, sb, meta)
+	ctx := context.Background()
+	if _, err := h.Acquire(ctx, "s1", ownerA(1)); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	meta.mu.Lock()
+	meta.completeErr = errors.New("complete failed")
+	meta.mu.Unlock()
+	if err := h.Sweep(ctx, 10); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	meta.mu.Lock()
+	aborts := meta.aborts
+	records := len(meta.cleanups)
+	claims := len(meta.claims)
+	meta.completeErr = nil
+	meta.mu.Unlock()
+	if aborts != 1 {
+		t.Fatalf("aborts = %d, want 1 after a failed completion", aborts)
+	}
+	if records != 1 {
+		t.Fatalf("records = %d, want 1 retained after a failed completion", records)
+	}
+	if claims != 0 {
+		t.Fatalf("claims = %d, want 0 after a failed completion", claims)
+	}
+	if err := h.Sweep(ctx, 10); err != nil {
+		t.Fatalf("retry sweep: %v", err)
+	}
+	meta.mu.Lock()
+	defer meta.mu.Unlock()
+	if len(meta.cleanups) != 0 {
+		t.Fatalf("records after retry = %d, want 0", len(meta.cleanups))
+	}
+	sb.mu.Lock()
+	closed := sb.closed["res-a"]
+	sb.mu.Unlock()
+	if closed != 1 {
+		t.Fatalf("CloseByRef(res-a) calls = %d, want 1 on the retry", closed)
+	}
 }
 
 func TestSandboxReleaseClosesAcquired(t *testing.T) {

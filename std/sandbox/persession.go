@@ -12,9 +12,9 @@ import (
 // outlives the call: only the coordinator's Release closes it. A mutating
 // call publishes after the body, and a publication failure settles the
 // call as an explicit unknown result, because the mutation may already be
-// durable inside the workspace. The recorded error text is sanitized with
-// the same pass the output boundary uses, so no raw adapter message is
-// stored.
+// durable inside the workspace. The recorded error text and returned
+// blocks are sanitized with the same pass the output boundary uses, so no
+// raw adapter message or value is stored.
 func perSession(ctx context.Context, p types.SandboxPolicy, publish bool, body func(context.Context, types.Workspace, outputs.SanitizeFunc) ([]types.Block, error)) ([]types.Block, error) {
 	h, ok := types.SandboxHandlesFrom(ctx)
 	if !ok {
@@ -42,7 +42,7 @@ func perSession(ctx context.Context, p types.SandboxPolicy, publish bool, body f
 	blocks, bodyErr := body(ctx, w, boundarySanitizer(secrets))
 	if publish {
 		if _, pubErr := h.Publish(ctx, ri.SessionID, owner); pubErr != nil {
-			return blocks, types.UnknownOutcomeError{Message: sanitizeText(secrets, pubErr.Error())}
+			return redactSecrets(ctx, secrets, blocks, types.UnknownOutcomeError{Message: pubErr.Error()})
 		}
 	}
 	return redactSecrets(ctx, secrets, blocks, bodyErr)

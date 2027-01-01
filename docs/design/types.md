@@ -964,6 +964,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `CheckpointRuns` | `stores` | `SuspensionToken`, `ResumingCheckpoint` | `ResumingCheckpoint`, `SuspensionToken` | match |
 | `CheckpointStore` | `-` | - | `Consume`, `PendingInput`, `Put` | not declared |
 | `Checkpoints` | `stores` | `Put`, `Consume`, `PendingInput` | `Consume`, `PendingInput`, `Put` | match |
+| `ClientBinder` | `-` | - | `BindClient` | not declared |
 | `CompactionAuditAppender` | `stores` | `AppendCompactionAudit` | `AppendCompactionAudit` | match |
 | `CompactionEventAppender` | `stores` | `AppendCompactionEvent` | `AppendCompactionEvent` | match |
 | `CompactionFallback` | `stores` | `ValidateCompactionFallback` | `ValidateCompactionFallback` | match |

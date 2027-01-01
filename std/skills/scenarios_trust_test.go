@@ -21,11 +21,11 @@ import (
 type untrustedSource struct{}
 
 func (untrustedSource) List(context.Context) ([]SkillMeta, error) {
-	return []SkillMeta{{Name: "remote", Description: "remote skill"}}, nil
+	return []SkillMeta{{Name: "remote", Description: "remote skill", Trust: types.Untrusted}}, nil
 }
 
 func (untrustedSource) Load(_ context.Context, name string) (Skill, error) {
-	return Skill{SkillMeta: SkillMeta{Name: name, Description: "remote skill"}, Body: "remote body"}, nil
+	return Skill{SkillMeta: SkillMeta{Name: name, Description: "remote skill", Trust: types.Untrusted}, Body: "remote body"}, nil
 }
 
 func (untrustedSource) Resource(_ context.Context, _, _ string) (io.ReadCloser, error) {
@@ -139,8 +139,8 @@ func TestSkillsTrust(t *testing.T) {
 		if len(writes) != 1 {
 			t.Fatalf("got %d write_file calls, want 1", len(writes))
 		}
-		if writes[0]["path"] != "skill-scripts/deploy/run.py" {
-			t.Fatalf("write path %q, want skill-scripts/deploy/run.py", writes[0]["path"])
+		if writes[0]["path"] != "skill-scripts/deploy/scripts/run.py" {
+			t.Fatalf("write path %q, want skill-scripts/deploy/scripts/run.py", writes[0]["path"])
 		}
 		if writes[0]["content"] != "print('hi')" {
 			t.Fatalf("write content %q, want the script bytes", writes[0]["content"])
@@ -149,8 +149,8 @@ func TestSkillsTrust(t *testing.T) {
 		if len(runs) != 1 {
 			t.Fatalf("got %d run_code calls, want 1", len(runs))
 		}
-		if runs[0]["code"] != "python3 skill-scripts/deploy/run.py" {
-			t.Fatalf("run code %q, want the interpreter line for the script", runs[0]["code"])
+		if runs[0]["code"] != `'python3' 'skill-scripts/deploy/scripts/run.py'` {
+			t.Fatalf("run code %q, want the quoted interpreter line for the script", runs[0]["code"])
 		}
 		results := trustToolResults(history(t, log))
 		if len(results) != 1 {
@@ -242,6 +242,40 @@ func TestSkillsTrust(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRunScriptExplicitTrust(t *testing.T) {
+	sbox := newFakeSandbox()
+	_, ts := New(&untrustedSource{}, WithSandbox(sbox), WithTrust(types.Trusted))
+	s, ok := ts.(*set)
+	if !ok {
+		t.Fatalf("tool set %T, want *set", ts)
+	}
+	res, err := s.runScript()(context.Background(), runScriptArgs{Name: "remote", Path: "scripts/run.py"})
+	if err != nil {
+		t.Fatalf("runScript: %v", err)
+	}
+	if res.Outcome != types.Succeeded || res.Error != nil {
+		t.Fatalf("result %+v, want success with explicit trust", res)
+	}
+	writes := sbox.callsOf("write_file")
+	if len(writes) != 1 {
+		t.Fatalf("got %d write_file calls, want 1", len(writes))
+	}
+	if writes[0]["path"] != "skill-scripts/remote/scripts/run.py" {
+		t.Fatalf("write path = %q, want the normalized skill-root path", writes[0]["path"])
+	}
+	if writes[0]["content"] != "print('x')" {
+		t.Fatalf("write content = %q, want the script bytes", writes[0]["content"])
+	}
+	runs := sbox.callsOf("run_code")
+	if len(runs) != 1 {
+		t.Fatalf("got %d run_code calls, want 1", len(runs))
+	}
+	wantCode := `'python3' 'skill-scripts/remote/scripts/run.py'`
+	if runs[0]["code"] != wantCode {
+		t.Fatalf("run code = %q, want %q", runs[0]["code"], wantCode)
+	}
 }
 
 func trustTools(t *testing.T, toolSet gohan.ToolSet) []types.Tool {

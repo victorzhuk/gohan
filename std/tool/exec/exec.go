@@ -72,6 +72,7 @@ func WithTimeout(d time.Duration) Option {
 	return func(r *runner) {
 		if d > 0 {
 			r.timeout = d
+			r.spec.Timeout = d
 		}
 	}
 }
@@ -116,6 +117,15 @@ func (r *runner) Spec() types.ToolSpec { return r.spec }
 // Call implements types.Tool. It is safe for concurrent use: all
 // per-request state comes from args and ctx.
 func (r *runner) Call(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
+	if r.cmd.Argv == nil {
+		return types.ToolResult{
+			Outcome: types.Failed,
+			Error: &types.ToolError{
+				Kind:    types.Permanent,
+				Message: "no argv builder configured",
+			},
+		}, nil
+	}
 	argv, err := r.cmd.Argv(args)
 	if err != nil {
 		return types.ToolResult{}, fmt.Errorf("%s: build argv: %w", r.spec.Name, err)

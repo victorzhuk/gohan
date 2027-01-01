@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 
@@ -43,7 +42,7 @@ func (s *set) runScriptTool() types.Tool {
 func (s *set) runScript() func(context.Context, runScriptArgs) (types.ToolResult, error) {
 	return func(ctx context.Context, a runScriptArgs) (types.ToolResult, error) {
 		meta, ok := s.available(a.Name)
-		trusted := s.trust() == types.Trusted && ok && meta.Trust == types.Trusted
+		trusted := ok && s.trust() == types.Trusted && (s.cfg.trustSet || meta.Trust == types.Trusted)
 		if !trusted {
 			return s.rejectScript(ctx, a.Name)
 		}
@@ -51,11 +50,23 @@ func (s *set) runScript() func(context.Context, runScriptArgs) (types.ToolResult
 		if err != nil {
 			return types.ToolResult{}, err
 		}
-		rc, err := s.src.Resource(ctx, a.Name, "scripts/"+rel)
+		if pin, pinned := s.cfg.pinned[a.Name]; pinned {
+			skill, loadErr := s.src.Load(ctx, a.Name)
+			if loadErr != nil {
+				return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, loadErr)
+			}
+			if skill.Hash != pin {
+				return types.ToolResult{Outcome: types.Failed, Error: &types.ToolError{
+					Kind:    types.Permanent,
+					Message: fmt.Sprintf("skill %q drifted from its pinned hash", a.Name),
+				}}, nil
+			}
+		}
+		rc, err := s.src.Resource(ctx, a.Name, rel)
 		if err != nil {
 			return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, err)
 		}
-		data, readErr := io.ReadAll(rc)
+		data, readErr := readBounded(rc, maxResourceBytes)
 		closeErr := rc.Close()
 		if readErr != nil {
 			return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, readErr)
@@ -68,7 +79,7 @@ func (s *set) runScript() func(context.Context, runScriptArgs) (types.ToolResult
 		if !ok {
 			return missingSandboxTool(a.Name, a.Path, "write_file")
 		}
-		wsPath := "skill-scripts/" + a.Name + "/" + filepath.Base(rel)
+		wsPath := "skill-scripts/" + a.Name + "/" + rel
 		args, _ := json.Marshal(map[string]string{"path": wsPath, "content": string(data)})
 		res, err := writeTool.Call(ctx, args)
 		if err != nil {
@@ -82,7 +93,7 @@ func (s *set) runScript() func(context.Context, runScriptArgs) (types.ToolResult
 		if !ok {
 			return missingSandboxTool(a.Name, a.Path, "run_code")
 		}
-		code, _ := json.Marshal(map[string]string{"code": interpreter(rel) + " " + wsPath})
+		code, _ := json.Marshal(map[string]string{"code": shellQuote(interpreter(rel)) + " " + shellQuote(wsPath)})
 		res, err = runTool.Call(ctx, code)
 		if err != nil {
 			return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, err)
@@ -111,24 +122,32 @@ func (s *set) rejectScript(ctx context.Context, name string) (types.ToolResult, 
 // scriptRel resolves the model path against the skill's scripts
 // directory. The path may arrive scripts-relative ("run.py") or in the
 // skill-relative form the Resources listing shows ("scripts/run.py");
-// both must land inside scripts/, so reference and asset locations and
-// any parent segment are refused before the source sees the path.
+// both normalize to a skill-root-relative path under scripts/, so
+// reference and asset locations and any parent segment are refused
+// before the source sees the path.
 func scriptRel(path string) (string, error) {
 	const refused = "skill script path %q escapes the skill scripts directory"
-	if path == "" || filepath.IsAbs(path) {
+	if path == "" || filepath.IsAbs(path) || strings.ContainsAny(path, "\\\x00") {
 		return "", fmt.Errorf(refused, path)
 	}
 	rel := strings.TrimPrefix(path, "scripts/")
-	for _, seg := range strings.Split(rel, "/") {
-		if seg == ".." {
+	segments := strings.Split(rel, "/")
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf(refused, path)
 		}
 	}
-	switch head, _, _ := strings.Cut(rel, "/"); head {
-	case "", "references", "assets":
+	switch segments[0] {
+	case "references", "assets":
 		return "", fmt.Errorf(refused, path)
 	}
-	return rel, nil
+	return "scripts/" + rel, nil
+}
+
+// shellQuote wraps an argument in POSIX single quotes so the sandbox
+// shell treats it as one literal word.
+func shellQuote(arg string) string {
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 // interpreter picks the sandbox runner from the script suffix.

@@ -257,6 +257,88 @@ func TestDispatch(t *testing.T) {
 	})
 }
 
+func TestNonHTTPSchemeRefusalSettles(t *testing.T) {
+	f := newFixture(t)
+	audit := stores.NewMemoryAuditLog()
+	inert := &inertTransport{}
+	sender := webhook.New(
+		func(string) (string, string, bool) {
+			return "ftp://files.example.test/hook", "whsec_" + b64("tenant-secret"), true
+		},
+		&http.Client{Transport: inert},
+	)
+	seedFinish(t, f, "acme")
+	d := New(f.runs, sender, nil, WithTelemetry(f.tel), WithClock(func() time.Time { return *f.dispNow }))
+	ctx := gohan.WithDecisionAudit(context.Background(), audit)
+	if err := d.Deliver(ctx); err != nil {
+		t.Fatalf("Deliver() error = %v", err)
+	}
+	if hits := inert.hits.Load(); hits != 0 {
+		t.Fatalf("scheme-refused notice reached the transport %d times", hits)
+	}
+	if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
+		t.Fatal("refused notice stayed pending")
+	}
+	if f.tel.total(metricRetried) != 0 || f.tel.total(metricDead) != 0 {
+		t.Fatalf("scheme refusal retried %d, dead %d; want none", f.tel.total(metricRetried), f.tel.total(metricDead))
+	}
+	if f.tel.total(metricEgress) != 1 {
+		t.Fatalf("egress denied count = %d, want 1", f.tel.total(metricEgress))
+	}
+	var denied []stores.AuditRecord
+	for rec, err := range audit.Read(ctx, "s-acme") {
+		if err != nil {
+			t.Fatalf("audit read: %v", err)
+		}
+		if rec.Kind == stores.AuditEgressDenied {
+			denied = append(denied, rec)
+		}
+	}
+	if len(denied) != 1 || denied[0].Host != "files.example.test" || denied[0].Reason == "" {
+		t.Fatalf("egress_denied records = %+v, want one carrying host and reason", denied)
+	}
+	for _, forbidden := range []string{"ftp://", "/hook", "whsec", "tenant-secret"} {
+		if strings.Contains(denied[0].Host, forbidden) || strings.Contains(denied[0].Reason, forbidden) {
+			t.Fatalf("audit record leaks %q: %+v", forbidden, denied[0])
+		}
+	}
+}
+
+func TestDeliverClaimsPastBackoffHead(t *testing.T) {
+	f := newFixture(t)
+	f.sink.fail = func(types.RunNotice) error {
+		return &types.ModelError{Class: types.ClassTransient, Err: errTransient}
+	}
+	for range 18 {
+		seedFinish(t, f, "acme")
+	}
+	ctx := context.Background()
+	d := New(f.runs, f.sink, nil, WithTelemetry(f.tel), WithClock(func() time.Time { return *f.dispNow }))
+	if err := d.Deliver(ctx); err != nil {
+		t.Fatalf("first Deliver() error = %v", err)
+	}
+	if f.tel.total(metricRetried) != 18 {
+		t.Fatalf("parked retries = %d, want 18", f.tel.total(metricRetried))
+	}
+	f.sink.fail = nil
+	for range 2 {
+		seedFinish(t, f, "acme")
+	}
+	*f.storeNow = f.storeNow.Add(2 * stores.LeaseTTL)
+	if err := d.Deliver(ctx); err != nil {
+		t.Fatalf("second Deliver() error = %v", err)
+	}
+	if got := len(f.sink.notices()); got != 2 {
+		t.Fatalf("delivered = %d, want 2 due notices behind 18 parked heads", got)
+	}
+	if f.tel.total(metricDelivered) != 2 {
+		t.Fatalf("delivered count = %d, want 2", f.tel.total(metricDelivered))
+	}
+	if f.tel.total(metricRetried) != 18 {
+		t.Fatalf("parked notices retried again: %d", f.tel.total(metricRetried))
+	}
+}
+
 var errTransient = &timeoutError{}
 
 type timeoutError struct{}

@@ -39,14 +39,19 @@ type EnvSource struct {
 }
 
 // ProviderKey selects the credential for the principal's tenant according to
-// the profile's KeyMode. It returns types.ErrNoProviderKey when the selected
-// mode has no key.
+// the profile's KeyMode. It returns types.ErrNoPrincipal when the mode needs a
+// tenant and the context has no principal, and types.ErrNoProviderKey when the
+// selected mode has no live key.
 func (s EnvSource) ProviderKey(ctx context.Context, profile, _ string) (types.ProviderCredential, error) {
 	lookup := s.Lookup
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	for _, tenant := range s.tenants(ctx, profile) {
+	tenants, err := s.tenants(ctx, profile)
+	if err != nil {
+		return types.ProviderCredential{}, err
+	}
+	for _, tenant := range tenants {
 		name, ok := envName(profile, tenant)
 		if !ok {
 			continue
@@ -55,30 +60,37 @@ func (s EnvSource) ProviderKey(ctx context.Context, profile, _ string) (types.Pr
 		if !ok || len(token) == 0 {
 			continue
 		}
-		return types.ProviderCredential{Token: token}, nil
+		return types.ProviderCredential{ID: name, Token: token}, nil
 	}
 	return types.ProviderCredential{}, fmt.Errorf("%w: profile %q", types.ErrNoProviderKey, profile)
 }
 
-func (s EnvSource) tenants(ctx context.Context, profile string) []string {
+func (s EnvSource) tenants(ctx context.Context, profile string) ([]string, error) {
 	mode := types.TenantOrPlatformKey
 	if p, ok := s.Profiles[profile]; ok {
 		mode = p.Keys
 	}
+	principal, ok := gohan.PrincipalFrom(ctx)
 	tenant := platformTenant
-	if p, ok := gohan.PrincipalFrom(ctx); ok {
-		tenant = p.Tenant
+	if ok {
+		tenant = principal.Tenant
 	}
 	switch mode {
 	case types.PlatformKey:
-		return []string{platformTenant}
+		return []string{platformTenant}, nil
 	case types.TenantKey:
-		return []string{tenant}
+		if !ok {
+			return nil, types.ErrNoPrincipal
+		}
+		if tenant == platformTenant {
+			return nil, fmt.Errorf("%w: profile %q", types.ErrNoProviderKey, profile)
+		}
+		return []string{tenant}, nil
 	default:
 		if tenant != platformTenant {
-			return []string{tenant, platformTenant}
+			return []string{tenant, platformTenant}, nil
 		}
-		return []string{platformTenant}
+		return []string{platformTenant}, nil
 	}
 }
 
@@ -180,6 +192,9 @@ func (s MapSource) tenants(ctx context.Context, profile string) ([]string, error
 	case types.TenantKey:
 		if !ok {
 			return nil, types.ErrNoPrincipal
+		}
+		if tenant == platformTenant {
+			return nil, fmt.Errorf("%w: profile %q", types.ErrNoProviderKey, profile)
 		}
 		return []string{tenant}, nil
 	default:

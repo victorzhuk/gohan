@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -322,5 +324,149 @@ func TestEvaluateReportSortedByArgument(t *testing.T) {
 			t.Fatalf("taints[%d].Arg = %q, want %q (report order: %q, %q, %q)",
 				i, taints[i].Arg, want, taints[0].Arg, taints[1].Arg, taints[2].Arg)
 		}
+	}
+}
+
+func TestSystemBlockIgnoredByWindowCap(t *testing.T) {
+	secret := strings.Repeat("cap-ignore-val-", 2)
+	ctx := window(
+		toolResultBlock(types.OriginTool, "web", "leak "+secret),
+		textBlock(types.OriginSystem, "sys", strings.Repeat("s", 200)),
+	)
+	policy := Default()
+	policy.MaxWindowBytes = 120
+	action, taints, sink := run(t, ctx, policy, untrustedSpec(), `{"q":"`+secret+`"}`)
+	if action != types.TaintDeny || len(taints) != 1 {
+		t.Fatalf("action = %v, taints = %+v", action, taints)
+	}
+	if sink.counts["gohan.taint.window_truncated"] != 0 {
+		t.Fatalf("truncated = %v", sink.counts)
+	}
+}
+
+func TestOversizedBlockTruncatedToTail(t *testing.T) {
+	headSecret := strings.Repeat("head-secret-val-", 2)
+	tailSecret := strings.Repeat("tail-secret-val-", 2)
+	text := headSecret + strings.Repeat("x", 200) + tailSecret
+	ctx := window(toolResultBlock(types.OriginTool, "web", text))
+	policy := Default()
+	policy.MaxWindowBytes = 120
+	args := `{"head":"` + headSecret + `","tail":"` + tailSecret + `"}`
+	action, taints, sink := run(t, ctx, policy, untrustedSpec(), args)
+	if action != types.TaintDeny {
+		t.Fatalf("action = %v, want deny", action)
+	}
+	if len(taints) != 1 || taints[0].Arg != "tail" || taints[0].Match != tailSecret {
+		t.Fatalf("taints = %+v", taints)
+	}
+	if sink.counts["gohan.taint.window_truncated"] != 1 {
+		t.Fatalf("truncated = %v", sink.counts)
+	}
+}
+
+func TestWindowIndexPerformance(t *testing.T) {
+	const (
+		secretsCount = 64
+		windowBytes  = 1 << 20
+	)
+	buf := make([]byte, windowBytes)
+	var x uint64 = 1
+	for i := range buf {
+		x = x*6364136223846793005 + 1442695040888963407
+		buf[i] = byte(x >> 56)
+	}
+	prefix := strings.Repeat("q", 4096)
+	secrets := make([]string, secretsCount)
+	offset := 4096
+	for i := range secrets {
+		frag := "frag-" + string(rune('A'+i/26)) + string(rune('a'+i%26)) + "-" + strings.Repeat("z", 12)
+		secrets[i] = prefix + frag
+		copy(buf[offset:], frag)
+		offset += 16384
+	}
+	var args strings.Builder
+	args.WriteByte('{')
+	for i, secret := range secrets {
+		if i > 0 {
+			args.WriteByte(',')
+		}
+		args.WriteString(`"k`)
+		args.WriteRune(rune('A' + i/26))
+		args.WriteRune(rune('a' + i%26))
+		args.WriteString(`":"`)
+		args.WriteString(secret)
+		args.WriteByte('"')
+	}
+	args.WriteByte('}')
+	ctx := window(toolResultBlock(types.OriginTool, "bulk", string(buf)))
+	policy := Default()
+	policy.MaxWindowBytes = windowBytes
+	start := time.Now()
+	action, taints, _ := run(t, ctx, policy, untrustedSpec(), args.String())
+	elapsed := time.Since(start)
+	if action != types.TaintDeny || len(taints) != secretsCount {
+		t.Fatalf("action = %v, taints = %d, want deny with %d taints", action, len(taints), secretsCount)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("matching took %v, want under 2s", elapsed)
+	}
+}
+
+func TestLargeMinMatchShortSegments(t *testing.T) {
+	policy := Default()
+	policy.MinMatch = math.MaxInt
+	ctx := window(toolResultBlock(types.OriginTool, "db", "short"))
+	action, taints, _ := run(t, ctx, policy, untrustedSpec(), `{"q":"short"}`)
+	if action != types.TaintDeny || len(taints) != 1 || taints[0].Match != "short" {
+		t.Fatalf("action = %v, taints = %+v, want deny on whole-segment match", action, taints)
+	}
+	action, taints, _ = run(t, ctx, policy, untrustedSpec(), `{"q":"other"}`)
+	if action != types.TaintAllow || len(taints) != 0 {
+		t.Fatalf("action = %v, taints = %+v, want allow", action, taints)
+	}
+}
+
+func TestEmptyValueNotTainted(t *testing.T) {
+	ctx := window(
+		textBlock(types.OriginTool, "empty", ""),
+		toolResultBlock(types.OriginTool, "web", "some content here"),
+	)
+	action, taints, _ := run(t, ctx, Default(), untrustedSpec(), `{"q":""}`)
+	if action != types.TaintAllow || len(taints) != 0 {
+		t.Fatalf("action = %v, taints = %+v", action, taints)
+	}
+}
+
+func TestMalformedArgsFailClosed(t *testing.T) {
+	secret := strings.Repeat("malformed-arg-val-", 2)
+	raw := `{"q":"` + secret
+	ctx := window(toolResultBlock(types.OriginTool, "web", "leak "+secret))
+	action, taints, _ := run(t, ctx, Default(), untrustedSpec(), raw)
+	if action != types.TaintDeny {
+		t.Fatalf("action = %v, want deny", action)
+	}
+	if len(taints) != 1 || taints[0].Arg != "args" || taints[0].Match != raw {
+		t.Fatalf("taints = %+v", taints)
+	}
+}
+
+func TestNestedBlockOriginReachesSegment(t *testing.T) {
+	secret := strings.Repeat("nested-origin-val-", 2)
+	inner := types.Text{
+		BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginProvider, Name: "child"}},
+		Text:      "from child " + secret,
+	}
+	outer := types.ToolResult{
+		BlockBase: types.BlockBase{Origin: types.Origin{Kind: types.OriginTool, Name: "parent"}},
+		Content:   []types.Block{inner},
+	}
+	ctx := window(outer)
+	action, taints, _ := run(t, ctx, Default(), untrustedSpec(), `{"q":"`+secret+`"}`)
+	if action != types.TaintDeny || len(taints) != 1 {
+		t.Fatalf("action = %v, taints = %+v", action, taints)
+	}
+	want := types.Origin{Kind: types.OriginProvider, Name: "child"}
+	if len(taints[0].Origins) != 1 || taints[0].Origins[0] != want {
+		t.Fatalf("origins = %+v, want %+v", taints[0].Origins, want)
 	}
 }

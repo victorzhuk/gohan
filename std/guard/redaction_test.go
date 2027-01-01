@@ -58,3 +58,21 @@ func TestRedactionGuardRewritesInput(t *testing.T) {
 		t.Fatalf("rewritten text = %q", got)
 	}
 }
+
+func TestRedactionGuardEmptyPolicyUsesRedactor(t *testing.T) {
+	guard := NewRedactionGuard(redactionFixture{}, types.RedactionPolicy{})
+	decision, err := guard.Decide(context.Background(), guards.GuardInput{
+		Stage:  types.StageInput,
+		Blocks: []types.Block{types.Text{Text: "Ask Ada Lovelace"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Value.Action != guards.Rewrite {
+		t.Fatalf("action = %v, want Rewrite for an empty Detectors policy", decision.Value.Action)
+	}
+	got := decision.Value.Blocks[0].(types.Text).Text
+	if got != "Ask [person]" {
+		t.Fatalf("rewritten text = %q, want Ask [person]", got)
+	}
+}

@@ -261,7 +261,12 @@ func TestSandboxOutput(t *testing.T) {
 			t.Errorf("excerpt = %q, want the missing-store marker", texts[0])
 		}
 		sanitizedLen := len("pw=") + 40 + len(secretToken(outputSecret))
-		dropped := sanitizedLen - 8
+		const excerptHead = "pw="
+		head, _, ok := strings.Cut(texts[0], "\n")
+		if !ok || head != excerptHead {
+			t.Errorf("excerpt = %q, want head %q before the newline", texts[0], excerptHead)
+		}
+		dropped := sanitizedLen - len(excerptHead)
 		if !strings.Contains(texts[0], fmt.Sprintf("%d bytes dropped", dropped)) {
 			t.Errorf("excerpt = %q, want the dropped byte count %d", texts[0], dropped)
 		}

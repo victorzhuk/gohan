@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/outputs"
 )
 
 type fakeWorkspace struct {
@@ -78,6 +80,112 @@ func newFake(listable bool) (*fakeSandbox, *fakeWorkspace) {
 		return &fakeSandbox{ws: fakeLister{w}}, w
 	}
 	return &fakeSandbox{ws: w}, w
+}
+
+type countingReader struct {
+	r *strings.Reader
+	n int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.n += n
+	return n, err
+}
+
+func (r *countingReader) Close() error { return nil }
+
+type boundedReadWorkspace struct {
+	*fakeWorkspace
+	body   string
+	reader *countingReader
+}
+
+func (w *boundedReadWorkspace) Get(_ context.Context, path string) (io.ReadCloser, error) {
+	w.reads = append(w.reads, path)
+	w.reader = &countingReader{r: strings.NewReader(w.body)}
+	return w.reader, nil
+}
+
+type countingOutputStore struct {
+	stores.OutputStore
+	puts int
+}
+
+func (s *countingOutputStore) Put(ctx context.Context, ri types.RunInfo, content []types.Block) (string, error) {
+	s.puts++
+	return s.OutputStore.Put(ctx, ri, content)
+}
+
+func TestReadFileBounded(t *testing.T) {
+	limit := outputs.DefaultMaxOutput + 16
+	newTool := func(t *testing.T, body string) (types.Tool, *boundedReadWorkspace, *countingOutputStore) {
+		t.Helper()
+		w := &boundedReadWorkspace{fakeWorkspace: &fakeWorkspace{}, body: body}
+		store := &countingOutputStore{OutputStore: stores.NewMemoryOutputs()}
+		ts, err := New(&fakeSandbox{ws: w}, types.SandboxPolicy{Lifecycle: types.PerCall}, WithOutputStore(store), WithMaxOutput(limit))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return ts.Tools()[2], w, store
+	}
+
+	t.Run("oversized", func(t *testing.T) {
+		tool, w, store := newTool(t, strings.Repeat("a", limit+1024))
+		res, err := tool.Call(context.Background(), args(t, readFileArgs{Path: "big.txt"}))
+		if err == nil {
+			t.Fatalf("read_file succeeded, want a size-limit error; content = %#v", res)
+		}
+		if !strings.Contains(err.Error(), "size limit") || !strings.Contains(err.Error(), "big.txt") {
+			t.Fatalf("read_file err = %q, want the path and a size-limit message", err)
+		}
+		if strings.Contains(err.Error(), "aaaa") {
+			t.Fatalf("read_file err = %q, leaked file bytes", err)
+		}
+		if w.reader == nil {
+			t.Fatal("read_file did not read the workspace file")
+		}
+		if w.reader.n != limit+1 {
+			t.Fatalf("read_file consumed %d bytes, want the bounded head of %d bytes", w.reader.n, limit+1)
+		}
+		if store.puts != 0 {
+			t.Fatalf("read_file stored %d outputs, want 0", store.puts)
+		}
+	})
+
+	t.Run("at cap", func(t *testing.T) {
+		tool, w, _ := newTool(t, strings.Repeat("a", limit))
+		res, err := tool.Call(context.Background(), args(t, readFileArgs{Path: "cap.txt"}))
+		if err != nil {
+			t.Fatalf("read_file at cap: %v", err)
+		}
+		if len(res.Content) == 0 {
+			t.Fatal("read_file at cap returned no content")
+		}
+		for _, b := range res.Content {
+			if f, ok := b.(types.File); ok && f.Blob.Ref == "" {
+				t.Fatalf("read_file at cap returned an empty ref: %#v", b)
+			}
+		}
+		if w.reader == nil || w.reader.n != limit {
+			t.Fatalf("read_file at cap consumed %v bytes, want %d", w.reader, limit)
+		}
+	})
+
+	t.Run("smaller", func(t *testing.T) {
+		body := "small file"
+		tool, w, _ := newTool(t, body)
+		res, err := tool.Call(context.Background(), args(t, readFileArgs{Path: "small.txt"}))
+		if err != nil {
+			t.Fatalf("read_file smaller: %v", err)
+		}
+		if len(res.Content) == 0 {
+			t.Fatal("read_file smaller returned no content")
+		}
+		if w.reader == nil || w.reader.n != len(body) {
+			t.Fatalf("read_file smaller consumed %v bytes, want %d", w.reader, len(body))
+		}
+	})
 }
 
 func args(t *testing.T, v any) json.RawMessage {

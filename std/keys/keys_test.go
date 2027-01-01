@@ -214,6 +214,69 @@ func TestProviderKeys(t *testing.T) {
 	})
 }
 
+func TestTenantKeyFailsClosed(t *testing.T) {
+	env := EnvSource{
+		Profiles: profile(types.TenantKey),
+		Lookup:   envlookup(map[string]string{"GOHAN_GPT_KEY": fixturePlatformToken}),
+	}
+	table := MapSource{
+		Profiles: profile(types.TenantKey),
+		Keys: map[string]map[string]types.ProviderCredential{
+			"gpt": {platformTenant: {ID: "k-platform", Token: fixturePlatformToken}},
+		},
+	}
+	cases := []struct {
+		name string
+		src  types.ProviderKeySource
+		ctx  context.Context
+		want error
+	}{
+		{"env missing principal", env, context.Background(), types.ErrNoPrincipal},
+		{"env empty tenant", env, principalCtx(t, ""), types.ErrNoProviderKey},
+		{"env unknown tenant", env, principalCtx(t, "t9"), types.ErrNoProviderKey},
+		{"map missing principal", table, context.Background(), types.ErrNoPrincipal},
+		{"map empty tenant", table, principalCtx(t, ""), types.ErrNoProviderKey},
+		{"map unknown tenant", table, principalCtx(t, "t9"), types.ErrNoProviderKey},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tc.src.ProviderKey(tc.ctx, "gpt", ""); !errors.Is(err, tc.want) {
+				t.Fatalf("ProviderKey() error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnvCredentialID(t *testing.T) {
+	t.Run("tenant env var name", func(t *testing.T) {
+		src := EnvSource{
+			Profiles: profile(types.TenantKey),
+			Lookup:   envlookup(map[string]string{"GOHAN_GPT_T1_KEY": fixtureTenantToken}),
+		}
+		c, err := src.ProviderKey(principalCtx(t, "t1"), "gpt", "")
+		if err != nil {
+			t.Fatalf("ProviderKey() error = %v", err)
+		}
+		if c.ID != "GOHAN_GPT_T1_KEY" || c.Token != fixtureTenantToken {
+			t.Fatalf("ProviderKey() = %+v, want ID GOHAN_GPT_T1_KEY and tenant-token", c)
+		}
+	})
+
+	t.Run("platform env var name", func(t *testing.T) {
+		src := EnvSource{
+			Profiles: profile(types.PlatformKey),
+			Lookup:   envlookup(map[string]string{"GOHAN_GPT_KEY": fixturePlatformToken}),
+		}
+		c, err := src.ProviderKey(principalCtx(t, "t1"), "gpt", "")
+		if err != nil {
+			t.Fatalf("ProviderKey() error = %v", err)
+		}
+		if c.ID != "GOHAN_GPT_KEY" || c.Token != fixturePlatformToken {
+			t.Fatalf("ProviderKey() = %+v, want ID GOHAN_GPT_KEY and platform-token", c)
+		}
+	})
+}
+
 func envlookup(env map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		v, ok := env[name]

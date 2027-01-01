@@ -184,6 +184,40 @@ func TestSecretRedaction(t *testing.T) {
 			t.Errorf("leak counter = %d, want 0", tel3.counts["gohan.sandbox.secret_leak"])
 		}
 	})
+
+	t.Run("overlapping secret prefers the longer value", func(t *testing.T) {
+		tel4 := newCountTelemetry()
+		ctx4 := types.WithTelemetry(context.Background(), tel4)
+		secrets := map[string]string{"SHORT": "abc123", "LONG": "abc123-tail"}
+		got, err := redactSecrets(ctx4, secrets, []types.Block{types.Text{Text: "token=abc123-tail done"}}, nil)
+		if err != nil {
+			t.Fatalf("redactSecrets: %v", err)
+		}
+		want := "token=" + secretToken("abc123-tail") + " done"
+		if text := got[0].(types.Text).Text; text != want {
+			t.Errorf("text = %q, want the longer value replaced whole: %q", text, want)
+		}
+		if got := tel4.counts["gohan.sandbox.secret_leak"]; got != 1 {
+			t.Errorf("leak counter = %d, want 1", got)
+		}
+	})
+
+	t.Run("duplicate values counted once", func(t *testing.T) {
+		tel5 := newCountTelemetry()
+		ctx5 := types.WithTelemetry(context.Background(), tel5)
+		secrets := map[string]string{"FIRST": "same-secret", "SECOND": "same-secret"}
+		got, err := redactSecrets(ctx5, secrets, []types.Block{types.Text{Text: "x same-secret y"}}, nil)
+		if err != nil {
+			t.Fatalf("redactSecrets: %v", err)
+		}
+		want := "x " + secretToken("same-secret") + " y"
+		if text := got[0].(types.Text).Text; text != want {
+			t.Errorf("text = %q, want one marker for the shared value", text)
+		}
+		if got := tel5.counts["gohan.sandbox.secret_leak"]; got != 1 {
+			t.Errorf("leak counter = %d, want 1", got)
+		}
+	})
 }
 
 func TestSecretInjectionAndLeakRedactionThroughTool(t *testing.T) {

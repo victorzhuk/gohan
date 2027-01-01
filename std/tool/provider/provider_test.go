@@ -30,6 +30,17 @@ func TestProviderToolDeclarations(t *testing.T) {
 		}
 	})
 
+	t.Run("web-search-domains-return-copies", func(t *testing.T) {
+		ws := WebSearch(WithDomains([]string{"example.com"}, []string{"internal.example"}))
+		allow, deny := ws.Domains()
+		allow[0] = "mutated.example"
+		deny[0] = "mutated.example"
+		againAllow, againDeny := ws.Domains()
+		if againAllow[0] != "example.com" || againDeny[0] != "internal.example" {
+			t.Fatalf("domains mutated through returned slices: %v %v", againAllow, againDeny)
+		}
+	})
+
 	t.Run("code-exec-declaration", func(t *testing.T) {
 		s := CodeExec().Spec()
 		if s.Name != NameCodeExec || s.Effect != types.SideEffect || s.Trust != types.Untrusted {
@@ -68,6 +79,16 @@ func TestProviderToolDeclarations(t *testing.T) {
 			if _, err := tool.Call(context.Background(), nil); err == nil {
 				t.Fatalf("%s Call succeeded, want an error", tool.Spec().Name)
 			}
+		}
+	})
+
+	t.Run("hosted-mcp-allowed-returns-copy", func(t *testing.T) {
+		m := HostedMCP("https://mcp.example/srv", "search_docs", "fetch_page")
+		_, allowed := m.Allowed()
+		allowed[0] = "mutated_tool"
+		_, again := m.Allowed()
+		if again[0] != "search_docs" {
+			t.Fatalf("allowed mutated through returned slice: %v", again)
 		}
 	})
 }

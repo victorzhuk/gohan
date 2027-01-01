@@ -79,3 +79,27 @@ func TestGuardRules(t *testing.T) {
 		}
 	})
 }
+
+func TestRulesNestedBlocksAndCaseInsensitivePatterns(t *testing.T) {
+	g := NewRules("nested", Rule{Name: "upper-pattern", Contains: []string{"TOP SECRET"}, Action: guards.Block})
+	blocks := map[string]types.Block{
+		"text":        types.Text{Text: "a top secret note"},
+		"reasoning":   types.Reasoning{Text: "a top secret note"},
+		"document":    types.Document{Content: []types.Block{types.Text{Text: "a top secret note"}}},
+		"tool result": types.ToolResult{Content: []types.Block{types.Reasoning{Text: "a top secret note"}}},
+		"nested": types.Document{Content: []types.Block{
+			types.ToolResult{Content: []types.Block{types.Text{Text: "a top secret note"}}},
+		}},
+	}
+	for name, block := range blocks {
+		t.Run(name, func(t *testing.T) {
+			d, err := g.Decide(context.Background(), guards.GuardInput{Stage: types.StageInput, Blocks: []types.Block{block}})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if d.Value.Action != guards.Block || d.Value.Reason != "upper-pattern" {
+				t.Fatalf("verdict = %+v, want Block from upper-pattern", d.Value)
+			}
+		})
+	}
+}

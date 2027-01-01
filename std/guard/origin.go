@@ -53,8 +53,7 @@ func (g *OriginGuard) Name() string { return "origin" }
 // Decide implements guards.Guard.
 func (g *OriginGuard) Decide(_ context.Context, in guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
 	for _, b := range in.Blocks {
-		switch kind := b.BlockOrigin().Kind; kind {
-		case types.OriginModel, types.OriginTool, types.OriginProvider, types.OriginOperator:
+		if callerOrigin(b) {
 			return types.Decision[guards.GuardVerdict]{
 				Value: guards.GuardVerdict{
 					Action: guards.Block,
@@ -68,4 +67,17 @@ func (g *OriginGuard) Decide(_ context.Context, in guards.GuardInput) (types.Dec
 		Value:      guards.GuardVerdict{Action: guards.Pass, Reason: "no caller-set origin"},
 		Confidence: 1,
 	}, nil
+}
+
+func callerOrigin(b types.Block) bool {
+	switch b.BlockOrigin().Kind {
+	case types.OriginModel, types.OriginTool, types.OriginProvider, types.OriginOperator:
+		return true
+	}
+	for _, c := range childBlocks(b) {
+		if callerOrigin(c) {
+			return true
+		}
+	}
+	return false
 }

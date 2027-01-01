@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -90,34 +91,75 @@ func (w *Windowed) Name() string { return "output-windowed" }
 
 var tokenPattern = regexp.MustCompile(`<gohan:[^<>]*>`)
 
+const tokenPrefix = "<gohan:"
+
+// partialTokenPrefix returns the longest suffix of s that is a proper prefix
+// of tokenPrefix, so a token split across chunks is never released early.
+func partialTokenPrefix(s string) string {
+	max := len(tokenPrefix) - 1
+	if len(s) < max {
+		max = len(s)
+	}
+	for n := max; n > 0; n-- {
+		if strings.HasPrefix(tokenPrefix, s[len(s)-n:]) {
+			return s[len(s)-n:]
+		}
+	}
+	return ""
+}
+
 // GuardStream consumes chunks, guards and emits them window by window, and
 // emits the fallback message before returning a *types.GuardBlockedError.
 func (w *Windowed) GuardStream(ctx context.Context, chunks <-chan types.Text, emit func(types.Text) error) error {
+	const (
+		flushWindow = iota
+		flushIdle
+		flushFinal
+	)
 	var pending []types.Text
 	carry := ""
 	count := 0
 	var timer *time.Timer
+	armed := false
+	stopTimer := func() {
+		if timer == nil {
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		armed = false
+	}
 	if w.Idle > 0 {
 		timer = time.NewTimer(w.Idle)
-		defer func() {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-		}()
+		stopTimer()
+		defer stopTimer()
 	}
-	flush := func(final bool) error {
+	armTimer := func() {
+		if timer == nil {
+			return
+		}
+		stopTimer()
+		timer.Reset(w.Idle)
+		armed = true
+	}
+	emitBlock := func(b types.Block) error {
+		txt, ok := b.(types.Text)
+		if !ok {
+			return fmt.Errorf("output guard cannot emit %T block", b)
+		}
+		return emit(txt)
+	}
+	flush := func(mode int) error {
 		if len(pending) == 0 && carry == "" {
 			return nil
 		}
 		var text strings.Builder
 		text.WriteString(carry)
-		for i, t := range pending {
-			if i > 0 {
-				text.WriteByte(' ')
-			}
+		for _, t := range pending {
 			text.WriteString(t.Text)
 		}
 		pending = nil
@@ -125,13 +167,44 @@ func (w *Windowed) GuardStream(ctx context.Context, chunks <-chan types.Text, em
 		value := text.String()
 		carry = ""
 		if w.Redactor != nil {
-			if start := strings.LastIndex(value, "<gohan:"); start >= 0 && !strings.Contains(value[start:], ">") {
-				carry = value[start:]
-				value = value[:start]
+			carryToken := ""
+			if strings.Contains(value, tokenPrefix) {
+				var b strings.Builder
+				b.Grow(len(value))
+				cursor := 0
+				for {
+					rel := strings.Index(value[cursor:], tokenPrefix)
+					if rel < 0 {
+						b.WriteString(value[cursor:])
+						break
+					}
+					start := cursor + rel
+					sep := strings.IndexAny(value[start+len(tokenPrefix):], "<>")
+					if sep < 0 {
+						b.WriteString(value[cursor:start])
+						if mode != flushFinal {
+							carryToken = value[start:]
+						} else {
+							redact.UnknownToken(w.Counter, ctx)
+						}
+						break
+					}
+					sep += start + len(tokenPrefix)
+					if value[sep] == '<' {
+						b.WriteString(value[cursor:start])
+						cursor = sep
+						continue
+					}
+					b.WriteString(value[cursor : sep+1])
+					cursor = sep + 1
+				}
+				value = b.String()
 			}
-			if final && carry != "" {
-				redact.UnknownToken(w.Counter, ctx)
-				carry = ""
+			if carryToken != "" {
+				carry = carryToken
+			} else if suffix := partialTokenPrefix(value); suffix != "" && mode != flushFinal {
+				carry = suffix
+				value = value[:len(value)-len(suffix)]
 			}
 		}
 		if value == "" {
@@ -166,7 +239,7 @@ func (w *Windowed) GuardStream(ctx context.Context, chunks <-chan types.Text, em
 			var gbe *types.GuardBlockedError
 			if errors.As(err, &gbe) && gbe.Fallback.Blocks != nil {
 				for _, b := range gbe.Fallback.Blocks {
-					if err := emit(b.(types.Text)); err != nil {
+					if err := emitBlock(b); err != nil {
 						return err
 					}
 				}
@@ -174,36 +247,28 @@ func (w *Windowed) GuardStream(ctx context.Context, chunks <-chan types.Text, em
 			return err
 		}
 		for _, b := range blocks {
-			if err := emit(b.(types.Text)); err != nil {
+			if err := emitBlock(b); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	for {
-		if timer != nil && count > 0 {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(w.Idle)
-		}
 		var timerC <-chan time.Time
-		if timer != nil && count > 0 {
+		if armed {
 			timerC = timer.C
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timerC:
-			if err := flush(false); err != nil {
+			armed = false
+			if err := flush(flushIdle); err != nil {
 				return err
 			}
 		case chunk, ok := <-chunks:
 			if !ok {
-				return flush(true)
+				return flush(flushFinal)
 			}
 			if w.Redactor != nil && carry != "" {
 				chunk.Text = carry + chunk.Text
@@ -211,9 +276,13 @@ func (w *Windowed) GuardStream(ctx context.Context, chunks <-chan types.Text, em
 			}
 			pending = append(pending, chunk)
 			count += tokenCount(chunk.Text)
+			armTimer()
 			if count >= w.Window {
-				if err := flush(false); err != nil {
+				if err := flush(flushWindow); err != nil {
 					return err
+				}
+				if len(pending) == 0 && carry == "" {
+					stopTimer()
 				}
 			}
 		}
@@ -250,7 +319,9 @@ func release(ctx context.Context, inner guards.Guard, blocks []types.Block, fall
 		return nil, gbe
 	case guards.Rewrite:
 		return d.Value.Blocks, nil
-	default:
+	case guards.Pass:
 		return blocks, nil
+	default:
+		return nil, fmt.Errorf("unknown guard action %d", d.Value.Action)
 	}
 }

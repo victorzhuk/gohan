@@ -149,7 +149,11 @@ func (f *fsSource) Resource(_ context.Context, name, path string) (io.ReadCloser
 		return nil, fmt.Errorf("skills: source dir %q: %w", f.dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	file, err := openCapped(root, filepath.Join(name, filepath.FromSlash(path)), maxResourceBytes)
+	rel := filepath.Join(name, filepath.FromSlash(path))
+	if err := refuseSymlinkElements(root, rel); err != nil {
+		return nil, fmt.Errorf("skill %q: %w", name, err)
+	}
+	file, err := openCapped(root, rel, maxResourceBytes)
 	if err != nil {
 		return nil, fmt.Errorf("skill %q: %w", name, err)
 	}
@@ -164,6 +168,24 @@ func underResourceRoot(path string) bool {
 		return true
 	}
 	return false
+}
+
+// refuseSymlinkElements rejects any path component that is a symbolic
+// link, including intermediate directories that os.Root would otherwise
+// follow inside the source root.
+func refuseSymlinkElements(root *os.Root, rel string) error {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	for i := range parts {
+		current := strings.Join(parts[:i+1], "/")
+		info, err := root.Lstat(filepath.FromSlash(current))
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%q is a symbolic link", current)
+		}
+	}
+	return nil
 }
 
 // openRegular opens one regular file inside root. os.Root containment
@@ -276,7 +298,11 @@ func (f *fsSource) read(name string) (skillFile, error) {
 		return skillFile{}, fmt.Errorf("skills: source dir %q: %w", f.dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	manifest, err := openRegular(root, filepath.Join(name, "SKILL.md"))
+	manifestRel := filepath.Join(name, "SKILL.md")
+	if err := refuseSymlinkElements(root, manifestRel); err != nil {
+		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+	}
+	manifest, err := openRegular(root, manifestRel)
 	if err != nil {
 		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
 	}
@@ -341,12 +367,12 @@ func appendFramed(dst []byte, field string) []byte {
 // whitespace; anything else missing is not a frontmatter document.
 func splitFrontmatter(data []byte) (raw, body string, err error) {
 	lines := strings.Split(string(data), "\n")
-	if strings.TrimRight(lines[0], " \t") != "---" {
+	if strings.TrimRight(lines[0], " \t\r") != "---" {
 		return "", "", errFrontmatterDelimiter
 	}
 	closing := -1
 	for i := 1; i < len(lines); i++ {
-		if strings.TrimRight(lines[i], " \t") == "---" {
+		if strings.TrimRight(lines[i], " \t\r") == "---" {
 			closing = i
 			break
 		}
@@ -466,7 +492,11 @@ type resourceHash struct {
 // collectResources walks one resource root depth-first, keeping plain
 // files only so links never enter the hash or the served set.
 func collectResources(root *os.Root, name, rel string, out *[]resourceHash, buf []byte) error {
-	dir, err := root.Open(filepath.Join(name, rel))
+	dirPath := filepath.Join(name, rel)
+	if err := refuseSymlinkElements(root, dirPath); err != nil {
+		return err
+	}
+	dir, err := root.Open(dirPath)
 	if err != nil {
 		return err
 	}
@@ -486,7 +516,11 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash, buf 
 		if !e.Type().IsRegular() {
 			continue
 		}
-		file, err := openRegular(root, filepath.Join(name, child))
+		filePath := filepath.Join(name, child)
+		if err := refuseSymlinkElements(root, filePath); err != nil {
+			return err
+		}
+		file, err := openRegular(root, filePath)
 		if err != nil {
 			return err
 		}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/guards"
@@ -96,4 +98,133 @@ func TestLoadSkillVerdictConfidence(t *testing.T) {
 			t.Fatalf("body = %q, want the skill body", body.Text)
 		}
 	})
+}
+
+func TestScriptRel(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		want    string
+		wantErr bool
+	}{
+		{"scripts-relative", "run.py", "scripts/run.py", false},
+		{"skill-relative", "scripts/run.py", "scripts/run.py", false},
+		{"nested-relative", "sub/run.py", "scripts/sub/run.py", false},
+		{"nested-skill-relative", "scripts/sub/run.py", "scripts/sub/run.py", false},
+		{"empty", "", "", true},
+		{"absolute", "/scripts/run.py", "", true},
+		{"parent", "../run.py", "", true},
+		{"nested-parent", "scripts/../run.py", "", true},
+		{"dot", "./run.py", "", true},
+		{"nested-dot", "scripts/./run.py", "", true},
+		{"backslash", `scripts\run.py`, "", true},
+		{"nul", "scripts/run\x00.py", "", true},
+		{"references-head", "references/policy.txt", "", true},
+		{"assets-head", "assets/data.json", "", true},
+		{"scripts-references-head", "scripts/references/policy.txt", "", true},
+		{"empty-segment", "scripts//run.py", "", true},
+		{"trailing-slash", "run.py/", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := scriptRel(tt.path)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("scriptRel(%q) = %q, want an error", tt.path, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("scriptRel(%q): %v", tt.path, err)
+			}
+			if got != tt.want {
+				t.Fatalf("scriptRel(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunScriptQuoting(t *testing.T) {
+	dir := t.TempDir()
+	writeSkill(t, dir, "deploy", "name: deploy\ndescription: quote the script path", "Body.\n",
+		map[string]string{"scripts/run me's.py": "print('hi')"})
+	src, err := NewFS(dir)
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	sbox := newFakeSandbox()
+	_, ts := New(src, WithSandbox(sbox))
+	s, ok := ts.(*set)
+	if !ok {
+		t.Fatalf("tool set %T, want *set", ts)
+	}
+	res, err := s.runScript()(context.Background(), runScriptArgs{Name: "deploy", Path: "scripts/run me's.py"})
+	if err != nil {
+		t.Fatalf("runScript: %v", err)
+	}
+	if res.Outcome != types.Succeeded || res.Error != nil {
+		t.Fatalf("result %+v, want success", res)
+	}
+	writes := sbox.callsOf("write_file")
+	if len(writes) != 1 {
+		t.Fatalf("got %d write_file calls, want 1", len(writes))
+	}
+	if writes[0]["path"] != "skill-scripts/deploy/scripts/run me's.py" {
+		t.Fatalf("write path = %q, want the normalized skill-root path", writes[0]["path"])
+	}
+	runs := sbox.callsOf("run_code")
+	if len(runs) != 1 {
+		t.Fatalf("got %d run_code calls, want 1", len(runs))
+	}
+	wantCode := `'python3' 'skill-scripts/deploy/scripts/run me'\''s.py'`
+	if runs[0]["code"] != wantCode {
+		t.Fatalf("run code = %q, want %q", runs[0]["code"], wantCode)
+	}
+}
+
+func TestRunScriptPin(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	writeSkill(t, dir, "deploy", "name: deploy\ndescription: pinned script", "Body.\n",
+		map[string]string{"scripts/run.py": "print('v1')"})
+	src, err := NewFS(dir)
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	metas, err := src.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("List returned %d skills, want 1", len(metas))
+	}
+	sbox := newFakeSandbox()
+	_, ts := New(src, WithPinnedHashes(map[string]string{"deploy": metas[0].Hash}), WithSandbox(sbox))
+	s, ok := ts.(*set)
+	if !ok {
+		t.Fatalf("tool set %T, want *set", ts)
+	}
+	script := filepath.Join(dir, "deploy", "scripts", "run.py")
+	if err := os.WriteFile(script, []byte("print('v2')"), 0o644); err != nil {
+		t.Fatalf("tamper script: %v", err)
+	}
+	res, err := s.runScript()(ctx, runScriptArgs{Name: "deploy", Path: "scripts/run.py"})
+	if err != nil {
+		t.Fatalf("runScript: %v", err)
+	}
+	if res.Outcome != types.Failed {
+		t.Fatalf("outcome = %v, want Failed", res.Outcome)
+	}
+	if res.Error == nil {
+		t.Fatalf("result %+v, want an error for the drifted script", res)
+	}
+	if res.Error.Kind != types.Permanent {
+		t.Fatalf("error kind = %v, want Permanent", res.Error.Kind)
+	}
+	if res.Error.Message != `skill "deploy" drifted from its pinned hash` {
+		t.Fatalf("error message = %q, want the pinned-hash drift message", res.Error.Message)
+	}
+	if calls := sbox.total(); calls != 0 {
+		t.Fatalf("sandbox saw %d calls after drift, want 0", calls)
+	}
 }

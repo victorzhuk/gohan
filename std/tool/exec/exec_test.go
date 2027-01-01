@@ -191,6 +191,31 @@ func TestExecHostRunner(t *testing.T) {
 		}
 	})
 
+	t.Run("with-timeout-reflects-in-spec", func(t *testing.T) {
+		tool := New(types.ToolSpec{Name: "timed"}, Cmd{Argv: staticArgv("true")},
+			WithTimeout(1500*time.Millisecond), AllowHostExec())
+		if got := tool.Spec().Timeout; got != 1500*time.Millisecond {
+			t.Errorf("Spec().Timeout = %s, want 1500ms", got)
+		}
+	})
+
+	t.Run("nil argv is a permanent failure", func(t *testing.T) {
+		tool := New(types.ToolSpec{Name: "unconfigured"}, Cmd{}, AllowHostExec())
+		res, err := call(t, tool)
+		if err != nil {
+			t.Fatalf("Call returned Go error: %v", err)
+		}
+		if res.Outcome != types.Failed {
+			t.Fatalf("Outcome = %v, want Failed", res.Outcome)
+		}
+		if res.Error == nil || res.Error.Kind != types.Permanent {
+			t.Fatalf("Error = %+v, want Kind Permanent", res.Error)
+		}
+		if !strings.Contains(res.Error.Message, "no argv builder configured") {
+			t.Errorf("Error.Message = %q, want no argv builder configured", res.Error.Message)
+		}
+	})
+
 	t.Run("tools.host-effect-default-consistent", func(t *testing.T) {
 		needSh(t)
 		tool := New(types.ToolSpec{Name: "mutate"}, Cmd{

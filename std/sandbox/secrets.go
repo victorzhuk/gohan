@@ -1,12 +1,14 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -36,31 +38,33 @@ func outsideMarkers(s string, fn func(string) string) string {
 	return b.String()
 }
 
-// secretPairs renders value→marker pairs, skipping empty values, so an
-// empty resolution injects nothing and redacts nothing.
+// secretPairs renders value→marker pairs, skipping empty values and
+// duplicates, longest value first, so a shorter prefix-overlapping value
+// cannot split a longer value's match and each value is counted once.
 func secretPairs(secrets map[string]string) []string {
-	pairs := make([]string, 0, 2*len(secrets))
+	values := make([]string, 0, len(secrets))
+	seen := make(map[string]struct{}, len(secrets))
 	for _, v := range secrets {
-		if v != "" {
-			pairs = append(pairs, v, secretToken(v))
+		if v == "" {
+			continue
 		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		values = append(values, v)
+	}
+	slices.SortFunc(values, func(a, b string) int {
+		if len(a) != len(b) {
+			return cmp.Compare(len(b), len(a))
+		}
+		return cmp.Compare(a, b)
+	})
+	pairs := make([]string, 0, 2*len(values))
+	for _, v := range values {
+		pairs = append(pairs, v, secretToken(v))
 	}
 	return pairs
-}
-
-// sanitizeText applies the boundary secret pass to one text fragment, so
-// an error message recorded in a result carries no resolved value.
-func sanitizeText(secrets map[string]string, s string) string {
-	if len(secrets) == 0 {
-		return s
-	}
-	pairs := secretPairs(secrets)
-	if len(pairs) == 0 {
-		return s
-	}
-	repl := strings.NewReplacer(pairs...)
-	clean, _ := redactText(repl, secrets, s)
-	return clean
 }
 
 // boundarySanitizer builds the spiller's sanitize step from the resolved
@@ -78,23 +82,21 @@ func boundarySanitizer(secrets map[string]string) outputs.SanitizeFunc {
 			return data, 0, nil
 		}
 		repl := strings.NewReplacer(pairs...)
-		clean, leaks := redactText(repl, secrets, string(data))
+		clean, leaks := redactText(repl, string(data))
 		return []byte(clean), leaks, nil
 	}
 }
 
 // redactText replaces each resolved value in the non-marker parts of s and
-// counts the occurrences it replaced. Generated markers stay untouched, so
-// the count and the replacement agree and the pass is idempotent.
-func redactText(repl *strings.Replacer, secrets map[string]string, s string) (string, int) {
+// counts the markers it inserts per segment. Generated markers stay
+// untouched, so the count and the replacement agree and the pass is
+// idempotent.
+func redactText(repl *strings.Replacer, s string) (string, int) {
 	var n int
 	out := outsideMarkers(s, func(seg string) string {
-		for _, v := range secrets {
-			if v != "" {
-				n += strings.Count(seg, v)
-			}
-		}
-		return repl.Replace(seg)
+		clean := repl.Replace(seg)
+		n += len(markerRe.FindAllStringIndex(clean, -1))
+		return clean
 	})
 	return out, n
 }
@@ -157,7 +159,7 @@ func redactSecrets(ctx context.Context, secrets map[string]string, blocks []type
 	var hits int64
 	for i, b := range blocks {
 		if t, ok := b.(types.Text); ok {
-			clean, n := redactText(repl, secrets, t.Text)
+			clean, n := redactText(repl, t.Text)
 			hits += int64(n)
 			if n > 0 {
 				blocks[i] = types.Text{BlockBase: t.BlockBase, Text: clean}
@@ -165,10 +167,19 @@ func redactSecrets(ctx context.Context, secrets map[string]string, blocks []type
 		}
 	}
 	if err != nil {
-		clean, n := redactText(repl, secrets, err.Error())
-		hits += int64(n)
-		if n > 0 {
-			err = errors.New(clean)
+		if unknown, ok := errors.AsType[types.UnknownOutcomeError](err); ok {
+			clean, n := redactText(repl, unknown.Message)
+			hits += int64(n)
+			if n > 0 {
+				unknown.Message = clean
+				err = unknown
+			}
+		} else {
+			clean, n := redactText(repl, err.Error())
+			hits += int64(n)
+			if n > 0 {
+				err = errors.New(clean)
+			}
 		}
 	}
 	if hits == 0 {

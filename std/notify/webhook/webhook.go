@@ -55,24 +55,39 @@ func WithClock(now func() time.Time) Option {
 const sendTimeout = 30 * time.Second
 
 // New builds the notifier over the endpoint registry and the stack's
-// egress client. The client is always copied: the boundary refuses
-// redirects even when the injected client carries its own redirect
-// policy, and a client without a Timeout gets sendTimeout.
+// egress client. A nil client binds a bounded copy of http.DefaultClient.
+// The client is always copied: the boundary refuses redirects even when
+// the injected client carries its own redirect policy, and a client
+// without a Timeout gets sendTimeout.
 func New(endpoint Endpoint, client *http.Client, opts ...Option) *Notifier {
-	n := &Notifier{endpoint: endpoint, client: client, now: time.Now}
+	n := &Notifier{endpoint: endpoint, now: time.Now}
 	for _, opt := range opts {
 		opt(n)
 	}
-	// The signature covers the body, so a redirect would replay it to a
-	// host the tenant registry never resolved; the first response is the
-	// delivery verdict.
-	c := *n.client
+	return n.bind(client)
+}
+
+// BindClient returns a copy of the notifier that posts through client,
+// leaving the receiver untouched so lanes can share one notifier. A nil
+// client binds a bounded copy of http.DefaultClient. The signature covers
+// the body, so a redirect would replay it to a host the tenant registry
+// never resolved; the first response is the delivery verdict.
+func (n *Notifier) BindClient(client *http.Client) types.Notifier {
+	return n.bind(client)
+}
+
+func (n *Notifier) bind(client *http.Client) *Notifier {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if c.Timeout == 0 {
 		c.Timeout = sendTimeout
 	}
-	n.client = &c
-	return n
+	bound := *n
+	bound.client = &c
+	return &bound
 }
 
 // Notify POSTs the notice JSON to the tenant's endpoint, signed over
@@ -89,9 +104,8 @@ func (n *Notifier) Notify(ctx context.Context, notice types.RunNotice) error {
 	if err != nil {
 		return &types.ModelError{Class: types.ClassPermanent, Err: errors.New("notice endpoint is not a valid URL")}
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return &types.ModelError{Class: types.ClassPermanent,
-			Err: fmt.Errorf("notice endpoint scheme %q is not allowed", u.Scheme)}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return types.EgressDenied{URL: endpoint, Reason: "scheme not allowed"}
 	}
 	body, err := json.Marshal(notice)
 	if err != nil {

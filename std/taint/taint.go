@@ -61,20 +61,21 @@ func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Teleme
 		return types.TaintAllow, nil
 	}
 	blocks = afterLastUser(blocks)
-	blocks = truncateWindow(ctx, blocks, cap, tel)
 	var segments []segment
 	for _, b := range blocks {
 		if o := b.BlockOrigin(); o.Kind == types.OriginSystem || o.Kind == types.OriginUser {
 			continue
 		}
-		collectSegments(&segments, b, b.BlockOrigin())
+		collectSegments(&segments, b, types.Origin{})
 	}
+	segments = slices.DeleteFunc(segments, func(s segment) bool {
+		return s.origin.Kind == types.OriginSystem || s.origin.Kind == types.OriginUser
+	})
+	segments = truncateSegments(ctx, segments, cap, tel)
+	idx := newSecretIndex(segments, policy.MinMatch)
 	var taints []types.ArgTaint
 	for path, value := range argStrings(args) {
-		for _, s := range segments {
-			if !secretOccurs(s.text, value, policy.MinMatch) {
-				continue
-			}
+		for _, s := range idx.match(value) {
 			taints = append(taints, types.ArgTaint{Arg: path, Origins: []types.Origin{s.origin}, Match: value})
 		}
 	}
@@ -102,24 +103,6 @@ func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Teleme
 	return action, taints
 }
 
-// secretOccurs reports whether value occurs in text whole or through any
-// MinMatch-byte window, so a secret embedded in a longer argument taints
-// when only a MinMatch-byte fragment of it appears verbatim in the segment.
-func secretOccurs(text, value string, min int) bool {
-	if len(value) < min {
-		return value == text
-	}
-	if strings.Contains(text, value) {
-		return true
-	}
-	for i := 0; i+min <= len(value); i++ {
-		if strings.Contains(text, value[i:i+min]) {
-			return true
-		}
-	}
-	return false
-}
-
 func afterLastUser(blocks []types.Block) []types.Block {
 	start := 0
 	for i, b := range blocks {
@@ -130,23 +113,126 @@ func afterLastUser(blocks []types.Block) []types.Block {
 	return blocks[start:]
 }
 
-func truncateWindow(ctx context.Context, blocks []types.Block, cap int, tel types.Telemetry) []types.Block {
+func truncateSegments(ctx context.Context, segments []segment, cap int, tel types.Telemetry) []segment {
 	total := 0
-	for _, b := range blocks {
-		total += textBytes(b)
+	for _, s := range segments {
+		total += len(s.text)
 	}
 	if total <= cap {
-		return blocks
-	}
-	start := 0
-	for total > cap && start < len(blocks) {
-		total -= textBytes(blocks[start])
-		start++
+		return segments
 	}
 	if tel != nil {
 		tel.Count(ctx, "gohan.taint.window_truncated", 1)
 	}
-	return blocks[start:]
+	start := 0
+	for total > cap && len(segments)-start > 1 {
+		total -= len(segments[start].text)
+		start++
+	}
+	segments = segments[start:]
+	if len(segments) == 1 && len(segments[0].text) > cap {
+		segments[0].text = segments[0].text[len(segments[0].text)-cap:]
+	}
+	return segments
+}
+
+type secretIndex struct {
+	width    int
+	hashes   map[uint64]struct{}
+	segments []segment
+}
+
+const secretHashBase uint64 = 0x100000001b3
+
+func newSecretIndex(segments []segment, width int) secretIndex {
+	idx := secretIndex{width: width, segments: segments}
+	if width < 1 || len(segments) == 0 {
+		return idx
+	}
+	windows := 0
+	for _, s := range segments {
+		if len(s.text) >= width {
+			windows += len(s.text) - width + 1
+		}
+	}
+	if windows == 0 {
+		return idx
+	}
+	idx.hashes = make(map[uint64]struct{}, windows)
+	pow := windowPower(width)
+	for _, s := range segments {
+		if len(s.text) < width {
+			continue
+		}
+		h := windowHash(s.text[:width])
+		idx.hashes[h] = struct{}{}
+		for i := width; i < len(s.text); i++ {
+			h = (h-uint64(s.text[i-width])*pow)*secretHashBase + uint64(s.text[i])
+			idx.hashes[h] = struct{}{}
+		}
+	}
+	return idx
+}
+
+func windowHash(s string) uint64 {
+	var h uint64
+	for i := range len(s) {
+		h = h*secretHashBase + uint64(s[i])
+	}
+	return h
+}
+
+func windowPower(width int) uint64 {
+	p := uint64(1)
+	for i := 1; i < width; i++ {
+		p *= secretHashBase
+	}
+	return p
+}
+
+func (idx secretIndex) match(value string) []segment {
+	if value == "" || len(idx.segments) == 0 || idx.width < 1 {
+		return nil
+	}
+	if len(value) < idx.width {
+		var out []segment
+		for _, s := range idx.segments {
+			if s.text == value {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	if len(idx.hashes) == 0 {
+		return nil
+	}
+	seen := make([]bool, len(idx.segments))
+	var out []segment
+	verify := func(fragment string, h uint64) bool {
+		if _, ok := idx.hashes[h]; !ok {
+			return false
+		}
+		for i, s := range idx.segments {
+			if seen[i] || !strings.Contains(s.text, fragment) {
+				continue
+			}
+			seen[i] = true
+			out = append(out, s)
+		}
+		return len(out) == len(idx.segments)
+	}
+	h := windowHash(value[:idx.width])
+	if verify(value[:idx.width], h) {
+		return out
+	}
+	pow := windowPower(idx.width)
+	for i := idx.width; i < len(value); i++ {
+		h = (h-uint64(value[i-idx.width])*pow)*secretHashBase + uint64(value[i])
+		if verify(value[i-idx.width+1:i+1], h) {
+			return out
+		}
+	}
+	return out
 }
 
 type segment struct {
@@ -155,22 +241,18 @@ type segment struct {
 }
 
 // collectSegments flattens one window block to (text, origin) segments. A
-// nested ToolResult carrying its own origin anchors its subtree to that
-// origin, so a quarantined sub-flow result keeps the child's source
-// provenance; blocks without their own origin inherit the enclosing one.
+// nested block carrying its own origin anchors its subtree to that origin;
+// blocks without one inherit the enclosing origin.
 func collectSegments(out *[]segment, b types.Block, inherited types.Origin) {
 	o := inherited
+	if bo := b.BlockOrigin(); bo != (types.Origin{}) {
+		o = bo
+	}
 	var content []types.Block
 	switch b := b.(type) {
 	case types.ToolResult:
-		if bo := b.BlockOrigin(); bo != (types.Origin{}) {
-			o = bo
-		}
 		content = b.Content
 	case types.Document:
-		if bo := b.BlockOrigin(); bo != (types.Origin{}) {
-			o = bo
-		}
 		content = b.Content
 	case types.Text:
 		*out = append(*out, segment{text: b.Text, origin: o})
@@ -186,22 +268,16 @@ func collectSegments(out *[]segment, b types.Block, inherited types.Origin) {
 	}
 }
 
-func textBytes(b types.Block) int {
-	var segs []segment
-	collectSegments(&segs, b, types.Origin{})
-	n := 0
-	for _, s := range segs {
-		n += len(s.text)
-	}
-	return n
-}
-
 func argStrings(args jsontext.Value) map[string]string {
+	out := make(map[string]string)
+	if len(args) == 0 {
+		return out
+	}
 	var v any
 	if err := json.Unmarshal(args, &v); err != nil {
-		return nil
+		out["args"] = string(args)
+		return out
 	}
-	out := make(map[string]string)
 	walkArgs("", v, out)
 	return out
 }

@@ -9,19 +9,22 @@ import (
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/outputs"
 )
 
 // persistWorkspace keeps its files in a map the snapshot backend stores by
 // ref, so a closed workspace's snapshot still restores on a later Open.
 type persistWorkspace struct {
-	mu       sync.Mutex
-	files    map[string]string
-	snapshot types.WorkspaceRef
-	exec     types.ExecResult
-	execErr  error
-	putErr   error
-	listable bool
-	closes   int
+	mu               sync.Mutex
+	files            map[string]string
+	snapshot         types.WorkspaceRef
+	exec             types.ExecResult
+	execErr          error
+	putErr           error
+	listable         bool
+	closes           int
+	closeCtxErr      error
+	closeHasDeadline bool
 }
 
 func (w *persistWorkspace) Exec(_ context.Context, _ types.ExecRequest) (types.ExecResult, error) {
@@ -58,8 +61,10 @@ func (w *persistWorkspace) Snapshot(_ context.Context) (types.WorkspaceRef, erro
 	return w.snapshot, nil
 }
 
-func (w *persistWorkspace) Close(_ context.Context) error {
+func (w *persistWorkspace) Close(ctx context.Context) error {
 	w.closes++
+	w.closeCtxErr = ctx.Err()
+	_, w.closeHasDeadline = ctx.Deadline()
 	return nil
 }
 
@@ -297,6 +302,8 @@ func TestPerSessionPublishErrorSanitized(t *testing.T) {
 		}
 		ctx, _ := driveCtx(h, ownerA(1))
 		ctx = types.WithSecrets(ctx, resolver)
+		tel := newCountTelemetry()
+		ctx = types.WithTelemetry(ctx, tel)
 		tool := sandboxTool(t, ts, "write_file")
 		raw, rawErr := tool.Call(ctx, args(t, writeFileArgs{Path: "a.txt", Content: "hi"}))
 		callUnknown, callErr := types.UnknownOutcomeError{}, rawErr
@@ -307,5 +314,79 @@ func TestPerSessionPublishErrorSanitized(t *testing.T) {
 		if strings.Contains(callUnknown.Message, "s3cret-value") {
 			t.Fatalf("recorded message carries the raw secret: %s", callUnknown.Message)
 		}
+		if !strings.Contains(callUnknown.Message, secretToken("s3cret-value")) {
+			t.Errorf("recorded message = %q, want the redaction marker", callUnknown.Message)
+		}
+		if got := tel.counts["gohan.sandbox.secret_leak"]; got != 1 {
+			t.Errorf("gohan.sandbox.secret_leak = %d, want 1", got)
+		}
 	})
+}
+
+func TestPerSessionPublishErrorRedactsBlocks(t *testing.T) {
+	psb := newPersistSandbox()
+	meta := newMetaFake(ownerA(1))
+	meta.setErr = errors.New("adapter refused: leaked s3cret-value")
+	policy := types.SandboxPolicy{
+		Lifecycle: types.PerSession,
+		Secrets:   []types.SecretRef{{Name: "TOKEN", Env: "TOKEN"}},
+	}
+	h, err := NewHandles(psb, policy, meta)
+	if err != nil {
+		t.Fatalf("NewHandles: %v", err)
+	}
+	tel := newCountTelemetry()
+	ctx, _ := driveCtx(h, ownerA(1))
+	ctx = types.WithSecrets(ctx, testResolver{})
+	ctx = types.WithTelemetry(ctx, tel)
+	blocks, err := perSession(ctx, policy, true, func(context.Context, types.Workspace, outputs.SanitizeFunc) ([]types.Block, error) {
+		return []types.Block{types.Text{Text: "output carries s3cret-value"}}, nil
+	})
+	var unknown types.UnknownOutcomeError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("err = %v, want UnknownOutcomeError", err)
+	}
+	if strings.Contains(unknown.Message, "s3cret-value") || !strings.Contains(unknown.Message, secretToken("s3cret-value")) {
+		t.Errorf("recorded message = %q, want only the redaction marker", unknown.Message)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1", len(blocks))
+	}
+	text := blocks[0].(types.Text).Text
+	if strings.Contains(text, "s3cret-value") || !strings.Contains(text, secretToken("s3cret-value")) {
+		t.Errorf("block text = %q, want only the redaction marker", text)
+	}
+	if got := tel.counts["gohan.sandbox.secret_leak"]; got != 2 {
+		t.Errorf("gohan.sandbox.secret_leak = %d, want 2", got)
+	}
+}
+
+func TestPerSessionCloseUnderCanceledContext(t *testing.T) {
+	psb := newPersistSandbox()
+	var ws *persistWorkspace
+	psb.custom = func(w *persistWorkspace) { ws = w }
+	meta := newMetaFake(ownerA(1))
+	ts, h := newPerSessionSet(t, psb, meta)
+	ctx, _ := driveCtx(h, ownerA(1))
+	runTool(t, ts, "write_file", ctx, writeFileArgs{Path: "a.txt", Content: "hi"})
+	if ws == nil {
+		t.Fatal("workspace was not opened")
+	}
+	if ws.closes != 0 {
+		t.Fatalf("closes = %d before release, want 0: the call keeps the handle open", ws.closes)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := h.Release(canceled, "sess-1", ownerA(1)); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if ws.closes != 1 {
+		t.Fatalf("closes = %d, want exactly 1", ws.closes)
+	}
+	if ws.closeCtxErr != nil {
+		t.Fatalf("Close context error = %v, want a live detached context", ws.closeCtxErr)
+	}
+	if !ws.closeHasDeadline {
+		t.Fatal("Close context has no deadline, want the close timeout")
+	}
 }

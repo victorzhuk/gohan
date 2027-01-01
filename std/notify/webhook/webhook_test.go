@@ -148,12 +148,58 @@ func TestNewBoundsClient(t *testing.T) {
 	}
 }
 
+func TestNewAcceptsNilClient(t *testing.T) {
+	reg := func(string) (string, string, bool) { return "http://127.0.0.1/hook", "s", true }
+	n := New(reg, nil)
+	if n.client == nil {
+		t.Fatal("New() with a nil client left the notifier without a client")
+	}
+	if n.client == http.DefaultClient {
+		t.Fatal("New() with a nil client did not copy the default client")
+	}
+	if n.client.Timeout != sendTimeout {
+		t.Fatalf("Timeout = %v, want the %v backstop", n.client.Timeout, sendTimeout)
+	}
+	if err := n.client.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("CheckRedirect() error = %v, want http.ErrUseLastResponse", err)
+	}
+	if http.DefaultClient.CheckRedirect != nil || http.DefaultClient.Timeout != 0 {
+		t.Fatal("New() mutated http.DefaultClient")
+	}
+	shared := New(reg, &http.Client{Timeout: time.Minute})
+	bound, ok := shared.BindClient(nil).(*Notifier)
+	if !ok || bound == nil {
+		t.Fatal("BindClient(nil) did not return a notifier")
+	}
+	if bound == shared {
+		t.Fatal("BindClient(nil) returned the shared notifier instead of a copy")
+	}
+	if bound.client == nil || bound.client == http.DefaultClient {
+		t.Fatal("BindClient(nil) did not bind a copy of the default client")
+	}
+	if bound.client.Timeout != sendTimeout {
+		t.Fatalf("BindClient(nil) Timeout = %v, want the %v backstop", bound.client.Timeout, sendTimeout)
+	}
+	if err := bound.client.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("BindClient(nil) CheckRedirect() error = %v, want http.ErrUseLastResponse", err)
+	}
+	if shared.client == bound.client || shared.client.Timeout != time.Minute {
+		t.Fatal("BindClient(nil) mutated the original notifier")
+	}
+}
+
 func TestNotifyRefusesNonHTTPScheme(t *testing.T) {
 	n := New(func(string) (string, string, bool) { return "ftp://example.test/hook", "s", true }, &http.Client{})
 	err := n.Notify(context.Background(), types.RunNotice{ID: "nt", Tenant: "acme"})
-	var merr *types.ModelError
-	if !errors.As(err, &merr) || merr.Class != types.ClassPermanent {
-		t.Fatalf("err = %v, want a permanent model error", err)
+	var denied types.EgressDenied
+	if !errors.As(err, &denied) {
+		t.Fatalf("err = %v, want types.EgressDenied", err)
+	}
+	if denied.URL != "ftp://example.test/hook" {
+		t.Fatalf("denied.URL = %q, want the endpoint", denied.URL)
+	}
+	if denied.Reason == "" {
+		t.Fatal("denied.Reason is empty")
 	}
 }
 

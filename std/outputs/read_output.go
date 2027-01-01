@@ -77,18 +77,31 @@ func (t *readOutputTool) Call(ctx context.Context, raw json.RawMessage) (types.T
 		}
 	}
 	full := content.String()
-	start, end := 0, len(full)
+	maxOut := t.spec.MaxOutput
+	if maxOut <= 0 {
+		maxOut = DefaultMaxOutput
+	}
+	start, end := int64(0), int64(len(full))
 	if args.Range != nil {
-		start = int(min(args.Range.Offset, int64(end)))
+		start = args.Range.Offset
 		if start < 0 {
 			start = 0
 		}
+		if start > end {
+			start = end
+		}
 		if args.Range.Limit > 0 {
-			end = int(min(int64(start)+args.Range.Limit, int64(end)))
+			end = start + min(args.Range.Limit, end-start)
 		}
 	}
+	if end-start > int64(maxOut) {
+		end = start + int64(maxOut)
+	}
+	pageStart := alignPageStart(full, int(start), int(end))
+	cut := pageCut(full[pageStart:], int(end)-pageStart)
+	page := full[pageStart : pageStart+cut]
 	return types.ToolResult{
-		Content: []types.Block{types.Text{Text: full[start:end]}},
+		Content: []types.Block{types.Text{Text: page}},
 		Outcome: types.Succeeded,
 	}, nil
 }

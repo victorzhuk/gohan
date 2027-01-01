@@ -652,3 +652,50 @@ func TestEgressProxyLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestEgressRedirectChainDeadline(t *testing.T) {
+	resetNetworkFuncs(t)
+	hold := make(chan struct{})
+	var holdOnce sync.Once
+	release := func() { holdOnce.Do(func() { close(hold) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			time.Sleep(360 * time.Millisecond)
+			http.Redirect(w, r, "/next", http.StatusFound)
+		case "/next":
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "abc")
+			w.(http.Flusher).Flush()
+			time.Sleep(180 * time.Millisecond)
+			<-hold
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(func() {
+		release()
+		server.Close()
+	})
+	host, port := splitServer(server)
+	resolveHost = loopbackResolve("127.0.0.1")
+	dialAddress = redirectDial(nil)
+	client := Client(localPolicy(host, port, 600*time.Millisecond))
+	start := time.Now()
+	resp, err := client.Get(server.URL + "/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !errors.Is(readErr, context.DeadlineExceeded) {
+		t.Fatalf("redirect chain read error = %v, want deadline exceeded", readErr)
+	}
+	if string(got) != "abc" {
+		t.Fatalf("redirect chain read bytes = %q, want %q", got, "abc")
+	}
+	if elapsed := time.Since(start); elapsed >= 800*time.Millisecond {
+		t.Fatalf("redirect chain deadline elapsed %v, want under 800ms for a 600ms policy timeout", elapsed)
+	}
+}

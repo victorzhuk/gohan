@@ -8,6 +8,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	core "github.com/victorzhuk/gohan/core"
 	"github.com/victorzhuk/gohan/core/types"
@@ -68,7 +69,9 @@ type searchTool struct {
 
 // Domains returns the domain allow-list and deny-list the adapter
 // declares to the provider.
-func (t *searchTool) Domains() (allow, deny []string) { return t.allow, t.deny }
+func (t *searchTool) Domains() (allow, deny []string) {
+	return slices.Clone(t.allow), slices.Clone(t.deny)
+}
 
 // WebSearch registers the provider-run web search tool: ReadOnly,
 // Untrusted, exfiltration-capable, with its own policy raising MaxEffect
@@ -120,7 +123,9 @@ type mcpTool struct {
 
 // Allowed returns the hosted MCP server URL and the allowed tool names
 // the adapter declares to the provider.
-func (t *mcpTool) Allowed() (url string, allowed []string) { return t.url, t.allowed }
+func (t *mcpTool) Allowed() (url string, allowed []string) {
+	return t.url, slices.Clone(t.allowed)
+}
 
 // HostedMCP registers a hosted MCP server tool: SideEffect, Untrusted,
 // exfiltration-capable, with its own policy raising MaxEffect to

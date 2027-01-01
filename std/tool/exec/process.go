@@ -75,21 +75,30 @@ func runProcess(ctx context.Context, cfg runConfig) processResult {
 		Stdout: stdout.truncatedOutput(),
 		Stderr: stderr.truncatedOutput(),
 	}
-	switch {
-	case ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
-		res.TimedOut = true
-	case ctx.Err() != nil:
-		res.Err = ctx.Err()
-	case waitErr == nil:
-	default:
-		if e, ok := errors.AsType[*osexec.ExitError](waitErr); ok {
-			res.ExitErr = e
-			res.ExitCode = e.ExitCode()
-		} else {
-			res.Err = fmt.Errorf("wait: %w", waitErr)
-		}
-	}
+	applyWaitResult(&res, ctx, waitErr)
 	return res
+}
+
+// applyWaitResult records the outcome of cmd.Wait. A clean exit wins over a
+// concurrent context expiry because the command already finished.
+func applyWaitResult(res *processResult, ctx context.Context, waitErr error) {
+	if waitErr == nil {
+		return
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		res.TimedOut = true
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		res.Err = err
+		return
+	}
+	if e, ok := errors.AsType[*osexec.ExitError](waitErr); ok {
+		res.ExitErr = e
+		res.ExitCode = e.ExitCode()
+		return
+	}
+	res.Err = fmt.Errorf("wait: %w", waitErr)
 }
 
 // limitedBuffer caps what it keeps at cap bytes and drops the rest, so a

@@ -19,7 +19,7 @@ func NewRedactionGuard(redactor types.Redactor, policy types.RedactionPolicy) *R
 func (g *RedactionGuard) Name() string { return "redaction" }
 
 func (g *RedactionGuard) Decide(ctx context.Context, in guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
-	if g.redactor == nil || len(g.policy.Detectors) == 0 {
+	if g.redactor == nil {
 		return types.Decision[guards.GuardVerdict]{Value: guards.GuardVerdict{Action: guards.Pass}, Confidence: 1}, nil
 	}
 	// The guard discards the returned map, so identity only feeds token

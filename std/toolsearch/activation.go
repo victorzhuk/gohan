@@ -35,25 +35,48 @@ func Activate(active []string, discovered ...string) []string {
 	return out
 }
 
-// Save records the activation in the checkpoint's Data payload.
+// Save records the activation in the checkpoint's Data payload, preserving
+// any other JSON fields the checkpoint already carries.
 func Save(cp *stores.Checkpoint, active []string) error {
-	data, err := json.Marshal(Activation{Active: active})
+	data := map[string]json.RawMessage{}
+	if len(cp.Data) > 0 {
+		if err := json.Unmarshal(cp.Data, &data); err != nil {
+			return fmt.Errorf("decode checkpoint data: %w", err)
+		}
+		if data == nil {
+			data = map[string]json.RawMessage{}
+		}
+	}
+	raw, err := json.Marshal(active)
 	if err != nil {
 		return fmt.Errorf("encode activation: %w", err)
 	}
-	cp.Data = data
+	data["active"] = raw
+	merged, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("encode checkpoint data: %w", err)
+	}
+	cp.Data = merged
 	return nil
 }
 
 // Load reads the activation back from a checkpoint. The boolean is false
-// when the checkpoint carries no activation, which is a run that never
+// when the checkpoint carries no active key, which is a run that never
 // discovered a deferred tool.
 func Load(cp stores.Checkpoint) (Activation, bool, error) {
 	if len(cp.Data) == 0 {
 		return Activation{}, false, nil
 	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(cp.Data, &data); err != nil {
+		return Activation{}, false, fmt.Errorf("decode activation: %w", err)
+	}
+	raw, ok := data["active"]
+	if !ok {
+		return Activation{}, false, nil
+	}
 	var a Activation
-	if err := json.Unmarshal(cp.Data, &a); err != nil {
+	if err := json.Unmarshal(raw, &a.Active); err != nil {
 		return Activation{}, false, fmt.Errorf("decode activation: %w", err)
 	}
 	return a, true, nil

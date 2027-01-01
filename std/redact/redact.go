@@ -89,36 +89,154 @@ func (r *Redactor) Redact(ctx context.Context, blocks []types.Block, policy type
 	if err := ValidateRules(); err != nil {
 		return nil, types.RedactionMap{}, err
 	}
-	detectors := policy.Detectors
-	if len(detectors) == 0 {
-		detectors = []types.Detector{defaultDetector{}}
-	}
+	leaves := flattenTextLeaves(blocks)
 	var spans []types.Span
-	for _, detector := range detectors {
-		detected, err := detector.Detect(ctx, blocks)
+	if len(policy.Detectors) == 0 {
+		detected, err := defaultDetector{}.Detect(ctx, leaves)
 		if err != nil {
 			return nil, types.RedactionMap{}, fmt.Errorf("detect entities: %w", err)
 		}
 		spans = append(spans, detected...)
+	} else {
+		for _, detector := range policy.Detectors {
+			detected, err := detector.Detect(ctx, blocks)
+			if err != nil {
+				return nil, types.RedactionMap{}, fmt.Errorf("detect entities: %w", err)
+			}
+			translated, err := translateSpans(detected, blocks)
+			if err != nil {
+				return nil, types.RedactionMap{}, err
+			}
+			spans = append(spans, translated...)
+		}
 	}
-	edits, err := mergeSpans(spans, blocks)
+	edits, err := mergeSpans(spans, leaves)
 	if err != nil {
 		return nil, types.RedactionMap{}, err
 	}
 	entries := make(map[string]types.Entity)
-	out := append([]types.Block(nil), blocks...)
+	out := append([]types.Block(nil), leaves...)
 	for block, merged := range edits {
-		original, ok := blocks[block].(types.Text)
-		if !ok {
-			return nil, types.RedactionMap{}, errors.New("redaction span is outside text block")
-		}
-		redacted, err := redactBlock(original, merged, policy, key, info.SessionID, entries)
+		redacted, err := redactBlock(out[block], merged, policy, key, info.SessionID, entries)
 		if err != nil {
 			return nil, types.RedactionMap{}, err
 		}
 		out[block] = redacted
 	}
-	return out, types.RedactionMap{Tenant: tenant, Session: info.SessionID, Entries: entries}, nil
+	return applyTextLeaves(blocks, out), types.RedactionMap{Tenant: tenant, Session: info.SessionID, Entries: entries}, nil
+}
+
+func blockText(block types.Block) (string, bool) {
+	switch block := block.(type) {
+	case types.Text:
+		return block.Text, true
+	case types.Reasoning:
+		return block.Text, true
+	}
+	return "", false
+}
+
+func withBlockText(block types.Block, text string) types.Block {
+	switch block := block.(type) {
+	case types.Text:
+		block.Text = text
+		return block
+	case types.Reasoning:
+		block.Text = text
+		return block
+	}
+	return block
+}
+
+func flattenTextLeaves(blocks []types.Block) []types.Block {
+	leaves := make([]types.Block, 0, len(blocks))
+	for _, block := range blocks {
+		switch block := block.(type) {
+		case types.Text, types.Reasoning:
+			leaves = append(leaves, block)
+		case types.Document:
+			leaves = append(leaves, flattenTextLeaves(block.Content)...)
+		case types.ToolResult:
+			leaves = append(leaves, flattenTextLeaves(block.Content)...)
+		}
+	}
+	return leaves
+}
+
+func applyTextLeaves(blocks, leaves []types.Block) []types.Block {
+	out := append([]types.Block(nil), blocks...)
+	index := 0
+	var apply func([]types.Block)
+	apply = func(list []types.Block) {
+		for i, block := range list {
+			switch block := block.(type) {
+			case types.Text, types.Reasoning:
+				list[i] = leaves[index]
+				index++
+			case types.Document:
+				content := append([]types.Block(nil), block.Content...)
+				apply(content)
+				block.Content = content
+				list[i] = block
+			case types.ToolResult:
+				content := append([]types.Block(nil), block.Content...)
+				apply(content)
+				block.Content = content
+				list[i] = block
+			}
+		}
+	}
+	apply(out)
+	return out
+}
+
+// translateSpans validates custom detector spans against the original blocks
+// and maps each text block index to its flattened leaf index.
+func translateSpans(spans []types.Span, blocks []types.Block) ([]types.Span, error) {
+	leafIndex := make(map[int]int, len(blocks))
+	next := 0
+	for i, block := range blocks {
+		switch block := block.(type) {
+		case types.Text, types.Reasoning:
+			leafIndex[i] = next
+			next++
+		case types.Document:
+			next += textLeafCount(block.Content)
+		case types.ToolResult:
+			next += textLeafCount(block.Content)
+		}
+	}
+	translated := make([]types.Span, 0, len(spans))
+	for _, span := range spans {
+		if span.Block < 0 || span.Block >= len(blocks) || span.Start < 0 || span.End <= span.Start {
+			return nil, errors.New("invalid redaction span")
+		}
+		original, ok := blockText(blocks[span.Block])
+		if !ok || span.End > len(original) {
+			return nil, errors.New("redaction span is outside text block")
+		}
+		leaf, ok := leafIndex[span.Block]
+		if !ok {
+			return nil, errors.New("redaction span is outside text block")
+		}
+		translated = append(translated, types.Span{Block: leaf, Start: span.Start, End: span.End, Kind: span.Kind})
+	}
+	return translated, nil
+}
+
+func textLeafCount(blocks []types.Block) int {
+	count := 0
+	for _, block := range blocks {
+		switch block := block.(type) {
+		case types.Text, types.Reasoning:
+			count++
+		case types.Document:
+			count += textLeafCount(block.Content)
+		case types.ToolResult:
+			count += textLeafCount(block.Content)
+		}
+	}
+	return count
 }
 
 // blockSpan is one union redaction over a block's original coordinates; the
@@ -149,8 +267,8 @@ func mergeSpans(spans []types.Span, blocks []types.Block) (map[int][]blockSpan, 
 		if span.Block < 0 || span.Block >= len(blocks) || span.Start < 0 || span.End <= span.Start {
 			return nil, errors.New("invalid redaction span")
 		}
-		original, ok := blocks[span.Block].(types.Text)
-		if !ok || span.End > len(original.Text) {
+		original, ok := blockText(blocks[span.Block])
+		if !ok || span.End > len(original) {
 			return nil, errors.New("redaction span is outside text block")
 		}
 		if cur != nil && cur.start <= span.Start && span.Block == cur.contributors[0].Block && span.Start < cur.end {
@@ -170,61 +288,84 @@ func mergeSpans(spans []types.Span, blocks []types.Block) (map[int][]blockSpan, 
 	return edits, nil
 }
 
-func redactBlock(original types.Text, merged []blockSpan, policy types.RedactionPolicy, key []byte, session string, entries map[string]types.Entity) (types.Text, error) {
+func redactBlock(original types.Block, merged []blockSpan, policy types.RedactionPolicy, key []byte, session string, entries map[string]types.Entity) (types.Block, error) {
+	text, ok := blockText(original)
+	if !ok {
+		return nil, errors.New("redaction span is outside text block")
+	}
 	var b strings.Builder
 	pos := 0
 	for _, m := range merged {
-		b.WriteString(original.Text[pos:m.start])
-		token, preserved, err := unionToken(original.Text, m, policy, key, session, entries)
+		b.WriteString(text[pos:m.start])
+		token, preserved, err := unionToken(text, m, policy, key, session, entries)
 		if err != nil {
-			return types.Text{}, err
+			return nil, err
 		}
 		if preserved {
-			b.WriteString(original.Text[m.start:m.end])
+			b.WriteString(text[m.start:m.end])
 		} else {
 			b.WriteString(token)
 		}
 		pos = m.end
 	}
-	b.WriteString(original.Text[pos:])
-	return types.Text{BlockBase: original.BlockBase, Text: b.String()}, nil
+	b.WriteString(text[pos:])
+	return withBlockText(original, b.String()), nil
 }
 
-// unionToken folds the contributors into one replacement token: the first
-// non-preserved entity's token. A union whose every entity is preserved
-// stays plaintext and maps nothing. A redacted union maps every
-// contributor, so rehydration accounts for each covered value; equal tokens
+// unionToken folds the contributors into one union token computed from the
+// union bytes, keeping every contributor entry in the map. A union whose
+// every entity is preserved stays plaintext and maps nothing; equal tokens
 // with different canonical values still collide.
 func unionToken(original string, m blockSpan, policy types.RedactionPolicy, key []byte, session string, entries map[string]types.Entity) (string, bool, error) {
-	local := make(map[string]string, len(m.contributors))
-	var token string
+	type pendingEntry struct {
+		token string
+		kind  types.EntityKind
+		value string
+	}
+	local := make(map[string]string, len(m.contributors)+1)
+	pending := make([]pendingEntry, 0, len(m.contributors))
+	check := func(token string, kind types.EntityKind, value string) error {
+		canonicalValue := canonical(kind, value)
+		if prior, exists := local[token]; exists && prior != canonicalValue {
+			return ErrTokenCollision
+		}
+		local[token] = canonicalValue
+		if old, exists := entries[token]; exists && (old.Kind != kind || canonical(old.Kind, old.Value) != canonicalValue) {
+			return ErrTokenCollision
+		}
+		return nil
+	}
+	var unionKind types.EntityKind
+	hasUnion := false
 	for _, span := range m.contributors {
 		value := original[span.Start:span.End]
-		canonicalValue := canonical(span.Kind, value)
-		cur := tokenFor(key, session, span.Kind, canonicalValue)
-		if prior, exists := local[cur]; exists && prior != canonicalValue {
-			return "", false, ErrTokenCollision
+		token := tokenFor(key, session, span.Kind, canonical(span.Kind, value))
+		if err := check(token, span.Kind, value); err != nil {
+			return "", false, err
 		}
-		local[cur] = canonicalValue
-		if old, exists := entries[cur]; exists && (old.Kind != span.Kind || canonical(old.Kind, old.Value) != canonicalValue) {
-			return "", false, ErrTokenCollision
-		}
-		if token == "" && !containsKind(policy.Preserve, span.Kind) {
-			token = cur
+		pending = append(pending, pendingEntry{token: token, kind: span.Kind, value: value})
+		if !hasUnion && !containsKind(policy.Preserve, span.Kind) {
+			unionKind = span.Kind
+			hasUnion = true
 		}
 	}
-	if token == "" {
+	if !hasUnion {
 		return "", true, nil
 	}
-	for _, span := range m.contributors {
-		value := original[span.Start:span.End]
-		canonicalValue := canonical(span.Kind, value)
-		cur := tokenFor(key, session, span.Kind, canonicalValue)
-		if _, exists := entries[cur]; !exists {
-			entries[cur] = types.Entity{Kind: span.Kind, Value: value}
+	unionValue := original[m.start:m.end]
+	unionKey := tokenFor(key, session, unionKind, canonical(unionKind, unionValue))
+	if err := check(unionKey, unionKind, unionValue); err != nil {
+		return "", false, err
+	}
+	if _, exists := entries[unionKey]; !exists {
+		entries[unionKey] = types.Entity{Kind: unionKind, Value: unionValue}
+	}
+	for _, entry := range pending {
+		if _, exists := entries[entry.token]; !exists {
+			entries[entry.token] = types.Entity{Kind: entry.kind, Value: entry.value}
 		}
 	}
-	return token, false, nil
+	return unionKey, false, nil
 }
 
 func (r *Redactor) Rehydrate(ctx context.Context, blocks []types.Block, m types.RedactionMap) ([]types.Block, error) {
@@ -236,18 +377,34 @@ func (r *Redactor) Rehydrate(ctx context.Context, blocks []types.Block, m types.
 	if !ok || tenant == "" || info.SessionID == "" || m.Tenant != tenant || m.Session != info.SessionID {
 		return nil, ErrMissingIdentity
 	}
-	out := append([]types.Block(nil), blocks...)
-	for i, block := range out {
-		text, ok := block.(types.Text)
+	replacer := entryReplacer(m.Entries)
+	leaves := flattenTextLeaves(blocks)
+	for i, leaf := range leaves {
+		text, ok := blockText(leaf)
 		if !ok {
 			continue
 		}
-		for token, entity := range m.Entries {
-			text.Text = strings.ReplaceAll(text.Text, token, entity.Value)
-		}
-		out[i] = text
+		leaves[i] = withBlockText(leaf, replacer.Replace(text))
 	}
-	return out, nil
+	return applyTextLeaves(blocks, leaves), nil
+}
+
+func entryReplacer(entries map[string]types.Entity) *strings.Replacer {
+	tokens := make([]string, 0, len(entries))
+	for token := range entries {
+		tokens = append(tokens, token)
+	}
+	sort.Slice(tokens, func(i, j int) bool {
+		if len(tokens[i]) != len(tokens[j]) {
+			return len(tokens[i]) > len(tokens[j])
+		}
+		return tokens[i] < tokens[j]
+	})
+	pairs := make([]string, 0, len(tokens)*2)
+	for _, token := range tokens {
+		pairs = append(pairs, token, entries[token].Value)
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 func tokenFor(key []byte, session string, kind types.EntityKind, value string) string {
@@ -284,18 +441,18 @@ func (defaultDetector) Detect(ctx context.Context, blocks []types.Block) ([]type
 		return nil, err
 	}
 	var spans []types.Span
-	for index, block := range blocks {
-		text, ok := block.(types.Text)
+	for index, block := range flattenTextLeaves(blocks) {
+		text, ok := blockText(block)
 		if !ok {
 			continue
 		}
 		for _, rule := range defaultRules {
-			for _, loc := range rule.pattern.FindAllStringIndex(text.Text, -1) {
-				value := text.Text[loc[0]:loc[1]]
+			for _, loc := range rule.pattern.FindAllStringIndex(text, -1) {
+				value := text[loc[0]:loc[1]]
 				if !validCandidate(rule.kind, value) {
 					continue
 				}
-				if allDigits(value) && hexRunLength(text.Text, loc[0], loc[1]) >= minIdentityHexRun {
+				if allDigits(value) && hexRunLength(text, loc[0], loc[1]) >= minIdentityHexRun {
 					continue
 				}
 				spans = append(spans, types.Span{Block: index, Start: loc[0], End: loc[1], Kind: rule.kind})

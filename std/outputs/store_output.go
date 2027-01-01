@@ -3,6 +3,7 @@ package outputs
 import (
 	"context"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -80,7 +81,9 @@ func StoreOutput(ctx context.Context, s OutputStoreParams) ([]types.Block, strin
 	if len(data) <= max {
 		return []types.Block{types.Text{Text: string(data)}}, ref, nil
 	}
-	dropped := len(data) - max
+	cut := pageCut(data, max)
+	excerpt := string(data[:cut])
+	dropped := len(data) - cut
 	var marker string
 	if ref != "" {
 		marker = fmt.Sprintf("\n[%s truncated at %d bytes, %d bytes dropped; full output ref: %s]",
@@ -89,5 +92,103 @@ func StoreOutput(ctx context.Context, s OutputStoreParams) ([]types.Block, strin
 		marker = fmt.Sprintf("\n[%s truncated at %d bytes, %d bytes dropped; no output store configured]",
 			s.Stream, max, dropped)
 	}
-	return []types.Block{types.Text{Text: string(data[:max]) + marker}}, ref, nil
+	return []types.Block{types.Text{Text: excerpt + marker}}, ref, nil
+}
+
+const secretMarkerPrefix = "<gohan:secret:"
+
+// pageSource lets the page helpers index original bytes or a string without
+// copying it.
+type pageSource interface {
+	~string | ~[]byte
+}
+
+// pageCut returns the largest prefix length up to max that ends on a rune
+// boundary and outside a secret marker, so a caller cannot see a partial
+// pseudonym.
+func pageCut[S pageSource](data S, max int) int {
+	if max <= 0 {
+		return 0
+	}
+	if len(data) <= max {
+		return len(data)
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	if i := lastIndexByte(data[:cut], '<'); i >= 0 && hasPrefixBytes(data[i:], secretMarkerPrefix) {
+		end := indexByte(data[i:], '>')
+		if end < 0 || i+end >= cut {
+			cut = i
+		}
+	}
+	return cut
+}
+
+// alignPageStart advances start within data[:end] to the next rune boundary
+// and past any secret marker token that start would otherwise split.
+func alignPageStart[S pageSource](data S, start, end int) int {
+	for start < end && !utf8.RuneStart(data[start]) {
+		start++
+	}
+	if start >= end {
+		return end
+	}
+	i := secretMarkerStart(data, start)
+	if i < 0 {
+		return start
+	}
+	endOfToken := indexByte(data[i:], '>')
+	if endOfToken < 0 || i+endOfToken >= end {
+		return end
+	}
+	if i+endOfToken < start {
+		return start
+	}
+	return i + endOfToken + 1
+}
+
+func secretMarkerStart[S pageSource](data S, before int) int {
+	for i := before - 1; i >= 0; i-- {
+		switch data[i] {
+		case '>':
+			return -1
+		case '<':
+			if hasPrefixBytes(data[i:], secretMarkerPrefix) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func hasPrefixBytes[S pageSource](data S, prefix string) bool {
+	if len(data) < len(prefix) {
+		return false
+	}
+	for i := range len(prefix) {
+		if data[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lastIndexByte[S pageSource](data S, b byte) int {
+	for i := len(data) - 1; i >= 0; i-- {
+		if data[i] == b {
+			return i
+		}
+	}
+	return -1
+}
+
+func indexByte[S pageSource](data S, b byte) int {
+	for i := range len(data) {
+		if data[i] == b {
+			return i
+		}
+	}
+	return -1
 }

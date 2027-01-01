@@ -266,3 +266,47 @@ func TestStoreOutputDefaultCap(t *testing.T) {
 		t.Fatalf("zero Max did not resolve to DefaultMaxOutput: %q", blocks[0].(types.Text).Text[:80])
 	}
 }
+
+func TestStoreOutputPageUTF8Boundary(t *testing.T) {
+	blocks, ref, err := StoreOutput(context.Background(), OutputStoreParams{
+		Max: 4, Stream: "stdout", Data: []byte("aaaé"),
+	})
+	if err != nil {
+		t.Fatalf("StoreOutput: %v", err)
+	}
+	if ref != "" {
+		t.Fatalf("no-store ref = %q, want empty", ref)
+	}
+	want := "aaa\n[stdout truncated at 4 bytes, 2 bytes dropped; no output store configured]"
+	if got := blocks[0].(types.Text).Text; got != want {
+		t.Fatalf("UTF-8 head = %q, want %q", got, want)
+	}
+}
+
+func TestStoreOutputPageSecretMarker(t *testing.T) {
+	store := stores.NewMemoryOutputs()
+	const marker = "<gohan:secret:"
+	token := marker + strings.Repeat("a", 24) + ">"
+	prefix := "prefix-"
+	data := []byte(prefix + token + " tail")
+	max := len(prefix) + len(marker) + 4
+
+	blocks, ref, err := StoreOutput(context.Background(), OutputStoreParams{
+		Store: store, Run: storeRunInfo(), Tool: "sh", Max: max, Stream: "stdout", Data: data,
+	})
+	if err != nil {
+		t.Fatalf("StoreOutput: %v", err)
+	}
+	if ref == "" {
+		t.Fatal("marker output produced no ref")
+	}
+	want := prefix + fmt.Sprintf(
+		"\n[stdout truncated at %d bytes, %d bytes dropped; full output ref: %s]",
+		max, len(data)-len(prefix), ref)
+	if got := blocks[0].(types.Text).Text; got != want {
+		t.Fatalf("marker head = %q, want %q", got, want)
+	}
+	if stored := storedText(t, store, ref); stored != string(data) {
+		t.Fatalf("stored document = %q, want the whole output", stored)
+	}
+}

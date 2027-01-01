@@ -8,10 +8,10 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-// validateMemoryValue checks value against a strict-compatible schema: type,
+// ValidateMemoryValue checks value against a strict-compatible schema: type,
 // enum, required, properties, additionalProperties false and array items.
 // Every failure wraps types.ErrMemoryWriteInvalid.
-func validateMemoryValue(schema json.RawMessage, value json.RawMessage) error {
+func ValidateMemoryValue(schema json.RawMessage, value json.RawMessage) error {
 	var decoded any
 	if err := json.Unmarshal(value, &decoded); err != nil {
 		return fmt.Errorf("decode memory value: %w", types.ErrMemoryWriteInvalid)

@@ -282,6 +282,87 @@ func TestFilesystemSource(t *testing.T) {
 		}
 	})
 
+	t.Run("crlf-frontmatter", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		skillDir := filepath.Join(dir, "crlf")
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir crlf: %v", err)
+		}
+		content := "---\r\nname: crlf\r\ndescription: CRLF manifest\r\nrequired_tools: [tool_a]\r\n---\r\nBody line.\r\n"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write SKILL.md: %v", err)
+		}
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+		skill, err := src.Load(ctx, "crlf")
+		if err != nil {
+			t.Fatalf("Load with CRLF frontmatter: %v", err)
+		}
+		if skill.Name != "crlf" || skill.Description != "CRLF manifest" {
+			t.Fatalf("loaded meta = name %q description %q, want crlf / CRLF manifest", skill.Name, skill.Description)
+		}
+		if !reflect.DeepEqual(skill.RequiredTools, []string{"tool_a"}) {
+			t.Fatalf("required tools = %#v, want [tool_a]", skill.RequiredTools)
+		}
+		if !strings.Contains(skill.Body, "Body line.") {
+			t.Fatalf("body = %q, want the body line", skill.Body)
+		}
+		metas, err := src.List(ctx)
+		if err != nil {
+			t.Fatalf("List with CRLF frontmatter: %v", err)
+		}
+		if len(metas) != 1 || metas[0].Name != "crlf" {
+			t.Fatalf("List metas = %+v, want one crlf skill", metas)
+		}
+	})
+
+	t.Run("symlinked-intermediate-dir", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		writeSkill(t, dir, "refund",
+			"name: refund\ndescription: Refund policy skill",
+			"Refund body.\n", nil)
+		shared := filepath.Join(dir, "shared")
+		if err := os.MkdirAll(shared, 0o755); err != nil {
+			t.Fatalf("mkdir shared: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(shared, "nested.txt"), []byte("outside skill"), 0o644); err != nil {
+			t.Fatalf("write shared/nested.txt: %v", err)
+		}
+		refs := filepath.Join(dir, "refund", "references")
+		if err := os.MkdirAll(refs, 0o755); err != nil {
+			t.Fatalf("mkdir references: %v", err)
+		}
+		if err := os.Symlink("../../shared", filepath.Join(refs, "dir")); err != nil {
+			t.Fatalf("symlink references/dir: %v", err)
+		}
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+		if _, err := src.Resource(ctx, "refund", "references/dir/nested.txt"); err == nil {
+			t.Fatal("Resource through a relative symlinked intermediate directory succeeded, want refusal")
+		}
+
+		real := filepath.Join(dir, "real")
+		if err := os.MkdirAll(real, 0o755); err != nil {
+			t.Fatalf("mkdir real: %v", err)
+		}
+		manifest := "---\nname: real\ndescription: real skill\n---\nreal body\n"
+		if err := os.WriteFile(filepath.Join(real, "SKILL.md"), []byte(manifest), 0o644); err != nil {
+			t.Fatalf("write real SKILL.md: %v", err)
+		}
+		if err := os.Symlink("real", filepath.Join(dir, "alias")); err != nil {
+			t.Fatalf("symlink alias: %v", err)
+		}
+		if _, err := src.Load(ctx, "alias"); err == nil {
+			t.Fatal("Load through a relative symlinked skill directory succeeded, want refusal")
+		}
+	})
+
 	t.Run("skills.source-refuses-oversized-files", func(t *testing.T) {
 		ctx := t.Context()
 

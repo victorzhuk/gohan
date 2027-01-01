@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -58,25 +59,79 @@ func Client(p types.EgressPolicy, opts ...Option) *http.Client {
 		if len(via) > p.MaxRedirects {
 			return tr.denied(req.Context(), req.URL, "redirect limit exceeded")
 		}
-		if len(via) > 0 {
-			prev := via[len(via)-1].URL
-			if !sameOriginEndpoint(prev, req.URL) {
-				req.Header.Del("Authorization")
-			}
-			if !strings.EqualFold(prev.Hostname(), req.URL.Hostname()) {
-				req.Header.Del("Cookie")
-			}
+		if crossOrigin(via, req) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
 		}
-		return tr.validate(req.Context(), req.URL)
+		if err := tr.validate(req.Context(), req.URL); err != nil {
+			return err
+		}
+		return tr.checkRedirectDeadline(req)
 	}
 	return client
 }
 
-// sameOriginEndpoint reports whether two URLs share scheme and host:port.
-// Credentials never cross an endpoint change, so an https to http
-// downgrade on the same host counts as a change.
+// crossOrigin reports whether any hop in the redirect chain changed origin
+// from via[0].URL. Comparing every hop catches a chain that leaves the origin
+// and later returns to it.
+func crossOrigin(via []*http.Request, req *http.Request) bool {
+	if len(via) == 0 {
+		return false
+	}
+	origin := via[0].URL
+	if !sameOriginEndpoint(origin, req.URL) {
+		return true
+	}
+	for _, hop := range via[1:] {
+		if !sameOriginEndpoint(origin, hop.URL) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameOriginEndpoint reports whether two URLs share scheme, hostname and
+// effective port. Credentials never cross an endpoint change, so an https to
+// http downgrade on the same host counts as a change.
 func sameOriginEndpoint(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+type chainStartKey struct{}
+
+type chainCancelKey struct{}
+
+func (t *transport) checkRedirectDeadline(req *http.Request) error {
+	if t.cfg.timeout <= 0 {
+		return nil
+	}
+	start := time.Now()
+	if req.Response != nil && req.Response.Request != nil {
+		if stamped, ok := req.Response.Request.Context().Value(chainStartKey{}).(time.Time); ok {
+			start = stamped
+		}
+	}
+	remaining := time.Until(start.Add(t.cfg.timeout))
+	if remaining <= 0 {
+		return t.denied(req.Context(), req.URL, "timeout")
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), remaining)
+	ctx = context.WithValue(ctx, chainStartKey{}, start)
+	ctx = context.WithValue(ctx, chainCancelKey{}, cancel)
+	*req = *req.WithContext(ctx)
+	return nil
 }
 
 // normalize applies the defaults every policy consumer shares: https as
@@ -125,10 +180,25 @@ type transport struct {
 // first terminal read, the first Close, or an early return before a response.
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
+	start, ok := ctx.Value(chainStartKey{}).(time.Time)
+	if !ok {
+		start = time.Now()
+	}
+	chainCancel, _ := ctx.Value(chainCancelKey{}).(context.CancelFunc)
 	var cancel context.CancelFunc
 	if t.cfg.timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, t.cfg.timeout)
-		req = req.WithContext(ctx)
+		deadline := start.Add(t.cfg.timeout)
+		if existing, has := ctx.Deadline(); !has || existing.After(deadline) {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				if chainCancel != nil {
+					chainCancel()
+				}
+				return nil, t.denied(ctx, req.URL, "timeout")
+			}
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			req = req.WithContext(ctx)
+		}
 	}
 	scheme := strings.ToLower(req.URL.Scheme)
 	base := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
@@ -136,6 +206,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		base.CloseIdleConnections()
 		if cancel != nil {
 			cancel()
+		}
+		if chainCancel != nil {
+			chainCancel()
 		}
 	}
 	ips, err := t.validatedIPs(ctx, req.URL)
@@ -195,7 +268,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		release()
 		return nil, err
 	}
-	resp.Request = original
+	resp.Request = original.WithContext(context.WithValue(original.Context(), chainStartKey{}, start))
 	if resp.ContentLength > t.policy.MaxBytes {
 		_ = resp.Body.Close()
 		release()
@@ -249,13 +322,14 @@ func (t *transport) validateRedirect(ctx context.Context, u *url.URL) error {
 	if host == "" {
 		return t.denied(ctx, u, "host not allowed")
 	}
-	if ip := net.ParseIP(host); ip != nil && literalAllowed(host, u.Port(), t.policy.Allow) {
+	port := effectivePort(u)
+	if ip := net.ParseIP(host); ip != nil && literalAllowed(host, port, t.policy.Allow) {
 		return nil
 	}
 	if ip := net.ParseIP(host); ip != nil && types.DeniedAddress(ip, t.policy.PrivateRanges) {
 		return t.denied(ctx, u, addressReason(ip))
 	}
-	if (t.gate && len(t.policy.Allow) == 0) || hostAllowed(host, u.Port(), t.policy.Allow) {
+	if (t.gate && len(t.policy.Allow) == 0) || hostAllowed(host, port, t.policy.Allow) {
 		return nil
 	}
 	return t.denied(ctx, u, "host not allowed")
@@ -272,12 +346,7 @@ func addressReason(ip net.IP) string {
 }
 
 func literalAllowed(host, port string, patterns []string) bool {
-	for _, pattern := range patterns {
-		if !strings.ContainsAny(pattern, "*?[") && hostAllowed(host, port, []string{pattern}) {
-			return true
-		}
-	}
-	return false
+	return hostAllowed(host, port, patterns)
 }
 
 func (t *transport) validatedIPs(ctx context.Context, u *url.URL) ([]net.IPAddr, error) {
@@ -294,7 +363,7 @@ func (t *transport) validatedIPs(ctx context.Context, u *url.URL) ([]net.IPAddr,
 	}
 	for _, addr := range ips {
 		if types.DeniedAddress(addr.IP, t.policy.PrivateRanges) {
-			if literalAllowed(host, u.Port(), t.policy.Allow) && net.ParseIP(host) != nil {
+			if literalAllowed(host, effectivePort(u), t.policy.Allow) && net.ParseIP(host) != nil {
 				continue
 			}
 			return nil, t.denied(ctx, u, addressReason(addr.IP))
@@ -321,12 +390,16 @@ func (t *transport) dialChecked(ctx context.Context, network, address string, u 
 }
 
 func hostAllowed(host, port string, patterns []string) bool {
+	hostAddr, hostLiteral := literalHost(host)
 	for _, pattern := range patterns {
-		pHost, pPort := pattern, ""
-		if i := strings.LastIndex(pattern, ":"); i >= 0 && !strings.Contains(pattern[i+1:], "*") {
-			pHost, pPort = pattern[:i], pattern[i+1:]
-		}
+		pHost, pPort := splitHostPattern(pattern)
 		if pPort != "" && pPort != port {
+			continue
+		}
+		if hostLiteral {
+			if pAddr, ok := literalHost(pHost); ok && pAddr == hostAddr {
+				return true
+			}
 			continue
 		}
 		if hostPatternMatches(strings.ToLower(pHost), host) {
@@ -334,6 +407,34 @@ func hostAllowed(host, port string, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+func splitHostPattern(pattern string) (host, port string) {
+	if ap, err := netip.ParseAddrPort(pattern); err == nil {
+		return ap.Addr().String(), strconv.FormatUint(uint64(ap.Port()), 10)
+	}
+	candidate := pattern
+	if strings.HasPrefix(candidate, "[") && strings.HasSuffix(candidate, "]") {
+		candidate = candidate[1 : len(candidate)-1]
+	}
+	if addr, err := netip.ParseAddr(candidate); err == nil {
+		return addr.String(), ""
+	}
+	if i := strings.LastIndex(pattern, ":"); i >= 0 && !strings.Contains(pattern[i+1:], "*") {
+		return pattern[:i], pattern[i+1:]
+	}
+	return pattern, ""
+}
+
+func literalHost(host string) (netip.Addr, bool) {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 // hostPatternMatches reports whether host equals the pattern label for

@@ -28,7 +28,15 @@ type Rules struct {
 
 // NewRules builds a named guard from the given rules.
 func NewRules(name string, rules ...Rule) *Rules {
-	return &Rules{name: name, rules: rules}
+	normalized := make([]Rule, len(rules))
+	for i, rule := range rules {
+		normalized[i] = rule
+		normalized[i].Contains = make([]string, len(rule.Contains))
+		for j, pattern := range rule.Contains {
+			normalized[i].Contains[j] = strings.ToLower(pattern)
+		}
+	}
+	return &Rules{name: name, rules: normalized}
 }
 
 // Name reports the decider name recorded by decision observability.
@@ -60,13 +68,24 @@ func (r *Rules) Decide(ctx context.Context, in guards.GuardInput) (types.Decisio
 func blockTexts(b types.Block, out []string) []string {
 	switch b := b.(type) {
 	case types.Text:
-		out = append(out, b.Text)
-	case types.ToolResult:
-		for _, c := range b.Content {
-			out = blockTexts(c, out)
-		}
+		return append(out, b.Text)
+	case types.Reasoning:
+		return append(out, b.Text)
+	}
+	for _, c := range childBlocks(b) {
+		out = blockTexts(c, out)
 	}
 	return out
+}
+
+func childBlocks(b types.Block) []types.Block {
+	switch b := b.(type) {
+	case types.Document:
+		return b.Content
+	case types.ToolResult:
+		return b.Content
+	}
+	return nil
 }
 
 // InjectionRules is the default instruction-injection rule set for input

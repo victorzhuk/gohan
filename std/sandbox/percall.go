@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/outputs"
 )
+
+// closeTimeout bounds a workspace close detached from the call context.
+const closeTimeout = 10 * time.Second
 
 // withWorkspace runs one workspace lifecycle: Open, the call body, Close.
 // The deferred close is guarded by a once, so a body that panics still
@@ -25,7 +29,11 @@ func withWorkspace(ctx context.Context, sb types.Sandbox, p types.SandboxPolicy,
 		return nil, fmt.Errorf("open workspace: %w", err)
 	}
 	var closeOnce sync.Once
-	defer closeOnce.Do(func() { closeWorkspace(ctx, w) })
+	defer closeOnce.Do(func() {
+		if err := closeWorkspace(ctx, w); err != nil {
+			slog.Warn("sandbox workspace close failed", "error", err)
+		}
+	})
 	secrets, err := resolveSecrets(ctx, w, p)
 	if err != nil {
 		return nil, err
@@ -34,10 +42,15 @@ func withWorkspace(ctx context.Context, sb types.Sandbox, p types.SandboxPolicy,
 	return redactSecrets(ctx, secrets, blocks, err)
 }
 
-// closeWorkspace releases a workspace; a close failure cannot change the
-// settled result, so it only logs.
-func closeWorkspace(ctx context.Context, w types.Workspace) {
-	if err := w.Close(ctx); err != nil {
-		slog.Warn("sandbox workspace close failed", "error", err)
-	}
+// detachedCloseContext bounds a close independent of the caller's
+// cancellation, so a canceled call cannot prevent releasing the resource.
+func detachedCloseContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+}
+
+// closeWorkspace releases a workspace under a bounded detached context.
+func closeWorkspace(ctx context.Context, w types.Workspace) error {
+	closeCtx, cancel := detachedCloseContext(ctx)
+	defer cancel()
+	return w.Close(closeCtx)
 }

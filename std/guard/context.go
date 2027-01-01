@@ -56,13 +56,31 @@ func (g *ContextGuard) Decide(ctx context.Context, in guards.GuardInput) (types.
 }
 
 func strictContext(in guards.GuardInput) bool {
-	switch in.Origin.Kind {
-	case types.OriginTool, types.OriginProvider, types.OriginModel, types.OriginOperator:
+	if strictOrigin(in.Origin.Kind) {
 		return true
 	}
 	for _, b := range in.Blocks {
-		switch b.BlockOrigin().Kind {
-		case types.OriginTool, types.OriginProvider, types.OriginModel, types.OriginOperator:
+		if hasStrictOrigin(b) {
+			return true
+		}
+	}
+	return false
+}
+
+func strictOrigin(kind types.OriginKind) bool {
+	switch kind {
+	case types.OriginTool, types.OriginProvider, types.OriginModel, types.OriginOperator:
+		return true
+	}
+	return false
+}
+
+func hasStrictOrigin(b types.Block) bool {
+	if strictOrigin(b.BlockOrigin().Kind) {
+		return true
+	}
+	for _, c := range childBlocks(b) {
+		if hasStrictOrigin(c) {
 			return true
 		}
 	}

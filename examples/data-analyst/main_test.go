@@ -185,19 +185,44 @@ func TestDataAnalystOffline(t *testing.T) {
 		rep, _ := runComposed(t)
 		ctx := t.Context()
 		body := storedBody(t, rep, rep.OutputRef)
-		full, err := pageOutput(ctx, rep.Store, rep.ReadOutput, rep.OutputRef, &outputs.Span{Offset: 0, Limit: int64(len(body))})
-		if err != nil {
-			t.Fatalf("full page: %v", err)
+		maxPage := outputs.DefaultMaxOutput
+		var pages []string
+		for off := 0; off < len(body); {
+			limit := min(maxPage, len(body)-off)
+			page, err := pageOutput(ctx, rep.Store, rep.ReadOutput, rep.OutputRef, &outputs.Span{Offset: int64(off), Limit: int64(limit)})
+			if err != nil {
+				t.Fatalf("page at offset %d: %v", off, err)
+			}
+			if len(page) == 0 {
+				t.Fatalf("page at offset %d made zero progress", off)
+			}
+			if len(page) > maxPage {
+				t.Errorf("page at offset %d = %d bytes, want at most %d", off, len(page), maxPage)
+			}
+			pages = append(pages, page)
+			off += len(page)
 		}
-		if full != body {
-			t.Errorf("full page = %d bytes, want the stored body of %d bytes", len(full), len(body))
+		if reassembled := strings.Join(pages, ""); reassembled != body {
+			t.Errorf("reassembled pages = %d bytes, want the stored body of %d bytes", len(reassembled), len(body))
+		}
+		markerStart := strings.Index(body, "<gohan:secret:")
+		if markerStart < 0 {
+			t.Fatalf("stored body lacks a secret marker")
+		}
+		gt := strings.IndexByte(body[markerStart:], '>')
+		if gt < 0 {
+			t.Fatalf("secret marker at %d is unterminated", markerStart)
+		}
+		markerEnd := markerStart + gt + 1
+		if markerStart >= 40 || markerEnd <= 40 || markerEnd > 90 {
+			t.Fatalf("secret marker [%d,%d) does not cross window [40,90)", markerStart, markerEnd)
 		}
 		window, err := pageOutput(ctx, rep.Store, rep.ReadOutput, rep.OutputRef, &outputs.Span{Offset: 40, Limit: 50})
 		if err != nil {
 			t.Fatalf("window page: %v", err)
 		}
-		if window != body[40:90] {
-			t.Errorf("window page = %q, want body[40:90]", window)
+		if want := body[markerEnd:90]; window != want {
+			t.Errorf("window page = %q, want the complete suffix %q", window, want)
 		}
 		if rep.Page != body[:pageLimit] {
 			t.Errorf("composed page differs from the stored body prefix")
