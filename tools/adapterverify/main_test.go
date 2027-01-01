@@ -513,15 +513,15 @@ func TestAdapterIsolationContract(t *testing.T) {
 		}
 	})
 
-	t.Run("postgres requires migrations and retention while staying pending", func(t *testing.T) {
+	t.Run("postgres requires migrations, retention, and bloat soak for release", func(t *testing.T) {
 		req := requiredConformance["postgres"]
-		for _, want := range []string{"TestMigrations", "TestRetention"} {
+		for _, want := range []string{"TestMigrations", "TestRetention", "TestBloatSoak"} {
 			if !slices.Contains(req, want) {
 				t.Fatalf("requiredConformance[postgres] missing %s: %v", want, req)
 			}
 		}
-		if moduleStatuses["postgres"].kind != statusPending {
-			t.Fatalf("postgres status = %v, want pending", moduleStatuses["postgres"])
+		if moduleStatuses["postgres"].kind != statusEligible {
+			t.Fatalf("postgres status = %v, want eligible", moduleStatuses["postgres"])
 		}
 	})
 }
