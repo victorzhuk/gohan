@@ -56,27 +56,36 @@ func RAG[In, Out any](s *gohan.Stack, retriever types.Tool, answer gohan.Flow[[]
 			ri.Principal = p
 			ctx = types.WithRunInfo(ctx, ri)
 		}
+		rt, bound, err := s.RecipeToolCall(ctx, spec.Name)
+		if err != nil {
+			return zero, fmt.Errorf("flow.rag: %w", err)
+		}
 		raw, err := json.Marshal(in)
 		if err != nil {
 			return zero, fmt.Errorf("flow.rag: render args: %w", err)
 		}
-		set := gohan.ToolSetFunc(func(string) (types.Tool, bool) { return retriever, true })
-		chain := chains.ToolChain{{
-			Name: "permission",
-			Kind: chains.KindGate,
-			Use: permission.Gate(nil,
-				permission.WithSpecLookup(func(string) (types.ToolSpec, bool) { return spec, true }),
-				permission.WithRunInfo(func(ctx context.Context) types.RunInfo {
-					ri, _ := types.RunInfoFrom(ctx)
-					return ri
-				}),
-			),
-		}}
-		res, err := chains.ComposeToolChain(chain,
-			func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
-				return gohan.CallTool(ctx, set, call.Name, call.Args)
-			},
-		)(ctx, types.ToolUse{ID: "flow_rag_retrieve", Name: spec.Name, Args: jsontext.Value(raw)})
+		var res types.ToolResult
+		if bound {
+			res, err = rt.Call(ctx, types.ToolUse{Name: rt.Spec.Name, Args: jsontext.Value(raw)})
+		} else {
+			set := gohan.ToolSetFunc(func(string) (types.Tool, bool) { return retriever, true })
+			chain := chains.ToolChain{{
+				Name: "permission",
+				Kind: chains.KindGate,
+				Use: permission.Gate(nil,
+					permission.WithSpecLookup(func(string) (types.ToolSpec, bool) { return spec, true }),
+					permission.WithRunInfo(func(ctx context.Context) types.RunInfo {
+						ri, _ := types.RunInfoFrom(ctx)
+						return ri
+					}),
+				),
+			}}
+			res, err = chains.ComposeToolChain(chain,
+				func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+					return gohan.CallTool(ctx, set, call.Name, call.Args)
+				},
+			)(ctx, types.ToolUse{ID: "flow_rag_retrieve", Name: spec.Name, Args: jsontext.Value(raw)})
+		}
 		if err != nil {
 			return zero, err
 		}
@@ -105,7 +114,7 @@ func RAG[In, Out any](s *gohan.Stack, retriever types.Tool, answer gohan.Flow[[]
 			blocks = res.Content
 		}
 		ri, _ := types.RunInfoFrom(ctx)
-		provided, err := (retrievalProvider{blocks: blocks}).Provide(ctx, ri)
+		provided, err := (retrievalProvider{blocks: slices.Clone(blocks)}).Provide(ctx, ri)
 		if err != nil {
 			return zero, err
 		}

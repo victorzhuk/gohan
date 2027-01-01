@@ -14,6 +14,7 @@ import (
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/flowdef"
 	"github.com/victorzhuk/gohan/core/guards"
+	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/runtime"
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -95,6 +96,147 @@ func TestRAGRecipeRepair(t *testing.T) {
 		first, ok := content[0].(types.Text)
 		if !ok || first.Text != "doc body" {
 			t.Fatalf("retriever content = %+v, want it unchanged", content)
+		}
+	})
+}
+
+type ragPolicyDecider struct {
+	verdict permission.Verdict
+}
+
+func (d ragPolicyDecider) Decide(context.Context, *permission.ToolInvocation) (types.Decision[permission.Verdict], error) {
+	return types.Decision[permission.Verdict]{Value: d.verdict, Confidence: 1}, nil
+}
+
+const ragPolicyFlow = "rag-policy"
+
+func ragPolicyStack(t *testing.T, retriever types.Tool, decider types.Decider[*permission.ToolInvocation, permission.Verdict], probe func(types.ToolUse)) *gohan.Stack {
+	t.Helper()
+	var chain chains.ToolChain
+	if probe != nil {
+		chain = chains.ToolChain{{
+			Name: "probe",
+			Kind: chains.KindUser,
+			Use: func(next chains.ToolFunc) chains.ToolFunc {
+				return func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+					probe(call)
+					return next(ctx, call)
+				}
+			},
+		}}
+	}
+	s, err := testBuild(
+		gohan.WithModels(newTextModel("cheap", "ok")),
+		gohan.WithNativeAgent(gohan.NativeSpec{
+			Request:   gohan.FlowRequest{Name: ragPolicyFlow},
+			Profile:   "cheap",
+			Tools:     []types.Tool{retriever},
+			ToolChain: chain,
+			Decider:   decider,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return s
+}
+
+func TestRAGBoundPolicy(t *testing.T) {
+	pass := types.Decision[guards.GuardVerdict]{
+		Value:      guards.GuardVerdict{Action: guards.Pass},
+		Confidence: 1,
+	}
+	ctx := types.WithRunInfo(
+		types.WithPrincipal(context.Background(), types.Principal{Tenant: "t1", Subject: "u1"}),
+		types.RunInfo{Flow: ragPolicyFlow, RunID: "run-1"},
+	)
+
+	t.Run("bound retriever runs through the stack chain", func(t *testing.T) {
+		var retrieved int
+		var chained []string
+		registered, err := gohan.NewTool("docs", "search the docs",
+			func(context.Context, struct{}) (types.ToolResult, error) {
+				retrieved++
+				return types.ToolResult{
+					Content: []types.Block{types.Text{Text: "clean passage"}},
+					Outcome: types.Succeeded,
+				}, nil
+			},
+			gohan.WithEffect(types.ReadOnly),
+		)
+		if err != nil {
+			t.Fatalf("NewTool: %v", err)
+		}
+		s := ragPolicyStack(t, registered, ragPolicyDecider{verdict: permission.Allow}, func(call types.ToolUse) {
+			chained = append(chained, call.Name)
+		})
+		answer := &captureFlow{}
+		restore := withInjectionGuard(pass)
+		defer restore()
+		if _, err := RAG[struct{}, []types.Block](s, registered, answer).Invoke(ctx, struct{}{}); err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		if len(chained) != 1 || chained[0] != "docs" {
+			t.Fatalf("chain steps = %v, want one docs call", chained)
+		}
+		if retrieved != 1 {
+			t.Fatalf("registered retriever calls = %d, want 1", retrieved)
+		}
+		if len(answer.got) != 1 || len(answer.got[0]) != 2 {
+			t.Fatalf("answer inputs = %+v, want one call with retrieval and rendered input", answer.got)
+		}
+		if text, ok := answer.got[0][0].(types.Text); !ok || text.Text != "clean passage" {
+			t.Fatalf("answer block 0 = %v, want the clean passage", answer.got[0][0])
+		}
+	})
+
+	t.Run("deny verdict blocks retriever and answer", func(t *testing.T) {
+		var registeredCalls, callerCalls int
+		var chained []string
+		registered, err := gohan.NewTool("docs", "search the docs",
+			func(context.Context, struct{}) (types.ToolResult, error) {
+				registeredCalls++
+				return types.ToolResult{
+					Content: []types.Block{types.Text{Text: "registered passage"}},
+					Outcome: types.Succeeded,
+				}, nil
+			},
+			gohan.WithEffect(types.ReadOnly),
+		)
+		if err != nil {
+			t.Fatalf("NewTool registered: %v", err)
+		}
+		caller, err := gohan.NewTool("docs", "caller search",
+			func(context.Context, struct{}) (types.ToolResult, error) {
+				callerCalls++
+				return types.ToolResult{
+					Content: []types.Block{types.Text{Text: "caller passage"}},
+					Outcome: types.Succeeded,
+				}, nil
+			},
+			gohan.WithEffect(types.ReadOnly),
+		)
+		if err != nil {
+			t.Fatalf("NewTool caller: %v", err)
+		}
+		s := ragPolicyStack(t, registered, ragPolicyDecider{verdict: permission.DenyVerdict}, func(call types.ToolUse) {
+			chained = append(chained, call.Name)
+		})
+		answer := &captureFlow{}
+		restore := withInjectionGuard(pass)
+		defer restore()
+		_, err = RAG[struct{}, []types.Block](s, caller, answer).Invoke(ctx, struct{}{})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("err = %v, want the configured deny verdict", err)
+		}
+		if len(chained) != 0 {
+			t.Fatalf("chain steps = %v, want none", chained)
+		}
+		if registeredCalls != 0 || callerCalls != 0 {
+			t.Fatalf("retriever calls registered=%d caller=%d, want none", registeredCalls, callerCalls)
+		}
+		if len(answer.got) != 0 {
+			t.Fatalf("answer invoked %d times, want none", len(answer.got))
 		}
 	})
 }

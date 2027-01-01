@@ -33,6 +33,10 @@ type turnConfig struct {
 	maxTokens int
 	gate      runtime.BatchGate
 	limits    types.RunLimits
+	// nativeCfg is the resolved configuration this wiring serves; recipe
+	// tool calls reuse the ambient gate and history only for the same
+	// configuration.
+	nativeCfg *resolvedNativeConfig
 	clients   map[string]*http.Client
 	scheduler runtime.SchedulerConfig
 	exec      func(context.Context, types.ToolUse) (types.ToolResult, error)

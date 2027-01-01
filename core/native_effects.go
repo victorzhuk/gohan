@@ -43,6 +43,7 @@ func (s *Stack) nativeTurnConfig(cfg *resolvedNativeConfig) turnConfig {
 		compactionLoad:     compactionLoadOf(s.stores.SessionLog),
 		maxTurns:           cfg.limits.MaxTurns,
 		limits:             cfg.limits,
+		nativeCfg:          cfg,
 		profile:            cfg.profile,
 		reasoningVisible:   cfg.profile.Caps.ReasoningVisible,
 		specs:              cfg.specs,
