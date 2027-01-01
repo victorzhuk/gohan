@@ -19,12 +19,12 @@ var (
 var expectedRootVersions = map[string]string{
 	"adkgo":       "v0.4.6",
 	"agui":        "v0.4.1",
-	"anthropic":   "v0.4.6",
+	"anthropic":   "v0.4.9",
 	"cel":         "v0.4.1",
 	"docker":      "v0.4.1",
 	"e2b":         "v0.2.0",
 	"eino":        "v0.4.6",
-	"httpapi":     "v0.4.1",
+	"httpapi":     "v0.4.9",
 	"jev":         "v0.4.1",
 	"langfuse":    "v0.4.1",
 	"lispico":     "v0.4.1",
@@ -32,7 +32,7 @@ var expectedRootVersions = map[string]string{
 	"openai":      "v0.4.6",
 	"openfeature": "v0.4.1",
 	"otel":        "v0.4.1",
-	"postgres":    "v0.4.8",
+	"postgres":    "v0.4.9",
 	"redis":       "v0.4.1",
 }
 
