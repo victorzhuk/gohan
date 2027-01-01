@@ -10,10 +10,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-
-	jsonv2 "encoding/json/v2"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
@@ -60,6 +60,11 @@ const absent = "\x00absent"
 // onto one shared key.
 var ErrMissingIdentity = errors.New("cache tenant or principal missing")
 
+// ErrInvalidScope reports a key request whose scope class is neither
+// shared nor per-user. Refusing keeps an undeclared scope from hashing as
+// its own class silently.
+var ErrInvalidScope = errors.New("cache scope must be shared or per-user")
+
 // Key builds the contract key: tenant, principal scope class, manifest
 // hash (prompts, chains, toolset, model Version), resolved prompt version
 // and the normalized request. It refuses requests without an identity (see
@@ -69,6 +74,9 @@ var ErrMissingIdentity = errors.New("cache tenant or principal missing")
 // in every process. Run attribution (RequestMetadata) is excluded from the
 // normalized request: cost tags attribute a run, they are not content.
 func Key(ctx context.Context, req Input) (string, error) {
+	if req.Scope != ScopeShared && req.Scope != ScopeUser {
+		return "", ErrInvalidScope
+	}
 	p, ok := types.PrincipalFrom(ctx)
 	if !ok || p.Tenant == "" {
 		return "", ErrMissingIdentity
@@ -105,7 +113,17 @@ func Key(ctx context.Context, req Input) (string, error) {
 
 func normalize(r types.ModelRequest) (string, error) {
 	r.Metadata = types.RequestMetadata{}
-	b, err := jsonv2.Marshal(r)
+	if _, marked := r.Options.Extra[chains.ExtraKey]; marked {
+		extra := make(map[string]any, len(r.Options.Extra)-1)
+		for k, v := range r.Options.Extra {
+			if k == chains.ExtraKey {
+				continue
+			}
+			extra[k] = v
+		}
+		r.Options.Extra = extra
+	}
+	b, err := jsonv2.Marshal(r, jsonv2.Deterministic(true), json.FormatDurationAsNano(true))
 	if err != nil {
 		return "", fmt.Errorf("cache: normalize request: %w", err)
 	}

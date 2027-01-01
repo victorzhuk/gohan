@@ -49,11 +49,12 @@ func TestPrefixBuildAllocationFree(t *testing.T) {
 	t.Run("performance.prefix-build-allocation-free", func(t *testing.T) {
 		ctx := context.Background()
 		in := prefixInput()
-		first, err := (std.StablePrefix{}).Assemble(ctx, in)
+		p := std.NewStablePrefix()
+		first, err := p.Assemble(ctx, in)
 		if err != nil {
 			t.Fatalf("first Assemble: %v", err)
 		}
-		second, err := (std.StablePrefix{}).Assemble(ctx, in)
+		second, err := p.Assemble(ctx, in)
 		if err != nil {
 			t.Fatalf("second Assemble: %v", err)
 		}
@@ -67,7 +68,7 @@ func TestPrefixBuildAllocationFree(t *testing.T) {
 			t.Fatalf("tools not sorted by name: %q %q", first.Tools[0].Name, first.Tools[1].Name)
 		}
 		avg := testing.AllocsPerRun(100, func() {
-			req, err := (std.StablePrefix{}).Assemble(ctx, in)
+			req, err := p.Assemble(ctx, in)
 			if err != nil {
 				t.Errorf("repeat Assemble: %v", err)
 			}
@@ -84,13 +85,14 @@ func TestPrefixBuildAllocationFree(t *testing.T) {
 func BenchmarkPrefixBuild(b *testing.B) {
 	ctx := context.Background()
 	in := prefixInput()
-	if _, err := (std.StablePrefix{}).Assemble(ctx, in); err != nil {
+	p := std.NewStablePrefix()
+	if _, err := p.Assemble(ctx, in); err != nil {
 		b.Fatalf("Assemble: %v", err)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := (std.StablePrefix{}).Assemble(ctx, in); err != nil {
+		if _, err := p.Assemble(ctx, in); err != nil {
 			b.Fatalf("Assemble: %v", err)
 		}
 	}

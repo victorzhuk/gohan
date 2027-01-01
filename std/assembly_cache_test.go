@@ -45,7 +45,7 @@ func (p *buildCounter) Provide(_ context.Context, _ types.RunInfo) ([]types.Bloc
 
 func cacheInput(system string, providers map[types.ContextSlot][]types.ContextProvider) types.AssembleInput {
 	return types.AssembleInput{
-		Run:       types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1", Subject: "u1"}},
+		Run:       types.RunInfo{SessionID: "s1", RunID: "r1", Principal: types.Principal{Tenant: "t1", Subject: "u1"}},
 		Profile:   types.ModelProfile{Name: "primary", Version: "v1"},
 		System:    []types.Block{types.Text{Text: system}},
 		Input:     []types.Message{{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}}},
@@ -119,13 +119,14 @@ func TestPrefixCache(t *testing.T) {
 		counter := &buildCounter{}
 		providers := map[types.ContextSlot][]types.ContextProvider{types.SlotStatic: {counter}}
 		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
-		ctx := cacheCtx(t, nil)
 		in := cacheInput("prompt A", providers)
+		ctx := types.WithRunInfo(cacheCtx(t, nil), in.Run)
 
 		first, err := p.Assemble(ctx, in)
 		if err != nil {
 			t.Fatalf("first assemble: %v", err)
 		}
+		p.CommitPrefixCache(ctx)
 		second, err := p.Assemble(ctx, in)
 		if err != nil {
 			t.Fatalf("second assemble: %v", err)
@@ -207,7 +208,7 @@ func TestPrefixCache(t *testing.T) {
 		}
 	})
 
-	t.Run("zero value memoizes without consulting a store", func(t *testing.T) {
+	t.Run("zero value assembles without consulting a store", func(t *testing.T) {
 		sink := newCountingSink()
 		ctx := cacheCtx(t, sink)
 		in := cacheInput("prompt A", nil)
@@ -227,12 +228,13 @@ func TestPrefixCache(t *testing.T) {
 		store := cache.NewStore()
 		sink := newCountingSink()
 		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
-		ctx := cacheCtx(t, sink)
 		in := cacheInput("prompt A", nil)
+		ctx := types.WithRunInfo(cacheCtx(t, sink), in.Run)
 
 		if _, err := p.Assemble(ctx, in); err != nil {
 			t.Fatalf("first assemble: %v", err)
 		}
+		p.CommitPrefixCache(ctx)
 		if _, err := p.Assemble(ctx, in); err != nil {
 			t.Fatalf("second assemble: %v", err)
 		}
@@ -241,6 +243,178 @@ func TestPrefixCache(t *testing.T) {
 		}
 		if got := sink.counts["gohan.cache.hit"]; got != 1 {
 			t.Fatalf("gohan.cache.hit = %d, want 1", got)
+		}
+	})
+
+	t.Run("prefix memo tracks prompt identity and flags snapshot", func(t *testing.T) {
+		prov := &buildCounter{}
+		in := cacheInput("prompt A", map[types.ContextSlot][]types.ContextProvider{types.SlotStatic: {prov}})
+		p := NewStablePrefix()
+		ctx := context.Background()
+
+		if _, err := p.Assemble(ctx, in); err != nil {
+			t.Fatalf("first assemble: %v", err)
+		}
+		in.Run.PromptName = "other-prompt"
+		if _, err := p.Assemble(ctx, in); err != nil {
+			t.Fatalf("prompt name assemble: %v", err)
+		}
+		in.Run.DefinitionVersion = "v2"
+		if _, err := p.Assemble(ctx, in); err != nil {
+			t.Fatalf("definition version assemble: %v", err)
+		}
+		in.Run.Flags = map[string]any{"checkout": true}
+		if _, err := p.Assemble(ctx, in); err != nil {
+			t.Fatalf("flags assemble: %v", err)
+		}
+		in.Run.Flags = map[string]any{"checkout": true}
+		if _, err := p.Assemble(ctx, in); err != nil {
+			t.Fatalf("replacement flags assemble: %v", err)
+		}
+		if prov.calls != 5 {
+			t.Fatalf("provider calls = %d, want 5 rebuilds for changed prompt identity and flags", prov.calls)
+		}
+		if _, err := p.Assemble(ctx, in); err != nil {
+			t.Fatalf("memoized assemble: %v", err)
+		}
+		if prov.calls != 5 {
+			t.Fatalf("provider calls = %d, want memo hit for unchanged input", prov.calls)
+		}
+	})
+
+	t.Run("missing run id misses without write mark", func(t *testing.T) {
+		store := cache.NewStore()
+		sink := newCountingSink()
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		input := func() types.AssembleInput {
+			in := freshCacheInput("prompt A", nil)
+			in.Run.RunID = ""
+			return in
+		}
+
+		firstIn := input()
+		ctx := types.WithRunInfo(cacheCtx(t, sink), firstIn.Run)
+		first, err := p.Assemble(ctx, firstIn)
+		if err != nil {
+			t.Fatalf("first assemble: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(first); ok {
+			t.Fatalf("first outcome = %+v, want unmarked request without a run id", o)
+		}
+		p.CommitPrefixCache(ctx)
+		repeat, err := p.Assemble(ctx, input())
+		if err != nil {
+			t.Fatalf("repeat assemble: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(repeat); ok {
+			t.Fatalf("repeat outcome = %+v, want unmarked request without a run id", o)
+		}
+		if got := sink.counts["gohan.cache.miss"]; got != 2 {
+			t.Fatalf("gohan.cache.miss = %d, want 2", got)
+		}
+		if got := sink.counts["gohan.cache.hit"]; got != 0 {
+			t.Fatalf("gohan.cache.hit = %d, want 0", got)
+		}
+	})
+
+	t.Run("missing run id still reads committed entries", func(t *testing.T) {
+		store := cache.NewStore()
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		seed := freshCacheInput("prompt A", nil)
+		seedCtx := types.WithRunInfo(cacheCtx(t, nil), seed.Run)
+		if _, err := p.Assemble(seedCtx, seed); err != nil {
+			t.Fatalf("seed assemble: %v", err)
+		}
+		p.CommitPrefixCache(seedCtx)
+
+		reader := freshCacheInput("prompt A", nil)
+		reader.Run.RunID = ""
+		readerCtx := types.WithRunInfo(cacheCtx(t, nil), reader.Run)
+		hit, err := p.Assemble(readerCtx, reader)
+		if err != nil {
+			t.Fatalf("reader assemble: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(hit); !ok || !o.Hit {
+			t.Fatalf("reader outcome = %+v ok=%v, want hit from the committed entry", o, ok)
+		}
+	})
+
+	t.Run("pending entries isolate tenants sharing a run id", func(t *testing.T) {
+		store := cache.NewStore()
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		input := func(tenant, subject string) types.AssembleInput {
+			in := freshCacheInput("prompt A", nil)
+			in.Run.RunID = "shared-run"
+			in.Run.Principal = types.Principal{Tenant: tenant, Subject: subject}
+			return in
+		}
+		tenantA := input("t1", "u1")
+		tenantB := input("t2", "u2")
+		ctxA := types.WithRunInfo(cacheCtx(t, nil), tenantA.Run)
+		ctxB := types.WithRunInfo(cacheCtx(t, nil), tenantB.Run)
+
+		if _, err := p.Assemble(ctxA, tenantA); err != nil {
+			t.Fatalf("assemble tenant A: %v", err)
+		}
+		if _, err := p.Assemble(ctxB, tenantB); err != nil {
+			t.Fatalf("assemble tenant B: %v", err)
+		}
+		p.CommitPrefixCache(ctxA)
+
+		other, err := p.Assemble(ctxB, input("t2", "u2"))
+		if err != nil {
+			t.Fatalf("assemble tenant B after A commit: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(other); !ok || o.Hit {
+			t.Fatalf("tenant B outcome = %+v ok=%v, want miss until its own commit", o, ok)
+		}
+		own, err := p.Assemble(ctxA, input("t1", "u1"))
+		if err != nil {
+			t.Fatalf("assemble tenant A after commit: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(own); !ok || !o.Hit {
+			t.Fatalf("tenant A outcome = %+v ok=%v, want hit after its commit", o, ok)
+		}
+		p.CommitPrefixCache(ctxB)
+		published, err := p.Assemble(ctxB, input("t2", "u2"))
+		if err != nil {
+			t.Fatalf("assemble tenant B after commit: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(published); !ok || !o.Hit {
+			t.Fatalf("tenant B outcome = %+v ok=%v, want hit after its commit", o, ok)
+		}
+	})
+
+	t.Run("store hit takes the reader cost tags", func(t *testing.T) {
+		store := cache.NewStore()
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		writer := freshCacheInput("prompt A", nil)
+		writer.Run.CostTags = types.CostTags{Feature: "writer", Environment: "prod", CostCenter: "cc1"}
+		writerCtx := types.WithRunInfo(cacheCtx(t, nil), writer.Run)
+		written, err := p.Assemble(writerCtx, writer)
+		if err != nil {
+			t.Fatalf("writer assemble: %v", err)
+		}
+		p.CommitPrefixCache(writerCtx)
+
+		reader := freshCacheInput("prompt A", nil)
+		reader.Run.CostTags = types.CostTags{Feature: "reader", Environment: "staging", CostCenter: "cc2"}
+		readerCtx := types.WithRunInfo(cacheCtx(t, nil), reader.Run)
+		hit, err := p.Assemble(readerCtx, reader)
+		if err != nil {
+			t.Fatalf("reader assemble: %v", err)
+		}
+		if o, ok := chains.OutcomeOf(hit); !ok || !o.Hit {
+			t.Fatalf("reader outcome = %+v ok=%v, want hit", o, ok)
+		}
+		if hit.Metadata.CostTags != reader.Run.CostTags {
+			t.Fatalf("hit cost tags = %+v, want %+v", hit.Metadata.CostTags, reader.Run.CostTags)
+		}
+		strippedWriter, strippedHit := written, hit
+		strippedWriter.Metadata = types.RequestMetadata{}
+		strippedHit.Metadata = types.RequestMetadata{}
+		if marshalReq(t, strippedWriter) != marshalReq(t, strippedHit) {
+			t.Fatal("hit content differs from the stored prefix")
 		}
 	})
 }

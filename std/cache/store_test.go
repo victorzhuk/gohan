@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -66,6 +67,61 @@ func TestStore(t *testing.T) {
 		got, ok := s.Get(k)
 		if !ok || got.Options.MaxTokens != 9 {
 			t.Fatalf("got %+v ok=%v, want the replaced prefix", got, ok)
+		}
+	})
+}
+
+func TestStoreCapacity(t *testing.T) {
+	req := func(n int) types.ModelRequest {
+		return types.ModelRequest{Options: types.ModelOptions{MaxTokens: n}}
+	}
+
+	t.Run("default capacity evicts the oldest entry", func(t *testing.T) {
+		s := NewStore()
+		for i := range DefaultStoreCapacity {
+			s.Put(strconv.Itoa(i), req(i))
+		}
+		s.Put("overflow", req(DefaultStoreCapacity))
+		if _, ok := s.Get("0"); ok {
+			t.Fatal("oldest entry survived the default capacity")
+		}
+		if got, ok := s.Get("overflow"); !ok || got.Options.MaxTokens != DefaultStoreCapacity {
+			t.Fatalf("newest entry = %+v ok=%v, want a hit", got, ok)
+		}
+	})
+
+	t.Run("lru touches on get and put", func(t *testing.T) {
+		s := NewStore(WithStoreCapacity(2))
+		s.Put("a", req(1))
+		s.Put("b", req(2))
+		if _, ok := s.Get("a"); !ok {
+			t.Fatal("a missing after put")
+		}
+		s.Put("c", req(3))
+		if _, ok := s.Get("b"); ok {
+			t.Fatal("least recently used entry was not evicted")
+		}
+		if got, ok := s.Get("a"); !ok || got.Options.MaxTokens != 1 {
+			t.Fatalf("touched entry = %+v ok=%v, want hit", got, ok)
+		}
+		s.Put("c", req(4))
+		if got, ok := s.Get("c"); !ok || got.Options.MaxTokens != 4 {
+			t.Fatalf("replaced entry = %+v ok=%v, want hit", got, ok)
+		}
+		if _, ok := s.Get("a"); !ok {
+			t.Fatal("replacing a key evicted another entry")
+		}
+	})
+
+	t.Run("non-positive capacity is unbounded", func(t *testing.T) {
+		for _, capacity := range []int{0, -1} {
+			s := NewStore(WithStoreCapacity(capacity))
+			for i := range DefaultStoreCapacity + 8 {
+				s.Put(strconv.Itoa(i), req(i))
+			}
+			if _, ok := s.Get("0"); !ok {
+				t.Fatalf("capacity %d evicted an entry", capacity)
+			}
 		}
 	})
 }

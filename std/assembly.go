@@ -36,12 +36,13 @@ type AssembleInput = types.AssembleInput
 // records the built prefix as the run's pending write, which publishes only
 // through CommitPrefixCache at the run's clean settle, so an Uncertain run,
 // a guard block, a refusal or a max_tokens finish never leaves an entry.
-// The zero value carries no store and only memoizes.
+// The zero value carries no store or memo and assembles every call.
 type StablePrefix struct {
 	store        *cache.Store
 	scope        cache.Scope
 	operatorTurn string
 	pending      *prefixPending
+	memo         *prefixMemo
 }
 
 // PrefixOption adjusts a StablePrefix at construction.
@@ -64,13 +65,13 @@ func WithCacheStore(s *cache.Store, scope cache.Scope) PrefixOption {
 			scope = cache.ScopeShared
 		}
 		p.scope = scope
-		p.pending = &prefixPending{runs: make(map[string]map[string]types.ModelRequest)}
+		p.pending = &prefixPending{runs: make(map[string]map[string]pendingEntry)}
 	}
 }
 
 // NewStablePrefix returns an assembler configured by the options.
 func NewStablePrefix(opts ...PrefixOption) StablePrefix {
-	var p StablePrefix
+	p := StablePrefix{memo: &prefixMemo{}}
 	for _, opt := range opts {
 		opt(&p)
 	}
@@ -87,12 +88,45 @@ func NewStablePrefix(opts ...PrefixOption) StablePrefix {
 // non-nil filter never consults or updates the memo: a Go func value exposes
 // no identity (reflect's Pointer and UnsafePointer both return the code
 // pointer for kind Func), so no filter key can be sound.
-var (
-	prefixMu   sync.Mutex
-	prefixLast prefixKey
-	prefixHave bool
-	prefixReq  types.ModelRequest
-)
+//
+// A store-backed entry holds only the content key and re-reads the store
+// before serving: an evicted entry rebuilds, and a hit touches the store's
+// LRU order. The request itself is never retained there because the store
+// is the only source a store-backed hit serves from.
+type prefixMemo struct {
+	mu       sync.Mutex
+	key      prefixKey
+	have     bool
+	req      types.ModelRequest
+	storeKey string
+}
+
+func (m *prefixMemo) get(key prefixKey) (types.ModelRequest, string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.have && m.key == key {
+		return m.req, m.storeKey, true
+	}
+	return types.ModelRequest{}, "", false
+}
+
+func (m *prefixMemo) put(key prefixKey, req types.ModelRequest) {
+	m.mu.Lock()
+	m.key = key
+	m.req = req
+	m.storeKey = ""
+	m.have = true
+	m.mu.Unlock()
+}
+
+func (m *prefixMemo) putStore(key prefixKey, storeKey string) {
+	m.mu.Lock()
+	m.key = key
+	m.req = types.ModelRequest{}
+	m.storeKey = storeKey
+	m.have = true
+	m.mu.Unlock()
+}
 
 type sliceID struct {
 	ptr unsafe.Pointer
@@ -100,86 +134,84 @@ type sliceID struct {
 }
 
 type prefixKey struct {
-	providers uintptr
-	tools     sliceID
-	system    sliceID
-	history   sliceID
-	input     sliceID
-	flow      string
-	sessionID string
-	runID     string
-	rootRunID string
-	parentID  string
-	depth     int
-	turn      int
-	subject   string
-	tenant    string
-	scopes    sliceID
-	latency   types.LatencyClass
-	feature   string
-	cluster   string
-	costCtr   string
-	residency string
-	releaseID string
-	variant   string
-	mode      types.RunMode
+	providers     unsafe.Pointer
+	tools         sliceID
+	system        sliceID
+	history       sliceID
+	input         sliceID
+	flow          string
+	sessionID     string
+	runID         string
+	rootRunID     string
+	parentID      string
+	depth         int
+	turn          int
+	subject       string
+	tenant        string
+	scopes        sliceID
+	latency       types.LatencyClass
+	feature       string
+	cluster       string
+	costCtr       string
+	residency     string
+	releaseID     string
+	variant       string
+	mode          types.RunMode
+	store         *cache.Store
+	scope         cache.Scope
+	promptVersion string
+	promptName    string
+	definitionVer string
+	profileVer    string
+	operatorTurn  string
+	flags         unsafe.Pointer
 }
 
-func prefixID(in AssembleInput) prefixKey {
+func (p StablePrefix) prefixID(in AssembleInput) prefixKey {
 	ri := in.Run
 	return prefixKey{
-		providers: reflect.ValueOf(in.Providers).Pointer(),
-		tools:     sliceID{unsafe.Pointer(unsafe.SliceData(in.Tools)), len(in.Tools)},
-		system:    sliceID{unsafe.Pointer(unsafe.SliceData(in.System)), len(in.System)},
-		history:   sliceID{unsafe.Pointer(unsafe.SliceData(in.History)), len(in.History)},
-		input:     sliceID{unsafe.Pointer(unsafe.SliceData(in.Input)), len(in.Input)},
-		flow:      ri.Flow,
-		sessionID: ri.SessionID,
-		runID:     ri.RunID,
-		rootRunID: ri.RootRunID,
-		parentID:  ri.ParentRunID,
-		depth:     ri.Depth,
-		turn:      ri.Turn,
-		subject:   ri.Principal.Subject,
-		tenant:    ri.Principal.Tenant,
-		scopes:    sliceID{unsafe.Pointer(unsafe.SliceData(ri.Principal.Scopes)), len(ri.Principal.Scopes)},
-		latency:   ri.LatencyClass,
-		feature:   ri.CostTags.Feature,
-		cluster:   ri.CostTags.Environment,
-		costCtr:   ri.CostTags.CostCenter,
-		residency: ri.Residency,
-		releaseID: ri.ReleaseID,
-		variant:   ri.Variant,
-		mode:      ri.Mode,
+		providers:     reflect.ValueOf(in.Providers).UnsafePointer(),
+		tools:         sliceID{unsafe.Pointer(unsafe.SliceData(in.Tools)), len(in.Tools)},
+		system:        sliceID{unsafe.Pointer(unsafe.SliceData(in.System)), len(in.System)},
+		history:       sliceID{unsafe.Pointer(unsafe.SliceData(in.History)), len(in.History)},
+		input:         sliceID{unsafe.Pointer(unsafe.SliceData(in.Input)), len(in.Input)},
+		flow:          ri.Flow,
+		sessionID:     ri.SessionID,
+		runID:         ri.RunID,
+		rootRunID:     ri.RootRunID,
+		parentID:      ri.ParentRunID,
+		depth:         ri.Depth,
+		turn:          ri.Turn,
+		subject:       ri.Principal.Subject,
+		tenant:        ri.Principal.Tenant,
+		scopes:        sliceID{unsafe.Pointer(unsafe.SliceData(ri.Principal.Scopes)), len(ri.Principal.Scopes)},
+		latency:       ri.LatencyClass,
+		feature:       ri.CostTags.Feature,
+		cluster:       ri.CostTags.Environment,
+		costCtr:       ri.CostTags.CostCenter,
+		residency:     ri.Residency,
+		releaseID:     ri.ReleaseID,
+		variant:       ri.Variant,
+		mode:          ri.Mode,
+		store:         p.store,
+		scope:         p.scope,
+		promptVersion: ri.PromptVersion,
+		promptName:    ri.PromptName,
+		definitionVer: ri.DefinitionVersion,
+		profileVer:    in.Profile.Version,
+		operatorTurn:  p.operatorTurn,
+		flags:         reflect.ValueOf(ri.Flags).UnsafePointer(),
 	}
-}
-
-func cachedPrefix(in AssembleInput) (types.ModelRequest, bool) {
-	key := prefixID(in)
-	prefixMu.Lock()
-	defer prefixMu.Unlock()
-	if prefixHave && prefixLast == key {
-		return prefixReq, true
-	}
-	return types.ModelRequest{}, false
-}
-
-func storePrefix(in AssembleInput, req types.ModelRequest) {
-	prefixMu.Lock()
-	prefixLast = prefixID(in)
-	prefixReq = req
-	prefixHave = true
-	prefixMu.Unlock()
 }
 
 // Assemble builds the request in the canonical order: system instruction,
 // tool specs sorted by name, static providers, a CacheBreak, session
 // providers, a second CacheBreak, history, turn providers, new input.
 //
-// With a store wired, a filter-free assembly consults the memo first and
-// falls through to cache.Key on a memo miss. A hit serves the stored
-// prefix and fills Usage.CachedInputTokens through the request mark; a
-// repopulating miss writes the built prefix and marks
+// With a store wired, a filter-free assembly re-reads the store for a
+// memoized entry and falls through to cache.Key on a miss. A hit serves the
+// stored prefix and fills Usage.CachedInputTokens through the request mark; a
+// repopulating miss records the built prefix for CommitPrefixCache and marks
 // Usage.CacheWriteTokens. The cache computes no cost.
 func (p StablePrefix) Assemble(ctx context.Context, in AssembleInput) (types.ModelRequest, error) {
 	if p.operatorTurn != "" {
@@ -189,40 +221,58 @@ func (p StablePrefix) Assemble(ctx context.Context, in AssembleInput) (types.Mod
 		return build(ctx, in)
 	}
 	if p.store == nil {
-		if req, ok := cachedPrefix(in); ok {
+		if p.memo == nil {
+			return build(ctx, in)
+		}
+		key := p.prefixID(in)
+		if req, _, ok := p.memo.get(key); ok {
 			return req, nil
 		}
 		req, err := build(ctx, in)
 		if err != nil {
 			return types.ModelRequest{}, err
 		}
-		storePrefix(in, req)
+		p.memo.put(key, req)
 		return req, nil
 	}
-	if req, ok := cachedPrefix(in); ok {
-		return p.serve(ctx, in, req, true), nil
+	key := p.prefixID(in)
+	if _, storeKey, ok := p.memo.get(key); ok {
+		if stored, hit := p.store.Get(storeKey); hit {
+			return p.serve(ctx, in, stored, true, in.Profile.Version), nil
+		}
 	}
 	req, err := build(ctx, in)
 	if err != nil {
 		return types.ModelRequest{}, err
 	}
-	if stored, ok := p.lookup(ctx, in, req); ok {
-		storePrefix(in, stored)
-		return p.serve(ctx, in, stored, true), nil
+	keyStr, ok := p.cacheKey(ctx, in, req)
+	if !ok {
+		countCache(ctx, false, "")
+		return req, nil
 	}
-	if key, ok := p.cacheKey(ctx, in, req); ok {
-		p.pending.record(prefixRunKey(in.Run), key, req)
+	if stored, hit := p.store.Get(keyStr); hit {
+		p.memo.putStore(key, keyStr)
+		return p.serve(ctx, in, stored, true, in.Profile.Version), nil
 	}
-	storePrefix(in, req)
-	return p.serve(ctx, in, req, false), nil
+	if run := prefixRunKey(in.Run); run != "" {
+		p.pending.record(run, key, keyStr, req)
+		return p.serve(ctx, in, req, false, ""), nil
+	}
+	countCache(ctx, false, "")
+	return req, nil
 }
 
 // serve counts the consult and returns the prefix marked with the outcome
 // the charge site reads. Tokens come from the deterministic estimator, so
 // a served prefix always reports the same count.
-func (p StablePrefix) serve(ctx context.Context, in AssembleInput, req types.ModelRequest, hit bool) types.ModelRequest {
+func (p StablePrefix) serve(ctx context.Context, in AssembleInput, req types.ModelRequest, hit bool, version string) types.ModelRequest {
+	if hit {
+		// Request metadata is normalized out of the key, so a stored prefix
+		// carries the writer's tags until the reader's run reclaims them.
+		req.Metadata.CostTags = in.Run.CostTags
+	}
 	o := chains.Outcome{Hit: hit, Tokens: tokens.Heuristic.Estimate(req, in.Profile.Caps)}
-	countCache(ctx, hit)
+	countCache(ctx, hit, version)
 	return chains.Mark(req, o)
 }
 
@@ -230,8 +280,12 @@ func (p StablePrefix) serve(ctx context.Context, in AssembleInput, req types.Mod
 // false means the request cannot be content-addressed: the miss stands and
 // the run carries the freshly built request unmarked.
 func (p StablePrefix) cacheKey(ctx context.Context, in AssembleInput, req types.ModelRequest) (string, bool) {
+	scope := p.scope
+	if scope == "" {
+		scope = cache.ScopeShared
+	}
 	key, err := cache.Key(p.keyCtx(ctx, in), cache.Input{
-		Scope:         p.scope,
+		Scope:         scope,
 		Manifest:      manifestOf(in),
 		PromptVersion: in.Run.PromptVersion,
 		Request:       req,
@@ -242,24 +296,18 @@ func (p StablePrefix) cacheKey(ctx context.Context, in AssembleInput, req types.
 	return key, true
 }
 
-// lookup consults the store under the contract key. The tenant and the
-// principal come from the run info, not the caller's context, so a lookup
-// never depends on context wiring.
-func (p StablePrefix) lookup(ctx context.Context, in AssembleInput, req types.ModelRequest) (types.ModelRequest, bool) {
-	key, ok := p.cacheKey(ctx, in, req)
-	if !ok {
-		return types.ModelRequest{}, false
-	}
-	return p.store.Get(key)
-}
-
 // prefixPending holds the entries a run recorded on assembly misses until
 // the run settles. Publication happens only through commit, so a run that
 // ends in a failure shape never leaves an entry behind; a run that never
 // settles is dropped by the registry cap and simply misses later.
+type pendingEntry struct {
+	prefix prefixKey
+	req    types.ModelRequest
+}
+
 type prefixPending struct {
 	mu   sync.Mutex
-	runs map[string]map[string]types.ModelRequest
+	runs map[string]map[string]pendingEntry
 }
 
 // pendingRunLimit bounds the registry: past it the whole map resets.
@@ -267,21 +315,27 @@ type prefixPending struct {
 // into stale hits.
 const pendingRunLimit = 256
 
-func (p *prefixPending) record(run, key string, req types.ModelRequest) {
+func (p *prefixPending) record(run string, prefix prefixKey, key string, req types.ModelRequest) {
+	if run == "" {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if _, live := p.runs[run]; !live && len(p.runs) >= pendingRunLimit {
-		p.runs = make(map[string]map[string]types.ModelRequest)
+		p.runs = make(map[string]map[string]pendingEntry)
 	}
 	entries, ok := p.runs[run]
 	if !ok {
-		entries = make(map[string]types.ModelRequest)
+		entries = make(map[string]pendingEntry)
 		p.runs[run] = entries
 	}
-	entries[key] = req
+	entries[key] = pendingEntry{prefix: prefix, req: req}
 }
 
-func (p *prefixPending) commit(run string, store *cache.Store) {
+func (p *prefixPending) commit(run string, store *cache.Store, memo *prefixMemo) {
+	if run == "" {
+		return
+	}
 	p.mu.Lock()
 	entries, ok := p.runs[run]
 	delete(p.runs, run)
@@ -289,24 +343,33 @@ func (p *prefixPending) commit(run string, store *cache.Store) {
 	if !ok {
 		return
 	}
-	for key, req := range entries {
-		store.Put(key, req)
+	for key, entry := range entries {
+		store.Put(key, entry.req)
+		// Warm the memo only once the store accepted the entry; the memo
+		// still re-reads the store before serving, so a later eviction
+		// rebuilds instead of serving a dropped request.
+		if memo != nil {
+			memo.putStore(entry.prefix, key)
+		}
 	}
 }
 
 func (p *prefixPending) drop(run string) {
+	if run == "" {
+		return
+	}
 	p.mu.Lock()
 	delete(p.runs, run)
 	p.mu.Unlock()
 }
 
-// prefixRunKey is the run identity pending entries settle under: the run
-// id, falling back to the session for callers that never mint one.
+// prefixRunKey scopes a run's pending entries to its tenant and RunID. A
+// run without a RunID has no publishable identity and returns "".
 func prefixRunKey(ri types.RunInfo) string {
-	if ri.RunID != "" {
-		return ri.RunID
+	if ri.RunID == "" {
+		return ""
 	}
-	return ri.SessionID
+	return ri.Principal.Tenant + "\x00" + ri.RunID
 }
 
 // CommitPrefixCache publishes every entry the run recorded on assembly
@@ -319,7 +382,9 @@ func (p StablePrefix) CommitPrefixCache(ctx context.Context) {
 		return
 	}
 	ri, _ := types.RunInfoFrom(ctx)
-	p.pending.commit(prefixRunKey(ri), p.store)
+	if run := prefixRunKey(ri); run != "" {
+		p.pending.commit(run, p.store, p.memo)
+	}
 }
 
 // DropPrefixCache discards the run's pending entries. Call it when a run
@@ -330,20 +395,22 @@ func (p StablePrefix) DropPrefixCache(ctx context.Context) {
 		return
 	}
 	ri, _ := types.RunInfoFrom(ctx)
-	p.pending.drop(prefixRunKey(ri))
+	if run := prefixRunKey(ri); run != "" {
+		p.pending.drop(run)
+	}
 }
 
 func (p StablePrefix) keyCtx(ctx context.Context, in AssembleInput) context.Context {
 	return types.WithPrincipal(ctx, in.Run.Principal)
 }
 
-func countCache(ctx context.Context, hit bool) {
+func countCache(ctx context.Context, hit bool, version string) {
 	tel := types.TelemetryFrom(ctx)
 	if tel == nil {
 		return
 	}
 	if hit {
-		tel.Count(ctx, "gohan.cache.hit", 1)
+		tel.Count(ctx, "gohan.cache.hit", 1, types.Attr{Key: "version", Value: version})
 		return
 	}
 	tel.Count(ctx, "gohan.cache.miss", 1)
