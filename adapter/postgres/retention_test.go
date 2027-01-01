@@ -428,16 +428,29 @@ func TestRetention(t *testing.T) {
 		if n := count(t, f.db, `SELECT count(*) FROM `+schema+`.event_record WHERE run_id = 'r2'`); n != 0 {
 			t.Fatalf("evicted run events = %d, want the transaction to drop them", n)
 		}
-		// The run and its events are gone with the one transaction: the
-		// store keeps no recovery record, so the id is not reported again.
+		// The run and its events are gone with the one transaction; the
+		// recovery record stays until the caller confirms the event cleanup,
+		// so the id is reported again meanwhile.
 		readded, err := f.runs.EvictRuns(ctx, []string{"r2"}, func(context.Context, stores.Run) (bool, error) {
 			return true, nil
 		})
 		if err != nil {
 			t.Fatalf("re-check evicted id: %v", err)
 		}
+		if !slices.Equal(readded, []string{"r2"}) {
+			t.Fatalf("re-reported %v, want [r2] while cleanup is unconfirmed", readded)
+		}
+		if err := f.runs.CompleteRunEviction(ctx, []string{"r2"}); err != nil {
+			t.Fatalf("complete eviction: %v", err)
+		}
+		readded, err = f.runs.EvictRuns(ctx, []string{"r2"}, func(context.Context, stores.Run) (bool, error) {
+			return true, nil
+		})
+		if err != nil {
+			t.Fatalf("re-check completed eviction: %v", err)
+		}
 		if len(readded) != 0 {
-			t.Fatalf("re-reported %v, want none once the run is gone", readded)
+			t.Fatalf("re-reported %v, want none once cleanup is confirmed", readded)
 		}
 
 		purged, err := f.sessions.PurgeSession(ctx, "t1", "s1")

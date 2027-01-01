@@ -600,9 +600,22 @@ func encodeHealthzResponse(response HealthzRes, w http.ResponseWriter, span trac
 
 		return nil
 
-	case *Problem:
+	case *HealthzUnauthorized:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(401)
+
+		e := new(jx.Encoder)
+		response.Encode(e)
+		if _, err := e.WriteTo(w); err != nil {
+			return errors.Wrap(err, "write")
+		}
+
+		return nil
+
+	case *HealthzServiceUnavailable:
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(503)
+		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -938,7 +951,7 @@ func encodeReadyzResponse(response ReadyzRes, w http.ResponseWriter, span trace.
 
 		return nil
 
-	case *Problem:
+	case *ReadyzUnauthorized:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(401)
 
@@ -950,8 +963,21 @@ func encodeReadyzResponse(response ReadyzRes, w http.ResponseWriter, span trace.
 
 		return nil
 
-	case *ReadyzServiceUnavailable:
+	case *ReadyzApplicationJSONServiceUnavailable:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(503)
+		span.SetStatus(codes.Error, http.StatusText(503))
+
+		e := new(jx.Encoder)
+		response.Encode(e)
+		if _, err := e.WriteTo(w); err != nil {
+			return errors.Wrap(err, "write")
+		}
+
+		return nil
+
+	case *ReadyzApplicationProblemJSONServiceUnavailable:
+		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
 		span.SetStatus(codes.Error, http.StatusText(503))
 
@@ -1137,6 +1163,18 @@ func encodeSendRunResponse(response SendRunRes, w http.ResponseWriter, span trac
 	case *SendRunGone:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(410)
+
+		e := new(jx.Encoder)
+		response.Encode(e)
+		if _, err := e.WriteTo(w); err != nil {
+			return errors.Wrap(err, "write")
+		}
+
+		return nil
+
+	case *SendRunRequestEntityTooLarge:
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(413)
 
 		e := new(jx.Encoder)
 		response.Encode(e)

@@ -104,6 +104,7 @@ func Sandbox(t *testing.T, f Factory) {
 	t.Run("sandbox.egress-allowlisted", func(t *testing.T) { egressAllowlisted(t, f) })
 	t.Run("sandbox.exec-timeout", func(t *testing.T) { execTimeout(t, f) })
 	t.Run("sandbox.egress-shares-policy-type", func(t *testing.T) { egressSharesPolicyType(t, f) })
+	t.Run("workspace_lifecycle", func(t *testing.T) { workspaceLifecycle(t, f) })
 }
 
 // open opens one per-call workspace and registers its close.

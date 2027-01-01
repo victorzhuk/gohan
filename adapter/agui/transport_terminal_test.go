@@ -78,7 +78,8 @@ func TestSSESequenceIDs(t *testing.T) {
 				if fr.id == "" {
 					t.Fatalf("live frame %s carries no id; it belongs to record seq %d", fr.typ, rec.Meta.Seq)
 				}
-				v, err := strconv.ParseInt(fr.id, 10, 64)
+				seqPart, _, _ := strings.Cut(fr.id, ":")
+				v, err := strconv.ParseInt(seqPart, 10, 64)
 				if err != nil {
 					t.Fatalf("live frame id %q: %v", fr.id, err)
 				}
@@ -129,8 +130,8 @@ func TestSSESequenceIDs(t *testing.T) {
 			t.Fatalf("record seq 1 mapped to %s then %s, want TEXT_MESSAGE_START then TEXT_MESSAGE_CONTENT",
 				frames[1].typ, frames[2].typ)
 		}
-		if frames[1].id != "1" || frames[2].id != "1" {
-			t.Fatalf("one record produced ids %q and %q, want both from seq 1", frames[1].id, frames[2].id)
+		if frames[1].id != "1:0" || frames[2].id != "1:1" {
+			t.Fatalf("one record produced ids %q and %q, want 1:0 then 1:1", frames[1].id, frames[2].id)
 		}
 		last := frames[3]
 		if last.typ != TypeTextMessageEnd {
@@ -177,7 +178,7 @@ type rawWS struct {
 func dialRawWS(t *testing.T, base string) *rawWS {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	c, _, err := websocket.Dial(ctx, strings.Replace(base, "http", "ws", 1)+"/ws", nil)
+	c, _, err := websocket.Dial(ctx, strings.Replace(base, "http", "ws", 1)+"/ws?threadId=t1", nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("dial ws: %v", err)
@@ -403,9 +404,9 @@ func TestWebSocketBatchOrderAndFork(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if steerRow.SessionID != "t1#1" || steerRow.RunID != "wsr-1" {
-		t.Fatalf("steer row = session %q run %q, want the spawned conversation t1#1/wsr-1",
-			steerRow.SessionID, steerRow.RunID)
+	if steerRow.SessionID == firstRow.SessionID || steerRow.RunID != "wsr-1" {
+		t.Fatalf("steer row = session %q run %q, want a distinct forked session and wsr-1 (first %q)",
+			steerRow.SessionID, steerRow.RunID, firstRow.SessionID)
 	}
 
 	// Contention window: the steer row exists, so the spawned run is

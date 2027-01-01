@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
@@ -21,7 +22,20 @@ import (
 var bindPrincipal = types.Principal{
 	Subject: "u1",
 	Tenant:  "t1",
-	Scopes:  []string{"session:read", "session:write", "flow:run"},
+	Scopes: []string{
+		types.ScopeSessionRead,
+		types.ScopeSessionWrite,
+		types.ScopeSessionHold,
+		types.ScopeSessionControl,
+		"flow:run",
+	},
+}
+
+func bindCtx(ctx context.Context) context.Context {
+	if _, ok := types.PrincipalFrom(ctx); ok {
+		return ctx
+	}
+	return types.WithPrincipal(ctx, bindPrincipal)
 }
 
 func bindSchema(name string) string {
@@ -30,19 +44,19 @@ func bindSchema(name string) string {
 
 func TestSessionLog(t *testing.T) {
 	storetest.SessionLog(t, func(ctx context.Context) (storetest.SessionLogStore, error) {
-		db := newDB(t, bindSchema("sessionlog"))
-		p := bindPrincipal
-		log := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(func(ctx context.Context) (types.Principal, bool) {
-			return p, true
-		}))
-		return sessionLogBinding{log}, nil
+		clk := &advClock{now: time.Now()}
+		db := newDB(t, bindSchema("sessionlog"), postgres.WithClock(clk.Now))
+		return sessionLogBinding{s: postgres.NewSessionLog(db), clk: clk}, nil
 	})
 }
 
-type sessionLogBinding struct{ s stores.SessionLog }
+type sessionLogBinding struct {
+	s   *postgres.SessionLog
+	clk *advClock
+}
 
 func (b sessionLogBinding) Load(ctx context.Context, sessionID string) (storetest.SessionHistory, error) {
-	h, err := b.s.Load(ctx, sessionID)
+	h, err := b.s.Load(bindCtx(ctx), sessionID)
 	if err != nil {
 		return storetest.SessionHistory{}, err
 	}
@@ -50,7 +64,7 @@ func (b sessionLogBinding) Load(ctx context.Context, sessionID string) (storetes
 }
 
 func (b sessionLogBinding) Append(ctx context.Context, sessionID string, expectedVersion int64, msgs ...types.Message) (int64, error) {
-	return b.s.Append(ctx, sessionID, expectedVersion, msgs...)
+	return b.s.Append(bindCtx(ctx), sessionID, expectedVersion, msgs...)
 }
 
 func (b sessionLogBinding) Purge(ctx context.Context, olderThan time.Time) (int, error) {
@@ -58,7 +72,35 @@ func (b sessionLogBinding) Purge(ctx context.Context, olderThan time.Time) (int,
 }
 
 func (b sessionLogBinding) Delete(ctx context.Context, sessionID string) error {
-	return b.s.Delete(ctx, sessionID)
+	return b.s.Delete(bindCtx(ctx), sessionID)
+}
+
+func (b sessionLogBinding) SetGeneratedTitle(ctx context.Context, sessionID, title string) (bool, error) {
+	return b.s.SetGeneratedTitle(ctx, sessionID, title)
+}
+
+func (b sessionLogBinding) Sessions(ctx context.Context, owner types.SessionOwner, q stores.SessionQuery) ([]stores.SessionMeta, string, error) {
+	return b.s.Sessions(ctx, owner, q)
+}
+
+func (b sessionLogBinding) UpdateSession(ctx context.Context, sessionID string, p stores.SessionPatch) error {
+	return b.s.UpdateSession(ctx, sessionID, p)
+}
+
+func (b sessionLogBinding) Control(ctx context.Context, sessionID string) (stores.SessionControl, error) {
+	return b.s.Control(ctx, sessionID)
+}
+
+func (b sessionLogBinding) SetControl(ctx context.Context, sessionID string, control stores.SessionControl) error {
+	return b.s.SetControl(ctx, sessionID, control)
+}
+
+func (b sessionLogBinding) Now() time.Time {
+	return b.clk.Now()
+}
+
+func (b sessionLogBinding) Advance(d time.Duration) {
+	b.clk.Advance(d)
 }
 
 func checkpointToStore(cp storetest.Checkpoint) stores.Checkpoint {
@@ -238,6 +280,10 @@ func (b runsBinding) Finish(ctx context.Context, l storetest.Lease, state storet
 	return b.s.Finish(ctx, stores.Lease{RunID: l.RunID, Generation: l.Generation}, stateToStore(state), uncertain, resultRef)
 }
 
+func (b runsBinding) FinishWithReason(ctx context.Context, l storetest.Lease, state storetest.RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error {
+	return b.s.FinishWithReason(ctx, stores.Lease{RunID: l.RunID, Generation: l.Generation}, stateToStore(state), uncertain, resultRef, reason)
+}
+
 func (b runsBinding) ByOperation(ctx context.Context, tenant, operationID string) (storetest.RunRow, error) {
 	r, err := b.s.ByOperation(ctx, tenant, operationID)
 	return runFromStore(r), err
@@ -300,11 +346,23 @@ func (b runsBinding) Preempted(ctx context.Context, limit int) ([]storetest.RunR
 	return out, nil
 }
 
+// newRunsDB bounds each per-iteration pool so a test that opens many stores
+// in one subtest stays under the server's connection limit.
+func newRunsDB(t *testing.T, schema string, opts ...postgres.Option) *postgres.DB {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(dsn(t))
+	if err != nil {
+		t.Fatalf("parse pool config: %v", err)
+	}
+	cfg.MaxConns = 3
+	return newDB(t, schema, append([]postgres.Option{postgres.WithPool(cfg)}, opts...)...)
+}
+
 func TestRuns(t *testing.T) {
 	storetest.Runs(t, func(t *testing.T) (storetest.RunStore, storetest.RunClock) {
 		t.Helper()
 		clk := &advClock{now: time.Now()}
-		db := newDB(t, bindSchema("runs"), postgres.WithClock(clk.Now))
+		db := newRunsDB(t, bindSchema("runs"), postgres.WithClock(clk.Now))
 		return runsBinding{s: postgres.NewRuns(db)}, clk
 	})
 }
@@ -379,19 +437,23 @@ func TestRecoveryDiscovery(t *testing.T) {
 	})
 }
 
-type journalBinding struct{ s stores.Journal }
+type journalBinding struct{ s *postgres.Journal }
+
+func journalEntryFromStore(e stores.Entry) storetest.JournalEntry {
+	return storetest.JournalEntry{
+		State:       storetest.JournalEntryState(e.State),
+		Fingerprint: string(e.Fingerprint),
+		Key:         e.Key,
+		Result:      e.Result,
+	}
+}
 
 func (b journalBinding) Reserve(ctx context.Context, k types.CallKey, tool string, fp string, args json.RawMessage) (storetest.JournalEntry, bool, error) {
 	e, created, err := b.s.Reserve(ctx, k, tool, stores.Fingerprint(fp), args)
 	if err != nil {
 		return storetest.JournalEntry{}, created, err
 	}
-	return storetest.JournalEntry{
-		State:       storetest.JournalEntryState(e.State),
-		Fingerprint: string(e.Fingerprint),
-		Key:         e.Key,
-		Result:      e.Result,
-	}, created, nil
+	return journalEntryFromStore(e), created, nil
 }
 
 func (b journalBinding) Complete(ctx context.Context, k types.CallKey, res types.ToolResult) error {
@@ -405,12 +467,19 @@ func (b journalBinding) ByFingerprint(ctx context.Context, sessionID string, fp 
 	}
 	out := make([]storetest.JournalEntry, len(entries))
 	for i, e := range entries {
-		out[i] = storetest.JournalEntry{
-			State:       storetest.JournalEntryState(e.State),
-			Fingerprint: string(e.Fingerprint),
-			Key:         e.Key,
-			Result:      e.Result,
-		}
+		out[i] = journalEntryFromStore(e)
+	}
+	return out, nil
+}
+
+func (b journalBinding) Unknown(ctx context.Context, sessionID string) ([]storetest.JournalEntry, error) {
+	entries, err := b.s.Unknown(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]storetest.JournalEntry, len(entries))
+	for i, e := range entries {
+		out[i] = journalEntryFromStore(e)
 	}
 	return out, nil
 }
@@ -449,59 +518,67 @@ func (b auditBinding) Purge(ctx context.Context, tenant string, olderThan time.T
 
 func auditToStore(r storetest.AuditRecord) stores.AuditRecord {
 	return stores.AuditRecord{
-		Kind:         stores.AuditKind(r.Kind),
-		At:           r.At,
-		SessionID:    r.SessionID,
-		RunID:        r.RunID,
-		RootRunID:    r.RootRunID,
-		Flow:         r.Flow,
-		Subject:      r.Subject,
-		Tenant:       r.Tenant,
-		Tool:         r.Tool,
-		Effect:       r.Effect,
-		ArgsChecksum: r.ArgsChecksum,
-		Decision:     r.Decision,
-		Confidence:   r.Confidence,
-		Approver:     r.Approver,
-		Verdict:      r.Verdict,
-		Outcome:      r.Outcome,
-		ResultSHA:    r.ResultSHA,
-		ResultBytes:  r.ResultBytes,
-		Stage:        r.Stage,
-		Model:        r.Model,
-		ModelVersion: r.ModelVersion,
-		ManifestHash: r.ManifestHash,
-		PrevHash:     r.PrevHash,
-		Hash:         r.Hash,
+		Kind:          stores.AuditKind(r.Kind),
+		At:            r.At,
+		SessionID:     r.SessionID,
+		RunID:         r.RunID,
+		RootRunID:     r.RootRunID,
+		Flow:          r.Flow,
+		ReleaseID:     r.ReleaseID,
+		Variant:       r.Variant,
+		PromptName:    r.PromptName,
+		PromptVersion: r.PromptVersion,
+		Subject:       r.Subject,
+		Tenant:        r.Tenant,
+		Tool:          r.Tool,
+		Effect:        r.Effect,
+		ArgsChecksum:  r.ArgsChecksum,
+		Decision:      r.Decision,
+		Confidence:    r.Confidence,
+		Approver:      r.Approver,
+		Verdict:       r.Verdict,
+		Outcome:       r.Outcome,
+		ResultSHA:     r.ResultSHA,
+		ResultBytes:   r.ResultBytes,
+		Stage:         r.Stage,
+		Model:         r.Model,
+		ModelVersion:  r.ModelVersion,
+		ManifestHash:  r.ManifestHash,
+		PrevHash:      r.PrevHash,
+		Hash:          r.Hash,
 	}
 }
 
 func auditFromStore(r stores.AuditRecord) storetest.AuditRecord {
 	return storetest.AuditRecord{
-		Kind:         storetest.AuditKind(r.Kind),
-		At:           r.At,
-		SessionID:    r.SessionID,
-		RunID:        r.RunID,
-		RootRunID:    r.RootRunID,
-		Flow:         r.Flow,
-		Subject:      r.Subject,
-		Tenant:       r.Tenant,
-		Tool:         r.Tool,
-		Effect:       r.Effect,
-		ArgsChecksum: r.ArgsChecksum,
-		Decision:     r.Decision,
-		Confidence:   r.Confidence,
-		Approver:     r.Approver,
-		Verdict:      r.Verdict,
-		Outcome:      r.Outcome,
-		ResultSHA:    r.ResultSHA,
-		ResultBytes:  r.ResultBytes,
-		Stage:        r.Stage,
-		Model:        r.Model,
-		ModelVersion: r.ModelVersion,
-		ManifestHash: r.ManifestHash,
-		PrevHash:     r.PrevHash,
-		Hash:         r.Hash,
+		Kind:          storetest.AuditKind(r.Kind),
+		At:            r.At,
+		SessionID:     r.SessionID,
+		RunID:         r.RunID,
+		RootRunID:     r.RootRunID,
+		Flow:          r.Flow,
+		ReleaseID:     r.ReleaseID,
+		Variant:       r.Variant,
+		PromptName:    r.PromptName,
+		PromptVersion: r.PromptVersion,
+		Subject:       r.Subject,
+		Tenant:        r.Tenant,
+		Tool:          r.Tool,
+		Effect:        r.Effect,
+		ArgsChecksum:  r.ArgsChecksum,
+		Decision:      r.Decision,
+		Confidence:    r.Confidence,
+		Approver:      r.Approver,
+		Verdict:       r.Verdict,
+		Outcome:       r.Outcome,
+		ResultSHA:     r.ResultSHA,
+		ResultBytes:   r.ResultBytes,
+		Stage:         r.Stage,
+		Model:         r.Model,
+		ModelVersion:  r.ModelVersion,
+		ManifestHash:  r.ManifestHash,
+		PrevHash:      r.PrevHash,
+		Hash:          r.Hash,
 	}
 }
 
@@ -513,7 +590,7 @@ func TestAuditLog(t *testing.T) {
 	})
 }
 
-type eventLogBinding struct{ s stores.EventLog }
+type eventLogBinding struct{ s *postgres.EventLog }
 
 func (b eventLogBinding) Append(ctx context.Context, runID string, e storetest.Event) error {
 	return b.s.Append(ctx, runID, stores.Event(e))
@@ -537,6 +614,14 @@ func (b eventLogBinding) Expire(ctx context.Context, olderThan time.Time) error 
 	return b.s.Expire(ctx, olderThan)
 }
 
+func (b eventLogBinding) EraseRuns(ctx context.Context, runIDs []string) (int, error) {
+	return b.s.EraseRuns(ctx, runIDs)
+}
+
+func (b eventLogBinding) ExpireRuns(ctx context.Context, runIDs []string, olderThan time.Time) (int, error) {
+	return b.s.ExpireRuns(ctx, runIDs, olderThan)
+}
+
 func TestEventLog(t *testing.T) {
 	storetest.EventLog(t, func(t *testing.T, now func() time.Time, capacity int) storetest.EventLogStore {
 		t.Helper()
@@ -548,81 +633,105 @@ func TestEventLog(t *testing.T) {
 	})
 }
 
-func TestOutputs(t *testing.T) {
-	ctx := context.Background()
-	db := newDB(t, bindSchema("outputs"))
-	s := postgres.NewOutputs(db)
-	ri := types.RunInfo{Principal: types.Principal{Tenant: "t1", Subject: "u1"}}
-	content := []types.Block{types.Text{Text: "hello"}}
-
-	ref, err := s.Put(ctx, ri, content)
-	if err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	again, err := s.Put(ctx, ri, content)
-	if err != nil {
-		t.Fatalf("second Put: %v", err)
-	}
-	if ref != again {
-		t.Fatalf("equal content yielded refs %s and %s, want one", ref, again)
-	}
-	got, err := s.Get(ctx, ref)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if string(got) == "" {
-		t.Fatal("Get returned empty bytes")
-	}
-	if _, err := s.Get(ctx, "missing"); !errors.Is(err, stores.ErrOutputNotFound) {
-		t.Fatalf("Get of an unknown ref: err=%v, want ErrOutputNotFound", err)
-	}
+var outputsPrincipal = types.Principal{
+	Tenant:  "t-a",
+	Subject: "u1",
+	Scopes:  []string{types.ScopeSessionRead, types.ScopeSessionWrite, types.ScopeSessionHold},
 }
 
-// TestOutputsForkCascade drives the fork claim inheritance through
-// SessionLog.Delete: a fork keeps its parent's ref after the parent is
-// deleted, and deleting the fork drops the last claim and the bytes.
-func TestOutputsForkCascade(t *testing.T) {
+type outputsBinding struct{ s *postgres.Outputs }
+
+func (b outputsBinding) Put(ctx context.Context, ri types.RunInfo, content []types.Block) (string, error) {
+	return b.s.Put(ctx, ri, content)
+}
+
+func (b outputsBinding) Get(ctx context.Context, ref string) ([]byte, error) {
+	return b.s.Get(ctx, ref)
+}
+
+func (b outputsBinding) DeleteSessionDependents(ctx context.Context, sessionID string) error {
+	return b.s.DeleteSessionDependents(ctx, sessionID)
+}
+
+func (b outputsBinding) EraseSubject(ctx context.Context, tenant, subject string) (int, error) {
+	return b.s.EraseSubject(ctx, tenant, subject)
+}
+
+func newOutputsHarness(t *testing.T) (outputsBinding, func(sessionID string, held bool)) {
+	t.Helper()
+	db := newDB(t, bindSchema("outputs"))
+	outs := postgres.NewOutputs(db)
+	sessions := postgres.NewSessionLog(db)
+	setHeld := func(sessionID string, held bool) {
+		t.Helper()
+		ctx := types.WithPrincipal(context.Background(), outputsPrincipal)
+		if _, err := sessions.Load(ctx, sessionID); errors.Is(err, stores.ErrSessionNotFound) {
+			if _, err := sessions.Append(ctx, sessionID, 0, types.Message{
+				Blocks: []types.Block{types.Text{Text: "hi"}},
+			}); err != nil {
+				t.Fatalf("seed session %s: %v", sessionID, err)
+			}
+		} else if err != nil {
+			t.Fatalf("load session %s: %v", sessionID, err)
+		}
+		hold := ""
+		if held {
+			hold = "case-1"
+		}
+		if err := sessions.UpdateSession(ctx, sessionID, stores.SessionPatch{Hold: &hold}); err != nil {
+			t.Fatalf("set hold %s=%v: %v", sessionID, held, err)
+		}
+	}
+	return outputsBinding{s: outs}, setHeld
+}
+
+func TestOutputs(t *testing.T) {
+	storetest.Outputs(t, func(t *testing.T) (storetest.OutputsStore, func(string, bool)) {
+		return newOutputsHarness(t)
+	})
+}
+
+// TestOutputsSubjectErasureHeld drives last-claim subject erasure against
+// held sessions: a hold keeps the sole claim and its bytes, and releasing
+// the hold lets the erasure drop the ref.
+func TestOutputsSubjectErasureHeld(t *testing.T) {
 	ctx := context.Background()
-	db := newDB(t, bindSchema("outfork"))
-	outputs := postgres.NewOutputs(db)
-	sessions := postgres.NewSessionLog(db,
-		postgres.WithSessionPrincipals(fixedPrincipal(bindPrincipal)),
-		postgres.WithSessionDependents(outputs),
-	)
-	parent := "of-parent"
-	fork := "of-fork"
-	if _, err := sessions.Append(ctx, parent, 0, types.Message{Blocks: []types.Block{types.Text{Text: "hi"}}}); err != nil {
-		t.Fatalf("append parent: %v", err)
+	outs, setHeld := newOutputsHarness(t)
+	ri := func(sessionID string) types.RunInfo {
+		return types.RunInfo{SessionID: sessionID, Principal: outputsPrincipal}
 	}
-	if _, err := sessions.Append(ctx, fork, 0, types.Message{Blocks: []types.Block{types.Text{Text: "hi"}}}); err != nil {
-		t.Fatalf("append fork: %v", err)
-	}
-	ri := types.RunInfo{SessionID: parent, Principal: bindPrincipal}
-	ref, err := outputs.Put(ctx, ri, []types.Block{types.Text{Text: "fork-bytes"}})
+	ref, err := outs.Put(ctx, ri("s-held"), []types.Block{types.Text{Text: "held-bytes"}})
 	if err != nil {
-		t.Fatalf("Put: %v", err)
+		t.Fatalf("Put s-held: %v", err)
 	}
-	if err := outputs.CopySessionDependents(ctx, parent, fork); err != nil {
-		t.Fatalf("CopySessionDependents: %v", err)
+	if _, err := outs.Put(ctx, ri("s-free"), []types.Block{types.Text{Text: "held-bytes"}}); err != nil {
+		t.Fatalf("Put s-free: %v", err)
 	}
-	if n := count(t, db, `SELECT count(*) FROM output_claim WHERE ref = $1`, ref); n != 2 {
-		t.Fatalf("claims after fork copy = %d, want 2", n)
-	}
-	if err := sessions.Delete(ctx, parent); err != nil {
-		t.Fatalf("Delete parent: %v", err)
-	}
-	got, err := outputs.Get(ctx, ref)
+	setHeld("s-held", true)
+	removed, err := outs.EraseSubject(ctx, "t-a", "u1")
 	if err != nil {
-		t.Fatalf("Get after parent delete: %v", err)
+		t.Fatalf("EraseSubject with held session: %v", err)
 	}
-	if len(got) == 0 {
-		t.Fatal("Get returned empty bytes after parent delete")
+	if removed != 0 {
+		t.Fatalf("EraseSubject removed %d refs while a held claim remains, want 0", removed)
 	}
-	if err := sessions.Delete(ctx, fork); err != nil {
-		t.Fatalf("Delete fork: %v", err)
+	kept, err := outs.Get(ctx, ref)
+	if err != nil {
+		t.Fatalf("held claim lost its bytes: %v", err)
 	}
-	if _, err := outputs.Get(ctx, ref); !errors.Is(err, stores.ErrOutputNotFound) {
-		t.Fatalf("Get after last claim deleted: err=%v, want ErrOutputNotFound", err)
+	if len(kept) == 0 {
+		t.Fatal("held ref returned empty bytes")
+	}
+	setHeld("s-held", false)
+	removed, err = outs.EraseSubject(ctx, "t-a", "u1")
+	if err != nil {
+		t.Fatalf("EraseSubject after hold release: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("EraseSubject after hold release removed %d refs, want 1", removed)
+	}
+	if _, err := outs.Get(ctx, ref); !errors.Is(err, stores.ErrOutputNotFound) {
+		t.Fatalf("Get after last claim erased: err=%v, want ErrOutputNotFound", err)
 	}
 }
 

@@ -10,6 +10,7 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 - `std/notify`: `ClientBinder` binds a shared egress-checked HTTP client to a sink copy without mutating the shared notifier.
 - `core/stores`: exported `ValidateMemoryValue` so callers enforce the memory value schema before writes.
+- `core/types`: `DeltaSignature` carries an opaque reasoning signature distinctly through streamed model chunks and message assembly.
 
 #### Changed
 
@@ -49,6 +50,12 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - Custom redaction detectors reach nested document and tool-result content; memory writes redact identifiers and keep stored JSON valid, and memory reads preserve source provenance.
 - `read_output` returns full content for unqualified reads and exact requested ranges; oversized sandbox files spill to an output reference instead of failing.
 - Sandbox release completes its cleanup record under cancellation, and exec advertises its effective timeout.
+- Consumed-checkpoint recovery respects session control state and lease admission and fences admission against shutdown across the gate wait and token consumption; edited approval arguments are redacted in both checkpoint representations.
+- A suspending batch settles every child: a parked child is never persisted as `not_executed`, a sibling history append failure surfaces instead of saving an incomplete parent suspension, and nested resume does not double-count restored child cost.
+- Declarative `CallFlow` admission rejects cyclic graphs and bounds recursive depth, admits a child-declared tool for the nested definition, routes external listen delivery through Resume and Recover, and composes journal call IDs from run identity and a try-branch discriminator.
+- An Unknown verification entry stays recheckable so recovery settles the effect once authoritative state is available; the cached-prefix estimate excludes the post-`CacheBreak` suffix; spool Flush/Shutdown count retained records; online judge retries charge usage reported on terminal errors; structured validation compares integers and bounds exactly.
+- Cache-hit metrics admit the `version` label through registration and emission.
+- Memory stores: `Link` rejects cycles and deleted-child subtree checks no longer panic; `MemoryJournal` refuses double complete; `MemoryOutputs.EraseSubject` counts only deleted refs; cascade dependents receive the caller context.
 
 ### Integrations (separate modules)
 
@@ -64,6 +71,9 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/eino`: `NewForeignModel` wraps an eino `model.ToolCallingChatModel` as a governed `types.Model`: message conversion at the eino model boundary, per-call tool binding, indexed stream folding with complete tool-use blocks, final-chunk usage with an estimated fallback, and declared request-surface refusals. Construction accepts only `PlatformKey`; the wrapped model owns its credential.
 - `adapter/openai`: `NewEmbedder` serves `/v1/embeddings` with order-preserving batch splitting, declared per-request item and token limits, dimensions selection, per-vector provenance from the served model, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
 - `adapter/openai`: `NewTranscriber` serves `/v1/audio/transcriptions` with `gpt-transcribe` declared, multipart audio upload from inline bytes or a caller-supplied blob reader, language and prompt hints, duration usage and serving-version provenance, and fail-closed tenant key resolution. Construction needs no chat streaming or fidelity declarations.
+- `adapter/postgres`: durable `SessionWorkspaceCleanup`, `RunCostRecorder`/`RunSpendRecorder`, `RunEvictionCompleter`, fenced `Runs.Start`, and a run-ID reuse guard, with runtime-fence and runtime-cleanup migrations.
+- `adapter/redis`: `EventLog` implements `stores.EventEraser` (`EraseRuns`) and `stores.RunEventExpirer` (`ExpireRuns`).
+- `adapter/mcp`: durable detached task rows with `tasks/get` polling, cancellation, and ordered wire updates.
 
 #### Changed
 
@@ -76,6 +86,8 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - [`adapter/adkgo/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/adkgo/v0.1.2) published; requires root `v0.4.6`.
 - [`adapter/httpapi/v0.1.1`](https://github.com/victorzhuk/gohan/releases/tag/adapter/httpapi/v0.1.1) published; requires root `v0.4.1`.
 - [`adapter/mcp/v0.1.2`](https://github.com/victorzhuk/gohan/releases/tag/adapter/mcp/v0.1.2) published; requires root `v0.4.1`.
+- `adapter/eino`, `adapter/adkgo`: graph export enforces governed node audit from builder-owned component identity and fails closed on an unverified graph.
+- `adapter/httpapi`: `EraseReport` carries `grants`; OpenAPI models the security scheme, `413` on `sendRun`, and `503 application/problem+json` on `/readyz`.
 
 #### Fixed
 
@@ -99,6 +111,12 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - `adapter/e2b`: unary envd calls have a 30-second bound unless the caller's deadline is earlier.
 - `adapter/postgres`: the run mailbox accepts cancellation while a run is resuming.
 - `adapter/postgres`: retention sweeps preserve protected rows during partition upkeep. Run eviction and session cascades remove run events in the same transaction.
+- `adapter/postgres`: `SetGeneratedTitle` decodes payload as UTF-8 JSONB and checks principal authority; `Outputs.EraseSubject` no longer leaks shared blobs and locks concurrent claims; audit hash and compaction equality match `core/stores` with `Purge`/`reseal` serialized in one advisory-locked transaction; `Runs.Signal` locks the run row; `Journal.Unknown` returns completed provisionals and settlement mirrors the memory contract; `SessionLog.Sessions` orders by last activity with a stable tie-break and filters `ControlAgent`.
+- `adapter/redis`: `EventLog` expiry index updates atomically in Lua; `afterSeq < 0` on an empty stream and `MAXLEN` gap detection are handled; `Pool.Spend` expiry extended and finite non-negative cost validated.
+- Providers: resolved credentials are redacted from provider-controlled error fields; native compaction aligns wire shapes and applies `noRedirects`; OpenAI audio/embedding/transcription bounds and Anthropic cumulative usage/refusal precedence are enforced; SSE treats CR as a line ending and suppresses one following LF.
+- Runtime/language adapters: full `ToolUse` identity bound and target tool name validated; ADK checkpoint no longer duplicates the pending assistant turn and marshal errors propagate; Eino maps multimodal blocks and unifies live/replay tool result shape; CEL/Lispico bound conversion work under `ExprBudget`; Jev enforces full JSON Schema constraints; OpenFeature returns the caller default on ERROR; otel `MaxInstruments` reservation is atomic; Langfuse verifies score event IDs and skill content bytes.
+- Interop: MCP wires credentials and run attribution, enforces manifest-drift revocation, and polls real task results; AG-UI binds WebSocket target scope, preserves frame order across mid-event reconnects, and supports validated `EditArgs` resume; httpapi fences `CancelRun` to the URL runID and adds rolling SSE write deadlines.
+- `adapter/docker`: the Exec policy deadline starts after attach so setup latency is not charged to the budget, a finished exec is re-inspected before the kill path, and egress anchors attach only fixture networks the daemon still holds.
 
 ## [0.4.8] - 2026-12-13
 

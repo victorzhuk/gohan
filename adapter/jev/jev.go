@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 
@@ -38,6 +39,10 @@ const (
 	deciderName = "jev"
 	attrDecider = "gohan.decider"
 	attrStep    = "gohan.decider.step"
+
+	// maxAnswerBytes caps one provider answer body, matching the tool
+	// argument envelope ceiling.
+	maxAnswerBytes = 1 << 20
 )
 
 // Request is the wire envelope the provider receives: the marshalled state
@@ -108,7 +113,13 @@ func New[S, D any](opts ...Option) types.Decider[S, D] {
 		return d
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(schema, &parsed); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(schema))
+	dec.UseNumber()
+	if err := dec.Decode(&parsed); err != nil {
+		d.err = fmt.Errorf("jev: %w: %w", ErrSchema, err)
+		return d
+	}
+	if err := validateSchema(parsed, "value"); err != nil {
 		d.err = fmt.Errorf("jev: %w: %w", ErrSchema, err)
 		return d
 	}
@@ -186,8 +197,12 @@ func (d *decider[S, D]) consult(ctx context.Context, end func(...types.Attr), st
 
 // decodeAnswer splits the body into the raw value and the probability.
 // UseNumber keeps numeric tokens exact for the value check; the probability
-// decodes into a float so NaN, infinities and range stay detectable.
+// decodes into a float so NaN, infinities and range stay detectable. The
+// body must hold exactly one bounded JSON document.
 func decodeAnswer(body []byte) (json.RawMessage, *float64, error) {
+	if len(body) > maxAnswerBytes {
+		return nil, nil, fmt.Errorf("jev: %w: body exceeds %d bytes", ErrInvalidAnswer, maxAnswerBytes)
+	}
 	var wire struct {
 		Value       json.RawMessage `json:"value"`
 		Probability *float64        `json:"probability"`
@@ -196,6 +211,9 @@ func decodeAnswer(body []byte) (json.RawMessage, *float64, error) {
 	dec.UseNumber()
 	if err := dec.Decode(&wire); err != nil {
 		return nil, nil, fmt.Errorf("jev: %w: malformed body: %v", ErrInvalidAnswer, err)
+	}
+	if err := requireEOF(dec); err != nil {
+		return nil, nil, err
 	}
 	if len(wire.Value) == 0 {
 		return nil, nil, fmt.Errorf("jev: %w: missing value", ErrInvalidAnswer)
@@ -210,5 +228,19 @@ func decodeJSONValue(raw json.RawMessage) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, fmt.Errorf("jev: %w: value is not valid JSON: %v", ErrInvalidAnswer, err)
 	}
+	if err := requireEOF(dec); err != nil {
+		return nil, err
+	}
 	return v, nil
+}
+
+// requireEOF rejects any token after the decoded document.
+func requireEOF(dec *json.Decoder) error {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("jev: %w: trailing data after document", ErrInvalidAnswer)
+		}
+		return fmt.Errorf("jev: %w: trailing data after document: %v", ErrInvalidAnswer, err)
+	}
+	return nil
 }

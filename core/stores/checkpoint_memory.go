@@ -171,7 +171,7 @@ func (s *MemoryCheckpoints) decode(ctx context.Context, rec *checkpointRecord) (
 // token put outside a run is reachable by Consume only.
 func (s *MemoryCheckpoints) Put(ctx context.Context, cp Checkpoint) (types.ResumeToken, error) {
 	if s.ttl < 0 {
-		return "", fmt.Errorf("gohan: negative checkpoint ttl %s", s.ttl)
+		return "", fmt.Errorf("gohan: negative checkpoint ttl %s: %w", s.ttl, types.ErrInputInvalid)
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {

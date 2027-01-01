@@ -72,11 +72,14 @@ func TestProviderCompact(t *testing.T) {
 		if text.Origin.Kind != types.OriginModel {
 			t.Fatalf("summary origin %+v: want OriginModel", text.Origin)
 		}
-		if rt.gotPath != "/v1/messages/compact" {
-			t.Fatalf("compact path %q: want the compact primitive", rt.gotPath)
+		if rt.gotPath != "/v1/messages" {
+			t.Fatalf("compact path %q: want the Messages API", rt.gotPath)
 		}
 		if !strings.Contains(string(rt.gotBody), `"messages"`) {
 			t.Fatalf("compact request %s: want the covered transcript", rt.gotBody)
+		}
+		if !strings.Contains(string(rt.gotBody), `"context_management"`) || !strings.Contains(string(rt.gotBody), `"compact_20260112"`) {
+			t.Fatalf("compact request %s: want the compaction edit", rt.gotBody)
 		}
 	})
 

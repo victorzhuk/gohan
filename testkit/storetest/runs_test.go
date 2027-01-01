@@ -7,17 +7,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
 type fakeRun struct {
-	row      RunRow
-	lease    Lease
-	ttl      time.Duration
-	expires  time.Time
-	live     bool
-	signals  []Signal
-	noticeID string
+	row          RunRow
+	lease        Lease
+	ttl          time.Duration
+	expires      time.Time
+	live         bool
+	signals      []Signal
+	noticeID     string
+	noticeKind   types.NoticeKind
+	noticeReason string
+	noticeAt     time.Time
 }
 
 type fakeRuns struct {
@@ -91,6 +95,9 @@ func (s *fakeRuns) Start(_ context.Context, r RunRow, ttl time.Duration) (Lease,
 			return Lease{}, fmt.Errorf("%w: %s", types.ErrOperationExists, r.OperationID)
 		}
 	}
+	if prev, exists := s.runs[r.RunID]; exists && prev.row.SessionID != r.SessionID {
+		return Lease{}, fmt.Errorf("%w: run %s", stores.ErrRunIDExists, r.RunID)
+	}
 	if owner, ok := s.liveOwnerLocked(r.SessionID); ok {
 		return Lease{}, fmt.Errorf("%w: run %s", types.ErrRunActive, owner)
 	}
@@ -129,7 +136,7 @@ func (s *fakeRuns) Suspend(_ context.Context, l Lease, _ types.ResumeToken) erro
 	rec.row.State = RunSuspended
 	rec.live = false
 	rec.expires = time.Time{}
-	s.notice(rec)
+	s.notice(rec, types.NoticeSuspended, string(types.StopSuspended))
 	return nil
 }
 
@@ -156,7 +163,15 @@ func (s *fakeRuns) Resuming(_ context.Context, runID string, ttl time.Duration) 
 	return rec.lease, nil
 }
 
-func (s *fakeRuns) Finish(_ context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string) error {
+func (s *fakeRuns) Finish(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string) error {
+	return s.finish(ctx, l, state, uncertain, resultRef, "")
+}
+
+func (s *fakeRuns) FinishWithReason(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error {
+	return s.finish(ctx, l, state, uncertain, resultRef, reason)
+}
+
+func (s *fakeRuns) finish(_ context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -164,12 +179,24 @@ func (s *fakeRuns) Finish(_ context.Context, l Lease, state RunState, uncertain 
 	if err != nil {
 		return err
 	}
+	for _, sig := range rec.signals {
+		if sig.Kind == SignalSteer {
+			return fmt.Errorf("%w: run %s", types.ErrSignalsPending, rec.row.RunID)
+		}
+	}
 	rec.row.State = state
 	rec.row.Uncertain = append([]types.CallKey(nil), uncertain...)
 	rec.row.ResultRef = resultRef
 	rec.live = false
 	rec.expires = time.Time{}
-	s.notice(rec)
+	kind := types.NoticeFinished
+	if reason == types.StopCancelled {
+		kind = types.NoticeCancelled
+	}
+	if reason == "" {
+		reason = types.StopCompleted
+	}
+	s.notice(rec, kind, string(reason))
 	return nil
 }
 
@@ -255,9 +282,12 @@ func (s *fakeRuns) Drain(_ context.Context, l Lease) ([]Signal, error) {
 	return pending, nil
 }
 
-func (s *fakeRuns) notice(rec *fakeRun) {
+func (s *fakeRuns) notice(rec *fakeRun, kind types.NoticeKind, reason string) {
 	s.seq++
 	rec.noticeID = fmt.Sprintf("nt-%d", s.seq)
+	rec.noticeKind = kind
+	rec.noticeReason = reason
+	rec.noticeAt = s.now
 }
 
 func (s *fakeRuns) Notices(_ context.Context, limit int) ([]types.RunNotice, error) {
@@ -271,8 +301,11 @@ func (s *fakeRuns) Notices(_ context.Context, limit int) ([]types.RunNotice, err
 		}
 		out = append(out, types.RunNotice{
 			ID:        rec.noticeID,
+			Kind:      rec.noticeKind,
 			SessionID: rec.row.SessionID,
 			RunID:     rec.row.RunID,
+			Reason:    rec.noticeReason,
+			At:        rec.noticeAt,
 		})
 	}
 	return out, nil

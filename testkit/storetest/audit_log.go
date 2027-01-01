@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -16,30 +17,34 @@ type AuditKind string
 // AuditRecord is the port-level shape of one decision-trail entry. It
 // carries checksums and sizes of args and results, never their content.
 type AuditRecord struct {
-	Kind         AuditKind
-	At           time.Time
-	SessionID    string
-	RunID        string
-	RootRunID    string
-	Flow         string
-	Subject      string
-	Tenant       string
-	Tool         string
-	Effect       types.Effect
-	ArgsChecksum string
-	Decision     string
-	Confidence   float64
-	Approver     string
-	Verdict      string
-	Outcome      types.Outcome
-	ResultSHA    string
-	ResultBytes  int
-	Stage        types.GuardStage
-	Model        string
-	ModelVersion string
-	ManifestHash string
-	PrevHash     string
-	Hash         string
+	Kind          AuditKind
+	At            time.Time
+	SessionID     string
+	RunID         string
+	RootRunID     string
+	Flow          string
+	Subject       string
+	Tenant        string
+	Tool          string
+	Effect        types.Effect
+	ArgsChecksum  string
+	Decision      string
+	Confidence    float64
+	Approver      string
+	Verdict       string
+	Outcome       types.Outcome
+	ResultSHA     string
+	ResultBytes   int
+	Stage         types.GuardStage
+	Model         string
+	ModelVersion  string
+	ManifestHash  string
+	ReleaseID     string
+	Variant       string
+	PromptName    string
+	PromptVersion string
+	PrevHash      string
+	Hash          string
 }
 
 // AuditStore is the AuditLog port as the conformance suite sees it.
@@ -153,27 +158,31 @@ func AuditLog(t *testing.T, newLog AuditFactory) {
 		log := newLog(t)
 		ctx := context.Background()
 		in := AuditRecord{
-			Kind:         AuditKind("tool.decision"),
-			SessionID:    "s1",
-			RunID:        "r1",
-			RootRunID:    "r0",
-			Flow:         "main",
-			Subject:      "alice",
-			Tenant:       "acme",
-			Tool:         "search",
-			Effect:       types.SideEffect,
-			ArgsChecksum: "argsum-1",
-			Decision:     "allow",
-			Confidence:   0.75,
-			Approver:     "bob",
-			Verdict:      "granted",
-			Outcome:      types.Succeeded,
-			ResultSHA:    "resum-1",
-			ResultBytes:  128,
-			Stage:        types.StageInput,
-			Model:        "m",
-			ModelVersion: "v2",
-			ManifestHash: "man-1",
+			Kind:          AuditKind("tool.decision"),
+			SessionID:     "s1",
+			RunID:         "r1",
+			RootRunID:     "r0",
+			Flow:          "main",
+			Subject:       "alice",
+			Tenant:        "acme",
+			Tool:          "search",
+			Effect:        types.SideEffect,
+			ArgsChecksum:  "argsum-1",
+			Decision:      "allow",
+			Confidence:    0.75,
+			Approver:      "bob",
+			Verdict:       "granted",
+			Outcome:       types.Succeeded,
+			ResultSHA:     "resum-1",
+			ResultBytes:   128,
+			Stage:         types.StageInput,
+			Model:         "m",
+			ModelVersion:  "v2",
+			ManifestHash:  "man-1",
+			ReleaseID:     "rel-7",
+			Variant:       "canary",
+			PromptName:    "support",
+			PromptVersion: "p3",
 		}
 		if err := log.Append(ctx, in); err != nil {
 			t.Fatalf("Append: %v", err)
@@ -273,6 +282,152 @@ func AuditLog(t *testing.T, newLog AuditFactory) {
 			t.Fatalf("Purge with past cutoff removed %d records, want 0", n)
 		}
 	})
+
+	t.Run("hash parity reconstruct", func(t *testing.T) {
+		log := newLog(t)
+		ctx := context.Background()
+		records := []AuditRecord{
+			{Kind: "run.started", SessionID: "s-parity", Tenant: "acme", RunID: "r1"},
+			{Kind: "model.call", SessionID: "s-parity", Tenant: "acme", RunID: "r1", ReleaseID: "rel-7"},
+			{Kind: "model.call", SessionID: "s-parity", Tenant: "acme", RunID: "r1", PromptName: "support", PromptVersion: "p3"},
+			{Kind: "run.finished", SessionID: "s-parity", Tenant: "acme", RunID: "r1", ReleaseID: "rel-7", Variant: "canary", PromptName: "support", PromptVersion: "p3"},
+		}
+		for _, rec := range records {
+			if err := log.Append(ctx, rec); err != nil {
+				t.Fatalf("Append: %v", err)
+			}
+		}
+		got := allRecords(t, log.Read(ctx, "s-parity"))
+		if len(got) != len(records) {
+			t.Fatalf("got %d records, want %d", len(got), len(records))
+		}
+		for i, want := range records {
+			if got[i].ReleaseID != want.ReleaseID || got[i].Variant != want.Variant ||
+				got[i].PromptName != want.PromptName || got[i].PromptVersion != want.PromptVersion {
+				t.Fatalf("record %d identity fields = (%q,%q,%q,%q), want (%q,%q,%q,%q)", i,
+					got[i].ReleaseID, got[i].Variant, got[i].PromptName, got[i].PromptVersion,
+					want.ReleaseID, want.Variant, want.PromptName, want.PromptVersion)
+			}
+		}
+		trail, err := stores.Reconstruct(ctx, auditBridge{store: log}, reconstructSession{}, "s-parity")
+		if err != nil {
+			t.Fatalf("Reconstruct: %v", err)
+		}
+		if trail.Broken != nil {
+			t.Fatalf("Reconstruct reported a chain break: %+v", *trail.Broken)
+		}
+		if len(trail.Records) != len(records) {
+			t.Fatalf("Reconstruct returned %d records, want %d", len(trail.Records), len(records))
+		}
+	})
+}
+
+type auditBridge struct {
+	store AuditStore
+}
+
+func (b auditBridge) Append(ctx context.Context, r stores.AuditRecord) error {
+	return b.store.Append(ctx, auditRecordFromStores(r))
+}
+
+func (b auditBridge) Read(ctx context.Context, sessionID string) iter.Seq2[stores.AuditRecord, error] {
+	return func(yield func(stores.AuditRecord, error) bool) {
+		for rec, err := range b.store.Read(ctx, sessionID) {
+			if err != nil {
+				if !yield(stores.AuditRecord{}, err) {
+					return
+				}
+				continue
+			}
+			if !yield(auditRecordToStores(rec), nil) {
+				return
+			}
+		}
+	}
+}
+
+func (b auditBridge) Purge(ctx context.Context, tenant string, olderThan time.Time) (int, error) {
+	return b.store.Purge(ctx, tenant, olderThan)
+}
+
+type reconstructSession struct{}
+
+func (reconstructSession) Load(context.Context, string) (stores.History, error) {
+	return stores.History{}, nil
+}
+
+func (reconstructSession) Append(context.Context, string, int64, ...types.Message) (int64, error) {
+	return 0, nil
+}
+
+func (reconstructSession) Purge(context.Context, time.Time) (int, error) { return 0, nil }
+
+func (reconstructSession) Delete(context.Context, string) error { return nil }
+
+func auditRecordFromStores(r stores.AuditRecord) AuditRecord {
+	return AuditRecord{
+		Kind:          AuditKind(r.Kind),
+		At:            r.At,
+		SessionID:     r.SessionID,
+		RunID:         r.RunID,
+		RootRunID:     r.RootRunID,
+		Flow:          r.Flow,
+		Subject:       r.Subject,
+		Tenant:        r.Tenant,
+		Tool:          r.Tool,
+		Effect:        r.Effect,
+		ArgsChecksum:  r.ArgsChecksum,
+		Decision:      r.Decision,
+		Confidence:    r.Confidence,
+		Approver:      r.Approver,
+		Verdict:       r.Verdict,
+		Outcome:       r.Outcome,
+		ResultSHA:     r.ResultSHA,
+		ResultBytes:   r.ResultBytes,
+		Stage:         r.Stage,
+		Model:         r.Model,
+		ModelVersion:  r.ModelVersion,
+		ManifestHash:  r.ManifestHash,
+		ReleaseID:     r.ReleaseID,
+		Variant:       r.Variant,
+		PromptName:    r.PromptName,
+		PromptVersion: r.PromptVersion,
+		PrevHash:      r.PrevHash,
+		Hash:          r.Hash,
+	}
+}
+
+func auditRecordToStores(r AuditRecord) stores.AuditRecord {
+	return stores.AuditRecord{
+		Kind:          stores.AuditKind(r.Kind),
+		At:            r.At,
+		SessionID:     r.SessionID,
+		RunID:         r.RunID,
+		RootRunID:     r.RootRunID,
+		Flow:          r.Flow,
+		Subject:       r.Subject,
+		Tenant:        r.Tenant,
+		Tool:          r.Tool,
+		Effect:        r.Effect,
+		ArgsChecksum:  r.ArgsChecksum,
+		Decision:      r.Decision,
+		Confidence:    r.Confidence,
+		Approver:      r.Approver,
+		Verdict:       r.Verdict,
+		Outcome:       r.Outcome,
+		ResultSHA:     r.ResultSHA,
+		ResultBytes:   r.ResultBytes,
+		Stage:         r.Stage,
+		Model:         r.Model,
+		ModelVersion:  r.ModelVersion,
+		ManifestHash:  r.ManifestHash,
+		ReleaseID:     r.ReleaseID,
+		Variant:       r.Variant,
+		PromptName:    r.PromptName,
+		PromptVersion: r.PromptVersion,
+		PrevHash:      r.PrevHash,
+		Hash:          r.Hash,
+	}
 }
 
 func allRecords(t *testing.T, seq iter.Seq2[AuditRecord, error]) []AuditRecord {

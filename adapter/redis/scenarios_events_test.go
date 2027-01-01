@@ -137,7 +137,7 @@ func TestRedisEventLogScenarios(t *testing.T) {
 			t.Fatalf("Append: %v", err)
 		}
 		prefix := fmt.Sprintf("%s-parity", t.Name())
-		entries, err := client.XRangeN(ctx, prefix+":events:run:run-1", "-", "+", 1).Result()
+		entries, err := client.XRangeN(ctx, prefix+":{events}:run:run-1", "-", "+", 1).Result()
 		if err != nil || len(entries) != 1 {
 			t.Fatalf("stored stream entries = %d, err = %v, want one", len(entries), err)
 		}
@@ -259,17 +259,17 @@ func TestRedisEventLogScenarios(t *testing.T) {
 				t.Fatalf("Append run-b #%d: %v", i+1, err)
 			}
 		}
-		index := prefix + ":events:index"
+		index := prefix + ":{events}:index"
 		if err := log.Expire(ctx, server.Add(-15*time.Minute)); err != nil {
 			t.Fatalf("Expire: %v", err)
 		}
 		if _, err := client.ZScore(ctx, index, "run-a").Result(); !errors.Is(err, goredis.Nil) {
 			t.Fatalf("fully expired run still indexed: score err = %v, want Nil", err)
 		}
-		if err := client.Exists(ctx, prefix+":events:seq:run-a").Err(); err != nil {
+		if err := client.Exists(ctx, prefix+":{events}:seq:run-a").Err(); err != nil {
 			t.Fatalf("Exists counter run-a: %v", err)
 		}
-		next, err := client.Get(ctx, prefix+":events:seq:run-a").Int64()
+		next, err := client.Get(ctx, prefix+":{events}:seq:run-a").Int64()
 		if err != nil {
 			t.Fatalf("counter run-a: %v", err)
 		}
@@ -300,6 +300,188 @@ func TestRedisEventLogScenarios(t *testing.T) {
 		}
 		if delivered != 1 {
 			t.Fatalf("Read run-b delivered %d events, want the one survivor", delivered)
+		}
+	})
+
+	t.Run("stores.redis-event-erasure-and-expiry", func(t *testing.T) {
+		basePrefix := fmt.Sprintf("%s-erasure", t.Name())
+
+		eraseLog := redis.NewEventLog(client, redis.WithPrefix(basePrefix+"-erase"))
+		for i := range 2 {
+			if err := eraseLog.Append(ctx, "run-a", stores.Event{Payload: types.TextDelta{Turn: i}}); err != nil {
+				t.Fatalf("Append run-a #%d: %v", i, err)
+			}
+		}
+		if err := eraseLog.Append(ctx, "run-b", stores.Event{Payload: types.TextDelta{Turn: 9}}); err != nil {
+			t.Fatalf("Append run-b: %v", err)
+		}
+		removed, err := eraseLog.EraseRuns(ctx, []string{"run-a"})
+		if err != nil || removed != 2 {
+			t.Fatalf("EraseRuns = (%d, %v), want (2, nil)", removed, err)
+		}
+		eraseRoot := basePrefix + "-erase:{events}"
+		for _, key := range []string{eraseRoot + ":run:run-a", eraseRoot + ":seq:run-a", eraseRoot + ":pubs:run-a"} {
+			if exists := client.Exists(ctx, key).Val(); exists != 0 {
+				t.Fatalf("erased run key %s still exists", key)
+			}
+		}
+		if _, err := client.ZScore(ctx, eraseRoot+":index", "run-a").Result(); !errors.Is(err, goredis.Nil) {
+			t.Fatalf("erased run index score err = %v, want Nil", err)
+		}
+		var keptB []int64
+		for e, err := range eraseLog.Read(ctx, "run-b", 0) {
+			if err != nil {
+				t.Fatalf("Read run-b: %v", err)
+			}
+			keptB = append(keptB, e.Meta.Seq)
+		}
+		if len(keptB) != 1 || keptB[0] != 1 {
+			t.Fatalf("unrelated run-b after EraseRuns = %v, want [1]", keptB)
+		}
+
+		base := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC).Add(100 * time.Microsecond)
+		cutoff := base.Add(1000 * time.Microsecond)
+		expireRoot := basePrefix + "-expire:{events}"
+		expireLog := redis.NewEventLog(client, redis.WithPrefix(basePrefix+"-expire"))
+		for i, at := range []time.Time{base, base.Add(400 * time.Microsecond), cutoff, base.Add(1500 * time.Microsecond)} {
+			if err := expireLog.Append(ctx, "run-x", stores.Event{
+				Payload: types.TextDelta{Turn: i},
+				Meta:    types.EventMeta{Time: at},
+			}); err != nil {
+				t.Fatalf("Append run-x #%d: %v", i+1, err)
+			}
+		}
+		if err := expireLog.Append(ctx, "run-y", stores.Event{
+			Payload: types.TextDelta{Turn: 0},
+			Meta:    types.EventMeta{Time: base},
+		}); err != nil {
+			t.Fatalf("Append run-y: %v", err)
+		}
+		appendDone := make(chan error, 1)
+		go func() {
+			for i := range 20 {
+				if err := expireLog.Append(ctx, "run-x", stores.Event{
+					Payload: types.TextDelta{Turn: 10 + i},
+					Meta:    types.EventMeta{Time: base.Add(1500 * time.Microsecond)},
+				}); err != nil {
+					appendDone <- err
+					return
+				}
+			}
+			appendDone <- nil
+		}()
+		removed, err = expireLog.ExpireRuns(ctx, []string{"run-x"}, cutoff)
+		if err != nil {
+			t.Fatalf("ExpireRuns: %v", err)
+		}
+		if err := <-appendDone; err != nil {
+			t.Fatalf("concurrent Append: %v", err)
+		}
+		if removed != 2 {
+			t.Fatalf("ExpireRuns removed %d events, want the two strictly before cutoff", removed)
+		}
+		var seqs []int64
+		for e, err := range expireLog.Read(ctx, "run-x", 2) {
+			if err != nil {
+				t.Fatalf("Read run-x after ExpireRuns: %v", err)
+			}
+			seqs = append(seqs, e.Meta.Seq)
+		}
+		if len(seqs) != 22 || seqs[0] != 3 || seqs[len(seqs)-1] != 24 {
+			t.Fatalf("run-x retained seqs = %v, want 3..24", seqs)
+		}
+		stale := false
+		for _, err := range expireLog.Read(ctx, "run-x", 0) {
+			if errors.Is(err, stores.ErrStaleCursor) {
+				stale = true
+			} else if err != nil {
+				t.Fatalf("Read run-x stale check: %v", err)
+			}
+		}
+		if !stale {
+			t.Fatal("Read run-x from 0 served across the expired prefix, want ErrStaleCursor")
+		}
+		score, err := client.ZScore(ctx, expireRoot+":index", "run-x").Result()
+		if err != nil || score != float64(cutoff.UnixMilli()) {
+			t.Fatalf("run-x index score = %v, err = %v, want oldest retained ms %d", score, err, cutoff.UnixMilli())
+		}
+		var keptY int
+		for _, err := range expireLog.Read(ctx, "run-y", 0) {
+			if err != nil {
+				t.Fatalf("Read run-y: %v", err)
+			}
+			keptY++
+		}
+		if keptY != 1 {
+			t.Fatalf("unselected run-y delivered %d events, want 1", keptY)
+		}
+
+		clock := base
+		emptyPrefix := basePrefix + "-empty"
+		emptyRoot := emptyPrefix + ":{events}"
+		emptyLog := redis.NewEventLog(client, redis.WithPrefix(emptyPrefix), redis.WithClock(func() time.Time { return clock }))
+		pubID := stores.CompactionPublicationID("s-1", "run-e", 1)
+		compaction := stores.Event{
+			Payload: types.Compacted{FromVersion: 1, ToVersion: 2, PublicationID: pubID},
+			Meta:    types.EventMeta{SessionID: "s-1"},
+		}
+		if inserted, err := emptyLog.AppendCompactionEvent(ctx, pubID, "run-e", compaction); err != nil || !inserted {
+			t.Fatalf("AppendCompactionEvent = (%v, %v), want (true, nil)", inserted, err)
+		}
+		if err := emptyLog.Append(ctx, "run-e", stores.Event{Payload: types.TextDelta{Turn: 0}}); err != nil {
+			t.Fatalf("Append run-e: %v", err)
+		}
+		removed, err = emptyLog.ExpireRuns(ctx, []string{"run-e"}, base.Add(time.Minute))
+		if err != nil || removed != 2 {
+			t.Fatalf("empty-window ExpireRuns = (%d, %v), want (2, nil)", removed, err)
+		}
+		next, err := client.Get(ctx, emptyRoot+":seq:run-e").Int64()
+		if err != nil || next != 2 {
+			t.Fatalf("counter after empty window = (%d, %v), want 2", next, err)
+		}
+		if exists := client.Exists(ctx, emptyRoot+":pubs:run-e").Val(); exists != 1 {
+			t.Fatalf("compaction tombstone after ExpireRuns exists = %d, want 1", exists)
+		}
+		for _, after := range []int64{0, 1} {
+			stale = false
+			for _, err := range emptyLog.Read(ctx, "run-e", after) {
+				if errors.Is(err, stores.ErrStaleCursor) {
+					stale = true
+				} else if err != nil {
+					t.Fatalf("Read run-e after=%d: %v", after, err)
+				}
+			}
+			if !stale {
+				t.Fatalf("Read run-e after=%d served below the next sequence, want ErrStaleCursor", after)
+			}
+		}
+		for _, err := range emptyLog.Read(ctx, "run-e", 2) {
+			if err != nil {
+				t.Fatalf("Read run-e at next sequence: %v", err)
+			}
+			t.Fatal("Read run-e at next sequence delivered an event")
+		}
+		if inserted, err := emptyLog.AppendCompactionEvent(ctx, pubID, "run-e", compaction); err != nil || inserted {
+			t.Fatalf("duplicate compaction after expiry = (%v, %v), want (false, nil)", inserted, err)
+		}
+		if err := emptyLog.Append(ctx, "run-e", stores.Event{Payload: types.TextDelta{Turn: 1}}); err != nil {
+			t.Fatalf("Append after empty window: %v", err)
+		}
+		var afterSeq []int64
+		for e, err := range emptyLog.Read(ctx, "run-e", 2) {
+			if err != nil {
+				t.Fatalf("Read run-e after fresh append: %v", err)
+			}
+			afterSeq = append(afterSeq, e.Meta.Seq)
+		}
+		if len(afterSeq) != 1 || afterSeq[0] != 3 {
+			t.Fatalf("fresh append seqs = %v, want [3]", afterSeq)
+		}
+		if removed, err := emptyLog.EraseRuns(ctx, []string{"run-e"}); err != nil || removed != 1 {
+			t.Fatalf("EraseRuns after fresh append = (%d, %v), want (1, nil)", removed, err)
+		}
+		if exists := client.Exists(ctx, emptyRoot+":pubs:run-e").Val(); exists != 0 {
+			t.Fatalf("compaction tombstone after EraseRuns exists = %d, want 0", exists)
 		}
 	})
 

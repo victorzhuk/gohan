@@ -46,7 +46,7 @@ func (v *Verifier) Reconcile(ctx context.Context, tool string, args json.RawMess
 		return res, false, fmt.Errorf("reserve verify: %w", err)
 	}
 	outcome := verifyEntry.Result.Outcome
-	if created || verifyEntry.State != stores.Completed {
+	if created || verifyEntry.State != stores.Completed || outcome == types.Unknown {
 		outcome, err = spec.Verify(ctx, args, res)
 		if err != nil {
 			return res, false, fmt.Errorf("verify booking: %w", err)

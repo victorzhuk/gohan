@@ -580,6 +580,68 @@ ID: `stores.fenced-control-and-erasure-optional`
 - **WHEN** the store contract test inspects the Go method sets
 - **THEN** neither frozen port gains a method while optional fenced interfaces match their declared signatures
 
+### Requirement: Journal completion settlement
+
+`Journal.Complete` MUST refuse a second completion for an already-settled entry with `ErrJournalCompleteMissed`. A provisional `Unknown` completion MUST remain visible to `Unknown` until a later completion settles the entry.
+
+#### Scenario: completion refuses a settled entry
+ID: `stores.complete-refuses-settled-entry`
+- **WHEN** an entry is completed and then completed again with a different result
+- **THEN** the second call fails with `ErrJournalCompleteMissed` and the stored result is the first completion
+
+#### Scenario: unknown outcome settles
+ID: `stores.unknown-outcome-settles`
+- **WHEN** a call is completed `Unknown` and later completed `Succeeded`
+- **THEN** the entry settles to `Succeeded`, `Unknown` returns nothing for it and a further completion is refused
+
+### Requirement: Postgres generated title authorization
+
+`adapter/postgres.SetGeneratedTitle` MUST decode its JSON payload and enforce owner and write-scope authorization before writing a locked generated title; a user rename MUST lock the title against later generated writes.
+
+#### Scenario: generated title cast and authorization
+ID: `stores.pg-generated-title-cast-and-auth`
+- **WHEN** a principal without a write scope or from another tenant calls `SetGeneratedTitle`
+- **THEN** the call is refused and the title is unchanged; an authorized write sets the title once and a later generated write does not overwrite it
+
+#### Scenario: user rename beats generated title
+ID: `stores.pg-generated-title-rename-wins`
+- **WHEN** a user renames a session title and a generated title write follows
+- **THEN** the user title remains
+
+### Requirement: Output claim lifecycle
+
+Output implementations MUST content-address equal bytes to one ref and keep it until its last session claim drops. Subject erasure MUST keep held session claims and refs claimed by other subjects, deleting a ref only when no claim remains.
+
+#### Scenario: last claim session delete drops the ref
+ID: `outputs.last-claim-session-delete`
+- **WHEN** two sessions write equal bytes and each session's dependents are deleted in turn
+- **THEN** the first drop keeps `Get(ref)` readable and the last drop returns `stores.ErrOutputNotFound`
+
+#### Scenario: held session claim survives subject erasure
+ID: `outputs.last-claim-subject-erasure-held`
+- **WHEN** a held and an unheld session claim one ref and subject erasure runs
+- **THEN** no ref is removed while the hold remains; after release erasure removes the ref
+
+#### Scenario: shared ref survives another subject's erasure
+ID: `outputs.shared-ref-survives-other-subject-erase`
+- **WHEN** two subjects claim one ref and one subject is erased
+- **THEN** the ref remains readable; erasing the second subject deletes it
+
+#### Scenario: last claim session delete drops the ref (repeat)
+ID: `outputs.last-claim-session-delete#01`
+- **WHEN** the shared output lifecycle suite runs a second time in the same test function
+- **THEN** equal bytes share one ref, the first claim drop keeps it and the last drop returns `stores.ErrOutputNotFound`
+
+#### Scenario: held session claim survives subject erasure (repeat)
+ID: `outputs.last-claim-subject-erasure-held#01`
+- **WHEN** the shared output lifecycle suite runs its held-session case a second time
+- **THEN** no ref is removed while the held claim remains and erasure removes it after release
+
+#### Scenario: shared ref survives another subject's erasure (repeat)
+ID: `outputs.shared-ref-survives-other-subject-erase#01`
+- **WHEN** the shared output lifecycle suite runs its cross-subject case a second time
+- **THEN** the shared ref survives the first erasure and disappears after the second
+
 ### Requirement: Store contracts
 
 `storetest.SessionLog`, `storetest.Checkpoints`, `storetest.Journal`, `storetest.Runs` and `storetest.AuditLog` SHALL pass for the core memory implementations and `adapter/postgres` (testcontainers).
@@ -1534,3 +1596,33 @@ type RunEvictionCleaner interface {
 ID: `stores.eviction-retry-survives-restart`
 - **WHEN** `Stack.Maintain` evicts the last run of a session, event cleanup fails, and a new `Stack` runs `Maintain`
 - **THEN** the new stack discovers the pending run ID and finishes event cleanup. Failed cleanup keeps the ID pending. Successful cleanup clears it, and the next sweep finds no pending work
+
+### Requirement: Dedicated bloat soak lane
+
+`stores.bloat-bound` MUST retain the 1M-cycle requirement while executing in a dedicated 30m verification lane separate from `TestMigrations`, using a `deadTupleBound` strict enough to fail without autovacuum.
+
+Only a completed non-short run of 1,000,000 cycles with autovacuum enabled can satisfy `stores.bloat-bound`. The gate MUST reject missing or skipped soak evidence.
+
+#### Scenario: Bloat soak enforces real autovacuum bound in dedicated lane
+ID: `stores.bloat-bound-strict`
+- **WHEN** a separate disposable control runs the same workload with autovacuum disabled
+- **THEN** the control observes a dead-tuple bound violation. A timeout or unrelated SQL error fails the scenario
+
+### Requirement: PostgreSQL and Redis store parity
+
+PostgreSQL MUST match Memory on audit hash fields (`ReleaseID`, `Variant`, `PromptName`, `PromptVersion`), `SessionLog` authorization and title setting, `Journal.Unknown`, `FinishWithReason`, `RunSignal` locking/order, `Outputs.EraseSubject` cleanup, and error sentinels.
+
+Redis MUST update stream data and expiry indexes atomically for run erasure and expiry. It MUST preserve unrelated runs and report unsupported deployment modes before mutation.
+
+#### Scenario: PostgreSQL audit chain passes stores.Reconstruct
+ID: `stores.pg-audit-reconstruct-parity`
+- **WHEN** PostgreSQL persists audit records carrying `ReleaseID`, `Variant`, `PromptName`, and `PromptVersion` and runs concurrent `Purge`
+- **THEN** `stores.Reconstruct` reports zero `ChainBreak` entries
+
+#### Scenario: Redis EventLog supports erasure and run-scoped expiry
+ID: `stores.redis-event-erasure-and-expiry`
+- **WHEN** `EraseRuns` removes selected runs from `adapter/redis.EventLog`
+- **THEN** their streams and expiry entries disappear together. Other runs remain readable
+- **WHEN** `ExpireRuns` applies a cutoff to selected runs during concurrent appends
+- **THEN** only events strictly before the cutoff expire. Later events and events at the cutoff remain readable and indexed
+- **AND** an empty window preserves sequence counters and compaction fingerprints. A cursor below the next sequence returns an error wrapping `ErrStaleCursor`

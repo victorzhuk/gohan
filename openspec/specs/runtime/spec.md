@@ -255,6 +255,30 @@ A message bridge MUST carry each block's `Origin` and `Seq` and any blob the sou
 
 ## Requirements
 
+### Requirement: Declarative replay bounds, graph audit, and listen delivery
+
+Definition admission MUST reject cyclic `CallFlow` graphs and bound recursive invocation depth. Graph export MUST validate every reachable node with builder-owned identity. Journal call IDs MUST be run- and branch-scoped, and external listen delivery MUST route through `Resume` and `Recover`.
+
+#### Scenario: Cyclic CallFlow graph is rejected at admission
+ID: `runtime.callflow-cycle-rejected`
+- **WHEN** a definition whose `CallFlow` targets form a cycle is admitted
+- **THEN** admission fails with a bounded error before any step executes, and a graph that escapes admission terminates at the depth bound
+
+#### Scenario: Unaudited graph node rejected at export
+ID: `runtime.graph-export-audited`
+- **WHEN** a workflow or runnable containing an ungoverned model or tool node or a same-named node from another graph is passed to `FromWorkflow` or `FromRunnable`
+- **THEN** export fails before execution begins
+
+#### Scenario: Journal call IDs are run-scoped
+ID: `runtime.journal-call-id-run-scoped`
+- **WHEN** two runs or a try body and catch use the same step ID
+- **THEN** each effect records under a distinct call identity and only its own result replays
+
+#### Scenario: External listen delivery routes through Resume and Recover
+ID: `runtime.listen-delivery-on-resume`
+- **WHEN** a suspended flow receives external listen input after restart
+- **THEN** recovery completes the suspension and runs the output rule on the delivered value
+
 ### Requirement: Provider and partial-persistence failures remain visible
 
 When a provider fails during streaming and persistence of the partial turn also fails, the driver SHALL return both causes. A persistence failure SHALL NOT be masked by provider classification or reported as terminal success. Controlled cancellation SHALL retain its existing no-partial-append behavior.
@@ -492,20 +516,6 @@ Node builders MUST fold a model stream into at most one `ToolUse` block per call
 ID: `runtime.adkflow-tool-use-block-identity`
 - WHEN complete chunks repeat a call ID
 - THEN the later chunk replaces the earlier block
-
-### Requirement: ADK check entry seeding and probe deadline
-
-`adkflow.Check(wf, in...)` MUST seed the entry with `in[0]`, or the zero `types.ModelRequest` when absent. A second input MUST produce one refusal message. The probe MUST return at its five-second deadline even when a node ignores cancellation, reporting that the probe did not return.
-
-#### Scenario: ADK check entry input
-ID: `runtime.adkflow-check-entry-input`
-- WHEN a check receives an entry input
-- THEN it probes the entry with that input
-
-#### Scenario: ADK check probe deadline
-ID: `runtime.adkflow-check-probe-deadline`
-- WHEN a probe node ignores cancellation
-- THEN the check returns at its deadline with a diagnostic
 
 ### Requirement: Chat-model history seed fidelity
 

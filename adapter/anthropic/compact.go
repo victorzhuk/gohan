@@ -67,19 +67,28 @@ func (c *ProviderCompact) Compact(ctx context.Context, h stores.History, p types
 	}, nil
 }
 
-// compactEndpoint derives the compact primitive path from the messages
-// endpoint the adapter already pins.
+// compactEndpoint normalizes the endpoint onto the Messages API, which
+// carries the native compaction block.
 func compactEndpoint(endpoint string) string {
+	endpoint = strings.TrimSuffix(endpoint, "/")
 	if strings.HasSuffix(endpoint, "/messages") {
-		return endpoint + "/compact"
+		return endpoint
 	}
-	return strings.TrimSuffix(endpoint, "/") + "/messages/compact"
+	if strings.HasSuffix(endpoint, "/messages/compact") {
+		return strings.TrimSuffix(endpoint, "/compact")
+	}
+	return endpoint + "/messages"
 }
 
 func (c *ProviderCompact) compact(ctx context.Context, h stores.History, p types.ModelProfile) (string, error) {
 	body, err := json.Marshal(map[string]any{
-		"model":    p.Version,
-		"messages": compactTranscript(h.Messages),
+		"model":      p.Version,
+		"max_tokens": defaultMaxTokens,
+		"stream":     false,
+		"messages":   compactTranscript(h.Messages),
+		"context_management": map[string]any{
+			"edits": []any{map[string]any{"type": "compact_20260112"}},
+		},
 	})
 	if err != nil {
 		return "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
@@ -115,18 +124,35 @@ func (c *ProviderCompact) compact(ctx context.Context, h stores.History, p types
 	}
 	var parsed struct {
 		Summary string `json:"summary"`
+		Content []struct {
+			Type    string `json:"type"`
+			Content string `json:"content"`
+			Text    string `json:"text"`
+		} `json:"content"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err != nil {
 		return "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
 	}
-	if parsed.Summary == "" {
+	summary := parsed.Summary
+	if summary == "" {
+		for _, block := range parsed.Content {
+			if block.Type == "compaction" {
+				summary = block.Content
+				if summary == "" {
+					summary = block.Text
+				}
+				break
+			}
+		}
+	}
+	if summary == "" {
 		return "", &types.ModelError{
 			Class:    types.ClassPermanent,
 			Provider: providerName,
 			Err:      errors.New("compact primitive returned no summary"),
 		}
 	}
-	return parsed.Summary, nil
+	return summary, nil
 }
 
 // compactTranscript renders the covered history as plain role/content turns.

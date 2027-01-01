@@ -34,6 +34,16 @@ type EventLogStore interface {
 	Expire(ctx context.Context, olderThan time.Time) error
 }
 
+// EventRunsEraser is the optional run-scoped erasure surface.
+type EventRunsEraser interface {
+	EraseRuns(ctx context.Context, runIDs []string) (int, error)
+}
+
+// EventRunsExpirer is the optional run-scoped expiry surface.
+type EventRunsExpirer interface {
+	ExpireRuns(ctx context.Context, runIDs []string, olderThan time.Time) (int, error)
+}
+
 // Event is the port-level shape of a stored stream record.
 type Event struct {
 	Payload types.Event
@@ -393,6 +403,245 @@ func EventLog(t *testing.T, newLog EventLogFactory) {
 		}
 		if len(b) != 1 || b[0] != "b" {
 			t.Fatalf("Read(run-b) delivered %v, want only run-b's own event", b)
+		}
+	})
+
+	t.Run(EventLogSuiteName+".negative-cursor", func(t *testing.T) {
+		log := newLog(t, time.Now, 8)
+		ctx := context.Background()
+		for i := range 3 {
+			if err := log.Append(ctx, "run", Event{Payload: types.TextDelta{Turn: i}}); err != nil {
+				t.Fatalf("Append #%d: %v", i+1, err)
+			}
+		}
+		for _, after := range []int64{-1, -7} {
+			var got []int64
+			for e, err := range log.Read(ctx, "run", after) {
+				if err != nil {
+					t.Fatalf("Read(after=%d): %v", after, err)
+				}
+				got = append(got, e.Meta.Seq)
+			}
+			if len(got) != 3 || got[0] != 1 || got[2] != 3 {
+				t.Fatalf("Read(after=%d) delivered %v, want [1 2 3]", after, got)
+			}
+		}
+		for e, err := range log.Read(ctx, "run-unknown", -1) {
+			if err != nil {
+				t.Fatalf("Read(unknown, after=-1): %v", err)
+			}
+			t.Fatalf("Read(unknown, after=-1) delivered %T", e.Payload)
+		}
+	})
+
+	t.Run(EventLogSuiteName+".erase-runs", func(t *testing.T) {
+		ctx := context.Background()
+		log := newLog(t, time.Now, 8)
+		eraser, ok := log.(EventRunsEraser)
+		if !ok {
+			t.Skip("store does not implement EraseRuns")
+		}
+		for i := range 3 {
+			if err := log.Append(ctx, "run-a", Event{Payload: types.TextDelta{Turn: i}}); err != nil {
+				t.Fatalf("Append(run-a) #%d: %v", i+1, err)
+			}
+		}
+		for i := range 2 {
+			if err := log.Append(ctx, "run-b", Event{Payload: types.TextDelta{Turn: i}}); err != nil {
+				t.Fatalf("Append(run-b) #%d: %v", i+1, err)
+			}
+		}
+		removed, err := eraser.EraseRuns(ctx, []string{"run-a"})
+		if err != nil {
+			t.Fatalf("EraseRuns: %v", err)
+		}
+		if removed != 3 {
+			t.Fatalf("EraseRuns removed %d events, want 3", removed)
+		}
+		for e, err := range log.Read(ctx, "run-a", 0) {
+			if err != nil {
+				t.Fatalf("Read(run-a) after erase: %v", err)
+			}
+			t.Fatalf("Read(run-a) after erase delivered %T", e.Payload)
+		}
+		var keptB []int64
+		for e, err := range log.Read(ctx, "run-b", 0) {
+			if err != nil {
+				t.Fatalf("Read(run-b) after erase: %v", err)
+			}
+			keptB = append(keptB, e.Meta.Seq)
+		}
+		if len(keptB) != 2 || keptB[0] != 1 || keptB[1] != 2 {
+			t.Fatalf("unselected run-b after erase = %v, want [1 2]", keptB)
+		}
+		if err := log.Append(ctx, "run-a", Event{Payload: types.TextDelta{Turn: 9}}); err != nil {
+			t.Fatalf("Append(run-a) after erase: %v", err)
+		}
+		var fresh []int64
+		for e, err := range log.Read(ctx, "run-a", 0) {
+			if err != nil {
+				t.Fatalf("Read(run-a) fresh: %v", err)
+			}
+			fresh = append(fresh, e.Meta.Seq)
+		}
+		if len(fresh) != 1 || fresh[0] != 1 {
+			t.Fatalf("run-a fresh sequence = %v, want [1]", fresh)
+		}
+		if removed, err := eraser.EraseRuns(ctx, []string{"run-missing"}); err != nil || removed != 0 {
+			t.Fatalf("EraseRuns(unknown) = (%d, %v), want (0, nil)", removed, err)
+		}
+	})
+
+	t.Run(EventLogSuiteName+".expire-runs", func(t *testing.T) {
+		start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+		clock := start
+		log := newLog(t, func() time.Time { return clock }, 64)
+		expirer, ok := log.(EventRunsExpirer)
+		if !ok {
+			t.Skip("store does not implement ExpireRuns")
+		}
+		ctx := context.Background()
+		for i := range 3 {
+			clock = start.Add(time.Duration(i) * time.Minute)
+			if err := log.Append(ctx, "run-a", Event{Payload: types.TextDelta{Turn: i}}); err != nil {
+				t.Fatalf("Append(run-a) #%d: %v", i+1, err)
+			}
+		}
+		for i := range 2 {
+			clock = start.Add(time.Duration(i) * time.Minute)
+			if err := log.Append(ctx, "run-b", Event{Payload: types.TextDelta{Turn: i}}); err != nil {
+				t.Fatalf("Append(run-b) #%d: %v", i+1, err)
+			}
+		}
+		cut := start.Add(30 * time.Second)
+		removed, err := expirer.ExpireRuns(ctx, []string{"run-a"}, cut)
+		if err != nil {
+			t.Fatalf("ExpireRuns: %v", err)
+		}
+		if removed != 1 {
+			t.Fatalf("ExpireRuns removed %d events, want 1", removed)
+		}
+		refuseStale(t, log, ctx, "run-a", 0)
+		var keptA []int64
+		for e, err := range log.Read(ctx, "run-a", 1) {
+			if err != nil {
+				t.Fatalf("Read(run-a after ExpireRuns): %v", err)
+			}
+			keptA = append(keptA, e.Meta.Seq)
+		}
+		if len(keptA) != 2 || keptA[0] != 2 || keptA[1] != 3 {
+			t.Fatalf("run-a retained = %v, want [2 3]", keptA)
+		}
+		var keptB []int64
+		for e, err := range log.Read(ctx, "run-b", 0) {
+			if err != nil {
+				t.Fatalf("Read(run-b): %v", err)
+			}
+			keptB = append(keptB, e.Meta.Seq)
+		}
+		if len(keptB) != 2 || keptB[0] != 1 || keptB[1] != 2 {
+			t.Fatalf("unselected run-b = %v, want [1 2]", keptB)
+		}
+
+		removed, err = expirer.ExpireRuns(ctx, []string{"run-a"}, start.Add(5*time.Minute))
+		if err != nil {
+			t.Fatalf("ExpireRuns all: %v", err)
+		}
+		if removed != 2 {
+			t.Fatalf("ExpireRuns all removed %d events, want 2", removed)
+		}
+		refuseStale(t, log, ctx, "run-a", 0)
+		refuseStale(t, log, ctx, "run-a", 2)
+		for e, err := range log.Read(ctx, "run-a", 3) {
+			if err != nil {
+				t.Fatalf("Read(run-a, after=3): %v", err)
+			}
+			t.Fatalf("Read(run-a, after=3) delivered %T after full expiry", e.Payload)
+		}
+		clock = start.Add(6 * time.Minute)
+		if err := log.Append(ctx, "run-a", Event{Payload: types.TextDelta{Turn: 9}}); err != nil {
+			t.Fatalf("Append(run-a) after full expiry: %v", err)
+		}
+		var last []int64
+		for e, err := range log.Read(ctx, "run-a", 3) {
+			if err != nil {
+				t.Fatalf("Read(run-a) new event: %v", err)
+			}
+			last = append(last, e.Meta.Seq)
+		}
+		if len(last) != 1 || last[0] != 4 {
+			t.Fatalf("run-a seq after full expiry append = %v, want [4]", last)
+		}
+	})
+
+	t.Run(EventLogSuiteName+".expire-non-chronological", func(t *testing.T) {
+		start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+		clock := start
+		log := newLog(t, func() time.Time { return clock }, 64)
+		ctx := context.Background()
+
+		// Seq 1 at 0m, seq 2 at 2m, seq 3 at 1m, seq 4 at 3m: expiry by
+		// time drops interior sequences, not just a leading prefix.
+		for _, at := range []time.Duration{0, 2 * time.Minute, time.Minute, 3 * time.Minute} {
+			clock = start.Add(at)
+			if err := log.Append(ctx, "run", Event{Payload: types.TextDelta{Turn: int(at / time.Minute)}}); err != nil {
+				t.Fatalf("Append at %v: %v", at, err)
+			}
+		}
+		// A second run keeps a chronological run to observe the strict
+		// cutoff: event 2 sits exactly on the cutoff instant and survives.
+		for _, at := range []time.Duration{0, 2 * time.Minute, 3 * time.Minute} {
+			clock = start.Add(at)
+			if err := log.Append(ctx, "run-boundary", Event{Payload: types.TextDelta{Turn: int(at / time.Minute)}}); err != nil {
+				t.Fatalf("Append boundary at %v: %v", at, err)
+			}
+		}
+		cut := start.Add(2 * time.Minute)
+		if err := log.Expire(ctx, cut); err != nil {
+			t.Fatalf("Expire: %v", err)
+		}
+
+		// run kept seq 2 (at cut) and seq 4; seq 1 and 3 are gone. The
+		// retained window starts at 2, so cursors 0 and 2 are stale. Cursor 1
+		// crosses the interior gap at 3 and must refuse before serving seq 2.
+		refuseStale(t, log, ctx, "run", 0)
+		refuseStale(t, log, ctx, "run", 2)
+		var delivered []int64
+		var gapErr error
+		for e, err := range log.Read(ctx, "run", 1) {
+			if err != nil {
+				gapErr = err
+				break
+			}
+			delivered = append(delivered, e.Meta.Seq)
+		}
+		if !errors.Is(gapErr, stores.ErrStaleCursor) {
+			t.Fatalf("Read(run, after=1) across interior gap = %v, want ErrStaleCursor", gapErr)
+		}
+		if len(delivered) != 0 {
+			t.Fatalf("Read(run, after=1) delivered %v before refusing the interior gap", delivered)
+		}
+		var tail []int64
+		for e, err := range log.Read(ctx, "run", 3) {
+			if err != nil {
+				t.Fatalf("Read(run, after=3): %v", err)
+			}
+			tail = append(tail, e.Meta.Seq)
+		}
+		if len(tail) != 1 || tail[0] != 4 {
+			t.Fatalf("Read(run, after=3) = %v, want [4]", tail)
+		}
+
+		refuseStale(t, log, ctx, "run-boundary", 0)
+		var boundary []int64
+		for e, err := range log.Read(ctx, "run-boundary", 1) {
+			if err != nil {
+				t.Fatalf("Read(run-boundary, after=1): %v", err)
+			}
+			boundary = append(boundary, e.Meta.Seq)
+		}
+		if len(boundary) != 2 || boundary[0] != 2 || boundary[1] != 3 {
+			t.Fatalf("boundary retained = %v, want [2 3]: an event at the cutoff survives", boundary)
 		}
 	})
 }

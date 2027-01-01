@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -67,10 +68,22 @@ type skillContentResponse struct {
 	} `json:"data"`
 }
 
-// skillHash pins the release-manifest identity of one skill version.
-func skillHash(name string, version int) string {
-	sum := sha256.Sum256([]byte(name + "\x00" + strconv.Itoa(version)))
-	return hex.EncodeToString(sum[:])
+// skillContentHash pins a skill by its file tree's content digests: each
+// file path paired with its sha256 hash in path order, independent of the
+// version label it was resolved under.
+func skillContentHash(files []skillFile) string {
+	sorted := append([]skillFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	h := sha256.New()
+	for _, f := range sorted {
+		_, _ = h.Write([]byte(strconv.Itoa(len(f.Path))))
+		_, _ = h.Write([]byte{':'})
+		_, _ = h.Write([]byte(f.Path))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.ToLower(f.SHA256Hash)))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s skillSource) List(ctx context.Context) ([]skills.SkillMeta, error) {
@@ -84,12 +97,17 @@ func (s skillSource) List(ctx context.Context) ([]skills.SkillMeta, error) {
 			return nil, err
 		}
 		for _, row := range res.Data {
-			metas = append(metas, skills.SkillMeta{
-				Name:        row.Name,
-				Description: row.Description,
-				Trust:       types.Untrusted,
-				Hash:        skillHash(row.Name, row.ProductionVersion),
-			})
+			skill, err := s.fetchSkill(ctx, row.Name)
+			if err != nil {
+				return nil, err
+			}
+			if skill.Name == "" {
+				skill.Name = row.Name
+			}
+			if skill.Description == "" {
+				skill.Description = row.Description
+			}
+			metas = append(metas, skillMeta(skill))
 		}
 		if page >= res.Meta.TotalPages {
 			break
@@ -169,21 +187,43 @@ func (s skillSource) fetchSkill(ctx context.Context, name string) (skillResponse
 }
 
 func (s skillSource) fileContent(ctx context.Context, name string, f skillFile) (string, error) {
-	if f.Content != "" {
-		return f.Content, nil
-	}
-	q := url.Values{}
-	q.Set("sha256Hashes", f.SHA256Hash)
-	var res skillContentResponse
-	if err := s.client.get(ctx, "skill file content", "/skills/files/content?"+q.Encode(), &res); err != nil {
-		return "", err
-	}
-	for _, c := range res.Data {
-		if c.SHA256Hash == f.SHA256Hash {
-			return c.Content, nil
+	content := f.Content
+	if content == "" {
+		q := url.Values{}
+		q.Set("sha256Hashes", f.SHA256Hash)
+		var res skillContentResponse
+		if err := s.client.get(ctx, "skill file content", "/skills/files/content?"+q.Encode(), &res); err != nil {
+			return "", err
+		}
+		found := false
+		for _, c := range res.Data {
+			if c.SHA256Hash == f.SHA256Hash {
+				content = c.Content
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("gohan/langfuse: skill %q: file %q: content %s not returned", name, f.Path, f.SHA256Hash)
 		}
 	}
-	return "", fmt.Errorf("gohan/langfuse: skill %q: file %q: content %s not returned", name, f.Path, f.SHA256Hash)
+	if err := verifyContent(name, f, content); err != nil {
+		return "", err
+	}
+	return content, nil
+}
+
+// verifyContent checks the downloaded bytes against the file's sha256
+// pin before the content reaches the caller.
+func verifyContent(name string, f skillFile, content string) error {
+	if f.SHA256Hash == "" {
+		return fmt.Errorf("gohan/langfuse: skill %q: file %q: missing sha256 pin", name, f.Path)
+	}
+	sum := sha256.Sum256([]byte(content))
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), f.SHA256Hash) {
+		return fmt.Errorf("gohan/langfuse: skill %q: file %q: content digest mismatch", name, f.Path)
+	}
+	return nil
 }
 
 func skillMeta(res skillResponse) skills.SkillMeta {
@@ -191,7 +231,7 @@ func skillMeta(res skillResponse) skills.SkillMeta {
 		Name:        res.Name,
 		Description: res.Description,
 		Trust:       types.Untrusted,
-		Hash:        skillHash(res.Name, res.Version),
+		Hash:        skillContentHash(res.Files),
 	}
 }
 

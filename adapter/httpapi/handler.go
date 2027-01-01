@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -34,9 +35,20 @@ type api struct {
 }
 
 var (
-	_ gen.Handler    = (*api)(nil)
-	_ gen.RawHandler = (*api)(nil)
+	_ gen.Handler         = (*api)(nil)
+	_ gen.RawHandler      = (*api)(nil)
+	_ gen.SecurityHandler = (*api)(nil)
 )
+
+// HandlePrincipal accepts a routed request whose principal the host
+// Authenticator already bound in ServeHTTP; the generated security hook
+// never replaces that lookup.
+func (a *api) HandlePrincipal(ctx context.Context, _ gen.OperationName, _ gen.Principal) (context.Context, error) {
+	if _, ok := gohan.PrincipalFrom(ctx); !ok {
+		return nil, types.ErrNoPrincipal
+	}
+	return ctx, nil
+}
 
 func NewHandler(stack *gohan.Stack, auth Authenticator) http.Handler {
 	if stack == nil {
@@ -46,7 +58,7 @@ func NewHandler(stack *gohan.Stack, auth Authenticator) http.Handler {
 		panic("httpapi: authenticator is required")
 	}
 	h := &api{stack: stack, auth: auth}
-	srv, err := gen.NewServer(h, h,
+	srv, err := gen.NewServer(h, h, h,
 		gen.WithErrorHandler(errorHandler),
 		gen.WithNotFound(notFoundProblem),
 		gen.WithMethodNotAllowed(methodNotAllowedProblem),

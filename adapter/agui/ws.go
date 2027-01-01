@@ -27,6 +27,16 @@ var errRunBusy = fmt.Errorf("agui: another run is already live on this connectio
 // carries the RunAgentInput; the run's mapped events follow as text frames,
 // and later frames steer the active run.
 func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
+	if s.principal == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	threadID := r.URL.Query().Get("threadId")
+	if threadID == "" {
+		http.Error(w, "missing threadId", http.StatusBadRequest)
+		return
+	}
+	runIDQuery := r.URL.Query().Get("runId")
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -59,6 +69,11 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 		return runs.write(c, evs...)
 	}
 	runs.render = func(err error) { _ = send(runErrorFrom(err)) }
+	if err := authorizeTarget(in, threadID, runIDQuery); err != nil {
+		_ = send(runErrorFrom(err))
+		_ = c.Close(websocket.StatusNormalClosure, "")
+		return
+	}
 	// pump maps one event through the stream's mapper, stamps fork
 	// metadata and writes the frames; it reports the terminal marker.
 	pump := func(st *stream, inputThreadID string, e stores.Event) (bool, error) {
@@ -135,6 +150,10 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		if err := authorizeTarget(next, threadID, runIDQuery); err != nil {
+			_ = send(runErrorFrom(err))
+			continue
+		}
 		err = s.steer(ctx, st, next)
 		if err == nil {
 			continue
@@ -170,6 +189,18 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 			_ = send(runErrorFrom(errRunBusy))
 		}
 	}
+}
+
+// authorizeTarget binds one action to the thread and optional run the host
+// authorized for this connection.
+func authorizeTarget(in RunAgentInput, threadID, runID string) error {
+	if in.ThreadID != threadID {
+		return fmt.Errorf("agui: action thread %q is outside the authorized thread %q: %w", in.ThreadID, threadID, types.ErrSessionForbidden)
+	}
+	if runID != "" && in.RunID != runID {
+		return fmt.Errorf("agui: action run %q is outside the authorized run %q: %w", in.RunID, runID, types.ErrSessionForbidden)
+	}
+	return nil
 }
 
 // wsWriteTimeout bounds each frame write so a client that stops reading

@@ -1,4 +1,95 @@
 {
+  "model.openai-in-stream-error": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestStreamFrames/model.openai-in-stream-error", "reason": "adapter/openai stream-frame witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestStreamStrictnessWitnesses/model.openai-in-stream-error", "reason": "adapter/openai strictness witness"}
+    ]
+  },
+  "model.transcribe-error-classes": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestTranscribeStrictnessWitnesses/model.transcribe-error-classes", "reason": "adapter/openai transcription strictness witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/openai", "test": "TestTranscriberConformance/model.transcribe-error-classes", "reason": "adapter/openai transcription conformance witness"}
+    ]
+  },
+  "engines.live-deny-beats-approval": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/examples/camunda-invoice", "test": "TestCamundaInvoiceOffline/engines.live-deny-beats-approval", "reason": "camunda-invoice live deny beats approval acceptance process"},
+      {"package": "github.com/victorzhuk/gohan/examples/kafka-refunds", "test": "TestKafkaRefundsOffline/engines.live-deny-beats-approval", "reason": "kafka-refunds live deny beats approval acceptance process"}
+    ]
+  },
+  "outputs.last-claim-session-delete": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestOutputs/outputs.last-claim-session-delete", "reason": "PostgreSQL output claim ledger witness"},
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestOutputs/outputs.last-claim-session-delete", "reason": "shared store conformance suite"}
+    ]
+  },
+  "stores.control-in-session-index": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestSessionLog/stores.control-in-session-index", "reason": "PostgreSQL store conformance"},
+      {"package": "github.com/victorzhuk/gohan/core", "test": "TestSessionControl/stores.control-in-session-index", "reason": "driver public path for the contract"},
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestSessionLog/stores.control-in-session-index", "reason": "shared store conformance suite"}
+    ]
+  },
+  "stores.finish-notice-cancelled": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRuns/stores.finish-notice-cancelled", "reason": "PostgreSQL store conformance"},
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestNoticeReason/stores.finish-notice-cancelled", "reason": "memory store contract witness"},
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestRuns/stores.finish-notice-cancelled", "reason": "shared store conformance suite"}
+    ]
+  },
+  "stores.finish-notice-recorded-reason": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestRuns/stores.finish-notice-recorded-reason", "reason": "PostgreSQL store conformance"},
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestNoticeReason/stores.finish-notice-recorded-reason", "reason": "memory store contract witness"},
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestRuns/stores.finish-notice-recorded-reason", "reason": "shared store conformance suite"}
+    ]
+  },
+  "stores.sessions-order-last-activity": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestSessionLog/stores.sessions-order-last-activity", "reason": "PostgreSQL store conformance"},
+      {"package": "github.com/victorzhuk/gohan/core/stores", "test": "TestSessionIndexContract/stores.sessions-order-last-activity", "reason": "memory store contract witness"},
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestSessionLog/stores.sessions-order-last-activity", "reason": "shared store conformance suite"}
+    ]
+  },
+  "languages.adapter-conversion-bounded": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/cel", "test": "TestConversionBounds/languages.adapter-conversion-bounded", "reason": "adapter/cel conversion bound witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/lispico", "test": "TestConversionBounds/languages.adapter-conversion-bounded", "reason": "adapter/lispico conversion bound witness"}
+    ]
+  },
+  "runtime.graph-export-audited": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/adapter/adkgo/adkflow", "test": "TestGraphExportAudited/runtime.graph-export-audited", "reason": "adapter/adkgo graph export audit witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/eino/einoflow", "test": "TestGraphExportAudited/runtime.graph-export-audited", "reason": "adapter/eino graph export audit witness"}
+    ]
+  },
+  "outputs.last-claim-subject-erasure-held": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestOutputs/outputs.last-claim-subject-erasure-held", "reason": "shared store conformance suite"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestOutputs/outputs.last-claim-subject-erasure-held", "reason": "PostgreSQL output claim ledger witness"}
+    ]
+  },
+  "outputs.shared-ref-survives-other-subject-erase": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestOutputs/outputs.shared-ref-survives-other-subject-erase", "reason": "shared store conformance suite"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestOutputs/outputs.shared-ref-survives-other-subject-erase", "reason": "PostgreSQL output claim ledger witness"}
+    ]
+  },
+  "stores.complete-refuses-settled-entry": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestJournal/stores.complete-refuses-settled-entry", "reason": "shared store conformance suite"},
+      {"package": "github.com/victorzhuk/gohan/core", "test": "TestStoretestJournalBind/stores.complete-refuses-settled-entry", "reason": "memory journal driver path witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestJournal/stores.complete-refuses-settled-entry", "reason": "PostgreSQL journal conformance witness"}
+    ]
+  },
+  "stores.unknown-outcome-settles": {
+    "bindings": [
+      {"package": "github.com/victorzhuk/gohan/testkit/storetest", "test": "TestStoretestJournal/stores.unknown-outcome-settles", "reason": "shared store conformance suite"},
+      {"package": "github.com/victorzhuk/gohan/core", "test": "TestStoretestJournalBind/stores.unknown-outcome-settles", "reason": "memory journal driver path witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestJournal/stores.unknown-outcome-settles", "reason": "PostgreSQL journal conformance witness"},
+      {"package": "github.com/victorzhuk/gohan/adapter/postgres", "test": "TestJournalSettlement/stores.unknown-outcome-settles", "reason": "PostgreSQL journal settlement witness"}
+    ]
+  },
   "stores.maintain-evicts-finished-runs": {
     "bindings": [
       {
@@ -80,6 +171,11 @@
         "package": "github.com/victorzhuk/gohan/adapter/openai",
         "test": "TestStreamTermination/model.tool-args-stream-cap",
         "reason": "adapter backend or parity witness"
+      },
+      {
+        "package": "github.com/victorzhuk/gohan/adapter/openai",
+        "test": "TestStreamStrictnessWitnesses/model.tool-args-stream-cap",
+        "reason": "adapter/openai strictness witness for the staged argument cap"
       }
     ]
   },
@@ -1467,20 +1563,6 @@
         "package": "github.com/victorzhuk/gohan/testkit/conformance",
         "test": "TestRuntimeAndChainConformance/runtime.conformance-native/runtime.tool-round-trip",
         "reason": "shared runtime conformance suite"
-      }
-    ]
-  },
-  "sandbox.egress-denied": {
-    "bindings": [
-      {
-        "package": "github.com/victorzhuk/gohan/examples/data-analyst",
-        "test": "TestDataAnalystOffline/sandbox.egress-denied",
-        "reason": "offline data-analyst example witness for the same contract"
-      },
-      {
-        "package": "github.com/victorzhuk/gohan/testkit/sandboxtest",
-        "test": "TestSuiteEntrypoint/sandbox.egress-denied",
-        "reason": "shared sandbox conformance suite"
       }
     ]
   },

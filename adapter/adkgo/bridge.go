@@ -1,6 +1,7 @@
 package adkgo
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
@@ -109,7 +110,7 @@ func encodeBlock(provider string, b types.Block) (*genai.Part, error) {
 	case types.ToolUse:
 		var args map[string]any
 		if len(r.Args) > 0 {
-			if err := json.Unmarshal(r.Args, &args); err != nil {
+			if err := unmarshalUseNumber(r.Args, &args); err != nil {
 				return nil, fmt.Errorf("bridge: tool call %s args: %w", r.Name, err)
 			}
 		}
@@ -347,6 +348,12 @@ func restoreArgs(payload any, args map[string]any) (jsontext.Value, error) {
 		return jsontext.Value(raw), nil
 	}
 	return marshalArgs(args)
+}
+
+func unmarshalUseNumber(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(v)
 }
 
 func marshalArgs(args map[string]any) (jsontext.Value, error) {

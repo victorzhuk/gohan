@@ -415,8 +415,8 @@ func TestCamundaInvoiceLive(t *testing.T) {
 			// row answers the duplicate with the stored result and the
 			// typed refusal, and no second send runs.
 			replayed, err := liveDeliverInvoice(ctx, f, jv2)
-			var exists stores.OperationExistsError
-			if !errors.As(err, &exists) {
+			exists, ok := errors.AsType[stores.OperationExistsError](err)
+			if !ok {
 				t.Fatalf("redelivery error %v, want stores.OperationExistsError", err)
 			}
 			if !errors.Is(err, types.ErrOperationExists) {
@@ -540,8 +540,8 @@ func TestCamundaInvoiceLive(t *testing.T) {
 			// operation is refused off the active run row: the loser
 			// carries the winner's run id and nothing has executed yet.
 			_, _, err = startWorkerRun(types.WithPrincipal(ctx, f.origin), f.runs, jvB, "live-dup-worker-b")
-			var exists stores.OperationExistsError
-			if !errors.As(err, &exists) {
+			exists, ok := errors.AsType[stores.OperationExistsError](err)
+			if !ok {
 				t.Fatalf("worker b admission error %v, want stores.OperationExistsError", err)
 			}
 			if !errors.Is(err, types.ErrOperationExists) {
@@ -554,7 +554,8 @@ func TestCamundaInvoiceLive(t *testing.T) {
 			// The governed duplicate is refused the same way, with no
 			// result recorded while the send is parked.
 			recorded, err := liveDeliverInvoice(ctx, f, jvB)
-			if !errors.As(err, &exists) {
+			exists, ok = errors.AsType[stores.OperationExistsError](err)
+			if !ok {
 				t.Fatalf("worker b error %v, want stores.OperationExistsError", err)
 			}
 			if !errors.Is(err, types.ErrOperationExists) {
@@ -587,7 +588,8 @@ func TestCamundaInvoiceLive(t *testing.T) {
 				t.Fatalf("winner run state %v, want Finished", winner.State)
 			}
 			replayed, err := liveDeliverInvoice(ctx, f, jvB)
-			if !errors.As(err, &exists) {
+			exists, ok = errors.AsType[stores.OperationExistsError](err)
+			if !ok {
 				t.Fatalf("worker b retry error %v, want stores.OperationExistsError", err)
 			}
 			if !errors.Is(err, types.ErrOperationExists) {

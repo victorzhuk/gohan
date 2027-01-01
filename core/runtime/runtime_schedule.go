@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -37,7 +38,8 @@ type SchedulerConfig struct {
 // allows parallel tools; every other effect runs sequentially in call
 // order after the read-only group, each journaled reserve → call →
 // complete. One call's failure never cancels another: every call produces
-// a result, and the first execution error is returned after the batch.
+// a result, and all execution errors are returned joined in call order
+// after the batch, so every unresolved suspension reaches the caller.
 // A panicking call is contained at the batch boundary and renders as a
 // Failed(Permanent) result; an execution error leaves the call's journal
 // entry reserved for Verify to reconcile on resume.
@@ -47,16 +49,12 @@ func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg Sch
 		exec = cfg.Shield(exec)
 	}
 	results := make([]types.ToolResult, len(calls))
+	errs := make([]error, len(calls))
 	if !cfg.Parallel {
-		var batchErr error
 		for i, call := range calls {
-			res, err := execCall(ctx, call, exec, cfg)
-			results[i] = res
-			if err != nil && batchErr == nil {
-				batchErr = err
-			}
+			results[i], errs[i] = execCall(ctx, call, exec, cfg)
 		}
-		return results, batchErr
+		return results, errors.Join(errs...)
 	}
 	parallel := make([]int, 0, len(calls))
 	sequential := make([]int, 0, len(calls))
@@ -73,30 +71,20 @@ func Schedule(ctx context.Context, calls []types.ToolUse, exec ToolFunc, cfg Sch
 	}
 	sem := make(chan struct{}, max)
 	var wg sync.WaitGroup
-	var once sync.Once
-	var batchErr error
 	for _, i := range parallel {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := execCall(ctx, calls[i], exec, cfg)
-			results[i] = res
-			if err != nil {
-				once.Do(func() { batchErr = err })
-			}
+			results[i], errs[i] = execCall(ctx, calls[i], exec, cfg)
 		}()
 	}
 	wg.Wait()
 	for _, i := range sequential {
-		res, err := execCall(ctx, calls[i], exec, cfg)
-		results[i] = res
-		if err != nil && batchErr == nil {
-			batchErr = err
-		}
+		results[i], errs[i] = execCall(ctx, calls[i], exec, cfg)
 	}
-	return results, batchErr
+	return results, errors.Join(errs...)
 }
 
 // execCall runs one call and contains a panic at the batch boundary: a

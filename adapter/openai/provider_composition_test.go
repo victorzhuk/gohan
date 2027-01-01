@@ -991,8 +991,7 @@ func TestProviderComposition(t *testing.T) {
 		})
 		t.Run("cancel_mid_chunk", func(t *testing.T) {
 			frame := `data: {"model":"served-1","choices":[` +
-				`{"index":0,"delta":{"content":"a"}},` +
-				`{"index":0,"delta":{"content":"b"}}]}` + "\n\n"
+				`{"index":0,"delta":{"content":"a","reasoning_content":"b"}}]}` + "\n\n"
 			tr := &sseTransport{status: 200, raw: frame}
 			p := fixtureProvider(t, proofCaps(nil), tr)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1216,8 +1215,7 @@ func TestProviderComposition(t *testing.T) {
 		t.Run("external_cancel_mid_chunk", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				mid := `data: {"model":"served-1","choices":[` +
-					`{"index":0,"delta":{"content":"b1"}},` +
-					`{"index":0,"delta":{"content":"b2"}}]}` + "\n\n"
+					`{"index":0,"delta":{"content":"b1","reasoning_content":"b2"}}]}` + "\n\n"
 				gate := make(chan struct{})
 				tr := &sseTransport{status: 200, reader: &gatedFrames{
 					frames: []string{textFrame("a"), mid, textFrame("c"), finishFrame("stop", usageTotals), sseDone},
@@ -1247,9 +1245,6 @@ func TestProviderComposition(t *testing.T) {
 						}
 						if !log.accept(c, e) {
 							break
-						}
-						if c.Kind != types.DeltaText {
-							continue
 						}
 						texts++
 						switch texts {

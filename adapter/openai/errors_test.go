@@ -211,7 +211,7 @@ func TestMapResponseErrorEnvelope(t *testing.T) {
 				Header:     tc.header,
 				Body:       io.NopCloser(strings.NewReader(tc.body)),
 			}
-			me := p.mapResponseError(resp)
+			me := p.mapResponseError(resp, "")
 			if me.Class != tc.wantClass {
 				t.Errorf("Class = %v, want %v", me.Class, tc.wantClass)
 			}
@@ -228,6 +228,27 @@ func TestMapResponseErrorEnvelope(t *testing.T) {
 				t.Errorf("RetryAfter = %v, want %v", me.RetryAfter, tc.wantRetry)
 			}
 		})
+	}
+}
+
+// TestResponseErrorRedactionWitness checks that a JSON error body echoing
+// the resolved credential has every provider-controlled field redacted.
+func TestResponseErrorRedactionWitness(t *testing.T) {
+	const token = "sentinel-response-token"
+	resp := &http.Response{
+		StatusCode: 401,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"invalid api key ` + token + `","type":"invalid_api_key","code":"` + token + `"}}`)),
+	}
+	me := classifyResponseError("openai-test", token, func() time.Time { return time.Unix(0, 0) }, resp)
+	if strings.Contains(me.Error(), token) {
+		t.Fatalf("error %v carries the credential", me)
+	}
+	if strings.Contains(me.Code, token) {
+		t.Fatalf("code %q carries the credential", me.Code)
+	}
+	if me.Class != types.ClassAuth {
+		t.Errorf("class %v, want auth", me.Class)
 	}
 }
 

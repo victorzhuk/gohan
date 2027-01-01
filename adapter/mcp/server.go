@@ -20,13 +20,6 @@ import (
 
 const defaultRequestBudget = 30 * time.Second
 
-// taskLauncher launches a durable task row for a non-input suspension.
-// tasksserver.go implements it; server.go calls it when wired.
-type taskLauncher interface {
-	launch(ctx context.Context, tool string, s *types.SuspendError) (TaskRef, error)
-	start(ctx context.Context, tool string, fn func(ctx context.Context) error) (TaskRef, func(ctx context.Context) error, error)
-}
-
 type ServerOption func(*serverConfig)
 
 type ExposeOption func(*exposedFlow)
@@ -37,7 +30,6 @@ type serverConfig struct {
 	events    stores.EventLog
 	budget    time.Duration
 	flows     []exposedFlow
-	launcher  taskLauncher
 }
 
 type exposedFlow struct {
@@ -122,7 +114,7 @@ func NewHandler(opts ...ServerOption) (http.Handler, error) {
 	}
 	launcher := newTaskLauncher(cfg.runs, cfg.events)
 	srv := mcp.NewServer(&mcp.Implementation{Name: "gohan", Version: "v0.0.0"}, nil)
-	if err := registerTasksGet(srv, launcher); err != nil {
+	if err := registerTaskMethods(srv, launcher); err != nil {
 		return nil, err
 	}
 	h := &handler{cfg: cfg, server: srv, launcher: launcher}
@@ -185,13 +177,22 @@ const maxBodyBytes = 1 << 20
 func (ph *principalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, err := ph.cfg.principal(r)
 	if err != nil {
-		writeJSONRPCError(w, r, err)
+		writeJSONRPCStatus(w, http.StatusUnauthorized, errors.New("mcp: unauthorized"))
+		return
+	}
+	if p.Subject == "" || p.Tenant == "" {
+		writeJSONRPCStatus(w, http.StatusUnauthorized, errors.New("mcp: unauthorized"))
 		return
 	}
 	if r.Method == http.MethodPost && r.Body != nil {
 		raw, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		if rerr != nil {
-			writeJSONRPCStatus(w, r, http.StatusRequestEntityTooLarge, fmt.Errorf("mcp: request body exceeds %d bytes", maxBodyBytes))
+			var mbe *http.MaxBytesError
+			if errors.As(rerr, &mbe) {
+				writeJSONRPCStatus(w, http.StatusRequestEntityTooLarge, fmt.Errorf("mcp: request body exceeds %d bytes", maxBodyBytes))
+			} else {
+				writeJSONRPCStatus(w, http.StatusBadRequest, errors.New("mcp: request body unreadable"))
+			}
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -199,47 +200,15 @@ func (ph *principalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ph.inner.ServeHTTP(w, r.WithContext(types.WithPrincipal(r.Context(), p)))
 }
 
-func writeJSONRPCError(w http.ResponseWriter, r *http.Request, err error) {
-	writeJSONRPCStatus(w, r, http.StatusUnauthorized, err)
-}
-
-func writeJSONRPCStatus(w http.ResponseWriter, r *http.Request, status int, err error) {
-	var id json.RawMessage
-	var body struct {
-		ID json.RawMessage `json:"id"`
-	}
-	if r.Method == http.MethodPost && r.Body != nil {
-		if raw, rerr := readLimited(r); rerr == nil {
-			_ = json.Unmarshal(raw, &body)
-		}
-	}
-	if len(body.ID) > 0 {
-		id = body.ID
-	} else {
-		id = json.RawMessage("null")
-	}
+func writeJSONRPCStatus(w http.ResponseWriter, status int, err error) {
 	resp, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      id,
+		"id":      json.RawMessage("null"),
 		"error":   map[string]any{"code": -32000, "message": err.Error()},
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(resp)
-}
-
-func readLimited(r *http.Request) ([]byte, error) {
-	const limit = 1 << 20
-	buf := make([]byte, 0, 512)
-	chunk := make([]byte, 4096)
-	for len(buf) < limit {
-		n, err := r.Body.Read(chunk)
-		buf = append(buf, chunk[:n]...)
-		if err != nil {
-			return buf, nil
-		}
-	}
-	return buf, nil
 }
 
 func (h *handler) call(ctx context.Context, ef exposedFlow, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -278,7 +247,7 @@ func (h *handler) invoke(ctx context.Context, ef exposedFlow, req *mcp.CallToolR
 	}
 	out, err := ef.invoke(ctx, req.Params.Arguments)
 	if err != nil {
-		return h.mapError(ctx, ef, err), nil
+		return h.mapError(ctx, ef, err)
 	}
 	return resultFromOut(out)
 }
@@ -295,14 +264,34 @@ func (h *handler) resume(ctx context.Context, ef exposedFlow, req *mcp.CallToolR
 	var in stores.ResumeInput
 	switch er.Action {
 	case "accept":
-		if len(er.Content) == 0 {
+		schemaBytes := payload.Schema
+		if len(schemaBytes) == 0 {
+			schemaBytes = ef.inputSchema
+		}
+		switch payload.Reason {
+		case types.HumanApproval:
 			in = gohan.Approve()
-		} else {
+		case types.AwaitingInput:
+			if len(er.Content) == 0 {
+				return errorResult(errors.New("mcp: resume requires input content")), nil
+			}
 			data, merr := json.Marshal(er.Content)
 			if merr != nil {
 				return errorResult(merr), nil
 			}
-			if verr := schema.Validate(ef.inputSchema, data); verr != nil {
+			if verr := schema.Validate(schemaBytes, data); verr != nil {
+				return errorResult(verr), nil
+			}
+			in = gohan.Deliver(data)
+		default:
+			if len(er.Content) == 0 {
+				return errorResult(errors.New("mcp: resume requires input content")), nil
+			}
+			data, merr := json.Marshal(er.Content)
+			if merr != nil {
+				return errorResult(merr), nil
+			}
+			if verr := schema.Validate(schemaBytes, data); verr != nil {
 				return errorResult(verr), nil
 			}
 			in = gohan.Deliver(data)
@@ -319,7 +308,7 @@ func (h *handler) resume(ctx context.Context, ef exposedFlow, req *mcp.CallToolR
 	}
 	out, err := ef.resume(ctx, types.ResumeToken(payload.Token), in)
 	if err != nil {
-		return h.mapError(ctx, ef, err), nil
+		return h.mapError(ctx, ef, err)
 	}
 	return resultFromOut(out)
 }
@@ -350,14 +339,14 @@ func rejectionReason(er *mcp.ElicitResult) string {
 	return ""
 }
 
-func (h *handler) mapError(ctx context.Context, ef exposedFlow, err error) *mcp.CallToolResult {
+func (h *handler) mapError(ctx context.Context, ef exposedFlow, err error) (*mcp.CallToolResult, error) {
 	var se *types.SuspendError
 	if !errors.As(err, &se) {
-		return errorResult(err)
+		return errorResult(err), nil
 	}
 	switch se.Reason {
 	case types.HumanApproval, types.AwaitingInput:
-		return inputRequiredResult(ef, se)
+		return inputRequiredResult(ef, se), nil
 	default:
 		return h.taskResult(ctx, ef, se)
 	}
@@ -374,10 +363,10 @@ func (h *handler) startTask(ctx context.Context, ef exposedFlow, req *mcp.CallTo
 		err error
 	}
 	outcome := make(chan firstOutcome, 1)
-	ref, exec, err := h.launcher.start(context.WithoutCancel(ctx), ef.name, func(ctx context.Context) error {
+	ref, exec, err := h.launcher.startResult(context.WithoutCancel(ctx), ef.name, func(ctx context.Context) (any, error) {
 		out, ferr := ef.invoke(ctx, args)
 		outcome <- firstOutcome{out, ferr}
-		return ferr
+		return out, ferr
 	})
 	if err != nil {
 		return errorResult(err), nil
@@ -398,7 +387,7 @@ func (h *handler) startTask(ctx context.Context, ef exposedFlow, req *mcp.CallTo
 			return res, nil
 		}
 		if oc.err != nil {
-			return h.mapError(ctx, ef, oc.err), nil
+			return h.mapError(ctx, ef, oc.err)
 		}
 		return resultFromOut(oc.out)
 	case <-time.After(h.cfg.budget):
@@ -410,13 +399,10 @@ func (h *handler) startTask(ctx context.Context, ef exposedFlow, req *mcp.CallTo
 	}
 }
 
-func (h *handler) taskResult(ctx context.Context, ef exposedFlow, se *types.SuspendError) *mcp.CallToolResult {
-	ref := TaskRef{TaskID: string(se.Token)}
-	if h.cfg.launcher != nil {
-		ref2, err := h.cfg.launcher.launch(context.WithoutCancel(ctx), ef.name, se)
-		if err == nil {
-			ref = ref2
-		}
+func (h *handler) taskResult(ctx context.Context, ef exposedFlow, se *types.SuspendError) (*mcp.CallToolResult, error) {
+	ref, err := h.launcher.launch(context.WithoutCancel(ctx), ef.name, se)
+	if err != nil {
+		return nil, err
 	}
 	gohanMeta := map[string]any{MetaKeyTask: ref}
 	if !se.WakeAt.IsZero() {
@@ -426,11 +412,10 @@ func (h *handler) taskResult(ctx context.Context, ef exposedFlow, se *types.Susp
 		Content: []mcp.Content{&mcp.TextContent{Text: "run suspended as a task"}},
 	}
 	res.Meta = mcp.Meta{MetaKeyGohan: gohanMeta}
-	return res
+	return res, nil
 }
 
 func inputRequiredResult(ef exposedFlow, se *types.SuspendError) *mcp.CallToolResult {
-	state, _ := encodeRequestState(RequestStatePayload{Token: string(se.Token), Tool: ef.name})
 	var ep *mcp.ElicitParams
 	message := "approval required"
 	if se.Reason == types.HumanApproval {
@@ -454,6 +439,13 @@ func inputRequiredResult(ef exposedFlow, se *types.SuspendError) *mcp.CallToolRe
 		}
 		ep = &mcp.ElicitParams{Message: message, RequestedSchema: requested}
 	}
+	schemaBytes, _ := json.Marshal(ep.RequestedSchema)
+	state, _ := encodeRequestState(RequestStatePayload{
+		Token:  string(se.Token),
+		Tool:   ef.name,
+		Reason: se.Reason,
+		Schema: schemaBytes,
+	})
 	res := &mcp.CallToolResult{
 		InputRequests: mcp.InputRequestMap{"0": ep},
 		RequestState:  state,

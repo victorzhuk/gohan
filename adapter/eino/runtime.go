@@ -3,6 +3,7 @@ package eino
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,24 +91,24 @@ func (r *Runtime) takeSuspend() *types.SuspendError {
 
 // withCheckpoint serializes the working history into State.Backend, the
 // opaque carrier the checkpoint envelope persists and a resume restores.
-func (r *Runtime) withCheckpoint(st runtime.State) runtime.State {
+func (r *Runtime) withCheckpoint(st runtime.State) (runtime.State, error) {
 	msgs := r.msgs
 	if r.pending != nil {
 		msgs = append(append([]types.Message(nil), r.msgs...), r.pending.asMessage())
 	}
 	b, err := json.Marshal(backendCheckpoint{Version: backendCheckpointVersion, Msgs: msgs, Turn: st.Turn})
 	if err != nil {
-		return st
+		return st, fmt.Errorf("eino runtime: encode backend checkpoint: %w", err)
 	}
 	st.Backend = b
-	return st
+	return st, nil
 }
 
 // decodeBackend decodes a checkpointed backend envelope. Empty bytes are
-// a backend-less state and decode to a zero checkpoint.
+// refused; a backend-less start state never reaches this decoder.
 func decodeBackend(b []byte) (backendCheckpoint, error) {
 	if len(b) == 0 {
-		return backendCheckpoint{}, nil
+		return backendCheckpoint{}, errors.New("eino runtime: empty backend checkpoint")
 	}
 	var cp backendCheckpoint
 	if err := json.Unmarshal(b, &cp); err != nil {
@@ -183,12 +184,20 @@ func (r *Runtime) Step(ctx context.Context, st runtime.State) (runtime.State, []
 		if err != nil {
 			var se *types.SuspendError
 			if errors.As(err, &se) {
-				return r.park(st, se), nil, runtime.Continue, se
+				nst, perr := r.park(st, se)
+				if perr != nil {
+					return st, nil, runtime.Continue, perr
+				}
+				return nst, nil, runtime.Continue, se
 			}
 			return st, nil, runtime.Continue, err
 		}
 		r.msgs = append(r.msgs, res)
 		st.Pending = st.Pending[1:]
+	}
+	schemaMsgs, err := toSchemaMessages(r.msgs)
+	if err != nil {
+		return st, nil, runtime.Continue, err
 	}
 	ag, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Model:    turnModel{rt: r},
@@ -214,7 +223,7 @@ func (r *Runtime) Step(ctx context.Context, st runtime.State) (runtime.State, []
 		Agent:           ag,
 		EnableStreaming: r.streaming,
 	})
-	it := runner.Run(ctx, toSchemaMessages(r.msgs))
+	it := runner.Run(ctx, schemaMsgs)
 	res, err := r.drain(ctx, it)
 	if err != nil {
 		var limited *types.LimitExceededError
@@ -228,10 +237,18 @@ func (r *Runtime) Step(ctx context.Context, st runtime.State) (runtime.State, []
 			// A governed component parked the run; the driver owns the
 			// checkpoint ordering, so the signal crosses as-is and the
 			// parked calls land in the state's pending queue.
-			return r.park(st, se), nil, runtime.Continue, se
+			nst, perr := r.park(st, se)
+			if perr != nil {
+				return st, nil, runtime.Continue, perr
+			}
+			return nst, nil, runtime.Continue, se
 		}
 		if se, ok := errors.AsType[*types.SuspendError](err); ok {
-			return r.park(st, se), nil, runtime.Continue, se
+			nst, perr := r.park(st, se)
+			if perr != nil {
+				return st, nil, runtime.Continue, perr
+			}
+			return nst, nil, runtime.Continue, se
 		}
 		return st, nil, runtime.Continue, err
 	}
@@ -271,7 +288,7 @@ var _ runtime.Runtime = (*Runtime)(nil)
 // park records the calls a governed component suspended on into the
 // state's pending queue, so the driver's approval persistence sees the
 // same head-of-queue shape a native batch park produces.
-func (r *Runtime) park(st runtime.State, se *types.SuspendError) runtime.State {
+func (r *Runtime) park(st runtime.State, se *types.SuspendError) (runtime.State, error) {
 	if calls, ok := se.Payload.([]types.ToolUse); ok && len(calls) > 0 && len(st.Pending) == 0 {
 		st.Pending = calls
 	}
@@ -354,12 +371,16 @@ func (r *Runtime) drain(ctx context.Context, it *adk.AsyncIterator[*adk.AgentEve
 		m := variant.Message
 		switch {
 		case variant.Role == schema.Tool || m.ToolCallID != "":
+			var tr types.ToolResult
+			if err := json.Unmarshal([]byte(m.Content), &tr); err != nil || (tr.ID == "" && len(tr.Content) == 0 && tr.Outcome == 0 && tr.Error == nil) {
+				tr = types.ToolResult{ID: m.ToolCallID, Content: []types.Block{types.Text{Text: m.Content}}}
+			}
+			if tr.ID == "" {
+				tr.ID = m.ToolCallID
+			}
 			res.results = append(res.results, types.Message{
-				Role: types.RoleAssistant,
-				Blocks: []types.Block{types.ToolResult{
-					ID:      m.ToolCallID,
-					Content: []types.Block{types.Text{Text: m.Content}},
-				}},
+				Role:   types.RoleUser,
+				Blocks: []types.Block{tr},
 			})
 		default:
 			res.text = m.Content
@@ -477,6 +498,14 @@ func (t turnTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 }
 
 func (t turnTool) InvokableRun(ctx context.Context, args string, _ ...tool.Option) (string, error) {
+	spec := t.t.Spec()
+	call, _ := types.ToolUseFrom(ctx)
+	if call.Name != "" && call.Name != spec.Name {
+		return "", fmt.Errorf("eino runtime: tool %q got call for %q", spec.Name, call.Name)
+	}
+	call.Name = spec.Name
+	call.Args = json.RawMessage(args)
+	ctx = types.WithToolUse(ctx, call)
 	res, err := t.t.Call(ctx, json.RawMessage(args))
 	if err != nil {
 		var se *types.SuspendError
@@ -488,6 +517,7 @@ func (t turnTool) InvokableRun(ctx context.Context, args string, _ ...tool.Optio
 		}
 		return "", limitIdentity(err)
 	}
+	res.ID = call.ID
 	b, err := json.Marshal(res)
 	if err != nil {
 		return "", fmt.Errorf("eino runtime: bridge tool result: %w", err)
@@ -513,6 +543,7 @@ func (h *toolCallIDHandler) WrapInvokableToolCall(_ context.Context, endpoint ad
 	call := types.ToolUse{}
 	if tCtx != nil {
 		call.ID = tCtx.CallID
+		call.Name = tCtx.Name
 	}
 	return WithToolCallID(endpoint, call), nil
 }
@@ -521,11 +552,16 @@ func (h *toolCallIDHandler) WrapInvokableToolCall(_ context.Context, endpoint ad
 // caller context before the endpoint runs.
 func WithToolCallID(endpoint adk.InvokableToolCallEndpoint, call types.ToolUse) adk.InvokableToolCallEndpoint {
 	return func(ctx context.Context, argsInJSON string, opts ...tool.Option) (string, error) {
-		return endpoint(types.WithToolUse(ctx, call), argsInJSON, opts...)
+		bound := call
+		bound.Args = json.RawMessage(argsInJSON)
+		return endpoint(types.WithToolUse(ctx, bound), argsInJSON, opts...)
 	}
 }
 
-func toSchemaMessages(in []types.Message) []*schema.Message {
+// toSchemaMessages maps gohan history onto eino schema messages. Text and
+// reasoning stay on the role message until a media block requires the
+// multimodal part lists; tool results follow their source message.
+func toSchemaMessages(in []types.Message) ([]*schema.Message, error) {
 	out := make([]*schema.Message, 0, len(in))
 	for _, m := range in {
 		var role schema.RoleType
@@ -537,14 +573,22 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 		default:
 			role = schema.Assistant
 		}
-		// One role message per source message keeps empty and
-		// attachment-only turns alive; tool results follow it.
 		sm := &schema.Message{Role: role}
-		var hasResult bool
+		var results []types.ToolResult
 		for _, b := range m.Blocks {
 			switch v := b.(type) {
 			case types.Text:
-				sm.Content += v.Text
+				appendSchemaText(sm, role, v.Text)
+			case types.Reasoning:
+				if role == schema.Assistant {
+					ensureOutputMulti(sm)
+					sm.AssistantGenMultiContent = append(sm.AssistantGenMultiContent, schema.MessageOutputPart{
+						Type:      schema.ChatMessagePartTypeReasoning,
+						Reasoning: &schema.MessageOutputReasoning{Text: v.Text, Signature: string(v.Signature)},
+					})
+				} else {
+					sm.ReasoningContent += v.Text
+				}
 			case types.ToolUse:
 				sm.ToolCalls = append(sm.ToolCalls, schema.ToolCall{
 					ID: v.ID,
@@ -554,27 +598,160 @@ func toSchemaMessages(in []types.Message) []*schema.Message {
 					},
 				})
 			case types.ToolResult:
-				hasResult = true
+				results = append(results, v)
+			case types.Image:
+				appendSchemaImage(sm, role, v.MIME, v.URL, v.Data, v.Blob)
+			case types.Audio:
+				appendSchemaAudio(sm, role, v.MIME, v.URL, v.Data, v.Blob)
+			case types.File:
+				if err := appendSchemaFile(sm, role, v.MIME, v.Name, v.URL, v.Data, v.Blob); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("eino runtime: block %T has no eino schema representation", b)
 			}
 		}
 		out = append(out, sm)
-		// results follow the role message even when blocks interleave.
-		if !hasResult {
-			continue
-		}
-		for _, b := range m.Blocks {
-			v, ok := b.(types.ToolResult)
-			if !ok {
-				continue
+		for _, v := range results {
+			tr, err := toSchemaToolResult(v)
+			if err != nil {
+				return nil, err
 			}
-			out = append(out, &schema.Message{
-				Role:       schema.Tool,
-				Content:    textOf(v.Content),
-				ToolCallID: v.ID,
-			})
+			out = append(out, tr)
 		}
 	}
-	return out
+	return out, nil
+}
+
+func toSchemaToolResult(v types.ToolResult) (*schema.Message, error) {
+	msg := &schema.Message{Role: schema.Tool, ToolCallID: v.ID}
+	for _, c := range v.Content {
+		switch b := c.(type) {
+		case types.Text:
+			appendSchemaText(msg, schema.Tool, b.Text)
+		case types.Image:
+			appendSchemaImage(msg, schema.Tool, b.MIME, b.URL, b.Data, b.Blob)
+		case types.Audio:
+			appendSchemaAudio(msg, schema.Tool, b.MIME, b.URL, b.Data, b.Blob)
+		case types.File:
+			if err := appendSchemaFile(msg, schema.Tool, b.MIME, b.Name, b.URL, b.Data, b.Blob); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("eino runtime: tool result %q content block %T has no eino schema representation", v.ID, c)
+		}
+	}
+	return msg, nil
+}
+
+func appendSchemaText(sm *schema.Message, role schema.RoleType, text string) {
+	if role == schema.Assistant {
+		if len(sm.AssistantGenMultiContent) == 0 {
+			sm.Content += text
+			return
+		}
+		sm.AssistantGenMultiContent = append(sm.AssistantGenMultiContent, schema.MessageOutputPart{
+			Type: schema.ChatMessagePartTypeText,
+			Text: text,
+		})
+		return
+	}
+	if len(sm.UserInputMultiContent) == 0 {
+		sm.Content += text
+		return
+	}
+	sm.UserInputMultiContent = append(sm.UserInputMultiContent, schema.MessageInputPart{
+		Type: schema.ChatMessagePartTypeText,
+		Text: text,
+	})
+}
+
+func ensureOutputMulti(sm *schema.Message) {
+	if len(sm.AssistantGenMultiContent) > 0 || sm.Content == "" {
+		return
+	}
+	sm.AssistantGenMultiContent = append(sm.AssistantGenMultiContent, schema.MessageOutputPart{
+		Type: schema.ChatMessagePartTypeText,
+		Text: sm.Content,
+	})
+	sm.Content = ""
+}
+
+func ensureInputMulti(sm *schema.Message) {
+	if len(sm.UserInputMultiContent) > 0 || sm.Content == "" {
+		return
+	}
+	sm.UserInputMultiContent = append(sm.UserInputMultiContent, schema.MessageInputPart{
+		Type: schema.ChatMessagePartTypeText,
+		Text: sm.Content,
+	})
+	sm.Content = ""
+}
+
+func schemaPartCommon(mime, url string, data []byte, blob types.Blob) schema.MessagePartCommon {
+	common := schema.MessagePartCommon{MIMEType: mime}
+	if url != "" {
+		u := url
+		common.URL = &u
+	}
+	if len(data) > 0 {
+		encoded := base64.StdEncoding.EncodeToString(data)
+		common.Base64Data = &encoded
+	}
+	if common.URL == nil && common.Base64Data == nil && blob.ProviderID != "" {
+		id := blob.ProviderID
+		common.FileID = &id
+	}
+	return common
+}
+
+func appendSchemaImage(sm *schema.Message, role schema.RoleType, mime, url string, data []byte, blob types.Blob) {
+	common := schemaPartCommon(mime, url, data, blob)
+	if role == schema.Assistant {
+		ensureOutputMulti(sm)
+		sm.AssistantGenMultiContent = append(sm.AssistantGenMultiContent, schema.MessageOutputPart{
+			Type:  schema.ChatMessagePartTypeImageURL,
+			Image: &schema.MessageOutputImage{MessagePartCommon: common},
+		})
+		return
+	}
+	ensureInputMulti(sm)
+	sm.UserInputMultiContent = append(sm.UserInputMultiContent, schema.MessageInputPart{
+		Type:  schema.ChatMessagePartTypeImageURL,
+		Image: &schema.MessageInputImage{MessagePartCommon: common},
+	})
+}
+
+func appendSchemaAudio(sm *schema.Message, role schema.RoleType, mime, url string, data []byte, blob types.Blob) {
+	common := schemaPartCommon(mime, url, data, blob)
+	if role == schema.Assistant {
+		ensureOutputMulti(sm)
+		sm.AssistantGenMultiContent = append(sm.AssistantGenMultiContent, schema.MessageOutputPart{
+			Type:  schema.ChatMessagePartTypeAudioURL,
+			Audio: &schema.MessageOutputAudio{MessagePartCommon: common},
+		})
+		return
+	}
+	ensureInputMulti(sm)
+	sm.UserInputMultiContent = append(sm.UserInputMultiContent, schema.MessageInputPart{
+		Type:  schema.ChatMessagePartTypeAudioURL,
+		Audio: &schema.MessageInputAudio{MessagePartCommon: common},
+	})
+}
+
+func appendSchemaFile(sm *schema.Message, role schema.RoleType, mime, name, url string, data []byte, blob types.Blob) error {
+	if role == schema.Assistant {
+		return fmt.Errorf("eino runtime: assistant file block %q has no eino schema output part", name)
+	}
+	ensureInputMulti(sm)
+	sm.UserInputMultiContent = append(sm.UserInputMultiContent, schema.MessageInputPart{
+		Type: schema.ChatMessagePartTypeFileURL,
+		File: &schema.MessageInputFile{
+			MessagePartCommon: schemaPartCommon(mime, url, data, blob),
+			Name:              name,
+		},
+	})
+	return nil
 }
 
 func textOf(blocks []types.Block) string {

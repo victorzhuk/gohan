@@ -157,34 +157,214 @@ func (p *program) Cost() flowdef.CostEstimate { return p.cost }
 
 // Eval evaluates the form over data under the budget. A zero Steps or
 // Bytes field keeps the library's default ceiling; a positive Duration
-// wraps the caller context with a deadline.
+// wraps the caller context with a deadline. Input binding conversion and
+// output materialization are adapter-owned and bounded by the same bytes
+// ceiling and by ctx cancellation.
 func (p *program) Eval(ctx context.Context, data flowdef.Data, budget flowdef.ExprBudget) (flowdef.Value, error) {
-	env := core.NewEnv(nil)
-	for k, v := range data {
-		lv, err := core.FromGoValue(v)
-		if err != nil {
-			return nil, fmt.Errorf("lispico: eval: binding %q: %w", k, err)
-		}
-		if err := env.Set(k, lv); err != nil {
-			return nil, fmt.Errorf("lispico: eval: binding %q: %w", k, err)
-		}
-	}
 	parent := ctx
-	ctx = core.WithEvalResourceLimits(ctx, budget.Steps, budget.Bytes)
 	if budget.Duration > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget.Duration)
 		defer cancel()
 	}
+	limit := budget.Bytes
+	if limit <= 0 {
+		limit = int(core.DefaultMaxAllocationBytes)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, conversionFailure(parent, budget, err)
+	}
+	env := core.NewEnv(nil)
+	remaining := limit
+	for k, v := range data {
+		if err := ctx.Err(); err != nil {
+			return nil, conversionFailure(parent, budget, err)
+		}
+		if err := spendConversion(&remaining, limit, len(k)); err != nil {
+			return nil, fmt.Errorf("%w: binding %q", err, k)
+		}
+		lv, err := fromGoValue(ctx, v, &remaining, limit)
+		if err != nil {
+			if errors.Is(err, ErrBudgetExceeded) {
+				return nil, fmt.Errorf("%w: binding %q", err, k)
+			}
+			return nil, conversionFailure(parent, budget, err)
+		}
+		if err := env.Set(k, lv); err != nil {
+			return nil, fmt.Errorf("lispico: eval: binding %q: %w", k, err)
+		}
+	}
+	ctx = core.WithEvalResourceLimits(ctx, budget.Steps, budget.Bytes)
 	res, err := p.eval.Eval(ctx, p.form, env)
 	if err != nil {
 		return nil, evalError(parent, budget, err)
 	}
-	out, err := core.ToGoValue(res)
+	remaining = limit
+	out, err := toGoValue(ctx, res, &remaining, limit)
 	if err != nil {
-		return nil, fmt.Errorf("lispico: eval: %w", err)
+		return nil, conversionFailure(parent, budget, err)
 	}
 	return out, nil
+}
+
+// conversionFailure classifies a conversion failure the same way
+// evaluation failures are classified, keeping a size refusal as the
+// budget error.
+func conversionFailure(parent context.Context, budget flowdef.ExprBudget, err error) error {
+	if errors.Is(err, ErrBudgetExceeded) {
+		return err
+	}
+	return evalError(parent, budget, err)
+}
+
+// spendConversion consumes n bytes from remaining against the conversion
+// ceiling.
+func spendConversion(remaining *int, limit, n int) error {
+	if n > *remaining {
+		return fmt.Errorf("%w: conversion exceeds %d bytes", ErrBudgetExceeded, limit)
+	}
+	*remaining -= n
+	return nil
+}
+
+// fromGoValue converts one native Go value to its Lisp form without
+// copying past the conversion ceiling and stops on ctx cancellation.
+func fromGoValue(ctx context.Context, v any, remaining *int, limit int) (core.Value, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch val := v.(type) {
+	case nil:
+		return core.Nil{}, spendConversion(remaining, limit, 1)
+	case bool:
+		return core.Bool{V: val}, spendConversion(remaining, limit, 1)
+	case int:
+		return core.Int{V: int64(val)}, spendConversion(remaining, limit, 8)
+	case int64:
+		return core.Int{V: val}, spendConversion(remaining, limit, 8)
+	case float64:
+		return core.Float{V: val}, spendConversion(remaining, limit, 8)
+	case string:
+		return core.String{V: val}, spendConversion(remaining, limit, len(val))
+	case []any:
+		if err := spendConversion(remaining, limit, 16); err != nil {
+			return nil, err
+		}
+		items := make([]core.Value, len(val))
+		for i, item := range val {
+			lv, err := fromGoValue(ctx, item, remaining, limit)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = lv
+		}
+		return core.NewVector(items), nil
+	case map[string]any:
+		if err := spendConversion(remaining, limit, 16); err != nil {
+			return nil, err
+		}
+		m := core.NewHashMap()
+		var err error
+		for k, item := range val {
+			if err := spendConversion(remaining, limit, len(k)+16); err != nil {
+				return nil, err
+			}
+			value, ferr := fromGoValue(ctx, item, remaining, limit)
+			if ferr != nil {
+				return nil, ferr
+			}
+			m, _, err = m.Assoc(core.Keyword{V: k}, value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return m, nil
+	default:
+		return nil, fmt.Errorf("unsupported Go type: %T", v)
+	}
+}
+
+// toGoValue materializes one Lisp value into its native Go form under the
+// conversion ceiling, checking ctx at every container element.
+func toGoValue(ctx context.Context, v core.Value, remaining *int, limit int) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch val := v.(type) {
+	case core.Nil:
+		return nil, spendConversion(remaining, limit, 1)
+	case core.Bool:
+		return val.V, spendConversion(remaining, limit, 1)
+	case core.Int:
+		return val.V, spendConversion(remaining, limit, 8)
+	case core.Float:
+		return val.V, spendConversion(remaining, limit, 8)
+	case core.String:
+		return val.V, spendConversion(remaining, limit, len(val.V))
+	case core.Keyword:
+		return val.V, spendConversion(remaining, limit, len(val.V))
+	case core.Symbol:
+		return val.V, spendConversion(remaining, limit, len(val.V))
+	case core.Vector:
+		return toGoSlice(ctx, val.Len(), val.At, remaining, limit)
+	case core.List:
+		return toGoSlice(ctx, val.Len(), val.At, remaining, limit)
+	case *core.HashMap:
+		if err := spendConversion(remaining, limit, 16); err != nil {
+			return nil, err
+		}
+		result := make(map[string]any)
+		var convErr error
+		val.Each(func(k, item core.Value) {
+			if convErr != nil {
+				return
+			}
+			if err := ctx.Err(); err != nil {
+				convErr = err
+				return
+			}
+			keyVal, err := toGoValue(ctx, k, remaining, limit)
+			if err != nil {
+				convErr = err
+				return
+			}
+			keyStr, ok := keyVal.(string)
+			if !ok {
+				convErr = fmt.Errorf("map key must convert to string, got %T", keyVal)
+				return
+			}
+			value, err := toGoValue(ctx, item, remaining, limit)
+			if err != nil {
+				convErr = err
+				return
+			}
+			result[keyStr] = value
+		})
+		if convErr != nil {
+			return nil, convErr
+		}
+		return result, nil
+	default:
+		return nil, fmt.Errorf("unsupported Lisp type: %T", v)
+	}
+}
+
+func toGoSlice(ctx context.Context, n int, at func(int) core.Value, remaining *int, limit int) (any, error) {
+	if err := spendConversion(remaining, limit, 16); err != nil {
+		return nil, err
+	}
+	result := make([]any, n)
+	for i := range n {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		item, err := toGoValue(ctx, at(i), remaining, limit)
+		if err != nil {
+			return nil, err
+		}
+		result[i] = item
+	}
+	return result, nil
 }
 
 // evalError maps an evaluation failure onto the budget error when the

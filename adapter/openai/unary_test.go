@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/victorzhuk/gohan/adapter/openai"
@@ -48,6 +49,42 @@ func TestUnaryCompletion(t *testing.T) {
 		chunks := collect(t, unaryModel(t, server), proofRequest("prompt"))
 		if len(chunks) != 1 || chunks[0].Finish != types.FinishRefusal || chunks[0].Delta != "" {
 			t.Fatalf("unexpected refusal: %+v", chunks)
+		}
+	})
+	t.Run("rejects extra choices and nonzero index", func(t *testing.T) {
+		cases := []struct {
+			name string
+			body string
+		}{
+			{"extra choice", `{"choices":[{"message":{"content":"a"},"finish_reason":"stop"},{"index":1,"message":{"content":"b"},"finish_reason":"stop"}]}`},
+			{"nonzero index", `{"choices":[{"index":1,"message":{"content":"a"},"finish_reason":"stop"}]}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = fmt.Fprint(w, tc.body)
+				}))
+				defer server.Close()
+				err := drainErr(unaryModel(t, server), proofRequest("prompt"))
+				me, ok := errors.AsType[*types.ModelError](err)
+				if !ok || me.Class != types.ClassPermanent {
+					t.Fatalf("error %v, want a permanent model error", err)
+				}
+			})
+		}
+	})
+	t.Run("redacts-error-envelope-credential", func(t *testing.T) {
+		const token = "fixture-token"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"error":{"message":"invalid key %s","code":"%s","type":"invalid_api_key"}}`, token, token)
+		}))
+		defer server.Close()
+		err := drainErr(unaryModel(t, server), proofRequest("prompt"))
+		if err == nil {
+			t.Fatal("error envelope was accepted")
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Fatalf("error %v carries the credential", err)
 		}
 	})
 }

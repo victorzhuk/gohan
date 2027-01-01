@@ -80,7 +80,7 @@ func TestScenariosBoundary(t *testing.T) {
 			t.Fatalf("conversation factory called %d times, want 0", got)
 		}
 		ctx := types.WithPrincipal(t.Context(), types.Principal{Subject: "u1", Tenant: "t1"})
-		if _, err := runs.ByOperation(ctx, "t1", "agui:s1:r1"); !errors.Is(err, stores.ErrRunNotFound) {
+		if _, err := runs.ByOperation(ctx, "t1", operationKey(RunAgentInput{ThreadID: "s1", RunID: "r1"})); !errors.Is(err, stores.ErrRunNotFound) {
 			t.Fatalf("runs.ByOperation err = %v, want ErrRunNotFound", err)
 		}
 		if evs := readEvents(t, ctx, events, "r1"); len(evs) != 0 {
@@ -119,10 +119,11 @@ func TestScenariosBoundary(t *testing.T) {
 
 		sctx := types.WithPrincipal(t.Context(), f.principal)
 		for _, thread := range []string{"s1", "s2"} {
-			if _, err := f.runs.ByOperation(sctx, f.principal.Tenant, "agui:"+thread+":r1"); err != nil {
+			key := operationKey(RunAgentInput{ThreadID: thread, RunID: "r1"})
+			if _, err := f.runs.ByOperation(sctx, f.principal.Tenant, key); err != nil {
 				t.Fatalf("run %s not recorded for the server principal: %v", thread, err)
 			}
-			if _, err := f.runs.ByOperation(sctx, caller.Tenant, "agui:"+thread+":r1"); !errors.Is(err, stores.ErrRunNotFound) {
+			if _, err := f.runs.ByOperation(sctx, caller.Tenant, key); !errors.Is(err, stores.ErrRunNotFound) {
 				t.Fatalf("run %s recorded under the injected principal: %v", thread, err)
 			}
 			if _, err := f.sessions.Load(sctx, thread); err != nil {
@@ -165,7 +166,7 @@ func TestScenariosBoundary(t *testing.T) {
 			t.Fatalf("refusal stream = %v, want exactly one RUN_ERROR", streamDump(refused))
 		}
 		ctx := types.WithPrincipal(t.Context(), f.principal)
-		if _, err := f.runs.ByOperation(ctx, f.principal.Tenant, "agui:s1:r1"); !errors.Is(err, stores.ErrRunNotFound) {
+		if _, err := f.runs.ByOperation(ctx, f.principal.Tenant, operationKey(RunAgentInput{ThreadID: "s1", RunID: "r1"})); !errors.Is(err, stores.ErrRunNotFound) {
 			t.Fatalf("refused run recorded: %v", err)
 		}
 		if got := f.model.(*modelFunc).calls; got != 0 {

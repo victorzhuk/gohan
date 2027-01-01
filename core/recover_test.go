@@ -749,3 +749,152 @@ func TestRecoverAbandonmentRoutes(t *testing.T) {
 		f.wantAbandoned(t, rec, "r1")
 	})
 }
+
+// blockingRecoveryControlLog pauses the first control read inside the
+// session gate so the test can start Shutdown while recovery holds the
+// gate and has not admitted the run.
+type blockingRecoveryControlLog struct {
+	*stores.MemorySessionLog
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (l *blockingRecoveryControlLog) Control(ctx context.Context, sessionID string) (stores.SessionControl, error) {
+	c, err := l.MemorySessionLog.Control(ctx, sessionID)
+	l.once.Do(func() {
+		close(l.entered)
+		<-l.release
+	})
+	return c, err
+}
+
+func TestRecoveryControlGate(t *testing.T) {
+	t.Run("lifecycle.consumed-recovery-control-gated", func(t *testing.T) {
+		f := newRecoverFixture(t, "agent")
+		ctx := f.reaperCtx()
+		owner := types.Principal{Subject: "u1", Tenant: "t1"}
+		ownerCtx := WithPrincipal(context.Background(), owner)
+		if _, err := f.log.Append(ownerCtx, "s1", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "m"}}}); err != nil {
+			t.Fatal(err)
+		}
+		f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "s1", Flow: "agent", Originator: owner, Data: mustJSON(t, runtime.State{Turn: 1, HistoryVersion: 1})}, Continue())
+		mlog, ok := f.log.(*stores.MemorySessionLog)
+		if !ok {
+			t.Fatalf("recover session log is %T, want *stores.MemorySessionLog", f.log)
+		}
+		if err := mlog.SetControl(ownerCtx, "s1", stores.ControlHuman); err != nil {
+			t.Fatalf("set human control: %v", err)
+		}
+		if err := f.stack.Recover(ctx, 10); err != nil {
+			t.Fatalf("Recover under human control: %v", err)
+		}
+		if n := f.rt.modelCalls(); n != 0 {
+			t.Fatalf("model calls under human control = %d, want 0", n)
+		}
+		if st := runState(t, f.runs, "r1"); st != stores.Suspended {
+			t.Fatalf("run state under human control = %v, want Suspended", st)
+		}
+		ready, err := f.cps.ResumeReady(ctx, 10)
+		if err != nil {
+			t.Fatalf("ResumeReady: %v", err)
+		}
+		if len(ready) != 1 || ready[0].RunID != "r1" {
+			t.Fatalf("ResumeReady = %+v, want the consumed checkpoint kept", ready)
+		}
+		if err := mlog.SetControl(ownerCtx, "s1", stores.ControlAgent); err != nil {
+			t.Fatalf("set agent control: %v", err)
+		}
+		if err := f.stack.Recover(ctx, 10); err != nil {
+			t.Fatalf("Recover under agent control: %v", err)
+		}
+		if n := f.rt.modelCalls(); n != 1 {
+			t.Fatalf("model calls under agent control = %d, want 1", n)
+		}
+		if st := runState(t, f.runs, "r1"); st != stores.Finished {
+			t.Fatalf("run state under agent control = %v, want Finished", st)
+		}
+	})
+}
+
+func TestRecoveryShutdownAdmission(t *testing.T) {
+	t.Run("lifecycle.recovery-shutdown-admission", func(t *testing.T) {
+		t.Run("consumed checkpoint refused before lease", func(t *testing.T) {
+			f := newRecoverFixture(t, "agent")
+			ctx := f.reaperCtx()
+			counted := &leaseCountingRuns{MemoryRuns: f.runs}
+			f.stack.stores.Runs = counted
+			log := &blockingRecoveryControlLog{
+				MemorySessionLog: f.log.(*stores.MemorySessionLog),
+				entered:          make(chan struct{}),
+				release:          make(chan struct{}),
+			}
+			f.stack.stores.SessionLog = log
+			f.seedConsumed(t, "r1", stores.Checkpoint{SessionID: "s1", Flow: "agent", Originator: types.Principal{Subject: "u1", Tenant: "t1"}, Data: mustJSON(t, runtime.State{Turn: 1})}, Continue())
+
+			done := make(chan error, 1)
+			go func() { done <- f.stack.Recover(ctx, 10) }()
+			<-log.entered
+			if err := f.stack.Shutdown(context.Background()); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+			close(log.release)
+			if err := <-done; !errors.Is(err, types.ErrShuttingDown) {
+				t.Fatalf("Recover = %v, want ErrShuttingDown", err)
+			}
+			if got := counted.leases(); got != 0 {
+				t.Fatalf("leases after shutdown fence = %d, want 0", got)
+			}
+			if n := f.rt.modelCalls(); n != 0 {
+				t.Fatalf("model calls after shutdown fence = %d, want 0", n)
+			}
+			if st := runState(t, f.runs, "r1"); st != stores.Suspended {
+				t.Fatalf("run state after shutdown fence = %v, want Suspended", st)
+			}
+			ready, err := f.cps.ResumeReady(ctx, 10)
+			if err != nil {
+				t.Fatalf("ResumeReady: %v", err)
+			}
+			if len(ready) != 1 || ready[0].RunID != "r1" {
+				t.Fatalf("ResumeReady = %+v, want the consumed checkpoint kept", ready)
+			}
+		})
+
+		t.Run("preempted token not consumed", func(t *testing.T) {
+			f := newRecoverFixture(t, "agent")
+			ctx := f.reaperCtx()
+			counted := &leaseCountingRuns{MemoryRuns: f.runs}
+			f.stack.stores.Runs = counted
+			log := &blockingRecoveryControlLog{
+				MemorySessionLog: f.log.(*stores.MemorySessionLog),
+				entered:          make(chan struct{}),
+				release:          make(chan struct{}),
+			}
+			f.stack.stores.SessionLog = log
+			tok := f.seedPreempted(t, "pre1")
+
+			done := make(chan error, 1)
+			go func() { done <- f.stack.Recover(ctx, 10) }()
+			<-log.entered
+			if err := f.stack.Shutdown(context.Background()); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+			close(log.release)
+			if err := <-done; !errors.Is(err, types.ErrShuttingDown) {
+				t.Fatalf("Recover = %v, want ErrShuttingDown", err)
+			}
+			if got := counted.leases(); got != 0 {
+				t.Fatalf("leases after shutdown fence = %d, want 0", got)
+			}
+			if n := f.rt.modelCalls(); n != 0 {
+				t.Fatalf("model calls after shutdown fence = %d, want 0", n)
+			}
+			if _, err := f.cps.Peek(ctx, tok); err != nil {
+				t.Fatalf("preempted token consumed across shutdown fence: %v", err)
+			}
+			if st := runState(t, f.runs, "pre1"); st != stores.Suspended {
+				t.Fatalf("run state after shutdown fence = %v, want Suspended", st)
+			}
+		})
+	})
+}

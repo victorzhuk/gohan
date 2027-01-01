@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -121,7 +123,21 @@ func (b Batch) Run(ctx context.Context) (BatchReport, error) {
 		}
 		report.Suspend = suspend
 	}
-	results, err := Schedule(ctx, allowed, ToolFunc(b.Exec), b.Scheduler)
+	var (
+		errMu    sync.Mutex
+		callErrs = make(map[string]error, len(allowed))
+	)
+	exec := ToolFunc(b.Exec)
+	tracked := func(ctx context.Context, call types.ToolUse) (types.ToolResult, error) {
+		res, err := exec(ctx, call)
+		if err != nil {
+			errMu.Lock()
+			callErrs[call.ID] = err
+			errMu.Unlock()
+		}
+		return res, err
+	}
+	results, err := Schedule(ctx, allowed, tracked, b.Scheduler)
 	for j, res := range results {
 		report.Results[allowedSlots[j]].Result = res
 	}
@@ -132,10 +148,17 @@ func (b Batch) Run(ctx context.Context) (BatchReport, error) {
 				continue
 			}
 			call := report.Results[slot].Call
+			if _, parked := errors.AsType[*types.SuspendError](callErrs[call.ID]); parked {
+				continue
+			}
+			cause := err
+			if cerr := callErrs[call.ID]; cerr != nil {
+				cause = cerr
+			}
 			report.Results[slot].Result = types.ToolResult{
 				ID:      call.ID,
 				Outcome: types.Failed,
-				Error:   &types.ToolError{Kind: types.Permanent, Message: NotExecutedPrefix + err.Error()},
+				Error:   &types.ToolError{Kind: types.Permanent, Message: NotExecutedPrefix + cause.Error()},
 			}
 		}
 		return report, err

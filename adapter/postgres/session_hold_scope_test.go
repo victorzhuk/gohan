@@ -15,7 +15,12 @@ import (
 func TestUpdateSessionHoldScope(t *testing.T) {
 	ctx := context.Background()
 	db := newDB(t, bindSchema("holdscope"))
-	s := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(fixedPrincipal(bindPrincipal)))
+	noHold := types.Principal{
+		Subject: bindPrincipal.Subject,
+		Tenant:  bindPrincipal.Tenant,
+		Scopes:  []string{types.ScopeSessionRead, types.ScopeSessionWrite},
+	}
+	s := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(fixedPrincipal(noHold)))
 	if _, err := s.Append(ctx, "s-hold", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "hi"}}}); err != nil {
 		t.Fatalf("append session: %v", err)
 	}

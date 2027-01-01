@@ -88,7 +88,7 @@ func TestOpen(t *testing.T) {
 		}
 	})
 
-	t.Run("fully refused allowlist denies internet on the wire", func(t *testing.T) {
+	t.Run("link-local allow under allow private sends private ranges on the wire", func(t *testing.T) {
 		var gotReq createRequest
 		var raw string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,17 +115,17 @@ func TestOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
-		if gotReq.AllowInternetAccess == nil || *gotReq.AllowInternetAccess {
+		if gotReq.AllowInternetAccess != nil {
 			t.Fatalf("allow_internet_access %+v", gotReq.AllowInternetAccess)
+		}
+		if gotReq.Network == nil {
+			t.Fatal("network block missing")
 		}
 		if !reflect.DeepEqual(gotReq.Network.DenyOut, linkLocalCIDRs) {
 			t.Fatalf("denyOut %v", gotReq.Network.DenyOut)
 		}
-		if len(gotReq.Network.AllowOut) != 0 {
+		if !reflect.DeepEqual(gotReq.Network.AllowOut, privateCIDRs) {
 			t.Fatalf("allowOut %v", gotReq.Network.AllowOut)
-		}
-		if strings.Contains(raw, `"allowOut"`) {
-			t.Fatalf("empty allowOut on the wire: %s", raw)
 		}
 		if strings.Contains(raw, `"network":{"allow_internet_access"`) {
 			t.Fatalf("internet flag duplicated inside network: %s", raw)

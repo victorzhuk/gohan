@@ -76,8 +76,8 @@ func run(config, module, lint string, keep bool) int {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() < 0 || exitErr.ExitCode() > 1 {
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exitErr.ExitCode() < 0 || exitErr.ExitCode() > 1 {
 			return fail("%s run: %v\n%s", lint, err, strings.TrimSpace(stderr.String()))
 		}
 	}

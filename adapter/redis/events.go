@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"strconv"
@@ -21,7 +22,24 @@ const (
 
 	eventStreamField = "e"
 	eventTimeField   = "t"
+	eventNanoField   = "n"
+
+	eventHashTag = "{events}"
 )
+
+type timeParts struct {
+	ms int64
+	ns int64
+}
+
+func timePartsOf(t time.Time) timeParts {
+	sec := t.Unix()
+	nsec := int64(t.Nanosecond())
+	return timeParts{
+		ms: sec*1000 + nsec/int64(time.Millisecond),
+		ns: nsec % int64(time.Millisecond),
+	}
+}
 
 // EventLog persists a run's event stream on Redis streams. Seq values are
 // exactly 1..N per run in append order and never repeat, even after the
@@ -44,15 +62,29 @@ func NewEventLog(client goredis.UniversalClient, opts ...Option) *EventLog {
 }
 
 func (l *EventLog) streamKey(runID string) string {
-	return l.config.key("events", "run", runID)
+	return l.config.key(eventHashTag, "run", runID)
 }
 
 func (l *EventLog) seqKey(runID string) string {
-	return l.config.key("events", "seq", runID)
+	return l.config.key(eventHashTag, "seq", runID)
 }
 
 func (l *EventLog) pubsKey(runID string) string {
-	return l.config.key("events", "pubs", runID)
+	return l.config.key(eventHashTag, "pubs", runID)
+}
+
+func (l *EventLog) indexKey() string {
+	return l.config.key(eventHashTag, "index")
+}
+
+func (l *EventLog) checkClientMode() error {
+	if l.client == nil {
+		return errors.New("event log: no redis client")
+	}
+	if _, ok := l.client.(*goredis.Ring); ok {
+		return errors.New("event log: redis ring client is unsupported")
+	}
+	return nil
 }
 
 // Append assigns the next Seq for the run and records the event. An unset
@@ -62,24 +94,25 @@ func (l *EventLog) Append(ctx context.Context, runID string, e stores.Event) err
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("event append: %w", err)
 	}
-	e.Meta.RunID = runID
-	raw, err := encodeEventRecord(e)
-	if err != nil {
-		return err
+	if err := l.checkClientMode(); err != nil {
+		return fmt.Errorf("event append: %w", err)
 	}
+	e.Meta.RunID = runID
 	if e.Meta.Time.IsZero() {
 		ms, err := l.config.nowMS(ctx, l.client)
 		if err != nil {
 			return fmt.Errorf("event append: %w", err)
 		}
 		e.Meta.Time = time.UnixMilli(ms)
-		if raw, err = encodeEventRecord(e); err != nil {
-			return err
-		}
 	}
+	raw, err := encodeEventRecord(e)
+	if err != nil {
+		return err
+	}
+	stamp := timePartsOf(e.Meta.Time)
 	_, err = l.client.Eval(ctx, eventAppendScript,
-		[]string{l.seqKey(runID), l.streamKey(runID), l.config.key("events", "index")},
-		strconv.FormatInt(e.Meta.Time.UnixMilli(), 10), string(raw),
+		[]string{l.seqKey(runID), l.streamKey(runID), l.indexKey()},
+		strconv.FormatInt(stamp.ms, 10), strconv.FormatInt(stamp.ns, 10), string(raw),
 		strconv.Itoa(l.config.eventLogCapacity), runID).Result()
 	if err != nil {
 		return fmt.Errorf("event append: %w", err)
@@ -92,6 +125,13 @@ func (l *EventLog) Append(ctx context.Context, runID string, e stores.Event) err
 // error wrapping stores.ErrStaleCursor. Breaking early stops the scan.
 func (l *EventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.Seq2[stores.Event, error] {
 	return func(yield func(stores.Event, error) bool) {
+		if err := l.checkClientMode(); err != nil {
+			yield(stores.Event{}, fmt.Errorf("event read: %w", err))
+			return
+		}
+		if afterSeq < 0 {
+			afterSeq = 0
+		}
 		first, err := l.firstSeq(ctx, runID)
 		if err != nil {
 			yield(stores.Event{}, err)
@@ -102,14 +142,25 @@ func (l *EventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.
 			yield(stores.Event{}, err)
 			return
 		}
-		start := "(" + strconv.FormatInt(afterSeq, 10) + "-0"
+		start := "-"
+		if afterSeq > 0 {
+			start = "(" + strconv.FormatInt(afterSeq, 10) + "-0"
+		}
+		expected := afterSeq + 1
 		for {
 			entries, err := l.client.XRangeN(ctx, l.streamKey(runID), start, "+", eventReadPage).Result()
 			if err != nil {
 				yield(stores.Event{}, fmt.Errorf("event read: %w", err))
 				return
 			}
+			batch := make([]stores.Event, 0, len(entries))
 			for _, entry := range entries {
+				seq := cutEntrySeq(entry.ID)
+				if seq != expected {
+					err := fmt.Errorf("gohan: retained sequence %d follows %d: %w", seq, expected-1, stores.ErrStaleCursor)
+					yield(stores.Event{}, err)
+					return
+				}
 				raw, err := entryField(entry, eventStreamField)
 				if err != nil {
 					yield(stores.Event{}, fmt.Errorf("event read: %w", err))
@@ -120,7 +171,11 @@ func (l *EventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.
 					yield(stores.Event{}, err)
 					return
 				}
-				e.Meta.Seq = cutEntrySeq(entry.ID)
+				e.Meta.Seq = seq
+				batch = append(batch, e)
+				expected++
+			}
+			for _, e := range batch {
 				if !yield(e, nil) {
 					return
 				}
@@ -179,84 +234,115 @@ func entryField(entry goredis.XMessage, field string) (string, error) {
 	return v, nil
 }
 
-// Expire drops events whose recorded instant is before olderThan, across
-// every run. A run's sequence counter and compaction tombstone survive so
-// later appends keep increasing and delayed retries still deduplicate.
+// Expire drops events whose recorded instant is strictly before olderThan,
+// across every run. A run's sequence counter and compaction tombstone
+// survive so later appends keep increasing and delayed retries still
+// deduplicate.
 func (l *EventLog) Expire(ctx context.Context, olderThan time.Time) error {
-	cutoff := olderThan.UnixMilli()
-	index := l.config.key("events", "index")
+	if err := l.checkClientMode(); err != nil {
+		return fmt.Errorf("event expire: %w", err)
+	}
+	cutoff := timePartsOf(olderThan)
+	index := l.indexKey()
 	for {
-		// The index scores a run with its oldest retained instant, so a run
-		// below the cutoff holds at least one expired event. Swept runs
-		// leave the [-inf, cutoff) range, so paging from the front always
-		// makes progress and never revisits a run.
+		// The index scores a run with its oldest retained millisecond, so a
+		// run below the cutoff holds at least one expired event. Swept runs
+		// move to the cutoff millisecond or leave the index, so paging from
+		// the front always makes progress and never revisits a run.
 		runs, err := l.client.ZRangeByScore(ctx, index, &goredis.ZRangeBy{
-			Min: "-inf", Max: "(" + strconv.FormatInt(cutoff, 10), Count: 100,
+			Min: "-inf", Max: "(" + strconv.FormatInt(cutoff.ms, 10), Count: 100,
 		}).Result()
 		if err != nil {
 			return fmt.Errorf("event expire: %w", err)
 		}
 		for _, runID := range runs {
-			oldest, empty, err := l.expireRun(ctx, runID, cutoff)
-			if err != nil {
+			if _, err := l.expireRun(ctx, runID, cutoff); err != nil {
 				return err
-			}
-			if empty {
-				if err := l.client.ZRem(ctx, index, runID).Err(); err != nil {
-					return fmt.Errorf("event expire: %w", err)
-				}
-				continue
-			}
-			if err := l.client.ZAdd(ctx, index, goredis.Z{Score: float64(oldest), Member: runID}).Err(); err != nil {
-				return fmt.Errorf("event expire: %w", err)
 			}
 		}
 		if len(runs) < 100 {
-			return nil
+			break
 		}
 	}
+	if cutoff.ns == 0 {
+		return nil
+	}
+	// Runs whose oldest retained millisecond equals the cutoff millisecond
+	// can still hold events before a sub-millisecond cutoff. Process that
+	// band once: kept events stay at the same score and must not re-enter
+	// the sweep.
+	at := strconv.FormatInt(cutoff.ms, 10)
+	boundary, err := l.client.ZRangeByScore(ctx, index, &goredis.ZRangeBy{
+		Min: at, Max: at,
+	}).Result()
+	if err != nil {
+		return fmt.Errorf("event expire: %w", err)
+	}
+	for _, runID := range boundary {
+		if _, err := l.expireRun(ctx, runID, cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// expireRun drops the run's events recorded before cutoff and reports the
-// oldest instant left, so the run index can be re-scored to what the next
-// sweep must visit. empty reports that the run retains nothing at all.
-func (l *EventLog) expireRun(ctx context.Context, runID string, cutoff int64) (oldest int64, empty bool, err error) {
-	start := "-"
-	kept := false
-	for {
-		entries, err := l.client.XRangeN(ctx, l.streamKey(runID), start, "+", eventReadPage).Result()
-		if err != nil {
-			return 0, false, fmt.Errorf("event expire: %w", err)
-		}
-		var drop []string
-		for _, entry := range entries {
-			raw, err := entryField(entry, eventTimeField)
-			if err != nil {
-				return 0, false, fmt.Errorf("event expire: %w", err)
-			}
-			ms, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil {
-				return 0, false, fmt.Errorf("event expire: entry %s: unparseable %s", entry.ID, eventTimeField)
-			}
-			if ms < cutoff {
-				drop = append(drop, entry.ID)
-				continue
-			}
-			if !kept || ms < oldest {
-				oldest = ms
-				kept = true
-			}
-		}
-		if len(drop) > 0 {
-			if err := l.client.XDel(ctx, l.streamKey(runID), drop...).Err(); err != nil {
-				return 0, false, fmt.Errorf("event expire: %w", err)
-			}
-		}
-		if len(entries) < eventReadPage {
-			return oldest, !kept, nil
-		}
-		start = "(" + entries[len(entries)-1].ID
+// ExpireRuns drops the named runs' events recorded strictly before
+// olderThan and reports how many entries it removed. Each run's sequence
+// counter and compaction tombstones stay, so a live run keeps its cursor
+// and a replayed publication stays a no-op.
+func (l *EventLog) ExpireRuns(ctx context.Context, runIDs []string, olderThan time.Time) (int, error) {
+	if len(runIDs) == 0 {
+		return 0, nil
 	}
+	if err := l.checkClientMode(); err != nil {
+		return 0, fmt.Errorf("event expire: %w", err)
+	}
+	cutoff := timePartsOf(olderThan)
+	total := 0
+	for _, runID := range runIDs {
+		dropped, err := l.expireRun(ctx, runID, cutoff)
+		if err != nil {
+			return total, err
+		}
+		total += int(dropped)
+	}
+	return total, nil
+}
+
+// expireRun drops the run's events recorded before cutoff and updates its
+// index entry atomically, reporting how many entries it removed.
+func (l *EventLog) expireRun(ctx context.Context, runID string, cutoff timeParts) (int64, error) {
+	dropped, err := l.client.Eval(ctx, eventExpireRunScript,
+		[]string{l.streamKey(runID), l.indexKey()},
+		runID, strconv.FormatInt(cutoff.ms, 10), strconv.FormatInt(cutoff.ns, 10)).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("event expire: %w", err)
+	}
+	return dropped, nil
+}
+
+// EraseRuns removes every event, sequence entry, compaction tombstone and
+// index entry of the named runs and reports how many stream entries it
+// removed. Each run's stream and expiry index disappear in one atomic
+// script; unrelated runs stay untouched.
+func (l *EventLog) EraseRuns(ctx context.Context, runIDs []string) (int, error) {
+	if len(runIDs) == 0 {
+		return 0, nil
+	}
+	if err := l.checkClientMode(); err != nil {
+		return 0, fmt.Errorf("erase events: %w", err)
+	}
+	total := 0
+	for _, runID := range runIDs {
+		removed, err := l.client.Eval(ctx, eventEraseRunScript,
+			[]string{l.streamKey(runID), l.seqKey(runID), l.pubsKey(runID), l.indexKey()},
+			runID).Int64()
+		if err != nil {
+			return total, fmt.Errorf("erase events: %w", err)
+		}
+		total += int(removed)
+	}
+	return total, nil
 }
 
 // compactionEventSemantic rebuilds the producer-owned projection of a
@@ -303,6 +389,9 @@ func (l *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("event compaction append: %w", err)
 	}
+	if err := l.checkClientMode(); err != nil {
+		return false, fmt.Errorf("event compaction append: %w", err)
+	}
 	if publicationID == "" || runID == "" {
 		return false, stores.ErrCompactionPayload
 	}
@@ -326,9 +415,10 @@ func (l *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 	if err != nil {
 		return false, err
 	}
+	stamp := timePartsOf(semantic.Meta.Time)
 	res, err := l.client.Eval(ctx, eventCompactionScript,
-		[]string{l.seqKey(runID), l.streamKey(runID), l.pubsKey(runID), l.config.key("events", "index")},
-		publicationID, string(fingerprint), strconv.FormatInt(semantic.Meta.Time.UnixMilli(), 10), string(raw),
+		[]string{l.seqKey(runID), l.streamKey(runID), l.pubsKey(runID), l.indexKey()},
+		publicationID, string(fingerprint), strconv.FormatInt(stamp.ms, 10), strconv.FormatInt(stamp.ns, 10), string(raw),
 		strconv.Itoa(l.config.eventLogCapacity), runID).Result()
 	if err != nil {
 		return false, fmt.Errorf("event compaction append: %w", err)

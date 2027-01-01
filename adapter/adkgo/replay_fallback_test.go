@@ -111,14 +111,17 @@ func TestReplayFallback(t *testing.T) {
 		if last.Role != types.RoleAssistant {
 			t.Fatalf("last checkpoint message role = %q, want assistant", last.Role)
 		}
-		var carries bool
+		var carries int
 		for _, b := range last.Blocks {
 			if u, ok := b.(types.ToolUse); ok && u.ID == "call_approve" {
-				carries = true
+				carries++
 			}
 		}
-		if !carries {
-			t.Fatalf("last checkpoint message %+v carries no pending call_approve", last)
+		if carries != 1 {
+			t.Fatalf("last checkpoint message %+v carries %d pending call_approve blocks, want 1", last, carries)
+		}
+		if len(cp.Msgs) != 1 {
+			t.Fatalf("checkpoint messages = %d, want the single pending assistant turn", len(cp.Msgs))
 		}
 
 		// The table names the capabilities it covers.

@@ -730,6 +730,25 @@ ID: `telemetry.bulkhead-cancelled-wait`
 - **WHEN** a queued attempt is cancelled
 - **THEN** the histogram records its wait and emitted labels contain neither credential ID nor token
 
+### Requirement: Cache label, instrument reservation, and retained drain accounting
+
+The metric allow-list MUST admit `version` on cache-hit metrics carrying the cached prompt version and reject it on any other metric. Instrument name reservation MUST be atomic against `MaxInstruments` and release failed reservations. Spool drain accounting MUST count retained destination records in `Undelivered`.
+
+#### Scenario: Cache hit version label passes registration
+ID: `telemetry.cache-hit-version-label`
+- **WHEN** a cache-hit metric carries the cached prompt `version` label
+- **THEN** registration and emission admit it, and the same label on any other metric fails registration
+
+#### Scenario: Instrument reservation is atomic
+ID: `telemetry.max-instruments-atomic-reservation`
+- **WHEN** concurrent or sequential claims reach the instrument limit
+- **THEN** exactly the allowed number of names claim and reserve, and releasing a failed claim permits a later claim
+
+#### Scenario: Spool drain counts retained destination records
+ID: `telemetry.spool-retained-drain-count`
+- **WHEN** a destination with two unsent records is removed with `BacklogRetain` and `Flush` runs
+- **THEN** `Undelivered.Records` and the destination count both report two
+
 ### Requirement: Attributes, labels and logging
 
 Spans MUST carry the canonical `gohan.*` attribute keys, a metric registered with a label outside the allow-list MUST fail `Build`, and log records MUST never contain message content, tool arguments or credentials.

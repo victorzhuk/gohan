@@ -42,15 +42,16 @@ func assemble(_ context.Context, in types.AssembleInput) (types.ModelRequest, er
 	return types.ModelRequest{Messages: slices.Clone(in.History)}, nil
 }
 
-// sessionLog exposes the memory log Run builds, so the tests can read
-// what the governed path persisted.
-var sessionLog *stores.MemorySessionLog
-
 // Run builds a stack with the scripted model registered as a native flow,
 // obtains the governed native conversation for it, and streams one send.
 // The conversation loads the history, drives the run, and persists the
 // assistant reply; the example persists nothing by hand.
 func Run(ctx context.Context, input string) ([]types.Event, error) {
+	evs, _, err := runWithLog(ctx, input)
+	return evs, err
+}
+
+func runWithLog(ctx context.Context, input string) ([]types.Event, *stores.MemorySessionLog, error) {
 	model := &scriptedModel{chunks: []types.ModelChunk{
 		{Kind: types.DeltaText, Delta: "Hello, "},
 		{Kind: types.DeltaText, Delta: "quickstart!"},
@@ -67,14 +68,14 @@ func Run(ctx context.Context, input string) ([]types.Event, error) {
 		}),
 	)...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conv, err := gohan.NewNativeConversation(stack, "quickstart",
 		gohan.WithConversationRuns(stores.NewMemoryRuns()),
 		gohan.WithConversationEventLog(stores.NewMemoryEventLog()),
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx = types.WithPrincipal(ctx, types.Principal{
 		Tenant:  "local",
@@ -87,12 +88,11 @@ func Run(ctx context.Context, input string) ([]types.Event, error) {
 		Blocks: []types.Block{types.Text{Text: input}},
 	}) {
 		if err != nil {
-			return evs, err
+			return evs, sessions, err
 		}
 		evs = append(evs, ev)
 	}
-	sessionLog = sessions
-	return evs, nil
+	return evs, sessions, nil
 }
 
 func main() {

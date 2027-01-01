@@ -511,6 +511,15 @@ ID: `tools.provider-result-origin`
 - WHEN a provider search returns result blocks
 - THEN they are appended as a `ToolResult` with `OriginProvider{"web_search"}` and the encrypted payload round-trips as `Raw` on the next call
 
+### Requirement: Unknown verification entries remain recheckable
+
+A `Verify` result of `Unknown` MUST NOT settle the journal entry; the entry stays visible to uncertainty scans and can settle on a later authoritative check.
+
+#### Scenario: verify unknown recheck
+ID: `tools.verify-unknown-recheck`
+- **WHEN** a first `Verify` returns `Unknown` and a later `Verify` returns `Succeeded`
+- **THEN** the entry remains uncertain until the later check, then settles once and leaves the uncertainty scan
+
 ### Requirement: Verification
 
 `Verify` MUST read authoritative state without re-executing the effect. The harness MUST run it after every `SideEffect` result with `Outcome: Unknown`, on `Resume` or `Recover` for unknown journal entries, and before `Done` while `Uncertain` is non-empty. It MUST journal verification by `CallKey` + `"/verify"`.

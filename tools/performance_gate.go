@@ -130,9 +130,8 @@ func (e *exitError) Unwrap() error { return e.err }
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		var ee *exitError
 		code := 2
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*exitError](err); ok {
 			code = ee.code
 		}
 		fmt.Fprintln(os.Stderr, "performance_gate:", err)

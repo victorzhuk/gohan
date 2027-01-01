@@ -343,6 +343,7 @@ type chainHarnessOpts struct {
 	outerOpts   []Option
 	policy      permission.ApprovalPolicySource
 	creds       types.CredentialSource
+	logWrap     func(stores.SessionLog) stores.SessionLog
 }
 
 func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *chainHarness {
@@ -364,8 +365,12 @@ func newChainHarness(t *testing.T, depth int, opts ...func(*chainHarnessOpts)) *
 		cpOpts = append(cpOpts, stores.WithMemoryCheckpointRuns(cr))
 	}
 	h.cps = stores.NewMemoryCheckpoints(cpOpts...)
+	var log stores.SessionLog = stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+	if o.logWrap != nil {
+		log = o.logWrap(log)
+	}
 	h.stores = stores.Stores{
-		SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
+		SessionLog:  log,
 		Runs:        runs,
 		Checkpoints: h.cps,
 	}

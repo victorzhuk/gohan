@@ -231,7 +231,7 @@ type liveTravel struct {
 
 func newLiveTravel() *liveTravel {
 	return &liveTravel{
-		trip:    NewTrip(NewLiveFlags(map[string]any{"booking.online": true})),
+		trip:    NewTrip(TestFlags()),
 		retried: map[string]bool{},
 	}
 }
@@ -790,9 +790,9 @@ func TestTemporalTravelLive(t *testing.T) {
 			// admission delivered: the wire reason names the sentinel
 			// and stays silent about the winner's run, while the
 			// trusted store lookup names it.
-			var app *temporal.ApplicationError
 			li := 1 - wi
-			if !errors.As(errs[li], &app) || app.Type() != reasonOperationExists {
+			app, ok := errors.AsType[*temporal.ApplicationError](errs[li])
+			if !ok || app.Type() != reasonOperationExists {
 				t.Fatalf("losing run %s error %v, want the governed OperationExists refusal", ids[li], errs[li])
 			}
 			if refused.reason != app.Type() {

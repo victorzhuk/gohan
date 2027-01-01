@@ -5,17 +5,67 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-// retryDelay reads Retry-After against the wall clock: positive seconds or
-// a future HTTP date, zero otherwise.
+// redactToken replaces every occurrence of a resolved credential in a
+// provider-controlled field. An empty token never matches.
+func redactToken(token, s string) string {
+	if token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, token, "[REDACTED]")
+}
+
+// retryDelay reads Retry-After first, then the earliest x-ratelimit-reset-*
+// value, against the wall clock.
 func retryDelay(header http.Header) time.Duration {
-	d, _ := types.ParseRetryAfter(header, time.Now())
-	return d
+	if d, ok := types.ParseRetryAfter(header, time.Now()); ok && d > 0 {
+		return d
+	}
+	now := time.Now()
+	var best time.Duration
+	for key, values := range header {
+		if !strings.HasPrefix(strings.ToLower(key), "x-ratelimit-reset-") {
+			continue
+		}
+		for _, value := range values {
+			d, ok := parseResetValue(value, now)
+			if !ok {
+				continue
+			}
+			if best == 0 || d < best {
+				best = d
+			}
+		}
+	}
+	return best
+}
+
+func parseResetValue(value string, now time.Time) (time.Duration, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+	if seconds, err := strconv.ParseFloat(value, 64); err == nil {
+		if seconds <= 0 {
+			return 0, false
+		}
+		return time.Duration(seconds * float64(time.Second)), true
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, http.TimeFormat} {
+		if at, err := time.Parse(layout, value); err == nil {
+			if d := at.Sub(now); d > 0 {
+				return d, true
+			}
+			return 0, false
+		}
+	}
+	return 0, false
 }
 
 // mapError normalizes a non-2xx body: the provider error type runs through
@@ -23,7 +73,13 @@ func retryDelay(header http.Header) time.Duration {
 // body text never enters the error string, so a credential echoed by the
 // provider stays out of logs.
 func mapError(status int, header http.Header, body io.Reader) error {
+	return mapErrorWithToken(status, header, body, "")
+}
+
+func mapErrorWithToken(status int, header http.Header, body io.Reader, token string) error {
 	code, message := parseErrorBody(body)
+	code = redactToken(token, code)
+	message = redactToken(token, message)
 	return &types.ModelError{
 		Class:      classifyProviderError(status, code),
 		Provider:   providerName,

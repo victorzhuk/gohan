@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -65,14 +66,36 @@ func (f *fakeJournal) Complete(_ context.Context, k types.CallKey, res types.Too
 	defer f.mu.Unlock()
 
 	rec, ok := f.byKey[k]
-	if !ok || !f.now().Before(rec.expireAt) {
-		return errors.New("gohan: journal completion found no live reservation")
+	if !ok || !f.now().Before(rec.expireAt) || settledFake(rec.entry) {
+		return stores.ErrJournalCompleteMissed
 	}
 	rec.entry.State = JournalCompleted
 	rec.entry.Result = res
 	rec.entry.Result.Content = append([]types.Block(nil), res.Content...)
-	rec.entry.Result.ID = res.ID
 	return nil
+}
+
+func settledFake(e JournalEntry) bool {
+	return e.State == JournalCompleted && e.Result.Outcome != types.Unknown
+}
+
+func (f *fakeJournal) Unknown(_ context.Context, sessionID string) ([]JournalEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	now := f.now()
+	var out []JournalEntry
+	for _, rec := range f.byKey {
+		if rec.key.SessionID != sessionID || !now.Before(rec.expireAt) {
+			continue
+		}
+		reserved := rec.entry.State == JournalReserved
+		uncertain := rec.entry.State == JournalCompleted && rec.entry.Result.Outcome == types.Unknown
+		if reserved || uncertain {
+			out = append(out, rec.entry)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeJournal) ByFingerprint(_ context.Context, sessionID string, fp string) ([]JournalEntry, error) {

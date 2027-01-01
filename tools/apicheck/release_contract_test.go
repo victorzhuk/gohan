@@ -256,8 +256,8 @@ func runVerifier(t *testing.T, bin, modDir, proxy string) (string, int) {
 	err := cmd.Run()
 	code := 0
 	if err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		if !ok {
 			t.Fatalf("run adapterverify: %v\n%s", err, stdout.String())
 		}
 		code = exitErr.ExitCode()

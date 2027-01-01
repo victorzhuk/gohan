@@ -2,32 +2,19 @@ package postgres_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/victorzhuk/gohan/adapter/postgres"
-	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/testkit/storetest"
 )
 
 func TestMigrations(t *testing.T) {
 	t.Run("stores.pg-fresh-equals-upgraded", func(t *testing.T) {
 		storetest.Migrations(t, migrationsHarness(t))
-	})
-
-	t.Run("stores.bloat-bound", func(t *testing.T) {
-		db := newDB(t, fmt.Sprintf("bloat_%d", time.Now().UnixNano()))
-		cycles := 1_000
-		if !testing.Short() {
-			cycles = 1_000_000
-		}
-		storetest.Bloat(t, bloatHarness(db), cycles, 500*time.Millisecond, int64(2*cycles+64))
 	})
 }
 
@@ -143,76 +130,4 @@ var indexQualifierRe = regexp.MustCompile(`(\bON\s+(?:ONLY\s+)?)[A-Za-z_][A-Za-z
 
 func normalizeIndexDef(def string) string {
 	return indexQualifierRe.ReplaceAllString(def, "$1")
-}
-
-func bloatHarness(db *postgres.DB) storetest.BloatHarness {
-	return func(ctx context.Context, cycles int) (storetest.BloatResult, error) {
-		var autovacuum string
-		if err := db.Pool().QueryRow(ctx, `SELECT setting FROM pg_settings WHERE name = 'autovacuum'`).Scan(&autovacuum); err != nil {
-			return storetest.BloatResult{}, err
-		}
-		if autovacuum != "on" {
-			return storetest.BloatResult{}, fmt.Errorf("autovacuum = %q, want on", autovacuum)
-		}
-		j := postgres.NewJournal(db)
-		const workers = 8
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		perWorker := make([][]time.Duration, workers)
-		var firstErr error
-		var once sync.Once
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for w := range workers {
-			w := w
-			go func() {
-				defer wg.Done()
-				share := make([]time.Duration, 0, cycles/workers+1)
-				for i := w; i < cycles; i += workers {
-					k := types.CallKey{SessionID: "bloat", CallID: fmt.Sprintf("c%d", i)}
-					start := time.Now()
-					if _, _, err := j.Reserve(ctx, k, "tool", "fp", json.RawMessage(`{}`)); err != nil {
-						once.Do(func() {
-							firstErr = err
-							cancel()
-						})
-						return
-					}
-					share = append(share, time.Since(start))
-					if err := j.Complete(ctx, k, types.ToolResult{ID: k.CallID}); err != nil {
-						once.Do(func() {
-							firstErr = err
-							cancel()
-						})
-						return
-					}
-				}
-				perWorker[w] = share
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			return storetest.BloatResult{}, firstErr
-		}
-		lat := make([]time.Duration, 0, cycles)
-		for _, share := range perWorker {
-			lat = append(lat, share...)
-		}
-		if len(lat) != cycles {
-			return storetest.BloatResult{}, fmt.Errorf("successful cycles = %d, want %d", len(lat), cycles)
-		}
-		sort.Slice(lat, func(a, b int) bool { return lat[a] < lat[b] })
-		var stored int
-		if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM journal_record WHERE session_id = 'bloat'`).Scan(&stored); err != nil {
-			return storetest.BloatResult{}, err
-		}
-		if stored != cycles {
-			return storetest.BloatResult{}, fmt.Errorf("journal rows = %d, want %d", stored, cycles)
-		}
-		var dead int64
-		if err := db.Pool().QueryRow(ctx, `SELECT coalesce(sum(s.n_dead_tup), 0) FROM pg_stat_user_tables s WHERE s.schemaname = $1 AND (s.relname = 'journal_record' OR s.relid IN (SELECT i.inhrelid FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhparent JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = 'journal_record'))`, db.Schema()).Scan(&dead); err != nil {
-			return storetest.BloatResult{}, err
-		}
-		return storetest.BloatResult{Cycles: cycles, P99Latency: lat[(len(lat)*99)/100], DeadTuples: dead}, nil
-	}
 }

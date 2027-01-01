@@ -231,8 +231,8 @@ func TestPRReviewOffline(t *testing.T) {
 		if sendErr == nil {
 			t.Fatal("strict profile accepted a drifted served version")
 		}
-		var me *types.ModelError
-		if !errors.As(sendErr, &me) || me.Class != types.ClassVersionDrift {
+		me, ok := errors.AsType[*types.ModelError](sendErr)
+		if !ok || me.Class != types.ClassVersionDrift {
 			t.Fatalf("drift error %v, want a ModelError with class ClassVersionDrift", sendErr)
 		}
 		if !strings.Contains(me.Error(), driftedServedVersion) || !strings.Contains(me.Error(), pinnedVersion) {

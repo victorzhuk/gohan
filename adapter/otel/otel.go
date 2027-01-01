@@ -94,7 +94,7 @@ func (t *Telemetry) counter(name string) (metric.Int64Counter, bool) {
 	if c, ok := t.counters.Load(name); ok {
 		return c.(metric.Int64Counter), true
 	}
-	unit, desc, ok := t.claim(name)
+	unit, desc, reserved, ok := t.claim(name)
 	if !ok {
 		return nil, false
 	}
@@ -107,6 +107,9 @@ func (t *Telemetry) counter(name string) (metric.Int64Counter, bool) {
 	}
 	c, err := t.meter.Int64Counter(name, opts...)
 	if err != nil {
+		if reserved {
+			releaseName(&t.claimed, &t.instCount, name)
+		}
 		t.reportRejected(name, err)
 		return nil, false
 	}
@@ -118,7 +121,7 @@ func (t *Telemetry) histogram(name string) (metric.Float64Histogram, bool) {
 	if h, ok := t.hists.Load(name); ok {
 		return h.(metric.Float64Histogram), true
 	}
-	unit, desc, ok := t.claim(name)
+	unit, desc, reserved, ok := t.claim(name)
 	if !ok {
 		return nil, false
 	}
@@ -131,6 +134,9 @@ func (t *Telemetry) histogram(name string) (metric.Float64Histogram, bool) {
 	}
 	h, err := t.meter.Float64Histogram(name, opts...)
 	if err != nil {
+		if reserved {
+			releaseName(&t.claimed, &t.instCount, name)
+		}
 		t.reportRejected(name, err)
 		return nil, false
 	}
@@ -142,7 +148,7 @@ func (t *Telemetry) gauge(name string) (metric.Float64Gauge, bool) {
 	if g, ok := t.gauges.Load(name); ok {
 		return g.(metric.Float64Gauge), true
 	}
-	unit, desc, ok := t.claim(name)
+	unit, desc, reserved, ok := t.claim(name)
 	if !ok {
 		return nil, false
 	}
@@ -155,6 +161,9 @@ func (t *Telemetry) gauge(name string) (metric.Float64Gauge, bool) {
 	}
 	g, err := t.meter.Float64Gauge(name, opts...)
 	if err != nil {
+		if reserved {
+			releaseName(&t.claimed, &t.instCount, name)
+		}
 		t.reportRejected(name, err)
 		return nil, false
 	}
@@ -164,15 +173,17 @@ func (t *Telemetry) gauge(name string) (metric.Float64Gauge, bool) {
 
 // claim admits one distinct instrument name under the instrument limit and
 // returns the declared unit and description, empty for borrowed telemetry.
-func (t *Telemetry) claim(name string) (unit, desc string, ok bool) {
+func (t *Telemetry) claim(name string) (unit, desc string, reserved, ok bool) {
 	if t.meter == nil {
-		return "", "", false
+		return "", "", false, false
 	}
-	if !claimName(&t.claimed, &t.instCount, instrumentLimit(t.limits), name) {
+	var claimed bool
+	claimed, reserved = claimNameReserved(&t.claimed, &t.instCount, instrumentLimit(t.limits), name)
+	if !claimed {
 		t.reportRejected(name, types.ErrInstrumentLimit)
-		return "", "", false
+		return "", "", false, false
 	}
-	return "", "", true
+	return "", "", reserved, true
 }
 
 func (t *Telemetry) reportRejected(name string, err error) {

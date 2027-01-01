@@ -95,7 +95,14 @@ type client struct {
 func newClient(c config) *client {
 	httpClient := c.http
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = &http.Client{
+			Timeout: 30 * time.Second,
+			// A redirect must not replay the credentialed ingestion body
+			// to another location.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return &client{
 		baseURL:   c.baseURL,

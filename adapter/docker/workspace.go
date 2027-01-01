@@ -36,13 +36,13 @@ type workspace struct {
 	rec       *Recorder
 	netID     string
 
-	// egressAllowIPs are the resolved addresses the chain permits;
-	// egressResolvers are the resolver addresses read from the
-	// workload's own /etc/resolv.conf; chainReady marks the chain
-	// installed, denySeen the LOG rule's counter already reported.
-	// egressMu serializes the counter read-modify-write across
+	// egressAllows are the resolved addresses and optional ports the
+	// chain permits; egressResolvers are the resolver addresses read
+	// from the workload's own /etc/resolv.conf; chainReady marks the
+	// chain installed, denySeen the LOG rule's counter already
+	// reported. egressMu serializes the counter read-modify-write across
 	// concurrent Exec calls.
-	egressAllowIPs  []string
+	egressAllows    []egressAllow
 	egressResolvers []string
 	chainReady      bool
 	denySeen        uint64
@@ -115,19 +115,45 @@ func (w *workspace) createWorkload(ctx context.Context, image string, res contai
 
 // unwindGroup removes every created group resource after a failed Open,
 // each removal under a fresh bounded context so a cancelled or expired
-// setup context cannot strand partial resources.
+// setup context cannot strand partial resources. Labelled resources the
+// mount may hold when a create error was ambiguous are reconciled too.
 func (w *workspace) unwindGroup() error {
 	ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
 	defer cancel()
+	containers := map[string]bool{}
+	if w.containerID != "" {
+		containers[w.containerID] = true
+	}
+	if w.anchorID != "" {
+		containers[w.anchorID] = true
+	}
+	networks := map[string]bool{}
+	if w.netID != "" {
+		networks[w.netID] = true
+	}
+	if w.ownerName != "" {
+		ownerFilter := client.Filters{}.Add("label", LabelSandbox+"=true").Add("label", labelOwner+"="+w.ownerName)
+		if listed, err := w.api.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: ownerFilter}); err == nil {
+			for _, c := range listed.Items {
+				containers[c.ID] = true
+			}
+		}
+		if listed, err := w.api.NetworkList(ctx, client.NetworkListOptions{Filters: ownerFilter}); err == nil {
+			for _, n := range listed.Items {
+				networks[n.ID] = true
+			}
+		}
+	}
 	var errs []error
-	if err := removeContainer(ctx, w.api, w.containerID, true); err != nil {
-		errs = append(errs, err)
+	for id := range containers {
+		if err := removeContainer(ctx, w.api, id, true); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	if err := removeContainer(ctx, w.api, w.anchorID, true); err != nil {
-		errs = append(errs, err)
-	}
-	if err := removeNetwork(ctx, w.api, w.netID); err != nil {
-		errs = append(errs, err)
+	for id := range networks {
+		if err := removeNetwork(ctx, w.api, id); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -144,6 +170,24 @@ const (
 	execPollMin     = 50 * time.Millisecond
 	execPollMaxWait = 500 * time.Millisecond
 )
+
+// execSettleTimeout bounds the last state read taken once the run
+// context is already done: an exec whose output stream closed ended
+// inside its bound, so its own exit code must be read rather than
+// rewritten as a deadline kill.
+const execSettleTimeout = 2 * time.Second
+
+// inspectExec reads one exec state. A run context already done still
+// needs an answer, because the stream may have closed inside the bound,
+// so that last read runs under a fresh bounded context.
+func (w *workspace) inspectExec(ctx context.Context, id string) (client.ExecInspectResult, error) {
+	if ctx.Err() != nil {
+		sctx, cancel := context.WithTimeout(context.Background(), execSettleTimeout)
+		defer cancel()
+		ctx = sctx
+	}
+	return w.api.ExecInspect(ctx, id, client.ExecInspectOptions{})
+}
 
 func (w *workspace) envList() []string {
 	w.mu.Lock()
@@ -198,24 +242,55 @@ func (w *workspace) adminRun(ctx context.Context, argv ...string) ([]byte, error
 	return res.Stdout, nil
 }
 
+// maxExecOutput caps each Exec output stream at 64 KiB, mirroring the
+// policy shape adapters share.
+const maxExecOutput = 64 << 10
+
+// cappedBuffer retains the leading bytes up to maxExecOutput and records
+// when later bytes overflow, so the result flags truncation instead of
+// growing without bound.
+type cappedBuffer struct {
+	bytes.Buffer
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	room := maxExecOutput - c.Len()
+	if room <= 0 {
+		c.truncated = true
+		return len(p), nil
+	}
+	if len(p) > room {
+		_, _ = c.Buffer.Write(p[:room])
+		c.truncated = true
+		return len(p), nil
+	}
+	return c.Buffer.Write(p)
+}
+
 func (w *workspace) execIn(ctx context.Context, containerID string, req types.ExecRequest) (types.ExecResult, error) {
 	start := time.Now()
-	timeout := req.Timeout
-	// Administration against the anchor is bounded by adminExec's
-	// fresh ten-second maximum, never by the workload's execution
-	// policy.
-	if timeout == 0 && containerID != w.anchorID {
-		timeout = w.policy.MaxExecTime
-	}
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
 	if len(req.Argv) == 0 {
 		return types.ExecResult{}, fmt.Errorf("docker: exec: empty argv")
 	}
-	token := fmt.Sprintf("%s-%d", containerID[:12], time.Now().UnixNano())
+	// The policy deadline bounds every public exec: a request timeout
+	// may only tighten it, never extend it or turn it off. Administration
+	// against the anchor is bounded by adminExec's fresh ten-second
+	// maximum, never by the workload policy.
+	var timeout time.Duration
+	if containerID != w.anchorID || w.anchorID == "" {
+		timeout = w.policy.MaxExecTime
+		if req.Timeout > 0 && (timeout <= 0 || req.Timeout < timeout) {
+			timeout = req.Timeout
+		}
+	} else if req.Timeout > 0 {
+		timeout = req.Timeout
+	}
+	short := containerID
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	token := fmt.Sprintf("%s-%d", short, time.Now().UnixNano())
 	// The anchor receives only the exec token: workload environment
 	// values, including resolved secrets, never reach administration.
 	env := []string{execTokenEnv + "=" + token}
@@ -239,24 +314,46 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 	}
 	defer att.Close()
 
-	if _, err := att.Conn.Write(req.Stdin); err != nil && len(req.Stdin) > 0 && ctx.Err() == nil {
-		return types.ExecResult{}, fmt.Errorf("docker: exec stdin %v: %w", req.Argv, err)
+	// The bound covers the process run, so the clock starts once the exec
+	// is attached and the daemon is about to start it: create and attach
+	// latency is adapter overhead a fast command must not pay out of its
+	// own execution budget.
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	_ = att.CloseWrite()
 
-	var stdout, stderr bytes.Buffer
-	streamDone := make(chan struct{})
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = att.Conn.SetWriteDeadline(deadline)
+	}
+	stdinDone := make(chan error, 1)
 	go func() {
-		defer close(streamDone)
-		_, _ = stdcopy.StdCopy(&stdout, &stderr, att.Reader)
+		if len(req.Stdin) > 0 {
+			if _, err := att.Conn.Write(req.Stdin); err != nil {
+				stdinDone <- err
+				return
+			}
+			_ = att.CloseWrite()
+		}
+		stdinDone <- nil
 	}()
 
+	var stdout, stderr cappedBuffer
+	streamDone := make(chan error, 1)
+	go func() {
+		_, err := stdcopy.StdCopy(&stdout, &stderr, att.Reader)
+		streamDone <- err
+	}()
+
+	var stdinFailure error
+	var copyErr error
+	var copyFinished bool
 	timedOut := false
-	var finished bool
 	var exitCode int
 	wait := execPollMin
 	for {
-		insp, err := w.api.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+		insp, err := w.inspectExec(ctx, created.ID)
 		if err != nil {
 			if ctx.Err() != nil {
 				timedOut = true
@@ -264,22 +361,39 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 			}
 			return types.ExecResult{}, fmt.Errorf("docker: exec inspect %v: %w", req.Argv, err)
 		}
+		if !copyFinished {
+			select {
+			case copyErr = <-streamDone:
+				copyFinished = true
+			default:
+			}
+		}
+		if copyFinished && copyErr != nil && ctx.Err() == nil {
+			w.killGroup(containerID, token, req.Argv)
+			return types.ExecResult{}, fmt.Errorf("docker: exec output %v: %w", req.Argv, copyErr)
+		}
 		// The daemon allocates the exec slot during ExecAttach and starts
 		// the process afterwards, so an exec that has not started yet
 		// reports Running=false with the default exit code. Reading that
 		// window as the outcome reports exit 0 for a command that never
 		// ran. The attach stream closes only when the process ends, so the
 		// exit code is read only after the stream is done.
-		if !insp.Running {
+		if !insp.Running && copyFinished && copyErr == nil {
+			exitCode = insp.ExitCode
+			timedOut = false
+			break
+		}
+		if !copyFinished && stdinFailure == nil {
 			select {
-			case <-streamDone:
-				exitCode = insp.ExitCode
-				timedOut = false
-				finished = true
+			case err := <-stdinDone:
+				if err != nil && ctx.Err() == nil {
+					stdinFailure = err
+				}
 			default:
 			}
-			if finished {
-				break
+			if stdinFailure != nil {
+				w.killGroup(containerID, token, req.Argv)
+				return types.ExecResult{}, fmt.Errorf("docker: exec stdin %v: %w", req.Argv, stdinFailure)
 			}
 		}
 		if ctx.Err() != nil {
@@ -287,21 +401,53 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 			break
 		}
 		select {
+		case copyErr = <-streamDone:
+			// The attach stream closes when the process ends, so a closed
+			// stream ends the wait at once: a command that finished inside
+			// its bound must not sit out a poll interval it may not have
+			// left.
+			copyFinished = true
+			continue
 		case <-time.After(wait):
+		case err := <-stdinDone:
+			if err != nil && ctx.Err() == nil {
+				w.killGroup(containerID, token, req.Argv)
+				return types.ExecResult{}, fmt.Errorf("docker: exec stdin %v: %w", req.Argv, err)
+			}
 		case <-ctx.Done():
+			// A stream that closed as the deadline fired belongs to a
+			// process that ended inside its bound, so the next state read
+			// decides between its own exit code and a kill.
+			select {
+			case copyErr = <-streamDone:
+				copyFinished = true
+			default:
+			}
 		}
 		wait = min(wait*2, execPollMaxWait)
 	}
 	if timedOut {
 		exitCode = -1
-		w.killGroup(token)
-		select {
-		case <-streamDone:
-		case <-time.After(5 * time.Second):
-			_ = att.Conn.SetReadDeadline(time.Now())
+		w.killGroup(containerID, token, req.Argv)
+		_ = att.Conn.SetWriteDeadline(time.Now())
+		if !copyFinished {
+			select {
+			case copyErr = <-streamDone:
+				copyFinished = true
+			case <-time.After(5 * time.Second):
+				_ = att.Conn.SetReadDeadline(time.Now())
+				copyErr = <-streamDone
+				copyFinished = true
+			}
 		}
 	}
-	<-streamDone
+	if !copyFinished {
+		copyErr = <-streamDone
+		timedOut = false
+	}
+	if !timedOut && copyErr != nil {
+		return types.ExecResult{}, fmt.Errorf("docker: exec output %v: %w", req.Argv, copyErr)
+	}
 
 	if !timedOut && exitCode == 127 {
 		// Docker reports an exec start failure as an OCI message on
@@ -320,33 +466,108 @@ func (w *workspace) execIn(ctx context.Context, containerID string, req types.Ex
 	}
 
 	return types.ExecResult{
-		ExitCode: exitCode,
-		Stdout:   stdout.Bytes(),
-		Stderr:   stderr.Bytes(),
-		Seconds:  time.Since(start).Seconds(),
+		ExitCode:  exitCode,
+		Stdout:    stdout.Bytes(),
+		Stderr:    stderr.Bytes(),
+		Truncated: stdout.truncated || stderr.truncated,
+		Seconds:   time.Since(start).Seconds(),
 	}, nil
 }
 
-// killGroup kills the exec process group inside the container on expiry.
-// ExecInspect reports a host pid, so the group is found by the exec token
-// in /proc/*/environ: the exec process and the children inheriting its
-// environment die, the container keeps running. Best-effort; the result of
-// the timed-out exec is returned either way.
-func (w *workspace) killGroup(token string) {
+// killGroup kills the exec process group inside the execution container
+// on expiry. Processes are found by the exec token in /proc/*/environ,
+// which env -i clears, so the group is also matched by the executed
+// argv and its descendants. Best-effort; the timed-out result is
+// returned either way.
+func (w *workspace) killGroup(containerID, token string, argv []string) {
 	if token == "" {
 		return
 	}
 	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	created, err := w.api.ExecCreate(kctx, w.containerID, client.ExecCreateOptions{
-		Cmd: []string{"/bin/sh", "-c", fmt.Sprintf(
-			`for e in /proc/[0-9]*/environ; do if tr '\0' '\n' <"$e" 2>/dev/null | grep -Fq '%s'; then p=${e%%/environ}; p=${p#/proc/}; kill -KILL "$p" 2>/dev/null; fi; done`, token,
-		)},
-	})
+	const script = `tok=$1; shift
+found=""
+for e in /proc/[0-9]*/environ; do
+  p=${e#/proc/}; p=${p%/environ}
+  [ "$p" = "$$" ] && continue
+  if tr '\0' '\n' <"$e" 2>/dev/null | grep -Fq -- "$tok"; then found="$found $p"; fi
+done
+for c in /proc/[0-9]*/cmdline; do
+  p=${c#/proc/}; p=${p%/cmdline}
+  [ "$p" = "$$" ] && continue
+  cmd=$(tr '\0' '\n' <"$c" 2>/dev/null)
+  for want in "$@"; do
+    if [ -n "$want" ] && [ "$cmd" = "$want" ]; then found="$found $p"; break; fi
+  done
+done
+changed=1
+while [ -n "$changed" ]; do
+  changed=""
+  for s in /proc/[0-9]*/stat; do
+    p=${s#/proc/}; p=${p%/stat}
+    [ "$p" = "$$" ] && continue
+    rest=$(sed 's/^.*) //' "$s" 2>/dev/null)
+    set -- $rest 2>/dev/null
+    ppid=$2
+    for f in $found; do
+      if [ "$ppid" = "$f" ]; then
+        case " $found " in *" $p "*) ;; *) found="$found $p"; changed=1;; esac
+      fi
+    done
+  done
+done
+for p in $found; do kill -KILL "$p" 2>/dev/null; done`
+	cmd := []string{"/bin/sh", "-c", script, "sh", token}
+	seen := map[string]bool{}
+	for _, want := range [][]string{argv, envTargetArgv(argv)} {
+		if len(want) == 0 {
+			continue
+		}
+		joined := strings.Join(want, "\n")
+		if seen[joined] {
+			continue
+		}
+		seen[joined] = true
+		cmd = append(cmd, joined)
+	}
+	created, err := w.api.ExecCreate(kctx, containerID, client.ExecCreateOptions{Cmd: cmd})
 	if err != nil {
 		return
 	}
 	_, _ = w.api.ExecStart(kctx, created.ID, client.ExecStartOptions{Detach: true})
+}
+
+// envTargetArgv strips a leading env command and its options and
+// assignments, returning the command env execs; env -i clears the token
+// environment, so the surviving process matches its own argv instead.
+func envTargetArgv(argv []string) []string {
+	if len(argv) == 0 || strings.TrimPrefix(argv[0], "/usr/bin/") != "env" && strings.TrimPrefix(argv[0], "/bin/") != "env" {
+		return nil
+	}
+	i := 1
+	for i < len(argv) {
+		arg := argv[i]
+		if arg == "--" {
+			i++
+			break
+		}
+		if strings.HasPrefix(arg, "-") {
+			if arg == "-u" || arg == "-C" {
+				i++
+			}
+			i++
+			continue
+		}
+		if strings.Contains(arg, "=") {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(argv) {
+		return nil
+	}
+	return argv[i:]
 }
 
 // Put writes r to path inside the container over the archive API.

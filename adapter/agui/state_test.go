@@ -19,6 +19,17 @@ func (g fixedGuard) Decide(context.Context, guards.GuardInput) (types.Decision[g
 	return types.Decision[guards.GuardVerdict]{Confidence: 1}, g.err
 }
 
+type rewriteGuard struct {
+	blocks []types.Block
+}
+
+func (g rewriteGuard) Decide(context.Context, guards.GuardInput) (types.Decision[guards.GuardVerdict], error) {
+	return types.Decision[guards.GuardVerdict]{
+		Value:      guards.GuardVerdict{Action: guards.Rewrite, Blocks: g.blocks},
+		Confidence: 1,
+	}, nil
+}
+
 func TestState(t *testing.T) {
 	t.Parallel()
 
@@ -42,8 +53,9 @@ func TestState(t *testing.T) {
 		t.Parallel()
 
 		ctx, _ := newSession(t)
-		if err := guardClientState(ctx, nil, state); err != nil {
-			t.Fatalf("guardClientState = %v, want nil", err)
+		got, err := guardClientState(ctx, nil, state)
+		if err != nil || string(got) != string(state) {
+			t.Fatalf("guardClientState = %s, %v; want unchanged state", got, err)
 		}
 	})
 
@@ -51,8 +63,9 @@ func TestState(t *testing.T) {
 		t.Parallel()
 
 		ctx, _ := newSession(t)
-		if err := guardClientState(ctx, fixedGuard{err: errors.New("no")}, nil); err != nil {
-			t.Fatalf("guardClientState = %v, want nil", err)
+		got, err := guardClientState(ctx, fixedGuard{err: errors.New("no")}, nil)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("guardClientState = %s, %v; want empty, nil", got, err)
 		}
 	})
 
@@ -61,7 +74,7 @@ func TestState(t *testing.T) {
 
 		ctx, _ := newSession(t)
 		guardErr := errors.New("secret detected")
-		err := guardClientState(ctx, fixedGuard{err: guardErr}, state)
+		_, err := guardClientState(ctx, fixedGuard{err: guardErr}, state)
 		var gb *types.GuardBlockedError
 		if !errors.As(err, &gb) {
 			t.Fatalf("guardClientState = %v, want *types.GuardBlockedError", err)
@@ -75,8 +88,40 @@ func TestState(t *testing.T) {
 		t.Parallel()
 
 		ctx, _ := newSession(t)
-		if err := guardClientState(ctx, fixedGuard{}, state); err != nil {
-			t.Fatalf("guardClientState = %v, want nil", err)
+		got, err := guardClientState(ctx, fixedGuard{}, state)
+		if err != nil || string(got) != string(state) {
+			t.Fatalf("guardClientState = %s, %v; want unchanged state", got, err)
+		}
+	})
+
+	t.Run("guard rewrite returns rewritten state", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, _ := newSession(t)
+		rewritten := `{"goal":"read"}`
+		got, err := guardClientState(ctx, rewriteGuard{blocks: []types.Block{types.Text{Text: rewritten}}}, state)
+		if err != nil || string(got) != rewritten {
+			t.Fatalf("guardClientState = %s, %v; want %s", got, err, rewritten)
+		}
+	})
+
+	t.Run("guard rewrite rejects invalid JSON", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, _ := newSession(t)
+		_, err := guardClientState(ctx, rewriteGuard{blocks: []types.Block{types.Text{Text: "{bad"}}}, state)
+		if !errors.Is(err, types.ErrInputInvalid) {
+			t.Fatalf("guardClientState = %v, want ErrInputInvalid", err)
+		}
+	})
+
+	t.Run("guard rewrite rejects non-text block", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, _ := newSession(t)
+		_, err := guardClientState(ctx, rewriteGuard{blocks: []types.Block{nil}}, state)
+		if !errors.Is(err, types.ErrInputInvalid) {
+			t.Fatalf("guardClientState = %v, want ErrInputInvalid", err)
 		}
 	})
 

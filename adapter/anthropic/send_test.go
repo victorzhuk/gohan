@@ -304,13 +304,23 @@ func TestAnthropicSend(t *testing.T) {
 			t.Fatalf("collect: %v", err)
 		}
 		var reasoning types.Reasoning
+		var signature string
 		for _, c := range chunks {
-			if c.Kind == types.DeltaReasoning && c.Delta != string(sent) {
+			switch c.Kind {
+			case types.DeltaReasoning:
 				reasoning.Text += c.Delta
+			case types.DeltaSignature:
+				signature += c.Delta
 			}
 		}
 		if reasoning.Text != "hmm" {
 			t.Fatalf("reasoning text %q, want %q", reasoning.Text, "hmm")
+		}
+		if strings.Contains(reasoning.Text, string(sent)) {
+			t.Fatalf("signature bytes leaked into reasoning text %q", reasoning.Text)
+		}
+		if signature != string(sent) {
+			t.Fatalf("signature delta %q, want %q", signature, sent)
 		}
 		req := probeReq()
 		req.Messages = append(req.Messages, types.Message{
@@ -326,6 +336,11 @@ func TestAnthropicSend(t *testing.T) {
 		if !strings.Contains(string(blocks), `"signature":"c2lnLWFiYw=="`) {
 			t.Fatalf("signature did not round-trip unchanged: %s", blocks)
 		}
+		t.Run("model.reasoning-signature-separate", func(t *testing.T) {
+			if signature != string(sent) || strings.Contains(reasoning.Text, string(sent)) {
+				t.Fatalf("signature %q reasoning %q: want separate channels", signature, reasoning.Text)
+			}
+		})
 	})
 
 	t.Run("model.anthropic-stop-reason-mapped", func(t *testing.T) {

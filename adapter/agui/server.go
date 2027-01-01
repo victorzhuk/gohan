@@ -150,6 +150,11 @@ type stream struct {
 	// and before any live event: a steered run puts its user message here
 	// so the client can align its transcript.
 	initial []any
+	// skip marks a frame-aware reconnect cursor: frames of event skipSeq
+	// up to and including skipFrame were already delivered.
+	skip      bool
+	skipSeq   int64
+	skipFrame int
 }
 
 // open resolves the run action for the input, starts the conversation and
@@ -171,10 +176,11 @@ func (s *Server) open(ctx context.Context, in RunAgentInput) (*stream, error) {
 	ctx = gohan.WithIdempotencyKey(ctx, key)
 
 	if len(in.State) > 0 {
-		if err := guardClientState(ctx, s.guard, in.State); err != nil {
+		state, err := guardClientState(ctx, s.guard, in.State)
+		if err != nil {
 			return &stream{threadID: in.ThreadID, runID: in.RunID, events: errorSeq(err)}, nil
 		}
-		if _, err := replaceClientState(ctx, s.stateMeta, in.ThreadID, in.State); err != nil {
+		if _, err := replaceClientState(ctx, s.stateMeta, in.ThreadID, state); err != nil {
 			return nil, err
 		}
 	}
@@ -231,7 +237,10 @@ func (s *Server) open(ctx context.Context, in RunAgentInput) (*stream, error) {
 // detached context while delivery reattaches past the recorded suspension,
 // so the client is not handed the old interrupt again.
 func (s *Server) resume(ctx context.Context, conv gohan.Conversation, in RunAgentInput) (*stream, error) {
-	token, ri, ok := resumeDecision(in)
+	token, ri, ok, err := resumeDecision(in)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, types.ErrInputInvalid
 	}
@@ -243,6 +252,9 @@ func (s *Server) resume(ctx context.Context, conv gohan.Conversation, in RunAgen
 	if err != nil {
 		return nil, err
 	}
+	if cp.SessionID != in.ThreadID {
+		return nil, fmt.Errorf("agui: resume thread %q does not match checkpoint session %q: %w", in.ThreadID, cp.SessionID, types.ErrSessionForbidden)
+	}
 	var afterSeq int64
 	for ev, err := range s.events.Read(ctx, cp.RunID, 0) {
 		if err != nil {
@@ -253,18 +265,50 @@ func (s *Server) resume(ctx context.Context, conv gohan.Conversation, in RunAgen
 		}
 	}
 	tuples := make(chan pumpTuple, 4)
+	admitted := make(chan struct{})
 	pumpCtx := context.WithoutCancel(ctx)
-	go pump(conv.Resume(pumpCtx, token, ri), tuples)
-	// A pre-run failure lands before the drive appends anything; surface it
-	// when it is already waiting.
+	go pump(admitOnEvent(conv.Resume(pumpCtx, token, ri), admitted), tuples)
+	// Wait until the resume is admitted or fails before admission, so a
+	// refused resume surfaces as a RUN_ERROR instead of a stale stream.
 	select {
+	case <-admitted:
 	case t, ok := <-tuples:
 		if ok && t.err != nil {
 			return nil, t.err
 		}
-	default:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return s.live(ctx, conv, cp.SessionID, cp.RunID, "", afterSeq)
+}
+
+// admitOnEvent closes admitted on the first successful event or on a clean
+// iterator end; a failed resume yields its error without closing it so the
+// caller observes the failure through the pump.
+func admitOnEvent(seq iter.Seq2[types.Event, error], admitted chan<- struct{}) iter.Seq2[types.Event, error] {
+	return func(yield func(types.Event, error) bool) {
+		signalled := false
+		failed := false
+		defer func() {
+			if !failed && !signalled {
+				close(admitted)
+			}
+		}()
+		for ev, err := range seq {
+			if err != nil {
+				failed = true
+				yield(ev, err)
+				return
+			}
+			if !signalled {
+				signalled = true
+				close(admitted)
+			}
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
 }
 
 // startStream pumps the run iterator while the run row appears, then hands
@@ -283,6 +327,9 @@ func (s *Server) startStream(
 	for {
 		run, err := s.runs.ByOperation(ctx, s.principal.Tenant, key)
 		if err == nil {
+			if lerr := s.checkRunThread(ctx, run, in.ThreadID); lerr != nil {
+				return nil, lerr
+			}
 			return s.live(ctx, conv, run.SessionID, run.RunID, run.ParentRunID, 0)
 		}
 		if !errors.Is(err, stores.ErrRunNotFound) {
@@ -315,6 +362,29 @@ func (s *Server) startStream(
 type pumpTuple struct {
 	ev  types.Event
 	err error
+}
+
+// checkRunThread verifies a run executes on thread or on a session forked
+// from it, so an aliased or stale lookup can never attach outside the
+// authorized thread.
+func (s *Server) checkRunThread(ctx context.Context, run stores.Run, threadID string) error {
+	if run.SessionID == threadID {
+		return nil
+	}
+	if s.sessions != nil {
+		cur := run.SessionID
+		for range 64 {
+			hist, err := s.sessions.Load(ctx, cur)
+			if err != nil || hist.ForkedFrom == nil {
+				break
+			}
+			if hist.ForkedFrom.SessionID == threadID {
+				return nil
+			}
+			cur = hist.ForkedFrom.SessionID
+		}
+	}
+	return fmt.Errorf("agui: run %s is outside thread %q: %w", run.RunID, threadID, types.ErrSessionForbidden)
 }
 
 // pump consumes the run iterator to completion so the run is always driven,

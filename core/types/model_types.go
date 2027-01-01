@@ -7,6 +7,7 @@ const (
 	DeltaText DeltaKind = iota
 	DeltaReasoning
 	DeltaToolArgs
+	DeltaSignature
 )
 
 // FinishReason explains why a model stream ended.

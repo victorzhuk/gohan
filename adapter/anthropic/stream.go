@@ -18,6 +18,8 @@ import (
 	"github.com/victorzhuk/gohan/std/tokens"
 )
 
+const maxStagedToolCalls = 128
+
 // textTally carries the three inputs the token heuristic reads from text,
 // so a stream is estimated without keeping its text.
 type textTally struct {
@@ -88,10 +90,11 @@ type streamState struct {
 	// so the per-event recomputation loses the signal: the flag keeps
 	// the truncation terminal owed at clean EOF.
 	truncated bool
+	token     string
 }
 
 func (m *Model) decode(ctx context.Context, r io.Reader, req types.ModelRequest, state *assembled, keyID string, yield func(types.ModelChunk, error) bool) {
-	st := &streamState{ctx: ctx, schemaForced: state.schemaForced, specs: state.specs, req: req}
+	st := &streamState{ctx: ctx, schemaForced: state.schemaForced, specs: state.specs, req: req, token: state.token}
 	for frame, err := range gohansse.Frames(r) {
 		if err != nil {
 			if ctx.Err() != nil {
@@ -129,7 +132,7 @@ func (m *Model) dispatch(st *streamState, frame gohansse.Frame, keyID string, yi
 	case "message_delta":
 		return messageDelta(st, frame.Data, yield)
 	case "error":
-		return streamError(frame.Data, yield)
+		return streamErrorToken(frame.Data, yield, st.token)
 	case "message_stop":
 		m.end(st, keyID, true, yield)
 		return false
@@ -180,8 +183,14 @@ func (m *Model) end(st *streamState, keyID string, stopped bool, yield func(type
 		})
 		return
 	}
-	if !emitBatch(st, yield) {
+	if st.canceled() {
+		st.reportCancel(yield)
 		return
+	}
+	if !st.truncated && st.stop != types.FinishRefusal {
+		if !emitBatch(st, yield) {
+			return
+		}
 	}
 	if st.canceled() {
 		st.reportCancel(yield)
@@ -311,6 +320,14 @@ func messageStart(st *streamState, data []byte, yield func(types.ModelChunk, err
 	st.usage.InputTokens = payload.Message.Usage.InputTokens
 	st.usage.CachedInputTokens = payload.Message.Usage.CacheReadInputTokens
 	st.usage.CacheWriteTokens = payload.Message.Usage.CacheCreationInputTokens
+	if st.usage.InputTokens < 0 || st.usage.CachedInputTokens < 0 || st.usage.CacheWriteTokens < 0 {
+		yield(types.ModelChunk{}, &types.ModelError{
+			Class:    types.ClassPermanent,
+			Provider: providerName,
+			Err:      errors.New("provider reported a negative usage count"),
+		})
+		return false
+	}
 	st.usage.ModelVersion = payload.Message.Model
 	st.usageSeen = st.usage.InputTokens > 0 || st.usage.CacheWriteTokens > 0 || st.usage.CachedInputTokens > 0
 	return true
@@ -332,10 +349,34 @@ func contentBlockStart(st *streamState, data []byte, yield func(types.ModelChunk
 	b := &blockState{id: payload.ContentBlock.ID, name: payload.ContentBlock.Name, index: payload.Index}
 	switch payload.ContentBlock.Type {
 	case "tool_use":
+		if payload.ContentBlock.ID == "" || payload.ContentBlock.Name == "" {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: providerName,
+				Err:      fmt.Errorf("content block %d tool use has an empty id or name", payload.Index),
+			})
+			return false
+		}
 		b.tool = true
 		b.forced = st.schemaForced
 	case "server_tool_use":
+		if payload.ContentBlock.Name == "" {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: providerName,
+				Err:      fmt.Errorf("content block %d server tool use has an empty name", payload.Index),
+			})
+			return false
+		}
 		st.providerTool = append(st.providerTool, types.ToolUse{Name: payload.ContentBlock.Name})
+	}
+	if len(st.blocks) >= maxStagedToolCalls {
+		yield(types.ModelChunk{}, &types.ModelError{
+			Class:    types.ClassPermanent,
+			Provider: providerName,
+			Err:      fmt.Errorf("staged tool blocks above the count cap %d", maxStagedToolCalls),
+		})
+		return false
 	}
 	if st.blocks == nil {
 		st.blocks = make(map[int]*blockState)
@@ -381,13 +422,17 @@ func contentBlockDelta(st *streamState, data []byte, yield func(types.ModelChunk
 			return false
 		}
 		st.streamed.add(string(raw))
-		return yield(types.ModelChunk{Kind: types.DeltaReasoning, Delta: string(raw)}, nil)
+		return yield(types.ModelChunk{Kind: types.DeltaSignature, Delta: string(raw)}, nil)
 	case "input_json_delta":
 		b := st.blocks[payload.Index]
 		if b == nil || !b.tool {
 			return true
 		}
-		if b.args.Len()+len(payload.Delta.PartialJSON) > types.MaxToolArgsBytes {
+		total := len(payload.Delta.PartialJSON)
+		for _, other := range st.blocks {
+			total += other.args.Len()
+		}
+		if total > types.MaxToolArgsBytes {
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassPermanent,
 				Provider: providerName,
@@ -432,6 +477,9 @@ func contentBlockStop(st *streamState, data []byte, yield func(types.ModelChunk,
 	}
 	// The ordinary batch stages here: the terminal decision validates the
 	// complete batch before any executable call is emitted.
+	if b.args.Len() == 0 {
+		b.args.WriteString("{}")
+	}
 	b.done = true
 	return true
 }
@@ -442,20 +490,40 @@ func messageDelta(st *streamState, data []byte, yield func(types.ModelChunk, err
 			StopReason string `json:"stop_reason"`
 		} `json:"delta"`
 		Usage struct {
-			OutputTokens             int `json:"output_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			InputTokens              *int `json:"input_tokens"`
+			CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+			OutputTokens             *int `json:"output_tokens"`
+			CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		yield(types.ModelChunk{}, decodeErr(err))
 		return false
 	}
-	if payload.Usage.OutputTokens > 0 {
-		st.usage.OutputTokens = payload.Usage.OutputTokens
+	for _, count := range []*int{payload.Usage.InputTokens, payload.Usage.CacheReadInputTokens, payload.Usage.OutputTokens, payload.Usage.CacheCreationInputTokens} {
+		if count != nil && *count < 0 {
+			yield(types.ModelChunk{}, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: providerName,
+				Err:      errors.New("provider reported a negative usage count"),
+			})
+			return false
+		}
+	}
+	if payload.Usage.InputTokens != nil {
+		st.usage.InputTokens = *payload.Usage.InputTokens
 		st.usageSeen = true
 	}
-	if payload.Usage.CacheCreationInputTokens > 0 {
-		st.usage.CacheWriteTokens = payload.Usage.CacheCreationInputTokens
+	if payload.Usage.CacheReadInputTokens != nil {
+		st.usage.CachedInputTokens = *payload.Usage.CacheReadInputTokens
+		st.usageSeen = true
+	}
+	if payload.Usage.OutputTokens != nil {
+		st.usage.OutputTokens = *payload.Usage.OutputTokens
+		st.usageSeen = true
+	}
+	if payload.Usage.CacheCreationInputTokens != nil {
+		st.usage.CacheWriteTokens = *payload.Usage.CacheCreationInputTokens
 		st.usageSeen = true
 	}
 	// The truncation is decided before the flush: the flush marks the open
@@ -526,6 +594,10 @@ func openBlocks(st *streamState) []*blockState {
 }
 
 func streamError(data []byte, yield func(types.ModelChunk, error) bool) bool {
+	return streamErrorToken(data, yield, "")
+}
+
+func streamErrorToken(data []byte, yield func(types.ModelChunk, error) bool, token string) bool {
 	var payload struct {
 		Error struct {
 			Type    string `json:"type"`
@@ -536,7 +608,7 @@ func streamError(data []byte, yield func(types.ModelChunk, error) bool) bool {
 		yield(types.ModelChunk{}, &types.ModelError{
 			Class:    types.ClassPermanent,
 			Provider: providerName,
-			Err:      fmt.Errorf("malformed error frame: %w: %s", err, frameSnippet(data)),
+			Err:      fmt.Errorf("malformed error frame: %w: %s", err, redactToken(token, frameSnippet(data))),
 		})
 		return false
 	}
@@ -544,8 +616,8 @@ func streamError(data []byte, yield func(types.ModelChunk, error) bool) bool {
 	yield(types.ModelChunk{}, &types.ModelError{
 		Class:    class,
 		Provider: providerName,
-		Code:     payload.Error.Type,
-		Err:      errors.New(payload.Error.Message),
+		Code:     redactToken(token, payload.Error.Type),
+		Err:      errors.New(redactToken(token, payload.Error.Message)),
 	})
 	return false
 }

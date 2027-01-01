@@ -153,11 +153,40 @@ func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) er
 		return nil
 	}
 	defer unlock()
+	// Control is read under the session gate before the lease is minted:
+	// a session under human control keeps its consumed checkpoint for a
+	// human resume, and a takeover racing this admission serializes on the
+	// same gate.
+	gate := s.sessionGate(run.SessionID)
+	gate.Lock()
+	if reader, ok := s.stores.SessionLog.(SessionControlReader); ok {
+		ctrl, cerr := reader.Control(ctx, run.SessionID)
+		if (errors.Is(cerr, types.ErrSessionForbidden) || errors.Is(cerr, types.ErrNoPrincipal)) && (cp.Originator.Tenant != "" || cp.Originator.Subject != "") {
+			ctrl, cerr = reader.Control(types.WithPrincipal(ctx, cp.Originator), run.SessionID)
+		}
+		if cerr != nil {
+			gate.Unlock()
+			return fmt.Errorf("recover run %s: read control: %w", run.RunID, cerr)
+		}
+		if ctrl == stores.ControlHuman {
+			gate.Unlock()
+			return nil
+		}
+	}
+	// Admission atomically rechecks shutdown and registers the run, so a
+	// drain either refuses before the lease or cancels this admission.
+	pre := NewPreemptor()
+	if berr := s.beginRun(run.RunID, pre); berr != nil {
+		gate.Unlock()
+		return berr
+	}
+	defer s.endRun(run.RunID, pre)
 	// The discovery record's own token fences the acquisition: a newer
 	// suspension that landed between discovery and the lease makes the
 	// store refuse, and an obsolete token never replaces it.
 	lease, err := cr.ResumingCheckpoint(ctx, cp.RunID, cp.Token, stores.LeaseTTL)
 	if err != nil {
+		gate.Unlock()
 		if recoveryContention(err) {
 			// A racing driver won the run, or a newer suspension replaced
 			// this token: driven exactly once either way.
@@ -165,8 +194,9 @@ func (s *Stack) recoverConsumedRun(ctx context.Context, cp stores.Checkpoint) er
 		}
 		return s.recoverStepFailed(ctx, opResumeLease, run, err)
 	}
+	gate.Unlock()
 	run.State = stores.Resuming
-	return s.redriveRecovered(ctx, lease, run)
+	return s.redriveRecovered(ctx, lease, run, pre)
 }
 
 // orderTreeRootsFirst lists depth-zero runs before their children, so a
@@ -277,6 +307,11 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 		return nil
 	}
 	defer unlock()
+	pre := NewPreemptor()
+	if berr := s.beginRun(run.RunID, pre); berr != nil {
+		return berr
+	}
+	defer s.endRun(run.RunID, pre)
 	lease, err := s.stores.Runs.Reclaim(ctx, run, stores.LeaseTTL)
 	if err != nil {
 		if recoveryContention(err) {
@@ -286,7 +321,7 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 		}
 		return s.recoverStepFailed(ctx, opReclaim, run, err)
 	}
-	return s.redriveRecovered(ctx, lease, run)
+	return s.redriveRecovered(ctx, lease, run, pre)
 }
 
 // redriveRecovered replays a reclaimed or consumed run through its
@@ -294,7 +329,7 @@ func (s *Stack) recoverRun(ctx context.Context, run stores.Run) error {
 // checkpoint cannot replay is abandoned; an unresolved recovery authority
 // abandons the run with its cause. The caller holds the flow's recovery
 // lock across the drive.
-func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run stores.Run) error {
+func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run stores.Run, pre *Preemptor) error {
 	rt, ok := s.recoveryBackend(run.Flow)
 	if !ok {
 		return s.abandonRun(ctx, lease, run)
@@ -307,7 +342,7 @@ func (s *Stack) redriveRecovered(ctx context.Context, lease stores.Lease, run st
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, cctx, lease, run, rt, st, cp, env, in, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, cp, env, in, p, pre)
 }
 
 // reconcileJournalUnknowns reconciles every Unknown journal entry the
@@ -340,12 +375,7 @@ func resumeDecided(in stores.ResumeInput) bool {
 // drive ends and the run is still Running or Resuming, nothing recorded a
 // terminal transition — the run is closed as failed instead of silently
 // left open.
-func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, lease stores.Lease, run stores.Run, rt runtime.Runtime, st runtime.State, cp *stores.Checkpoint, env *checkpointEnvelope, in stores.ResumeInput, p types.Principal) error {
-	pre := NewPreemptor()
-	if err := s.beginRun(run.RunID, pre); err != nil {
-		return err
-	}
-	defer s.endRun(run.RunID, pre)
+func (s *Stack) driveRecovered(ctx context.Context, childCtx context.Context, lease stores.Lease, run stores.Run, rt runtime.Runtime, st runtime.State, cp *stores.Checkpoint, env *checkpointEnvelope, in stores.ResumeInput, p types.Principal, pre *Preemptor) error {
 	if s.stores.Checkpoints == nil {
 		// The re-drive can reach another suspension; without the
 		// checkpoint store it cannot park the run again.

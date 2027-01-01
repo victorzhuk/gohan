@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,8 +14,6 @@ import (
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
-
-func resetExecuted() { executed = nil }
 
 func testJob() invoiceJob {
 	return invoiceJob{
@@ -45,7 +45,6 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("engines.duplicate-workers", func(t *testing.T) {
-		resetExecuted()
 		clock := &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)}
 		f := newFlow(clock)
 		job := testJob()
@@ -79,8 +78,7 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 				wins++
 				continue
 			}
-			var exists stores.OperationExistsError
-			if !errors.As(res.err, &exists) {
+			if _, ok := errors.AsType[stores.OperationExistsError](res.err); !ok {
 				t.Fatalf("loser error %v, want OperationExistsError", res.err)
 			}
 			losses++
@@ -99,13 +97,12 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 		if !out.executed {
 			t.Fatalf("winner outcome %+v, want the invoice sent once", out)
 		}
-		if got := len(executed); got != 1 {
+		if got := len(f.tool.ran()); got != 1 {
 			t.Fatalf("executed %d tools, want exactly 1", got)
 		}
 	})
 
 	t.Run("engines.suspended-runs-are-not-reclaimed", func(t *testing.T) {
-		resetExecuted()
 		clock := &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)}
 		f := newFlow(clock)
 		job := testJob()
@@ -142,10 +139,9 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 	})
 
 	t.Run("engines.revoked-authority-on-resume", func(t *testing.T) {
-		resetExecuted()
 		clock := &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)}
 		f := newFlow(clock)
-		f.resumeScopes = []string{approvalScope}
+		f.revokeOnResume = true
 		out, err := f.Process(ctx, testJob())
 		if err != nil {
 			t.Fatalf("process: %v", err)
@@ -153,16 +149,15 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 		if !out.denied || out.executed {
 			t.Fatalf("outcome %+v, want the pending call denied on resume", out)
 		}
-		if out.reason != "originator scope revoked while suspended" {
-			t.Fatalf("reason %q, want the revocation verdict", out.reason)
+		if !strings.Contains(string(out.reason), "missing scope "+sendScope) {
+			t.Fatalf("reason %q, want the gate missing-scope denial", out.reason)
 		}
-		if len(executed) != 0 {
-			t.Fatalf("executed %v, want nothing run", executed)
+		if ran := f.tool.ran(); len(ran) != 0 {
+			t.Fatalf("executed %v, want nothing run", ran)
 		}
 	})
 
 	t.Run("engines.stale-control-state", func(t *testing.T) {
-		resetExecuted()
 		clock := &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)}
 		f := newFlow(clock)
 		f.outageOnResume = true
@@ -185,13 +180,12 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 		if out.reason == "" {
 			t.Fatal("denial carries no reason")
 		}
-		if len(executed) != 0 {
-			t.Fatalf("executed %v, want nothing run", executed)
+		if ran := f.tool.ran(); len(ran) != 0 {
+			t.Fatalf("executed %v, want nothing run", ran)
 		}
 	})
 
-	t.Run("live deny beats approval", func(t *testing.T) {
-		resetExecuted()
+	t.Run("engines.live-deny-beats-approval", func(t *testing.T) {
 		clock := &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)}
 		f := newFlow(clock)
 		f.killOnResume = true
@@ -206,8 +200,18 @@ func TestCamundaInvoiceOffline(t *testing.T) {
 		if !slices.Equal(f.audit, want) {
 			t.Fatalf("audit %v, want %v", f.audit, want)
 		}
-		if len(executed) != 0 {
-			t.Fatalf("executed %v, want the tool never run", executed)
+		if ran := f.tool.ran(); len(ran) != 0 {
+			t.Fatalf("executed %v, want the tool never run", ran)
+		}
+	})
+
+	t.Run("explain-serves-config", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := runExplain(&buf); err != nil {
+			t.Fatalf("explain: %v", err)
+		}
+		if !strings.Contains(buf.String(), `"Flow":"camunda-invoice"`) {
+			t.Fatalf("explain output %q does not name camunda-invoice", buf.String())
 		}
 	})
 }

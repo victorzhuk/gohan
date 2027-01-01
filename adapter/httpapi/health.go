@@ -26,6 +26,6 @@ func (a *api) Readyz(ctx context.Context) (gen.ReadyzRes, error) {
 		ok := gen.ReadyzOK(out)
 		return &ok, nil
 	}
-	unavail := gen.ReadyzServiceUnavailable(out)
+	unavail := gen.ReadyzApplicationJSONServiceUnavailable(out)
 	return &unavail, nil
 }

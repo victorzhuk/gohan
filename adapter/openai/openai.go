@@ -248,21 +248,21 @@ func (p *Provider) Generate(ctx context.Context, req types.ModelRequest) iter.Se
 			yield(types.ModelChunk{}, &types.ModelError{
 				Class:    types.ClassTransient,
 				Provider: p.profile.Name,
-				Err:      fmt.Errorf("send request: %w", err),
+				Err:      errors.New("send request: " + redactToken(cred.Token, err.Error())),
 			})
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
+		if ctx.Err() != nil {
+			yield(types.ModelChunk{}, context.Cause(ctx))
+			return
+		}
 		if resp.StatusCode/100 != 2 {
-			if ctx.Err() != nil {
-				yield(types.ModelChunk{}, context.Cause(ctx))
-				return
-			}
-			yield(types.ModelChunk{}, p.mapResponseError(resp))
+			yield(types.ModelChunk{}, p.mapResponseError(resp, cred.Token))
 			return
 		}
 		if p.unaryOnly {
-			p.unary(ctx, resp.Body, req, cred.ID, yield)
+			p.unary(ctx, resp.Body, req, cred.ID, cred.Token, yield)
 			return
 		}
 		p.stream(ctx, resp, req, cred.ID, yield)
@@ -283,10 +283,15 @@ func governedExtraKey(extra map[string]any) (string, bool) {
 // the platform credential.
 func (p *Provider) resolveKey(ctx context.Context) (types.ProviderCredential, error) {
 	tenant := ""
-	if principal, ok := types.PrincipalFrom(ctx); ok {
+	principal, hasPrincipal := types.PrincipalFrom(ctx)
+	if hasPrincipal {
 		tenant = principal.Tenant
 	}
 	switch p.profile.Keys {
+	case types.TenantKey:
+		if !hasPrincipal || tenant == "" {
+			return types.ProviderCredential{}, types.ErrNoPrincipal
+		}
 	case types.PlatformKey:
 		tenant = ""
 	case types.TenantOrPlatformKey:

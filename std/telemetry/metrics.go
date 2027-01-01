@@ -89,7 +89,7 @@ var labelAllowlist = map[string]bool{
 	"reason": true, "kind": true, "limit": true, "lifecycle": true,
 	"source": true, "judge": true, "name": true, "target": true,
 	"provider": true, "notes": true, "from": true, "to": true,
-	"successor": true,
+	"successor": true, "version": true,
 }
 
 var forbiddenLabels = map[string]bool{
@@ -193,6 +193,8 @@ func validateLabels(metric Metric, tenant bool) error {
 			return fmt.Errorf("gohan/telemetry: metric %s: label %s is never admitted", metric.Name, label)
 		case label == "tenant" && !tenant:
 			return fmt.Errorf("gohan/telemetry: metric %s: label tenant needs WithTenantLabel", metric.Name)
+		case label == "version" && metric.Name != MetricCacheHit:
+			return fmt.Errorf("gohan/telemetry: metric %s: label version is admitted only on cache-hit metrics", metric.Name)
 		case label != "tenant" && !labelAllowlist[label]:
 			return fmt.Errorf("gohan/telemetry: metric %s: label %s is not in the allow-list", metric.Name, label)
 		}
@@ -262,6 +264,9 @@ func (m *Metrics) emit(name string, attrs []types.Attr) []types.Attr {
 			continue
 		}
 		if bare == "tenant" && !m.tenant {
+			continue
+		}
+		if bare == "version" && name != MetricCacheHit {
 			continue
 		}
 		if (bare == "release" && m.release != "") || (bare == "variant" && m.variant != "") {

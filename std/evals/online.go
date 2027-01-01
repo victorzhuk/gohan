@@ -715,28 +715,26 @@ func callJudge(ctx context.Context, o *Online, job *evalJob, m types.Model, ev E
 	var sb strings.Builder
 	var committed types.Usage
 	for chunk, err := range m.Generate(ctx, req) {
+		if u := chunk.Usage; u != nil {
+			delta := usageDelta(*u, committed)
+			tokens := delta.InputTokens + delta.CachedInputTokens + delta.CacheWriteTokens + delta.OutputTokens
+			cost := chains.UsageCost(delta, m.Profile().Pricing)
+			if o != nil {
+				o.mu.Lock()
+				o.tokensUsed += int64(tokens)
+				o.costUsed += cost
+				o.mu.Unlock()
+			}
+			if job != nil {
+				job.judgeTokens += tokens
+				job.judgeCost += cost
+			}
+			committed = *u
+		}
 		if err != nil {
 			return sb.String(), err
 		}
 		sb.WriteString(chunk.Delta)
-		u := chunk.Usage
-		if u == nil {
-			continue
-		}
-		delta := usageDelta(*u, committed)
-		tokens := delta.InputTokens + delta.CachedInputTokens + delta.CacheWriteTokens + delta.OutputTokens
-		cost := chains.UsageCost(delta, m.Profile().Pricing)
-		if o != nil {
-			o.mu.Lock()
-			o.tokensUsed += int64(tokens)
-			o.costUsed += cost
-			o.mu.Unlock()
-		}
-		if job != nil {
-			job.judgeTokens += tokens
-			job.judgeCost += cost
-		}
-		committed = *u
 	}
 	return sb.String(), nil
 }

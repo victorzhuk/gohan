@@ -118,7 +118,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 		// Deny-all needs no firewall: NetworkMode none with no anchor,
 		// no capabilities and no inherited startup surface.
 		if err := w.createWorkload(ctx, image, res, sto, "none", ""); err != nil {
-			return nil, fmt.Errorf("docker: create workload: %w", err)
+			return nil, errors.Join(fmt.Errorf("docker: create workload: %w", err), w.unwindGroup())
 		}
 		if _, err := s.c.api.ContainerStart(ctx, w.containerID, client.ContainerStartOptions{}); err != nil {
 			_ = w.unwindGroup()
@@ -142,12 +142,12 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 // and surfaces both the setup and the cleanup errors.
 func (s *Sandbox) openEgressGroup(ctx context.Context, w *workspace, image string, res container.Resources, sto map[string]string) error {
 	netName, netID, err := s.setupEgress(ctx, w.ownerName)
-	if err != nil {
-		return err
-	}
 	w.netID = netName
 	unwind := func(setupErr error) error {
 		return errors.Join(setupErr, w.unwindGroup())
+	}
+	if err != nil {
+		return unwind(err)
 	}
 	anchor, err := s.createAnchor(ctx, w, netName, netID, res, sto)
 	if err != nil {
@@ -188,12 +188,13 @@ func (s *Sandbox) createAnchor(ctx context.Context, w *workspace, netName, netID
 		},
 	}
 	host := &container.HostConfig{
-		Resources:  res,
-		StorageOpt: sto,
-		CapDrop:    []string{"ALL"},
-		CapAdd:     []string{capNetAdmin},
+		Resources:   res,
+		StorageOpt:  sto,
+		CapDrop:     []string{"ALL"},
+		CapAdd:      []string{capNetAdmin},
+		SecurityOpt: []string{"no-new-privileges"},
 	}
-	netCfg := attachEgress(host, netName, s.fxNetIDs)
+	netCfg := attachEgress(host, netName, s.liveFixtureNetworks(ctx))
 	created, err := s.c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config:           cfg,
 		HostConfig:       host,

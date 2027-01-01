@@ -76,7 +76,7 @@ func TestRedisPoolScenarios(t *testing.T) {
 		if admitted != 3 {
 			t.Fatalf("total admitted = %d, want 3", admitted)
 		}
-		bucket := clientA.HGetAll(ctx, prefix+":pool:"+cfg.Name+":bucket:interactive").Val()
+		bucket := clientA.HGetAll(ctx, prefix+":{pool:"+cfg.Name+"}:bucket:interactive").Val()
 		if len(bucket) == 0 {
 			t.Fatal("interactive bucket hash missing")
 		}
@@ -271,6 +271,12 @@ func TestRedisPoolScenarios(t *testing.T) {
 		if anomalies != 1 {
 			t.Fatalf("anomalies after total 31 = %d, want 1", anomalies)
 		}
+		if err := pool.Spend(ctx, 1); err != nil {
+			t.Fatalf("spend 1 err = %v", err)
+		}
+		if anomalies != 1 {
+			t.Fatalf("anomalies after repeated same-day spend = %d, want 1", anomalies)
+		}
 	})
 
 	t.Run("budget clock follows the client time command", func(t *testing.T) {
@@ -291,7 +297,7 @@ func TestRedisPoolScenarios(t *testing.T) {
 			t.Fatalf("daily spend on the real day = %g, want 0", spend)
 		}
 		day := time.Now().UTC().Add(-48 * time.Hour).Format("2006-01-02")
-		value := client.Get(ctx, prefix+":pool:"+cfg.Name+":spend:"+day).Val()
+		value := client.Get(ctx, prefix+":{pool:"+cfg.Name+"}:spend:"+day).Val()
 		if value != "1" {
 			t.Fatalf("shifted day key = %q, want 1", value)
 		}

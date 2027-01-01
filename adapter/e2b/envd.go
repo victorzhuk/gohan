@@ -53,12 +53,12 @@ func newEnvdClient(sandboxID, token, domain string) *envdClient {
 	}
 	host = strings.TrimSuffix(host, "/")
 	if host == "" {
-		return &envdClient{token: token, http: &http.Client{}, timeout: defaultEnvdTimeout}
+		return &envdClient{token: token, http: &http.Client{CheckRedirect: checkRedirect}, timeout: defaultEnvdTimeout}
 	}
 	return &envdClient{
 		base:    "https://" + strconv.Itoa(envdPort) + "-" + sandboxID + "." + host,
 		token:   token,
-		http:    &http.Client{},
+		http:    &http.Client{CheckRedirect: checkRedirect},
 		timeout: defaultEnvdTimeout,
 	}
 }
@@ -66,11 +66,14 @@ func newEnvdClient(sandboxID, token, domain string) *envdClient {
 // callContext bounds one unary call by the client timeout. A zero timeout
 // falls back to the default.
 func (e *envdClient) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	t := e.timeout
-	if t <= 0 {
-		t = defaultEnvdTimeout
+	return context.WithTimeout(ctx, e.callTimeout())
+}
+
+func (e *envdClient) callTimeout() time.Duration {
+	if e.timeout > 0 {
+		return e.timeout
 	}
-	return context.WithTimeout(ctx, t)
+	return defaultEnvdTimeout
 }
 
 // cancelOnClose releases the per-call timeout when the caller closes a
@@ -97,17 +100,19 @@ func (e *envdClient) get(ctx context.Context, path string) (io.ReadCloser, error
 		return nil, err
 	}
 	req.Header.Set("X-Access-Token", e.token)
-	resp, err := e.http.Do(req)
+	resp, err := redirectClient(e.http).Do(req)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
+		drainBody(resp.Body)
 		_ = resp.Body.Close()
 		cancel()
 		return nil, fmt.Errorf("gohan/e2b: get %q: %w", path, ErrNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
+		drainBody(resp.Body)
 		_ = resp.Body.Close()
 		cancel()
 		return nil, fmt.Errorf("gohan/e2b: get %q: unexpected status %d", path, resp.StatusCode)
@@ -127,12 +132,12 @@ func (e *envdClient) put(ctx context.Context, path string, r io.Reader) error {
 	}
 	req.Header.Set("X-Access-Token", e.token)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := e.http.Do(req)
+	resp, err := redirectClient(e.http).Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+	drainBody(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("gohan/e2b: put %q: unexpected status %d", path, resp.StatusCode)
 	}
@@ -208,16 +213,24 @@ type endStreamTrailer struct {
 	Error *connectError `json:"error,omitempty"`
 }
 
+const maxFrameBytes = 1 << 20
+
 type execStream struct {
-	body io.ReadCloser
-	br   *bufio.Reader
+	body   io.ReadCloser
+	br     *bufio.Reader
+	cancel context.CancelCauseFunc
 }
 
 // start opens the server-streaming Start call. The request body is one
-// Connect envelope; the response body is a sequence of them.
+// Connect envelope; the response body is a sequence of them. The handshake
+// is bounded by caller cancellation and the envd client timeout; the body
+// then outlives both so the exec loop owns teardown.
 func (e *envdClient) start(ctx context.Context, req startRequest) (*execStream, error) {
 	if e.base == "" {
 		return nil, errNoEnvdEndpoint
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	payload, err := json.Marshal(req)
 	if err != nil {
@@ -230,22 +243,37 @@ func (e *envdClient) start(ctx context.Context, req startRequest) (*execStream, 
 	buf.Write(lenBytes[:])
 	buf.Write(payload)
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.base+"/"+execProcessService+"/Start", &buf)
+	streamCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopCaller := context.AfterFunc(ctx, func() { cancel(ctx.Err()) })
+	timer := time.AfterFunc(e.callTimeout(), func() { cancel(context.DeadlineExceeded) })
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, e.base+"/"+execProcessService+"/Start", &buf)
 	if err != nil {
+		stopCaller()
+		timer.Stop()
+		cancel(err)
 		return nil, err
 	}
 	httpReq.Header.Set("X-Access-Token", e.token)
 	httpReq.Header.Set("Content-Type", connectJSONCodec)
-	resp, err := e.http.Do(httpReq)
+	resp, err := redirectClient(e.http).Do(httpReq)
+	stopCaller()
+	timer.Stop()
 	if err != nil {
+		cause := context.Cause(streamCtx)
+		cancel(err)
+		if cause != nil {
+			return nil, cause
+		}
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		drainRemaining(resp.Body, int64(len(excerpt)))
 		_ = resp.Body.Close()
+		cancel(nil)
 		return nil, fmt.Errorf("gohan/e2b: exec: Start: unexpected status %d: %s", resp.StatusCode, bytes.TrimSpace(excerpt))
 	}
-	return &execStream{body: resp.Body, br: bufio.NewReader(resp.Body)}, nil
+	return &execStream{body: resp.Body, br: bufio.NewReader(resp.Body), cancel: cancel}, nil
 }
 
 // next returns the next process event. io.EOF marks a clean
@@ -257,6 +285,9 @@ func (s *execStream) next() (processEvent, error) {
 	}
 	flag := header[0]
 	n := binary.BigEndian.Uint32(header[1:])
+	if uint64(n) > uint64(maxFrameBytes) {
+		return processEvent{}, fmt.Errorf("gohan/e2b: exec: frame length %d exceeds %d", n, maxFrameBytes)
+	}
 	payload := make([]byte, n)
 	if _, err := io.ReadFull(s.br, payload); err != nil {
 		return processEvent{}, err
@@ -286,6 +317,9 @@ func (s *execStream) next() (processEvent, error) {
 
 func (s *execStream) close() {
 	_ = s.body.Close()
+	if s.cancel != nil {
+		s.cancel(nil)
+	}
 }
 
 func (e *envdClient) unary(ctx context.Context, method string, in any) error {
@@ -304,15 +338,16 @@ func (e *envdClient) unary(ctx context.Context, method string, in any) error {
 	}
 	req.Header.Set("X-Access-Token", e.token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := e.http.Do(req)
+	resp, err := redirectClient(e.http).Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		drainRemaining(resp.Body, int64(len(excerpt)))
 		return fmt.Errorf("gohan/e2b: exec: %s: unexpected status %d: %s", method, resp.StatusCode, bytes.TrimSpace(excerpt))
 	}
-	_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+	drainBody(resp.Body)
 	return nil
 }

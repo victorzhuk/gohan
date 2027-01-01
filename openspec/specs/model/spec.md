@@ -756,6 +756,22 @@ ID: `model.version-drift`
 - WHEN a provider reports `ModelVersion` different from `Profile.Version`
 - THEN `gohan.model.version_drift` increments; with `StrictVersion` the call fails `ClassVersionDrift`, is not retried on that endpoint, and falls over; with no other endpoint left it surfaces
 
+### Requirement: Opaque reasoning signature channel and native compaction wire compatibility
+
+Streamed model chunks MUST carry opaque reasoning signatures distinctly from human-readable `DeltaReasoning` text so multi-turn signatures round-trip without leaking bytes into reasoning display streams. Native compaction adapters MUST match their target provider's documented wire schema and replay format or refuse incompatible endpoints explicitly before transport.
+
+#### Scenario: Opaque reasoning signature stays separate from reasoning text
+ID: `model.reasoning-signature-separate`
+- **WHEN** Anthropic streams thinking text followed by `signature_delta`
+- **THEN** the next request preserves the exact signature on its original reasoning block and no signature bytes appear in `DeltaReasoning` or displayed text
+
+#### Scenario: Native compaction matches endpoint wire contract
+ID: `model.compaction-wire-compatible`
+- **WHEN** OpenAI or Anthropic native compaction sends a request and replays its output
+- **THEN** the captured request and replay match the provider fixtures in ADR-0257, use the selected credentials and refuse redirects
+- **WHEN** the configured endpoint cannot support that protocol
+- **THEN** the adapter returns an explicit error before sending a request
+
 ### Requirement: Tool argument deltas
 
 An adapter MUST yield a `DeltaToolArgs` chunk per tool-call argument fragment and one complete `ToolUse` block at the end. An adapter that receives arguments whole MUST yield exactly one delta before the block. A complete `ToolUse` MUST carry nonempty `Args`, using `{}` for a zero-argument call, or a `Kind` other than `DeltaToolArgs`. An empty `DeltaToolArgs` chunk is an identity-only preview and no consumer executes it.

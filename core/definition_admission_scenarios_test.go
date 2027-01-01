@@ -83,6 +83,13 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 			}
 		}
 
+		leaf := flowdef.Definition{
+			Name:    "leaf",
+			Version: "1",
+			Steps: []flowdef.Step{{
+				ID: "stop", Kind: flowdef.StepRaise, Raise: &flowdef.RaiseStep{Message: "leaf"},
+			}},
+		}
 		matched := flowdef.Definition{
 			Name:    "pipe",
 			Version: "1",
@@ -92,7 +99,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 					Kind: flowdef.StepCall,
 					Call: &flowdef.CallStep{
 						Kind: flowdef.CallFlow,
-						Name: "pipe",
+						Name: "leaf",
 						Out:  flowdef.Schema{Doc: json.RawMessage(`{"type":"object"}`)},
 					},
 				},
@@ -101,7 +108,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 					Kind: flowdef.StepCall,
 					Call: &flowdef.CallStep{
 						Kind: flowdef.CallFlow,
-						Name: "pipe",
+						Name: "leaf",
 						In:   flowdef.Schema{Doc: json.RawMessage(`{"type":"object"}`)},
 					},
 				},
@@ -109,7 +116,7 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 		}
 		if _, err := testBuild(
 			WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
-			WithDefinitions(DefinitionSource{Def: matched}),
+			WithDefinitions(DefinitionSource{Def: matched}, DefinitionSource{Def: leaf}),
 			WithDefinitionCompiler(stubCompiler),
 		); err != nil {
 			t.Fatalf("matched build: %v", err)
@@ -145,6 +152,13 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 			t.Errorf("err %q misses %q", err, "walk")
 		}
 
+		leaf := flowdef.Definition{
+			Name:    "leaf",
+			Version: "1",
+			Steps: []flowdef.Step{{
+				ID: "stop", Kind: flowdef.StepRaise, Raise: &flowdef.RaiseStep{Message: "leaf"},
+			}},
+		}
 		bounded := flowdef.Definition{
 			Name:    "walk",
 			Version: "1",
@@ -156,14 +170,14 @@ func TestBuildDefinitionAdmission(t *testing.T) {
 					Body: []flowdef.Step{{
 						ID:   "tick",
 						Kind: flowdef.StepCall,
-						Call: &flowdef.CallStep{Kind: flowdef.CallFlow, Name: "walk"},
+						Call: &flowdef.CallStep{Kind: flowdef.CallFlow, Name: "leaf"},
 					}},
 				},
 			}},
 		}
 		if _, err := testBuild(
 			WithModels(fakeModel{profile: testProfile("primary", "2026-10-01", true)}),
-			WithDefinitions(DefinitionSource{Def: bounded}),
+			WithDefinitions(DefinitionSource{Def: bounded}, DefinitionSource{Def: leaf}),
 			WithDefinitionCompiler(stubCompiler),
 		); err != nil {
 			t.Fatalf("bounded build: %v", err)

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/victorzhuk/gohan/adapter/postgres"
 	"github.com/victorzhuk/gohan/core/stores"
+	"github.com/victorzhuk/gohan/core/types"
 )
 
 func TestAuditChain(t *testing.T) {
@@ -99,4 +101,79 @@ func TestAuditChain(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("stores.pg-audit-reconstruct-parity", func(t *testing.T) {
+		db := newDB(t, "auditparity")
+		audit := postgres.NewAuditLog(db)
+		ctx := context.Background()
+		const sessionID = "s-parity"
+		records := []stores.AuditRecord{
+			{Kind: stores.AuditRunStarted, SessionID: sessionID, Tenant: "acme", RunID: "r1"},
+			{Kind: stores.AuditModelCall, SessionID: sessionID, Tenant: "acme", RunID: "r1", ReleaseID: "rel-7"},
+			{Kind: stores.AuditModelCall, SessionID: sessionID, Tenant: "acme", RunID: "r1", PromptName: "support", PromptVersion: "p3"},
+			{Kind: stores.AuditRunFinished, SessionID: sessionID, Tenant: "acme", RunID: "r1", ReleaseID: "rel-7", Variant: "canary", PromptName: "support", PromptVersion: "p3"},
+		}
+		for i, rec := range records {
+			if err := audit.Append(ctx, rec); err != nil {
+				t.Fatalf("append %d: %v", i, err)
+			}
+		}
+		for i, rec := range []stores.AuditRecord{
+			{Kind: stores.AuditRunStarted, SessionID: "s-other", Tenant: "other", RunID: "r2"},
+			{Kind: stores.AuditRunFinished, SessionID: "s-other", Tenant: "other", RunID: "r2"},
+		} {
+			if err := audit.Append(ctx, rec); err != nil {
+				t.Fatalf("other append %d: %v", i, err)
+			}
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		cutoff := time.Now().Add(time.Hour)
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = audit.Purge(ctx, "other", cutoff)
+			}()
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("purge %d: %v", i, err)
+			}
+		}
+		trail, err := stores.Reconstruct(ctx, audit, reconstructSession{}, sessionID)
+		if err != nil {
+			t.Fatalf("Reconstruct: %v", err)
+		}
+		if trail.Broken != nil {
+			t.Fatalf("Reconstruct reported a chain break: %+v", *trail.Broken)
+		}
+		if len(trail.Records) != len(records) {
+			t.Fatalf("Reconstruct returned %d records, want %d", len(trail.Records), len(records))
+		}
+		for i, want := range records {
+			got := trail.Records[i].Rec
+			if got.ReleaseID != want.ReleaseID || got.Variant != want.Variant ||
+				got.PromptName != want.PromptName || got.PromptVersion != want.PromptVersion {
+				t.Fatalf("record %d identity fields = (%q,%q,%q,%q), want (%q,%q,%q,%q)", i,
+					got.ReleaseID, got.Variant, got.PromptName, got.PromptVersion,
+					want.ReleaseID, want.Variant, want.PromptName, want.PromptVersion)
+			}
+		}
+	})
 }
+
+type reconstructSession struct{}
+
+func (reconstructSession) Load(context.Context, string) (stores.History, error) {
+	return stores.History{}, nil
+}
+
+func (reconstructSession) Append(context.Context, string, int64, ...types.Message) (int64, error) {
+	return 0, nil
+}
+
+func (reconstructSession) Purge(context.Context, time.Time) (int, error) { return 0, nil }
+
+func (reconstructSession) Delete(context.Context, string) error { return nil }

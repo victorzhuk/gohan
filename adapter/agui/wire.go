@@ -228,7 +228,7 @@ type RunAgentInput struct {
 
 type ResumeInput struct {
 	InterruptID string          `json:"interruptId"`
-	Status      string          `json:"status"`
+	Action      string          `json:"action"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -237,10 +237,19 @@ func Encode(ev any) ([]byte, error) {
 	return json.Marshal(ev)
 }
 
-// DecodeRunAgentInput reads one AG-UI run input document.
+// DecodeRunAgentInput reads one AG-UI run input document and requires EOF
+// after it.
 func DecodeRunAgentInput(r io.Reader) (RunAgentInput, error) {
 	var in RunAgentInput
-	if err := json.NewDecoder(r).Decode(&in); err != nil {
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(&in); err != nil {
+		return RunAgentInput{}, err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return RunAgentInput{}, errTrailingInput
+		}
 		return RunAgentInput{}, err
 	}
 	return in, nil

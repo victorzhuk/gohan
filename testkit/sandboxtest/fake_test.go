@@ -3,6 +3,7 @@ package sandboxtest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -83,23 +84,60 @@ type fakeSandbox struct {
 	rec   *testRecorder
 	opens int
 	mu    sync.Mutex
+	next  int
+	live  map[types.WorkspaceRef]bool
+	snaps map[types.WorkspaceRef]bool
 }
 
 func (s *fakeSandbox) Open(_ context.Context, _ types.WorkspaceRef, p types.SandboxPolicy) (types.Workspace, error) {
 	s.mu.Lock()
 	s.opens++
+	s.next++
+	id := s.next
+	if s.live == nil {
+		s.live = map[types.WorkspaceRef]bool{}
+	}
+	w := &fakeWorkspace{policy: p, rec: s.rec, sb: s, id: id, files: map[string][]byte{}}
+	s.live[w.ResourceRef()] = true
 	s.mu.Unlock()
-	return &fakeWorkspace{policy: p, rec: s.rec, files: map[string][]byte{}}, nil
+	return w, nil
+}
+
+func (s *fakeSandbox) Enumerate(context.Context) ([]types.WorkspaceRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refs := make([]types.WorkspaceRef, 0, len(s.live)+len(s.snaps))
+	for ref := range s.live {
+		refs = append(refs, ref)
+	}
+	for ref := range s.snaps {
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+func (s *fakeSandbox) CloseByRef(_ context.Context, ref types.WorkspaceRef) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.live, ref)
+	delete(s.snaps, ref)
+	return nil
 }
 
 type fakeWorkspace struct {
 	policy types.SandboxPolicy
 	rec    *testRecorder
+	sb     *fakeSandbox
+	id     int
 
 	mu     sync.Mutex
 	execs  int
 	closes int
 	files  map[string][]byte
+}
+
+func (w *fakeWorkspace) ResourceRef() types.WorkspaceRef {
+	return types.WorkspaceRef(fmt.Sprintf("fake-workspace-%d", w.id))
 }
 
 func (w *fakeWorkspace) Exec(ctx context.Context, req types.ExecRequest) (types.ExecResult, error) {
@@ -111,7 +149,8 @@ func (w *fakeWorkspace) Exec(ctx context.Context, req types.ExecRequest) (types.
 	}
 	switch req.Argv[0] {
 	case dialMarker:
-		return w.dial(req.Argv[1]), nil
+		port, _ := strconv.Atoi(req.Argv[2])
+		return w.dial(req.Argv[1], port), nil
 	case sleepMarker:
 		d, err := time.ParseDuration(req.Argv[1])
 		if err != nil {
@@ -143,22 +182,56 @@ func (w *fakeWorkspace) shell(ctx context.Context, code string) (types.ExecResul
 	return types.ExecResult{}, errUnknownCommand
 }
 
-func (w *fakeWorkspace) dial(host string) types.ExecResult {
-	if w.denied(host) {
+func (w *fakeWorkspace) dial(host string, port int) types.ExecResult {
+	if w.denied(host, port) {
 		w.rec.record(stores.AuditEgressDenied)
 		return types.ExecResult{ExitCode: 1, Stderr: []byte("gohan: egress to " + host + " refused by policy")}
 	}
 	return types.ExecResult{ExitCode: 0, Stdout: []byte("connected\n")}
 }
 
-func (w *fakeWorkspace) denied(host string) bool {
-	if ip := net.ParseIP(host); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
-		return w.policy.Egress.PrivateRanges == types.DenyPrivate
+func allowTarget(pattern string) (string, int) {
+	if h, p, err := net.SplitHostPort(pattern); err == nil {
+		if n, perr := strconv.Atoi(p); perr == nil && n > 0 && n <= 65535 {
+			return strings.Trim(h, "[]"), n
+		}
+		return pattern, 0
 	}
-	for _, allowed := range w.policy.Egress.Allow {
-		if allowed == host {
+	return strings.Trim(pattern, "[]"), 0
+}
+
+func privateRangeIP(ip net.IP) bool {
+	if ip.IsPrivate() || ip.IsLoopback() {
+		return true
+	}
+	if b := ip.To4(); b != nil {
+		return b[0] == 100 && b[1] >= 64 && b[1] <= 127
+	}
+	return false
+}
+
+func (w *fakeWorkspace) denied(host string, port int) bool {
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil && types.DeniedAddress(ip, w.policy.Egress.PrivateRanges) {
+		return true
+	}
+	if len(w.policy.Egress.Allow) == 0 {
+		return true
+	}
+	if w.policy.Egress.PrivateRanges == types.AllowPrivate {
+		if ip := net.ParseIP(host); ip != nil && privateRangeIP(ip) {
 			return false
 		}
+	}
+	for _, allowed := range w.policy.Egress.Allow {
+		allowHost, allowPort := allowTarget(allowed)
+		if allowHost != host {
+			continue
+		}
+		if allowPort != 0 && allowPort != port {
+			continue
+		}
+		return false
 	}
 	return true
 }
@@ -199,7 +272,14 @@ func (w *fakeWorkspace) Get(_ context.Context, path string) (io.ReadCloser, erro
 func (w *fakeWorkspace) SetEnv(_ context.Context, _ map[string]string) error { return nil }
 
 func (w *fakeWorkspace) Snapshot(_ context.Context) (types.WorkspaceRef, error) {
-	return types.WorkspaceRef(""), nil
+	w.sb.mu.Lock()
+	defer w.sb.mu.Unlock()
+	if w.sb.snaps == nil {
+		w.sb.snaps = map[types.WorkspaceRef]bool{}
+	}
+	ref := types.WorkspaceRef(fmt.Sprintf("fake-snapshot-%d", w.id))
+	w.sb.snaps[ref] = true
+	return ref, nil
 }
 
 func (w *fakeWorkspace) Close(_ context.Context) error {

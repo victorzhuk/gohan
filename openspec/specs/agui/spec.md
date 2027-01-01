@@ -63,6 +63,27 @@ Rules:
 
 ## Requirements
 
+### Requirement: WebSocket target authorization, frame-aware SSE cursors, and EditArgs resume
+
+AG-UI WebSocket handling MUST reject nil `principal` configurations and bind authorization to the target thread/run on every action. SSE reconnect cursors MUST preserve multi-frame events across mid-event disconnects. Resume decoding MUST support explicit validated actions including `EditArgs` and reject unrecognized actions.
+
+#### Scenario: WebSocket rejects cross-thread action
+ID: `agui.websocket-target-authorized`
+- **WHEN** a WebSocket connection authorized for thread `A` sends a steer frame targeting thread `B`
+- **THEN** the adapter refuses the action without modifying thread `B`
+
+#### Scenario: SSE reconnect resumes mid-event without dropping content
+ID: `agui.sse-mid-event-reconnect`
+- **WHEN** a `TextDelta` maps to `TEXT_MESSAGE_START` and `TEXT_MESSAGE_CONTENT` and the client disconnects after the first frame
+- **THEN** reconnecting with the received cursor delivers `TEXT_MESSAGE_CONTENT` without skipping it
+
+#### Scenario: EditArgs resume action routes validated arguments
+ID: `agui.edit-args-resume`
+- **WHEN** a client delivers an explicit `edit` resume action with edited arguments on a `HumanApproval` checkpoint
+- **THEN** the adapter dispatches `EditArgs` with the authenticated approver identity
+- **WHEN** a client sends an unknown action or malformed edited arguments
+- **THEN** decoding fails before resume and leaves the checkpoint pending
+
 ### Requirement: Core additions
 
 The adapter MUST deliver message IDs, reasoning deltas and typed shared state losslessly over the AG-UI event protocol. `types.AssistantMessage` MUST carry `MessageID string` equal to the ID assigned to its message by `SessionLog.Append`. Message IDs MUST remain stable across replay and compaction. Reasoning deltas MUST follow the profile's visibility policy. Client state MUST pass `StageInput` before it replaces shared state.

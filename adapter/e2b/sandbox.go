@@ -16,6 +16,7 @@ const (
 type Sandbox struct {
 	cfg config
 	c   *client
+	rec *Recorder
 }
 
 // New builds a Sandbox, resolving configuration from options over
@@ -25,13 +26,32 @@ func New(opts ...Option) (*Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Sandbox{cfg: cfg, c: newClient(cfg)}, nil
+	return &Sandbox{cfg: cfg, c: newClient(cfg), rec: NewRecorder()}, nil
+}
+
+func validateLimits(p types.SandboxPolicy) error {
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"CPU", p.CPU},
+		{"Memory", p.Memory},
+		{"Disk", p.Disk},
+	} {
+		if field.value != "" {
+			return fmt.Errorf("gohan/e2b: unsupported or malformed %s limit %q: sandbox resources come from the template", field.name, field.value)
+		}
+	}
+	return nil
 }
 
 // Open creates one sandbox. An empty ref creates from the configured
 // template; a non-empty ref is a snapshot id the provider consumes in
 // the template position.
 func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.SandboxPolicy) (types.Workspace, error) {
+	if err := validateLimits(p); err != nil {
+		return nil, err
+	}
 	template := s.cfg.template
 	if ref != "" {
 		template = string(ref)
@@ -64,6 +84,7 @@ func (s *Sandbox) Open(ctx context.Context, ref types.WorkspaceRef, p types.Sand
 	}
 	return &workspace{
 		c:       s.c,
+		rec:     s.rec,
 		id:      info.SandboxID,
 		envd:    newEnvdClient(info.SandboxID, info.EnvdAccessToken, domain),
 		maxExec: p.MaxExecTime,

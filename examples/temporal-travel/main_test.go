@@ -1,15 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
 
 func newTestTrip() *Trip {
-	return NewTrip(NewLiveFlags(map[string]any{"booking.online": true}))
+	return NewTrip(TestFlags())
 }
 
 func TestTemporalTravelOffline(t *testing.T) {
@@ -50,16 +52,26 @@ func TestTemporalTravelOffline(t *testing.T) {
 		if err := trip.Run(ctx); err != nil {
 			t.Fatalf("run to suspension: %v", err)
 		}
-		trip.flags.Set("booking.online", false)
 		if err := trip.Signal(ctx); err != nil {
 			t.Fatalf("signal: %v", err)
 		}
+		t.Setenv("GOHAN_FLAG_BOOKING.ONLINE", "false")
 		trip.crash()
 		if err := trip.RecoverReplay(ctx); err != nil {
 			t.Fatalf("recover under flipped flag: %v", err)
 		}
 		if trip.rt.bookings != 1 {
 			t.Fatalf("bookings = %d, want 1 on the snapshotted flag value", trip.rt.bookings)
+		}
+	})
+
+	t.Run("explain-serves-config", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := runExplain(&buf); err != nil {
+			t.Fatalf("explain: %v", err)
+		}
+		if !strings.Contains(buf.String(), `"Flow":"temporal-travel"`) {
+			t.Fatalf("explain output %q does not name temporal-travel", buf.String())
 		}
 	})
 

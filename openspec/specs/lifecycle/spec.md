@@ -18,6 +18,30 @@ Model retirement fields live on `ModelProfile` (`model`); `SchemaVersion` and up
 
 ## Requirements
 
+### Requirement: Recovery gates, approval-edit redaction, and store errors
+
+Recovery MUST gate consumed-checkpoint execution on session control and lease admission, MUST fence admission against shutdown, MUST redact edited approval arguments before persistence, and MUST propagate unexpected store errors during preempted recovery.
+
+#### Scenario: consumed recovery respects human control
+ID: `lifecycle.consumed-recovery-control-gated`
+- **WHEN** a consumed checkpoint belongs to a session under `ControlHuman`
+- **THEN** `Recover` makes no model call and the run remains `Suspended`
+
+#### Scenario: approval edits are redacted before persistence
+ID: `lifecycle.approval-edit-redacted`
+- **WHEN** a resume edits approval arguments containing a sensitive entity
+- **THEN** neither the pending approval record nor the checkpoint bytes carry the clear value
+
+#### Scenario: recovery admission is fenced against shutdown
+ID: `lifecycle.recovery-shutdown-admission`
+- **WHEN** shutdown starts while recovery waits on the control gate
+- **THEN** recovery returns `ErrShuttingDown` and acquires no lease
+
+#### Scenario: preempted recovery propagates store errors
+ID: `lifecycle.preempted-recovery-store-errors`
+- **WHEN** a store operation fails with an outage error during preempted recovery
+- **THEN** `Recover` returns the error instead of reporting success
+
 ### Requirement: Retirement, schema evolution, cost
 
 Public `Build` MUST fail when a pinned profile is inside its notice window and MUST warn instead when the build sets the warn-only option. The notice window MUST default to 30 days and MUST be settable per build. The error MUST name the profile and its successor. A profile whose `Sunset` is zero MUST pass.

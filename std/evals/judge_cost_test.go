@@ -79,6 +79,32 @@ func (m *flakyJudgeModel) Generate(ctx context.Context, req types.ModelRequest) 
 	}
 }
 
+type errorUsageJudgeModel struct {
+	usage types.Usage
+	delta string
+	calls int
+}
+
+func (m *errorUsageJudgeModel) Profile() types.ModelProfile {
+	return types.ModelProfile{
+		Name:    "error-usage-judge",
+		Version: "v1",
+		Pricing: types.Pricing{Input: 1, Output: 2},
+	}
+}
+
+func (m *errorUsageJudgeModel) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+	return func(yield func(types.ModelChunk, error) bool) {
+		m.calls++
+		if m.calls == 1 {
+			u := m.usage
+			yield(types.ModelChunk{Usage: &u}, errors.New("judge endpoint failed after charging"))
+			return
+		}
+		yield(types.ModelChunk{Kind: types.DeltaText, Delta: m.delta, Finish: types.FinishStop}, nil)
+	}
+}
+
 func TestJudgeLedgerPricing(t *testing.T) {
 	t.Run("release.judge-cost-matches-ledger", func(t *testing.T) {
 		m := &totalsJudgeModel{}
@@ -109,6 +135,40 @@ func TestJudgeLedgerPricing(t *testing.T) {
 		}
 		if job.judgeTokens != 42 {
 			t.Fatalf("job.judgeTokens = %d, want 42", job.judgeTokens)
+		}
+	})
+
+	t.Run("release.judge-error-usage-charged", func(t *testing.T) {
+		m := &errorUsageJudgeModel{usage: types.Usage{InputTokens: 5, OutputTokens: 3}, delta: "0.9"}
+		o := &Online{
+			logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			limits: OnlineLimits{MaxRetries: 1},
+		}
+		job := &evalJob{evalID: "e1"}
+		j := Judge{Dimension: "quality", Model: m, Rubric: Rubric{Version: "v1"}}
+		text, cat := o.judgeCall(t.Context(), job, j, Evidence{})
+		if cat != "" {
+			t.Fatalf("category = %q, want none", cat)
+		}
+		if text != "0.9" {
+			t.Fatalf("text = %q, want 0.9", text)
+		}
+		if m.calls != 2 {
+			t.Fatalf("calls = %d, want 2", m.calls)
+		}
+		const wantTokens = 8
+		if job.judgeTokens != wantTokens {
+			t.Fatalf("job.judgeTokens = %d, want %d charged from the error chunk", job.judgeTokens, wantTokens)
+		}
+		if o.tokensUsed != wantTokens {
+			t.Fatalf("o.tokensUsed = %d, want %d charged from the error chunk", o.tokensUsed, wantTokens)
+		}
+		const wantCost = 5*1.0 + 3*2.0
+		if math.Abs(job.judgeCost-wantCost) > 1e-9 {
+			t.Fatalf("job.judgeCost = %v, want %v", job.judgeCost, wantCost)
+		}
+		if math.Abs(o.costUsed-wantCost) > 1e-9 {
+			t.Fatalf("o.costUsed = %v, want %v", o.costUsed, wantCost)
 		}
 	})
 

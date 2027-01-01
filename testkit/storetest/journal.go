@@ -7,10 +7,12 @@ package storetest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -36,6 +38,11 @@ type JournalStore interface {
 	Reserve(ctx context.Context, k types.CallKey, tool string, fp string, args json.RawMessage) (JournalEntry, bool, error)
 	Complete(ctx context.Context, k types.CallKey, res types.ToolResult) error
 	ByFingerprint(ctx context.Context, sessionID string, fp string) ([]JournalEntry, error)
+}
+
+// JournalUnknownStore is the optional settlement listing surface.
+type JournalUnknownStore interface {
+	Unknown(ctx context.Context, sessionID string) ([]JournalEntry, error)
 }
 
 // JournalFactory returns a fresh, empty journal whose replay window is
@@ -203,6 +210,73 @@ func Journal(t *testing.T, newJournal JournalFactory) {
 
 		if err := j.Complete(ctx, k, types.ToolResult{ID: "r1"}); err == nil {
 			t.Fatal("Complete without Reserve: err=nil, want a missed-reservation refusal")
+		}
+	})
+
+	t.Run("stores.complete-refuses-settled-entry", func(t *testing.T) {
+		ctx := context.Background()
+		j := newJournal(t, time.Hour)
+		k := types.CallKey{SessionID: "s1", CallID: "c1"}
+
+		if _, _, err := j.Reserve(ctx, k, "create_booking", "fp", nil); err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		if err := j.Complete(ctx, k, types.ToolResult{ID: "r1", Outcome: types.Succeeded}); err != nil {
+			t.Fatalf("first Complete: %v", err)
+		}
+		if err := j.Complete(ctx, k, types.ToolResult{ID: "r2", Outcome: types.Failed}); !errors.Is(err, stores.ErrJournalCompleteMissed) {
+			t.Fatalf("second Complete error = %v, want ErrJournalCompleteMissed", err)
+		}
+		e, created, err := j.Reserve(ctx, k, "create_booking", "fp", nil)
+		if err != nil || created {
+			t.Fatalf("Reserve after refused completion: created=%v err=%v", created, err)
+		}
+		if e.Result.ID != "r1" {
+			t.Fatalf("stored result = %q, want the first completion r1", e.Result.ID)
+		}
+	})
+
+	t.Run("stores.unknown-outcome-settles", func(t *testing.T) {
+		ctx := context.Background()
+		j := newJournal(t, time.Hour)
+		k := types.CallKey{SessionID: "s1", CallID: "c2"}
+
+		if _, _, err := j.Reserve(ctx, k, "create_booking", "fp", nil); err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		if err := j.Complete(ctx, k, types.ToolResult{ID: "r-unknown", Outcome: types.Unknown}); err != nil {
+			t.Fatalf("provisional Complete: %v", err)
+		}
+		if u, ok := j.(JournalUnknownStore); ok {
+			entries, err := u.Unknown(ctx, "s1")
+			if err != nil {
+				t.Fatalf("Unknown: %v", err)
+			}
+			if len(entries) != 1 || entries[0].Key != k.CallID || entries[0].Result.Outcome != types.Unknown {
+				t.Fatalf("Unknown returned %+v, want the provisional entry %q", entries, k.CallID)
+			}
+		}
+		if err := j.Complete(ctx, k, types.ToolResult{ID: "r-settled", Outcome: types.Succeeded}); err != nil {
+			t.Fatalf("settling Complete after Unknown: %v", err)
+		}
+		if err := j.Complete(ctx, k, types.ToolResult{ID: "r-late", Outcome: types.Succeeded}); !errors.Is(err, stores.ErrJournalCompleteMissed) {
+			t.Fatalf("Complete after settlement error = %v, want ErrJournalCompleteMissed", err)
+		}
+		if u, ok := j.(JournalUnknownStore); ok {
+			entries, err := u.Unknown(ctx, "s1")
+			if err != nil {
+				t.Fatalf("Unknown after settlement: %v", err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("Unknown returned %+v after settlement, want none", entries)
+			}
+		}
+		e, created, err := j.Reserve(ctx, k, "create_booking", "fp", nil)
+		if err != nil || created {
+			t.Fatalf("Reserve after settlement: created=%v err=%v", created, err)
+		}
+		if e.Result.ID != "r-settled" || e.Result.Outcome != types.Succeeded {
+			t.Fatalf("settled result = %+v, want r-settled succeeded", e.Result)
 		}
 	})
 

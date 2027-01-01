@@ -205,11 +205,11 @@ func TestChainLimits(t *testing.T) {
 		if got := leaf.Cost(); got != 3.5 {
 			t.Fatalf("leaf cost = %v, want its recorded spend plus the new charge 3.5", got)
 		}
-		if got := mid.SubtreeCost(); got != 10.5 {
-			t.Fatalf("mid subtree cost = %v, want the plain lineage sum 10.5 with every seed kept", got)
+		if got := mid.SubtreeCost(); got != 7.5 {
+			t.Fatalf("mid subtree cost = %v, want its seed plus new descendant spend 7.5, not the doubled seed", got)
 		}
-		if got := root.SubtreeCost(); got != 19.5 {
-			t.Fatalf("root subtree cost = %v, want the plain lineage sum 19.5", got)
+		if got := root.SubtreeCost(); got != 10.5 {
+			t.Fatalf("root subtree cost = %v, want the shared total 10.5 without the doubled seed", got)
 		}
 		for name, st := range map[string]*LimitsState{"leaf": leaf, "mid": mid, "grand": grand} {
 			if got, want := st.Snapshot().TreeTokens, st.TreeTokens(); got != want || want != 1050 {

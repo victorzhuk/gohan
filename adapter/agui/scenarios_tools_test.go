@@ -87,7 +87,7 @@ func TestScenariosTools(t *testing.T) {
 			Tools:    decl,
 			Resume: &ResumeInput{
 				InterruptID: token,
-				Status:      "resolved",
+				Action:      "deliver",
 				Payload:     json.RawMessage(`"42"`),
 			},
 		})
@@ -162,7 +162,7 @@ func TestScenariosTools(t *testing.T) {
 		resume := f.post(t, RunAgentInput{
 			ThreadID: "s1",
 			RunID:    "r2",
-			Resume:   &ResumeInput{InterruptID: token, Status: "resolved"},
+			Resume:   &ResumeInput{InterruptID: token, Action: "approve"},
 		})
 		requireFinished(t, resume)
 
@@ -210,7 +210,7 @@ func TestScenariosTools(t *testing.T) {
 		resume := f.post(t, RunAgentInput{
 			ThreadID: "s1",
 			RunID:    "r2",
-			Resume:   &ResumeInput{InterruptID: token, Status: "resolved"},
+			Resume:   &ResumeInput{InterruptID: token, Action: "approve"},
 		})
 		requireFinished(t, resume)
 		awaitRunEvents(t, rctx, f.events, rcp.RunID)
@@ -221,7 +221,7 @@ func TestScenariosTools(t *testing.T) {
 			RunID:    "r3",
 			Resume: &ResumeInput{
 				InterruptID: token,
-				Status:      "resolved",
+				Action:      "deliver",
 				Payload:     json.RawMessage(`"again"`),
 			},
 		})

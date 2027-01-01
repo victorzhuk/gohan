@@ -3,6 +3,7 @@ package structured
 import (
 	"encoding/base64"
 	"fmt"
+	"math/big"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -191,48 +192,62 @@ func checkFieldBounds(v reflect.Value, f reflect.StructField, path string) error
 // for numbers, the length for strings and []byte, the element or entry
 // count for collections — with the inclusive limit.
 func checkBound(v reflect.Value, path, tag, raw string, below bool) error {
-	b, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64 {
+		b, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return fmt.Errorf("field %s: malformed %s tag %q", path, tag, raw)
+		}
+		n := v.Float()
+		if below && n < b {
+			return fmt.Errorf("field %s: value %v below minimum %v", path, n, b)
+		}
+		if !below && n > b {
+			return fmt.Errorf("field %s: value %v above maximum %v", path, n, b)
+		}
+		return nil
+	}
+	b, ok := new(big.Rat).SetString(raw)
+	if !ok {
 		return fmt.Errorf("field %s: malformed %s tag %q", path, tag, raw)
 	}
 	n, ok := boundQuantity(v)
 	if !ok {
 		return fmt.Errorf("field %s: %s tag on non-numeric field", path, tag)
 	}
-	if below && n < b {
-		return fmt.Errorf("field %s: value %v below minimum %v", path, n, b)
+	cmp := n.Cmp(b)
+	if below && cmp < 0 {
+		return fmt.Errorf("field %s: value %s below minimum %s", path, n.RatString(), raw)
 	}
-	if !below && n > b {
-		return fmt.Errorf("field %s: value %v above maximum %v", path, n, b)
+	if !below && cmp > 0 {
+		return fmt.Errorf("field %s: value %s above maximum %s", path, n.RatString(), raw)
 	}
 	return nil
 }
 
-// boundQuantity measures the quantity the min and max tags bound: the value
-// itself for numbers, code points for strings, base64 length for []byte
-// (the wire form encoding/json decodes), element count for slices and
-// arrays, entry count for maps.
-func boundQuantity(v reflect.Value) (float64, bool) {
+// boundQuantity measures the quantity the min and max tags bound as an exact
+// rational: integer values never round through float64. The value itself for
+// integers, code points for strings, base64 length for []byte (the wire form
+// encoding/json decodes), element count for slices and arrays, entry count for
+// maps.
+func boundQuantity(v reflect.Value) (*big.Rat, bool) {
 	switch v.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return float64(v.Int()), true
+		return new(big.Rat).SetInt64(v.Int()), true
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return float64(v.Uint()), true
-	case reflect.Float32, reflect.Float64:
-		return v.Float(), true
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(v.Uint())), true
 	case reflect.String:
-		return float64(utf8.RuneCountInString(v.String())), true
+		return new(big.Rat).SetInt64(int64(utf8.RuneCountInString(v.String()))), true
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
-			return float64(base64.StdEncoding.EncodedLen(v.Len())), true
+			return new(big.Rat).SetInt64(int64(base64.StdEncoding.EncodedLen(v.Len()))), true
 		}
-		return float64(v.Len()), true
+		return new(big.Rat).SetInt64(int64(v.Len())), true
 	case reflect.Array:
-		return float64(v.Len()), true
+		return new(big.Rat).SetInt64(int64(v.Len())), true
 	case reflect.Map:
-		return float64(v.Len()), true
+		return new(big.Rat).SetInt64(int64(v.Len())), true
 	}
-	return 0, false
+	return nil, false
 }
 
 func checkEnum(v reflect.Value, path, tag string) error {

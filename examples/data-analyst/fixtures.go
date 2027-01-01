@@ -427,7 +427,7 @@ func newRedactingOutputs(inner stores.OutputStore) *redactingOutputs {
 }
 
 func (s *redactingOutputs) Put(ctx context.Context, ri types.RunInfo, content []types.Block) (string, error) {
-	masked, _, err := s.red.Redact(types.WithRunInfo(ctx, ri), content, types.RedactionPolicy{Mode: types.HMACToken})
+	masked, _, err := s.red.Redact(ctx, content, types.RedactionPolicy{Mode: types.HMACToken})
 	if err != nil {
 		return "", fmt.Errorf("redact output: %w", err)
 	}

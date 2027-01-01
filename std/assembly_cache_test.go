@@ -3,12 +3,14 @@ package std
 import (
 	"context"
 	jsonv2 "encoding/json/v2"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/victorzhuk/gohan/core/chains"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std/cache"
+	"github.com/victorzhuk/gohan/std/tokens"
 )
 
 type countingSink struct {
@@ -205,6 +207,47 @@ func TestPrefixCache(t *testing.T) {
 		o, ok = chains.OutcomeOf(hit)
 		if !ok || !o.Hit || o.Tokens <= 0 {
 			t.Fatalf("hit outcome = %+v ok=%v, want a hit mark with tokens", o, ok)
+		}
+	})
+
+	t.Run("cache.prefix-suffix-excluded", func(t *testing.T) {
+		store := cache.NewStore()
+		p := NewStablePrefix(WithCacheStore(store, cache.ScopeShared))
+		providers := map[types.ContextSlot][]types.ContextProvider{
+			types.SlotTurn: {fixedProvider{slot: types.SlotTurn, blocks: []types.Block{types.Text{Text: strings.Repeat("turn ", 64)}}}},
+		}
+		in := cacheInput("prompt A", providers)
+		in.History = []types.Message{{Role: types.RoleAssistant, Blocks: []types.Block{types.Text{Text: strings.Repeat("history ", 64)}}}}
+		in.Input = []types.Message{{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: strings.Repeat("input ", 64)}}}}
+		ctx := types.WithRunInfo(cacheCtx(t, nil), in.Run)
+
+		miss, err := p.Assemble(ctx, in)
+		if err != nil {
+			t.Fatalf("assemble: %v", err)
+		}
+		o, ok := chains.OutcomeOf(miss)
+		if !ok || o.Hit {
+			t.Fatalf("miss outcome = %+v ok=%v, want a write mark", o, ok)
+		}
+		want := tokens.Heuristic.Estimate(types.ModelRequest{System: miss.System, Tools: miss.Tools}, in.Profile.Caps)
+		if o.Tokens != want {
+			t.Fatalf("cached-prefix tokens = %d, want %d excluding history, turn and input", o.Tokens, want)
+		}
+		if full := tokens.Heuristic.Estimate(miss, in.Profile.Caps); full <= want {
+			t.Fatalf("full estimate = %d, want greater than cached prefix %d", full, want)
+		}
+
+		p.CommitPrefixCache(ctx)
+		hit, err := p.Assemble(ctx, in)
+		if err != nil {
+			t.Fatalf("hit assemble: %v", err)
+		}
+		oh, ok := chains.OutcomeOf(hit)
+		if !ok || !oh.Hit {
+			t.Fatalf("hit outcome = %+v ok=%v, want a hit mark", oh, ok)
+		}
+		if oh.Tokens != want {
+			t.Fatalf("hit cached-prefix tokens = %d, want %d", oh.Tokens, want)
 		}
 	})
 

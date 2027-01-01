@@ -121,20 +121,40 @@ func sameDescriptor(a, b types.Instrument) bool {
 	return true
 }
 
-// claimName admits one distinct instrument name under the limit. An already
-// seen name always passes.
-func claimName(seen *sync.Map, count *atomic.Int64, limit int, name string) bool {
+// claimNameReserved admits one distinct instrument name under the limit
+// and reports whether this call added the reservation, so a failed
+// instrument construction can release exactly its own slot. The count slot
+// is reserved with CAS before the name is published, so concurrent claims
+// never exceed the limit.
+func claimNameReserved(seen *sync.Map, count *atomic.Int64, limit int, name string) (claimed, reserved bool) {
 	if _, ok := seen.Load(name); ok {
-		return true
+		return true, false
 	}
-	if int(count.Load()) >= limit {
-		return false
+	for {
+		n := count.Load()
+		if int(n) >= limit {
+			if _, ok := seen.Load(name); ok {
+				return true, false
+			}
+			return false, false
+		}
+		if count.CompareAndSwap(n, n+1) {
+			break
+		}
 	}
 	if _, loaded := seen.LoadOrStore(name, true); loaded {
-		return true
+		count.Add(-1)
+		return true, false
 	}
-	count.Add(1)
-	return true
+	return true, true
+}
+
+// releaseName rolls back a reservation whose instrument construction
+// failed.
+func releaseName(seen *sync.Map, count *atomic.Int64, name string) {
+	if _, loaded := seen.LoadAndDelete(name); loaded {
+		count.Add(-1)
+	}
 }
 
 // cycleDiagnostics closes the bounded-diagnostics cycle at the owning
@@ -304,7 +324,7 @@ func (p *ExportPipeline) counter(name string) (metric.Int64Counter, bool) {
 	if c, ok := p.counters.Load(name); ok {
 		return c.(metric.Int64Counter), true
 	}
-	unit, desc, _, ok := p.claim(name)
+	unit, desc, _, reserved, ok := p.claim(name)
 	if !ok {
 		return nil, false
 	}
@@ -317,6 +337,9 @@ func (p *ExportPipeline) counter(name string) (metric.Int64Counter, bool) {
 	}
 	c, err := p.meter.Int64Counter(name, opts...)
 	if err != nil {
+		if reserved {
+			releaseName(&p.claimed, &p.instCount, name)
+		}
 		p.reportRejected(name, err)
 		return nil, false
 	}
@@ -328,7 +351,7 @@ func (p *ExportPipeline) histogram(name string) (metric.Float64Histogram, bool) 
 	if h, ok := p.hists.Load(name); ok {
 		return h.(metric.Float64Histogram), true
 	}
-	unit, desc, boundaries, ok := p.claim(name)
+	unit, desc, boundaries, reserved, ok := p.claim(name)
 	if !ok {
 		return nil, false
 	}
@@ -344,6 +367,9 @@ func (p *ExportPipeline) histogram(name string) (metric.Float64Histogram, bool) 
 	}
 	h, err := p.meter.Float64Histogram(name, opts...)
 	if err != nil {
+		if reserved {
+			releaseName(&p.claimed, &p.instCount, name)
+		}
 		p.reportRejected(name, err)
 		return nil, false
 	}
@@ -355,7 +381,7 @@ func (p *ExportPipeline) gauge(name string) (metric.Float64Gauge, bool) {
 	if g, ok := p.gauges.Load(name); ok {
 		return g.(metric.Float64Gauge), true
 	}
-	unit, desc, _, ok := p.claim(name)
+	unit, desc, _, reserved, ok := p.claim(name)
 	if !ok {
 		return nil, false
 	}
@@ -368,6 +394,9 @@ func (p *ExportPipeline) gauge(name string) (metric.Float64Gauge, bool) {
 	}
 	g, err := p.meter.Float64Gauge(name, opts...)
 	if err != nil {
+		if reserved {
+			releaseName(&p.claimed, &p.instCount, name)
+		}
 		p.reportRejected(name, err)
 		return nil, false
 	}
@@ -377,19 +406,20 @@ func (p *ExportPipeline) gauge(name string) (metric.Float64Gauge, bool) {
 
 // claim admits one distinct instrument name under the limit and returns the
 // declared unit, description and histogram boundaries for the instrument.
-func (p *ExportPipeline) claim(name string) (unit, desc string, boundaries []float64, ok bool) {
+func (p *ExportPipeline) claim(name string) (unit, desc string, boundaries []float64, reserved, ok bool) {
 	if p.meter == nil {
-		return "", "", nil, false
+		return "", "", nil, false, false
 	}
-	if !claimName(&p.claimed, &p.instCount, instrumentLimit(p.cfg.bounds), name) {
+	claimed, reserved := claimNameReserved(&p.claimed, &p.instCount, instrumentLimit(p.cfg.bounds), name)
+	if !claimed {
 		p.reportRejected(name, types.ErrInstrumentLimit)
-		return "", "", nil, false
+		return "", "", nil, false, false
 	}
 	inst, declared := p.cfg.instruments[name]
 	if !declared {
-		return "", "", nil, true
+		return "", "", nil, reserved, true
 	}
-	return inst.Unit, inst.Description, inst.Boundaries, true
+	return inst.Unit, inst.Description, inst.Boundaries, reserved, true
 }
 
 func (p *ExportPipeline) report(ctx context.Context, d types.ExportDiagnostic) {

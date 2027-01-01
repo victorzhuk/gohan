@@ -4,6 +4,8 @@ info:
   version: 0.3.0
 servers:
   - url: /
+security:
+  - principal: []
 paths:
   /sessions/{id}/runs:
     post:
@@ -80,6 +82,12 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '410':
           description: Checkpoint or session no longer exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
           content:
             application/problem+json:
               schema:
@@ -989,6 +997,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: Authentication is temporarily unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /readyz:
     get:
       operationId: readyz
@@ -1001,11 +1015,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthReport'
         '503':
-          description: Service is not ready.
+          description: Service is not ready, or authentication is temporarily unavailable.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthReport'
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Unauthorized.
           content:
@@ -1013,6 +1030,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 components:
+  securitySchemes:
+    principal:
+      type: http
+      scheme: bearer
+      x-ogen-custom-security: true
+      description: Host-reconciled principal; the Authenticator runs before routing on every request.
   schemas:
     Problem:
       type: object
@@ -1218,6 +1241,8 @@ components:
           type: integer
         outputs:
           type: integer
+        grants:
+          type: integer
         held:
           type: array
           items:
@@ -1230,7 +1255,7 @@ components:
           type: array
           items:
             type: string
-      required: [sessions, entries, outputs, held, blob_refs, memory]
+      required: [sessions, entries, outputs, grants, held, blob_refs, memory]
     MemoryEntry:
       type: object
       properties:

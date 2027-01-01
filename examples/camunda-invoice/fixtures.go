@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"errors"
 	"fmt"
 	"iter"
 	"sync"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/permission"
 	"github.com/victorzhuk/gohan/core/types"
+	stdflags "github.com/victorzhuk/gohan/std/flags"
 )
 
 const (
@@ -32,41 +32,62 @@ const (
 	sendScope = "invoice.send"
 )
 
-// controlPlane stands in for the live flags provider.
-type controlPlane struct {
+// toggleFlags models the live state around the std flags provider: a
+// kill switch flip and an outage that falls back to the default.
+type toggleFlags struct {
+	base      *stdflags.Provider
 	mu        sync.Mutex
-	reachable bool
 	kill      bool
-	seen      time.Time
+	reachable bool
 }
 
-func newControlPlane(now time.Time) *controlPlane {
-	return &controlPlane{reachable: true, seen: now}
+func newToggleFlags(base *stdflags.Provider) *toggleFlags {
+	return &toggleFlags{base: base, reachable: true}
 }
 
-// KillOn reports the live kill flag and when control state was last seen.
-// An outage returns the error the flow's decider reads as stale control.
-func (c *controlPlane) KillOn() (bool, time.Time, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.reachable {
-		return false, c.seen, errors.New("flags provider unreachable")
+func (f *toggleFlags) SetKill(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kill = v
+}
+
+func (f *toggleFlags) SetReachable(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reachable = v
+}
+
+func (f *toggleFlags) Bool(ctx context.Context, key string, def bool, fc types.FlagContext) (bool, types.Freshness, error) {
+	f.mu.Lock()
+	kill, reachable := f.kill, f.reachable
+	f.mu.Unlock()
+	if !reachable {
+		return def, types.Freshness{FromDefault: true}, nil
 	}
-	return c.kill, c.seen, nil
+	if key == "invoice.kill" && kill {
+		return true, types.Freshness{EvaluatedAt: time.Now().UTC()}, nil
+	}
+	return f.base.Bool(ctx, key, def, fc)
 }
 
-// SetKill flips the live kill flag.
-func (c *controlPlane) SetKill(v bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.kill = v
+func (f *toggleFlags) String(ctx context.Context, key string, def string, fc types.FlagContext) (string, types.Freshness, error) {
+	f.mu.Lock()
+	reachable := f.reachable
+	f.mu.Unlock()
+	if !reachable {
+		return def, types.Freshness{FromDefault: true}, nil
+	}
+	return f.base.String(ctx, key, def, fc)
 }
 
-// SetReachable flips the provider outage.
-func (c *controlPlane) SetReachable(v bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reachable = v
+func (f *toggleFlags) Int(ctx context.Context, key string, def int64, fc types.FlagContext) (int64, types.Freshness, error) {
+	f.mu.Lock()
+	reachable := f.reachable
+	f.mu.Unlock()
+	if !reachable {
+		return def, types.Freshness{FromDefault: true}, nil
+	}
+	return f.base.Int(ctx, key, def, fc)
 }
 
 // invoiceJob is one external work item, composed offline: no workflow
@@ -105,20 +126,6 @@ type outcome struct {
 	executed  bool
 }
 
-// executed records the tools the batch actually ran, in order. Live
-// workers deliver from several goroutines, so appends take the lock; the
-// offline scenarios read and reset it serially between drives.
-var (
-	executedMu sync.Mutex
-	executed   []string
-)
-
-func recordExecution(tool string) {
-	executedMu.Lock()
-	defer executedMu.Unlock()
-	executed = append(executed, tool)
-}
-
 // invoiceTool is the side-effecting fixture the scripted batch draws on.
 // It records every execution so the tests can count real side effects.
 type invoiceTool struct {
@@ -152,7 +159,6 @@ func (t *invoiceTool) Call(ctx context.Context, args jsontext.Value) (types.Tool
 	t.mu.Lock()
 	t.calls = append(t.calls, in.Invoice)
 	t.mu.Unlock()
-	recordExecution(t.Spec().Name)
 	return types.ToolResult{
 		Content: []types.Block{types.Text{Text: "invoice sent"}},
 		Outcome: types.Succeeded,

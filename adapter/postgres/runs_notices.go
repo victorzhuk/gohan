@@ -52,10 +52,13 @@ func noticeFor(state stores.RunState, stop types.StopReason, suspend types.Suspe
 		}
 		return types.NoticeSuspended, string(types.StopSuspended)
 	default:
-		if stop == types.StopCancelled {
-			return types.NoticeCancelled, string(types.StopCancelled)
+		if stop == "" {
+			stop = types.StopCompleted
 		}
-		return types.NoticeFinished, string(types.StopCompleted)
+		if stop == types.StopCancelled {
+			return types.NoticeCancelled, string(stop)
+		}
+		return types.NoticeFinished, string(stop)
 	}
 }
 

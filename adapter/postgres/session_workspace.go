@@ -40,7 +40,7 @@ const workspaceColumns = `ref, generation, owner`
 // whether one is stored. The read is authorized with the session-read
 // scope, matching the memory store.
 func (s *SessionLog) WorkspaceMeta(ctx context.Context, sessionID string) (stores.WorkspaceMeta, bool, error) {
-	if _, _, _, err := s.getSession(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead); err != nil {
+	if _, _, _, err := s.readSessionMeta(ctx, poolConn{s.db.pool}, sessionID, scopeSessionRead, false); err != nil {
 		return stores.WorkspaceMeta{}, false, err
 	}
 	r, err := scanWorkspaceMeta(s.db.pool.QueryRow(ctx,
@@ -180,3 +180,205 @@ func (s *SessionLog) ImportWorkspaceMeta(ctx context.Context, sessionID string, 
 	}
 	return types.WorkspaceSnapshot{Ref: legacy.Ref, Generation: 1}, nil
 }
+
+func (s *SessionLog) cleanupReady() error {
+	if s.db.schemaVersion < runtimeSchemaVersion {
+		return fmt.Errorf("workspace cleanup: migration %d required: %w", runtimeSchemaVersion, types.ErrSchemaTooOld)
+	}
+	return nil
+}
+
+const cleanupColumns = `session_id, run_id, lease_generation, resource_ref, claimed`
+
+func scanCleanupRow(row pgx.Row) (stores.WorkspaceCleanupRecord, bool, error) {
+	var rec stores.WorkspaceCleanupRecord
+	var runID string
+	var leaseGeneration uint64
+	var claimed bool
+	err := row.Scan(&rec.SessionID, &runID, &leaseGeneration, &rec.ResourceRef, &claimed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return stores.WorkspaceCleanupRecord{}, false, nil
+	}
+	if err != nil {
+		return stores.WorkspaceCleanupRecord{}, false, err
+	}
+	rec.Owner = types.WorkspaceOwner{RunID: runID, LeaseGeneration: leaseGeneration}
+	return rec, true, nil
+}
+
+// RecordWorkspaceCleanup persists the ownership record for one acquired live
+// resource after authorization and owner validation, keyed by the full logical
+// record identity so a successor never overwrites a predecessor.
+func (s *SessionLog) RecordWorkspaceCleanup(ctx context.Context, sessionID string, owner types.WorkspaceOwner, ref types.WorkspaceRef) error {
+	if err := s.cleanupReady(); err != nil {
+		return err
+	}
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("cleanup session %s: %w", sessionID, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	q := txConn{tx}
+	if err := lockSession(ctx, q, sessionID); err != nil {
+		return err
+	}
+	if _, _, _, err := s.getSession(ctx, q, sessionID, scopeSessionWrite); err != nil {
+		return err
+	}
+	if err := workspaceOwnerTx(ctx, s.db, q, sessionID, owner); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx,
+		`INSERT INTO session_workspace_cleanup (session_id, run_id, lease_generation, resource_ref)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (session_id, run_id, lease_generation, resource_ref) DO NOTHING`,
+		sessionID, owner.RunID, owner.LeaseGeneration, ref); err != nil {
+		return fmt.Errorf("cleanup session %s: %w", sessionID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("cleanup session %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// ValidateWorkspaceAcquire refuses while any cleanup claim blocks the
+// session's acquisition and otherwise validates the owner proof atomically.
+func (s *SessionLog) ValidateWorkspaceAcquire(ctx context.Context, sessionID string, owner types.WorkspaceOwner) error {
+	if err := s.cleanupReady(); err != nil {
+		return err
+	}
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire session %s: %w", sessionID, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	q := txConn{tx}
+	if err := lockSession(ctx, q, sessionID); err != nil {
+		return err
+	}
+	var claimed bool
+	if err := q.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM session_workspace_cleanup WHERE session_id = $1 AND claimed)`,
+		sessionID).Scan(&claimed); err != nil {
+		return fmt.Errorf("acquire session %s: %w", sessionID, err)
+	}
+	if claimed {
+		return fmt.Errorf("acquire session %s: a cleanup claim excludes acquisition: %w", sessionID, types.ErrRunNotActive)
+	}
+	if err := workspaceOwnerTx(ctx, s.db, q, sessionID, owner); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("acquire session %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// CleanupCandidates reads at most limit durable cleanup records in stable
+// session-then-record order.
+func (s *SessionLog) CleanupCandidates(ctx context.Context, limit int) ([]stores.WorkspaceCleanupRecord, error) {
+	if err := s.cleanupReady(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("cleanup candidates: limit %d: %w", limit, types.ErrInputInvalid)
+	}
+	rows, err := s.db.pool.Query(ctx,
+		`SELECT `+cleanupColumns+` FROM session_workspace_cleanup
+		 ORDER BY session_id, run_id, lease_generation, resource_ref LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("cleanup candidates: %w", err)
+	}
+	defer rows.Close()
+	var out []stores.WorkspaceCleanupRecord
+	for rows.Next() {
+		rec, ok, err := scanCleanupRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("cleanup candidates: %w", err)
+		}
+		if ok {
+			out = append(out, rec)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cleanup candidates: %w", err)
+	}
+	return out, nil
+}
+
+// ClaimWorkspaceCleanup claims the exact record unless a live session lease or
+// an existing claim refuses it; the session advisory lock serializes it with
+// acquisition and run admission.
+func (s *SessionLog) ClaimWorkspaceCleanup(ctx context.Context, rec stores.WorkspaceCleanupRecord) (bool, error) {
+	if err := s.cleanupReady(); err != nil {
+		return false, err
+	}
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("cleanup claim session %s: %w", rec.SessionID, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	q := txConn{tx}
+	if err := lockSession(ctx, q, rec.SessionID); err != nil {
+		return false, err
+	}
+	_, found, err := scanCleanupRow(q.QueryRow(ctx,
+		`SELECT `+cleanupColumns+` FROM session_workspace_cleanup
+		 WHERE session_id = $1 AND run_id = $2 AND lease_generation = $3 AND resource_ref = $4 AND NOT claimed
+		 FOR UPDATE`,
+		rec.SessionID, rec.Owner.RunID, rec.Owner.LeaseGeneration, rec.ResourceRef))
+	if err != nil {
+		return false, fmt.Errorf("cleanup claim session %s: %w", rec.SessionID, err)
+	}
+	if !found {
+		return false, nil
+	}
+	held, err := s.leaseHeld(ctx, rec.SessionID)
+	if err != nil {
+		return false, fmt.Errorf("cleanup claim session %s: %w", rec.SessionID, err)
+	}
+	if held {
+		return false, nil
+	}
+	if _, err := q.Exec(ctx,
+		`UPDATE session_workspace_cleanup SET claimed = true
+		 WHERE session_id = $1 AND run_id = $2 AND lease_generation = $3 AND resource_ref = $4`,
+		rec.SessionID, rec.Owner.RunID, rec.Owner.LeaseGeneration, rec.ResourceRef); err != nil {
+		return false, fmt.Errorf("cleanup claim session %s: %w", rec.SessionID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("cleanup claim session %s: %w", rec.SessionID, err)
+	}
+	return true, nil
+}
+
+// CompleteWorkspaceCleanup removes the exact record after a successful close;
+// the durable snapshot metadata is retained.
+func (s *SessionLog) CompleteWorkspaceCleanup(ctx context.Context, rec stores.WorkspaceCleanupRecord) error {
+	if err := s.cleanupReady(); err != nil {
+		return err
+	}
+	if _, err := s.db.pool.Exec(ctx,
+		`DELETE FROM session_workspace_cleanup
+		 WHERE session_id = $1 AND run_id = $2 AND lease_generation = $3 AND resource_ref = $4`,
+		rec.SessionID, rec.Owner.RunID, rec.Owner.LeaseGeneration, rec.ResourceRef); err != nil {
+		return fmt.Errorf("complete cleanup session %s: %w", rec.SessionID, err)
+	}
+	return nil
+}
+
+// AbortWorkspaceCleanup releases the claim and keeps the record retryable.
+func (s *SessionLog) AbortWorkspaceCleanup(ctx context.Context, rec stores.WorkspaceCleanupRecord) error {
+	if err := s.cleanupReady(); err != nil {
+		return err
+	}
+	if _, err := s.db.pool.Exec(ctx,
+		`UPDATE session_workspace_cleanup SET claimed = false
+		 WHERE session_id = $1 AND run_id = $2 AND lease_generation = $3 AND resource_ref = $4`,
+		rec.SessionID, rec.Owner.RunID, rec.Owner.LeaseGeneration, rec.ResourceRef); err != nil {
+		return fmt.Errorf("abort cleanup session %s: %w", rec.SessionID, err)
+	}
+	return nil
+}
+
+var _ stores.SessionWorkspaceCleanup = (*SessionLog)(nil)

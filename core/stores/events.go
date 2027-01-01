@@ -266,6 +266,9 @@ func eventCompactionFingerprint(e Event) (string, error) {
 // it cannot see. Breaking early stops the scan.
 func (s *MemoryEventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
+		if afterSeq < 0 {
+			afterSeq = 0
+		}
 		s.mu.Lock()
 		var first int64
 		ring := s.rings[runID]
@@ -286,11 +289,22 @@ func (s *MemoryEventLog) Read(ctx context.Context, runID string, afterSeq int64)
 			return
 		}
 		out := make([]eventSlot, 0, count)
+		expected := afterSeq + 1
 		for i := range count {
 			slot := ring.slots[(ring.head+i)%s.capacity]
-			if slot.event.Meta.Seq > afterSeq {
-				out = append(out, slot)
+			seq := slot.event.Meta.Seq
+			if seq <= afterSeq {
+				continue
 			}
+			if seq != expected {
+				err := fmt.Errorf("gohan: retained sequence %d follows %d: %w", seq, expected-1, ErrStaleCursor)
+				s.mu.Unlock()
+				var zero Event
+				yield(zero, err)
+				return
+			}
+			out = append(out, slot)
+			expected++
 		}
 		s.mu.Unlock()
 

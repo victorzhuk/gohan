@@ -10,6 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"time"
 
@@ -18,30 +21,33 @@ import (
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std"
+	stdflags "github.com/victorzhuk/gohan/std/flags"
 )
 
 // flow drives one job from fetch to verdict. The test fields shape the
 // world the resume path wakes up into.
 type flow struct {
 	runs        *stores.MemoryRuns
-	checkpoints *controlWaitCheckpoints
-	control     *controlPlane
+	checkpoints *revokingCheckpoints
+	flags       *toggleFlags
+	control     *stdflags.Control
 	clock       *fakeClock
 	origin      types.Principal
 	tool        *invoiceTool
 	sessions    *stores.MemorySessionLog
 	model       *scriptedModel
+	stack       *gohan.Stack
 
 	killOnResume   bool
 	outageOnResume bool
-	resumeScopes   []string
+	revokeOnResume bool
 	audit          []string
 
-	approved    bool
-	suspendedAt time.Time
-	token       gohan.ResumeToken
-	denial      string
-	conv        gohan.Conversation
+	approved      bool
+	suspendedAt   time.Time
+	suspendReason types.SuspendReason
+	token         gohan.ResumeToken
+	conv          gohan.Conversation
 }
 
 // deciderFunc adapts the flow's policy function to the decider seam.
@@ -58,6 +64,15 @@ func (c *fakeClock) Now() time.Time          { return c.t }
 func (c *fakeClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
 
 func newFlow(clock *fakeClock) *flow {
+	flags := newToggleFlags(stdflags.NewProvider(map[string]any{"invoice.kill": false}))
+	control := &stdflags.Control{
+		Flags:          flags,
+		FC:             types.FlagContext{Tenant: "acme", Flow: "camunda-invoice"},
+		Keys:           []string{"invoice.kill"},
+		FreshnessLimit: FreshnessLimit,
+		MaxControlWait: MaxControlWait,
+		Now:            clock.Now,
+	}
 	f := &flow{
 		runs: stores.NewMemoryRuns(
 			stores.WithMemoryRunClock(clock.Now),
@@ -66,18 +81,53 @@ func newFlow(clock *fakeClock) *flow {
 				return types.RunInfo{Principal: p}, ok
 			}),
 		),
-		control:  newControlPlane(clock.Now()),
+		flags:    flags,
+		control:  control,
 		clock:    clock,
 		origin:   approverPrincipal("clerk", sendScope, approvalScope),
 		tool:     &invoiceTool{},
 		sessions: stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
 		model:    &scriptedModel{},
-		checkpoints: &controlWaitCheckpoints{
-			MemoryCheckpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(clock.Now), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom)),
-			now:               clock.Now,
+		checkpoints: &revokingCheckpoints{
+			controlWaitCheckpoints: &controlWaitCheckpoints{
+				MemoryCheckpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointClock(clock.Now), stores.WithMemoryCheckpointRunInfo(types.RunInfoFrom)),
+				now:               clock.Now,
+			},
 		},
 	}
 	return f
+}
+
+// revokingCheckpoints strips the send scope from the resumed originator
+// when the test models an authority revoked while the run was suspended.
+type revokingCheckpoints struct {
+	*controlWaitCheckpoints
+	revoke bool
+}
+
+func stripSendScope(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if s != sendScope {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (s *revokingCheckpoints) Peek(ctx context.Context, t types.ResumeToken) (stores.Checkpoint, error) {
+	cp, err := s.controlWaitCheckpoints.Peek(ctx, t)
+	if err == nil && s.revoke {
+		cp.Originator.Scopes = stripSendScope(cp.Originator.Scopes)
+	}
+	return cp, err
+}
+
+func (s *revokingCheckpoints) ConsumeIf(ctx context.Context, t types.ResumeToken, expected stores.Checkpoint, in stores.ResumeInput) (stores.Checkpoint, error) {
+	if s.revoke {
+		expected.Originator.Scopes = []string{sendScope, approvalScope}
+	}
+	return s.controlWaitCheckpoints.ConsumeIf(ctx, t, expected, in)
 }
 
 // controlWaitCheckpoints keeps a suspension token alive past the flow's
@@ -111,6 +161,8 @@ func (f *flow) conversationFor() (gohan.Conversation, error) {
 			Checkpoints: f.checkpoints,
 		}),
 		gohan.WithModels(f.model),
+		gohan.WithFlags(f.flags),
+		gohan.WithControlWait(MaxControlWait),
 		gohan.WithLimitBaseline(types.BatchLimits),
 		gohan.WithNativeAgent(gohan.NativeSpec{
 			Request: gohan.FlowRequest{Name: "camunda-invoice"},
@@ -120,12 +172,14 @@ func (f *flow) conversationFor() (gohan.Conversation, error) {
 				msgs := append([]types.Message{}, in.History...)
 				return types.ModelRequest{Messages: append(msgs, in.Input...)}, nil
 			},
-			Decider: deciderFunc(f.decide),
+			Decider:     deciderFunc(f.decide),
+			LiveControl: f.liveCheck,
 		}),
 	)...)
 	if err != nil {
 		return nil, err
 	}
+	f.stack = stack
 	conv, err := gohan.NewNativeConversation(stack, "camunda-invoice",
 		gohan.WithConversationRuns(f.runs),
 		gohan.WithConversationEventLog(stores.NewMemoryEventLog(stores.WithMemoryEventLogClock(f.clock.Now))),
@@ -138,55 +192,22 @@ func (f *flow) conversationFor() (gohan.Conversation, error) {
 	return conv, nil
 }
 
-// decide is the flow's tool policy and the user task in one: before the
-// approval arrives every side effect asks (the run suspends for the
-// human); after it, the live re-checks run in order — control wait, the
-// flags provider outage, the originator's current scopes, then the live
-// kill flag. A live denial wins even after an approval arrived.
-func (f *flow) decide(_ context.Context, inv *permission.ToolInvocation) (types.Decision[permission.Verdict], error) {
+// decide is the flow's tool policy: before the approval arrives every
+// side effect asks, and the live flags control plus the gate scope check
+// own the post-approval verdicts.
+func (f *flow) decide(_ context.Context, _ *permission.ToolInvocation) (types.Decision[permission.Verdict], error) {
 	if !f.approved {
 		return types.Decision[permission.Verdict]{}, nil
-	}
-	if f.clock.Now().Sub(f.suspendedAt) > MaxControlWait {
-		f.denial = "control state unresolved past MaxControlWait"
-		return types.Decision[permission.Verdict]{Value: permission.DenyVerdict, Confidence: 1}, nil
-	}
-	if _, _, err := f.control.KillOn(); err != nil {
-		// Control state unreadable: the call cannot be cleared, so it
-		// asks again and the run suspends until control returns.
-		return types.Decision[permission.Verdict]{Value: permission.Ask, Confidence: 1}, nil
-	}
-	if !f.authorised(inv) {
-		f.denial = "originator scope revoked while suspended"
-		return types.Decision[permission.Verdict]{Value: permission.DenyVerdict, Confidence: 1}, nil
-	}
-	if kill, _, _ := f.control.KillOn(); kill {
-		f.denial = "invoice send denied by the live kill flag"
-		return types.Decision[permission.Verdict]{Value: permission.DenyVerdict, Confidence: 1}, nil
 	}
 	return types.Decision[permission.Verdict]{Value: permission.Allow, Confidence: 1}, nil
 }
 
-// authorised compares the originator's current scopes against the pending
-// call's requirements, so a revocation while suspended denies on resume.
-func (f *flow) authorised(inv *permission.ToolInvocation) bool {
-	scopes := f.origin.Scopes
-	if f.resumeScopes != nil {
-		scopes = f.resumeScopes
+func (f *flow) liveCheck(ctx context.Context, inv *permission.ToolInvocation) (types.TaintAction, string) {
+	action, reason := f.control.Check(ctx, inv)
+	if action == types.TaintDeny && f.killOnResume {
+		f.audit = append(f.audit, "flag_denied")
 	}
-	for _, want := range inv.Spec.RequiredScopes {
-		found := false
-		for _, have := range scopes {
-			if have == want {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
+	return action, reason
 }
 
 // suspendForApproval runs the user task: the governed send suspends the
@@ -197,9 +218,7 @@ func (f *flow) suspendForApproval(ctx context.Context, job invoiceJob) (bool, er
 		return false, err
 	}
 	ctx = types.WithPrincipal(ctx, f.origin)
-	// The gate reads the run identity from the driver's context, and the
-	// idempotency key names the run's operation.
-	ctx = types.WithRunInfo(ctx, types.RunInfo{Flow: "camunda-invoice", Principal: f.origin})
+	// The idempotency key names the run's operation.
 	ctx = types.WithIdempotencyKey(ctx, job.OperationID)
 	var suspended bool
 	for ev, err := range conv.Send(ctx, "invoice-"+job.OperationID, userTurn(job)) {
@@ -207,7 +226,7 @@ func (f *flow) suspendForApproval(ctx context.Context, job invoiceJob) (bool, er
 			return suspended, err
 		}
 		if s, ok := ev.(types.Suspended); ok {
-			suspended, f.token, f.suspendedAt = true, s.Token, f.clock.Now()
+			suspended, f.token, f.suspendedAt, f.suspendReason = true, s.Token, f.clock.Now(), s.Reason
 		}
 	}
 	return suspended, nil
@@ -223,6 +242,9 @@ func (f *flow) Process(ctx context.Context, job invoiceJob) (outcome, error) {
 		return out, err
 	}
 	out.suspended = suspended
+	if suspended && f.suspendReason != "" {
+		out.reason = f.suspendReason
+	}
 	if !suspended {
 		out.executed = len(f.tool.ran()) > 0
 		return out, nil
@@ -243,24 +265,11 @@ func (f *flow) Resume(ctx context.Context, job invoiceJob) (outcome, error) {
 	if token == "" {
 		return out, errors.New("no suspension token to resume")
 	}
-	f.control.SetReachable(!f.outageOnResume)
-	f.control.SetKill(f.killOnResume)
-	// The engine holds the approval while live control state is
-	// unreadable: an approved call must not execute blind. Once the
-	// control wait bound passes, the approval goes through and the
-	// decider owns the denial.
-	if _, _, err := f.control.KillOn(); err != nil && f.clock.Now().Sub(f.suspendedAt) <= MaxControlWait {
-		return outcome{suspended: true, reason: "awaiting control state"}, nil
-	}
+	f.flags.SetReachable(!f.outageOnResume)
+	f.flags.SetKill(f.killOnResume)
+	f.checkpoints.revoke = f.revokeOnResume
 	f.approved = true
-	f.denial = ""
-	if f.resumeScopes == nil {
-		f.resumeScopes = f.origin.Scopes
-	}
 	f.token = ""
-	// The ask suspends with reason HumanApproval, and the approval rides
-	// the decision, not a delivery payload: the live re-checks still own
-	// the verdict on replay.
 	for ev, err := range conv.Resume(types.WithPrincipal(ctx, f.origin), token, gohan.Approve()) {
 		if err != nil {
 			return out, err
@@ -271,15 +280,30 @@ func (f *flow) Resume(ctx context.Context, job invoiceJob) (outcome, error) {
 			f.token, f.suspendedAt = s.Token, f.clock.Now()
 		}
 	}
-	if f.denial != "" {
-		out.denied = true
-		out.reason = types.SuspendReason(f.denial)
-		if f.killOnResume {
-			f.audit = append(f.audit, "flag_denied")
+	out.executed = len(f.tool.ran()) > 0
+	if !out.executed {
+		if msg, ok := f.denialFromHistory(ctx, job); ok {
+			out.denied = true
+			out.reason = types.SuspendReason(msg)
 		}
 	}
-	out.executed = len(f.tool.ran()) > 0
 	return out, nil
+}
+
+func (f *flow) denialFromHistory(ctx context.Context, job invoiceJob) (string, bool) {
+	h, err := f.sessions.Load(types.WithPrincipal(ctx, f.origin), "invoice-"+job.OperationID)
+	if err != nil {
+		return "", false
+	}
+	last := ""
+	for _, m := range h.Messages {
+		for _, b := range m.Blocks {
+			if r, ok := b.(types.ToolResult); ok && r.Error != nil {
+				last = r.Error.Message
+			}
+		}
+	}
+	return last, last != ""
 }
 
 func userTurn(job invoiceJob) types.Message {
@@ -305,7 +329,30 @@ func Run(ctx context.Context) (outcome, error) {
 	return f.Process(ctx, job)
 }
 
+func runExplain(w io.Writer) error {
+	clock := &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)}
+	f := newFlow(clock)
+	if _, err := f.conversationFor(); err != nil {
+		return err
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/explain?flow=camunda-invoice", nil)
+	std.ExplainHandler(f.stack).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return fmt.Errorf("explain: status %d: %s", rec.Code, rec.Body.String())
+	}
+	_, err := w.Write(rec.Body.Bytes())
+	return err
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "explain" {
+		if err := runExplain(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "camunda-invoice:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	out, err := Run(context.Background())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "camunda-invoice:", err)

@@ -349,4 +349,28 @@ func TestValidateRepair(t *testing.T) {
 			t.Fatalf("exhausted error = %v, want ErrStructuredOutput", d1.Err)
 		}
 	})
+
+	t.Run("structured-output.int-bounds-exact", func(t *testing.T) {
+		type exactBox struct {
+			N int64 `json:"n" min:"-9007199254740992" max:"9007199254740992"`
+		}
+		if err := Validate(exactBox{N: 9007199254740992}); err != nil {
+			t.Fatalf("at max: Validate = %v, want nil", err)
+		}
+		if err := Validate(exactBox{N: -9007199254740992}); err != nil {
+			t.Fatalf("at min: Validate = %v, want nil", err)
+		}
+		if err := Validate(exactBox{N: 9007199254740993}); !errors.Is(err, types.ErrStructuredOutput) {
+			t.Fatalf("above max: Validate = %v, want ErrStructuredOutput", err)
+		}
+		if err := Validate(exactBox{N: -9007199254740993}); !errors.Is(err, types.ErrStructuredOutput) {
+			t.Fatalf("below min: Validate = %v, want ErrStructuredOutput", err)
+		}
+		if _, err := Partial[exactBox](`{"n":9007199254740993}`); !errors.Is(err, types.ErrStructuredOutput) {
+			t.Fatalf("Partial above max = %v, want ErrStructuredOutput", err)
+		}
+		if out, err := Partial[exactBox](`{"n":9007199254740992}`); err != nil || out.N != 9007199254740992 {
+			t.Fatalf("Partial at max = %+v, %v, want exact decode", out, err)
+		}
+	})
 }

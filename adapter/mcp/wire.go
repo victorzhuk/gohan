@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+
+	"github.com/victorzhuk/gohan/core/types"
 )
 
 const (
@@ -12,7 +14,9 @@ const (
 	MetaKeyTask   = "task"
 	MetaKeyWakeAt = "wakeAt"
 
-	MethodTasksGet = "tasks/get"
+	MethodTasksGet     = "tasks/get"
+	MethodTasksCancel  = "tasks/cancel"
+	MethodTasksUpdates = "tasks/updates"
 )
 
 type TaskRef struct {
@@ -21,8 +25,10 @@ type TaskRef struct {
 }
 
 type RequestStatePayload struct {
-	Token string `json:"token"`
-	Tool  string `json:"tool"`
+	Token  string              `json:"token"`
+	Tool   string              `json:"tool"`
+	Reason types.SuspendReason `json:"reason,omitempty"`
+	Schema json.RawMessage     `json:"schema,omitempty"`
 }
 
 func encodeRequestState(p RequestStatePayload) (string, error) {

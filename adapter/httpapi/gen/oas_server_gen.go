@@ -150,13 +150,14 @@ type RawHandler interface {
 // Server implements http server based on OpenAPI v3 specification and
 // calls Handler to handle requests.
 type Server struct {
-	h  Handler
-	rh RawHandler
+	h   Handler
+	rh  RawHandler
+	sec SecurityHandler
 	baseServer
 }
 
 // NewServer creates new Server.
-func NewServer(h Handler, rh RawHandler, opts ...ServerOption) (*Server, error) {
+func NewServer(h Handler, rh RawHandler, sec SecurityHandler, opts ...ServerOption) (*Server, error) {
 	s, err := newServerConfig(opts...).baseServer()
 	if err != nil {
 		return nil, err
@@ -164,6 +165,7 @@ func NewServer(h Handler, rh RawHandler, opts ...ServerOption) (*Server, error) 
 	return &Server{
 		h:          h,
 		rh:         rh,
+		sec:        sec,
 		baseServer: s,
 	}, nil
 }

@@ -129,17 +129,35 @@ func checkpointFor(ctx context.Context, reason types.SuspendReason, data []byte)
 // pending tool by name and hands over only the parent token; the child
 // token minted at suspension time is consumed here.
 func (t *importedTool) ResumeChild(ctx context.Context, token types.ResumeToken, in stores.ResumeInput) (json.RawMessage, error) {
+	if t.set != nil && t.set.revoked(t.spec.Name) {
+		return nil, types.ErrManifestDrift{Tool: t.spec.Name}
+	}
 	pc, tp, err := t.loadPending(ctx, token, in)
 	if err != nil {
 		return nil, err
 	}
 	if tp != nil {
+		t.forgetTask(token)
 		if len(in.Data) > 0 {
 			return in.Data, nil
 		}
-		return t.mapResume(ctx, tp.Args, func() (*mcp.CallToolResult, error) {
-			return t.session.CallTool(ctx, &mcp.CallToolParams{Name: tp.Handle.ServerTool, Arguments: tp.Args})
-		})
+		got, gerr := callTasksGet(ctx, t.session, tp.Handle.TaskID)
+		if gerr != nil {
+			return nil, fmt.Errorf("mcp: task resume %s: %w", tp.Handle.ServerTool, gerr)
+		}
+		switch got.Status {
+		case "failed":
+			return nil, fmt.Errorf("mcp: task %s failed", tp.Handle.TaskID)
+		case "cancelled":
+			return nil, fmt.Errorf("mcp: task %s cancelled", tp.Handle.TaskID)
+		case "completed":
+			if len(got.Result) > 0 {
+				return got.Result, nil
+			}
+			return json.RawMessage(`null`), nil
+		default:
+			return nil, fmt.Errorf("mcp: task %s still working", tp.Handle.TaskID)
+		}
 	}
 	args := pc.Args
 	if in.Verdict == stores.VerdictEdit && len(in.Args) > 0 {
@@ -155,6 +173,7 @@ func (t *importedTool) ResumeChild(ctx context.Context, token types.ResumeToken,
 	}
 	return t.mapResume(ctx, args, func() (*mcp.CallToolResult, error) {
 		return t.session.CallTool(ctx, &mcp.CallToolParams{
+			Meta:           runAttribution(ctx),
 			Name:           pc.ServerTool,
 			Arguments:      args,
 			InputResponses: resp,

@@ -212,24 +212,47 @@ func TestFrames(t *testing.T) {
 			}
 		})
 
-		t.Run("content cr past the cap fails", func(t *testing.T) {
+		t.Run("cr at the cap frames the data", func(t *testing.T) {
 			frames, errs := collectReader(&chunkReader{parts: [][]byte{
 				[]byte("data: " + strings.Repeat("a", MaxFrame)),
 				[]byte("\r"),
 				[]byte("x\n\n"),
 			}})
-			if len(frames) != 0 || len(errs) != 1 || !errors.Is(errs[0], ErrFrameTooLarge) {
-				t.Fatalf("frames %d errs %v, want no frame and exactly one ErrFrameTooLarge", len(frames), errs)
+			if len(frames) != 1 || len(errs) != 0 {
+				t.Fatalf("frames %d errs %v, want one frame and no error", len(frames), errs)
+			}
+			if len(frames[0].Data) != MaxFrame {
+				t.Fatalf("data %d bytes, want %d", len(frames[0].Data), MaxFrame)
 			}
 		})
 
-		t.Run("interior cr is kept as content", func(t *testing.T) {
+		t.Run("cr only line endings", func(t *testing.T) {
+			frames, errs := collect("data: x\revent: m\rdata: y\r\r")
+			if len(frames) != 1 || len(errs) != 0 {
+				t.Fatalf("frames %d errs %d, want one frame and no error", len(frames), len(errs))
+			}
+			if frames[0].Event != "m" || string(frames[0].Data) != "x\ny" {
+				t.Fatalf("event %q data %q, want event %q data %q", frames[0].Event, frames[0].Data, "m", "x\ny")
+			}
+		})
+
+		t.Run("standalone cr ends the line", func(t *testing.T) {
 			frames, errs := collect("data: a\rx\n\n")
 			if len(frames) != 1 || len(errs) != 0 {
 				t.Fatalf("frames %d errs %d, want one frame and no error", len(frames), len(errs))
 			}
-			if got := string(frames[0].Data); got != "a\rx" {
-				t.Fatalf("data %q, want %q", got, "a\rx")
+			if got := string(frames[0].Data); got != "a" {
+				t.Fatalf("data %q, want %q", got, "a")
+			}
+		})
+
+		t.Run("crlf suppresses one following lf", func(t *testing.T) {
+			frames, errs := collect("data: x\r\n\r\ndata: y\r\n\r\n")
+			if len(frames) != 2 || len(errs) != 0 {
+				t.Fatalf("frames %d errs %d, want two frames and no error", len(frames), len(errs))
+			}
+			if string(frames[0].Data) != "x" || string(frames[1].Data) != "y" {
+				t.Fatalf("data %q and %q, want x and y", frames[0].Data, frames[1].Data)
 			}
 		})
 

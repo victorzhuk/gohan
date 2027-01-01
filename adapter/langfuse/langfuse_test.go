@@ -1,6 +1,8 @@
 package langfuse
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +37,11 @@ func requireAuth(t *testing.T, r *http.Request) {
 func writeJSON(w http.ResponseWriter, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, body)
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // failingServer answers every request with the given plain status.
@@ -221,17 +228,19 @@ func TestLangfuse(t *testing.T) {
 				if got := r.URL.RawQuery; got != "label=production" {
 					t.Errorf("load skill query = %q, want label=production", got)
 				}
-				writeJSON(w, `{"name":"alpha","description":"Alpha skill","frontmatter":"---\nname: alpha\n---","version":2,"tags":["t"],"labels":["production"],"files":[{"path":"SKILL.md","sha256Hash":"h1"},{"path":"refs/guide.md","sha256Hash":"h2"}]}`)
+				writeJSON(w, fmt.Sprintf(`{"name":"alpha","description":"Alpha skill","frontmatter":"---\nname: alpha\n---","version":2,"tags":["t"],"labels":["production"],"files":[{"path":"SKILL.md","sha256Hash":%q},{"path":"refs/guide.md","sha256Hash":%q}]}`, sha256Hex("# Alpha\nDo things."), sha256Hex("guide body")))
+			case "/skills/beta":
+				writeJSON(w, `{"name":"beta","description":"Beta skill","version":5,"labels":["production"],"files":[]}`)
 			case "/skills/files/content":
 				hash := r.URL.Query().Get("sha256Hashes")
 				mu.Lock()
 				contentFetches[hash] = true
 				mu.Unlock()
 				switch hash {
-				case "h1":
-					writeJSON(w, `{"data":[{"sha256Hash":"h1","content":"# Alpha\nDo things."}]}`)
-				case "h2":
-					writeJSON(w, `{"data":[{"sha256Hash":"h2","content":"guide body"}]}`)
+				case sha256Hex("# Alpha\nDo things."):
+					writeJSON(w, fmt.Sprintf(`{"data":[{"sha256Hash":%q,"content":"# Alpha\nDo things."}]}`, hash))
+				case sha256Hex("guide body"):
+					writeJSON(w, fmt.Sprintf(`{"data":[{"sha256Hash":%q,"content":"guide body"}]}`, hash))
 				default:
 					t.Errorf("unexpected content hash %q", hash)
 					http.NotFound(w, r)
@@ -294,8 +303,8 @@ func TestLangfuse(t *testing.T) {
 			t.Errorf("loaded skill hash = %q, want stable %q", skill.Hash, alphaHash)
 		}
 		mu.Lock()
-		if !contentFetches["h1"] || contentFetches["h2"] {
-			t.Errorf("content fetches after Load = %v, want only the SKILL.md body h1", contentFetches)
+		if !contentFetches[sha256Hex("# Alpha\nDo things.")] || contentFetches[sha256Hex("guide body")] {
+			t.Errorf("content fetches after Load = %v, want only the SKILL.md body", contentFetches)
 		}
 		mu.Unlock()
 
@@ -312,8 +321,8 @@ func TestLangfuse(t *testing.T) {
 			t.Errorf("resource body = %q, want guide body", body)
 		}
 		mu.Lock()
-		if !contentFetches["h2"] {
-			t.Errorf("content fetches after Resource = %v, want h2 fetched through /skills/files/content", contentFetches)
+		if !contentFetches[sha256Hex("guide body")] {
+			t.Errorf("content fetches after Resource = %v, want guide body fetched through /skills/files/content", contentFetches)
 		}
 		mu.Unlock()
 
@@ -500,11 +509,11 @@ func TestLangfuse(t *testing.T) {
 		if len(got) != len(recs) {
 			t.Fatalf("got %d outcome rows, want %d", len(got), len(recs))
 		}
-		if o := got["rec-a"]; o.Status != types.OutcomeRetryable || o.Message != "overloaded" {
-			t.Errorf("rec-a = %+v, want retryable overloaded", o)
+		if o := got["rec-a"]; o.Status != types.OutcomeRetryable || o.Message != "ingestion rejected score event: status 500" {
+			t.Errorf("rec-a = %+v, want retryable status 500", o)
 		}
-		if o := got["rec-b"]; o.Status != types.OutcomePermanent || o.Message != "bad request" {
-			t.Errorf("rec-b = %+v, want permanent bad request", o)
+		if o := got["rec-b"]; o.Status != types.OutcomePermanent || o.Message != "ingestion rejected score event: status 400" {
+			t.Errorf("rec-b = %+v, want permanent status 400", o)
 		}
 		for _, id := range []types.RecordID{"rec-c", "rec-d"} {
 			if o := got[id]; o.Status != types.OutcomePermanent || o.Message != "unsupported signal" {

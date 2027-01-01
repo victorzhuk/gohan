@@ -106,11 +106,16 @@ func (c *consumer) handle(ctx context.Context, ev RefundEvent) (string, error) {
 		return "", err
 	}
 	// The message key is the OperationID: the run row is keyed by it, so
-	// identical business work across redeliveries resolves to one run.
-	if run, err := c.runs.ByOperation(ctx, ev.Tenant(), ev.Key); err == nil {
-		return c.recorded(ctx, ev), ErrRedelivered{RunID: run.RunID, Result: c.recorded(ctx, ev)}
+	// identical business work across redeliveries resolves to one run and
+	// Send reattaches to the recorded events instead of driving a second run.
+	run, replayed, prevErr := stores.Run{}, false, error(nil)
+	if existing, err := c.runs.ByOperation(ctx, ev.Tenant(), ev.Key); err == nil {
+		run, replayed = existing, true
 	} else if !errors.Is(err, stores.ErrRunNotFound) {
-		return "", err
+		prevErr = err
+	}
+	if prevErr != nil {
+		return "", prevErr
 	}
 	ctx = types.WithPrincipal(ctx, types.Principal{
 		Tenant:  ev.Tenant(),
@@ -126,7 +131,11 @@ func (c *consumer) handle(ctx context.Context, ev RefundEvent) (string, error) {
 			return "", err
 		}
 	}
-	return c.recorded(ctx, ev), nil
+	res := c.recorded(ctx, ev)
+	if replayed {
+		return res, ErrRedelivered{RunID: run.RunID, Result: res}
+	}
+	return res, nil
 }
 
 // recorded reads back what the first delivery stored: a completed journal

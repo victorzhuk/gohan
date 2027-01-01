@@ -99,14 +99,14 @@ func (t *treeSpend) getTokens() int64 {
 // subtreeSpend is one ledger branch's own spend plus the spend its
 // descendant branches charged. The shared tree total mixes every
 // concurrent branch, so attribution reads the branch lineage instead.
-// seedTokens holds the tokens a resumed branch's row already records:
-// every ancestor's row carries that history too, so a kid contributes to
-// a parent's token rows only the spend charged after the resume. Cost
-// keeps the plain lineage sum the run rows always reported.
+// seedCost and seedTokens hold the spend a resumed branch's row already
+// records: every ancestor's row carries that history too, so a kid
+// contributes to a parent's rows only the spend charged after the resume.
 type subtreeSpend struct {
 	mu         sync.Mutex
 	own        float64
 	tokens     int64
+	seedCost   float64
 	seedTokens int64
 	kids       []*subtreeSpend
 }
@@ -116,6 +116,14 @@ func (n *subtreeSpend) addBoth(cost float64, tokens int64) {
 	n.own += cost
 	n.tokens += tokens
 	n.mu.Unlock()
+}
+
+// restoredCost reports the cost seed the branch resumed with. The seed
+// is set before adoption publishes the node and never changes after.
+func (n *subtreeSpend) restoredCost() float64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.seedCost
 }
 
 // restoredTokens reports the token seed the branch resumed with. The seed
@@ -138,7 +146,7 @@ func (n *subtreeSpend) total() float64 {
 	n.mu.Unlock()
 	total := own
 	for _, kid := range kids {
-		total += kid.total()
+		total += kid.total() - kid.restoredCost()
 	}
 	return total
 }
@@ -228,7 +236,7 @@ func (s *LimitsState) ResumeBranch(cost float64, tokens int64) *LimitsState {
 		cost:     cost,
 		tokens:   tokens,
 		tree:     t,
-		subtree:  &subtreeSpend{own: cost, seedTokens: tokens},
+		subtree:  &subtreeSpend{own: cost, seedCost: cost, seedTokens: tokens},
 		branched: true,
 	}
 	node.adopt(b.subtree)

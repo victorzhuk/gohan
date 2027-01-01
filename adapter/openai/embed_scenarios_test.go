@@ -1117,3 +1117,108 @@ func TestEmbedderScenarios(t *testing.T) {
 		}
 	})
 }
+
+// embedFailingTransport reports a transport failure whose message echoes
+// the credential.
+type embedFailingTransport struct{ err error }
+
+func (t embedFailingTransport) Do(*http.Request) (*http.Response, error) { return nil, t.err }
+
+func TestEmbedderStrictnessWitnesses(t *testing.T) {
+	t.Run("redacts-json-error-body-credential", func(t *testing.T) {
+		token := tenantToken("embed-echo")
+		_, server := serveEmbed(t, func(_ int, _ []byte) (int, http.Header, any) {
+			return http.StatusUnauthorized, nil, map[string]any{
+				"error": map[string]any{"message": "bad key " + token, "type": "invalid_api_key", "code": token},
+			}
+		})
+		e := buildEmbedder(t, embedProfile(), simpleKeys(embedKeyID, token), server.Client(), server.URL, nil)
+		_, err := e.Embed(t.Context(), types.EmbedRequest{Texts: []string{"alpha"}})
+		me := embedClassErr(t, err)
+		if me.Class != types.ClassAuth {
+			t.Errorf("class %d, want auth", me.Class)
+		}
+		if strings.Contains(err.Error(), token) || strings.Contains(me.Code, token) {
+			t.Errorf("error %v code %q carry the credential", err, me.Code)
+		}
+	})
+
+	t.Run("redacts-transport-error-credential", func(t *testing.T) {
+		token := tenantToken("embed-send")
+		e := buildEmbedder(t, embedProfile(), simpleKeys(embedKeyID, token),
+			embedFailingTransport{err: errors.New("dial failed with " + token)}, "https://api.test/v1", nil)
+		_, err := e.Embed(t.Context(), types.EmbedRequest{Texts: []string{"alpha"}})
+		if me := embedClassErr(t, err); me.Class != types.ClassTransient {
+			t.Errorf("class %d, want transient", me.Class)
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Errorf("error %v carries the credential", err)
+		}
+	})
+
+	t.Run("rejects-oversized-response-body", func(t *testing.T) {
+		_, server := serveEmbed(t, func(_ int, _ []byte) (int, http.Header, any) {
+			return http.StatusOK, nil, strings.Repeat("x", 9<<20)
+		})
+		e := buildEmbedder(t, embedProfile(), simpleKeys(embedKeyID, tenantToken("embed")), server.Client(), server.URL, nil)
+		_, err := e.Embed(t.Context(), types.EmbedRequest{Texts: []string{"alpha"}})
+		me := embedClassErr(t, err)
+		if me.Class != types.ClassPermanent || me.Code != "gohan.embed_response_cap" {
+			t.Errorf("class %d code %q, want permanent response cap refusal", me.Class, me.Code)
+		}
+	})
+
+	t.Run("requires-present-index-and-positive-width", func(t *testing.T) {
+		cases := []struct {
+			name string
+			data []map[string]any
+			code string
+		}{
+			{"absent index", []map[string]any{{"embedding": []float32{1}}}, "gohan.embed_response_shape"},
+			{"zero width", []map[string]any{{"index": 0, "embedding": []float32{}}}, "gohan.embed_vector_length"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, server := serveEmbed(t, func(_ int, _ []byte) (int, http.Header, any) {
+					return http.StatusOK, nil, map[string]any{"model": embedServedModel, "data": tc.data}
+				})
+				e := buildEmbedder(t, embedProfile(), simpleKeys(embedKeyID, tenantToken("embed")), server.Client(), server.URL, nil)
+				_, err := e.Embed(t.Context(), types.EmbedRequest{Texts: []string{"alpha"}})
+				me := embedClassErr(t, err)
+				if me.Class != types.ClassPermanent || me.Code != tc.code {
+					t.Errorf("class %d code %q, want permanent %s", me.Class, me.Code, tc.code)
+				}
+			})
+		}
+	})
+
+	t.Run("cancellation-keeps-completed-batch-usage", func(t *testing.T) {
+		texts := make([]string, 2049)
+		for i := range texts {
+			texts[i] = "x"
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		_, server := serveEmbed(t, func(n int, body []byte) (int, http.Header, any) {
+			input, _ := parseEmbedBody(body)
+			if n == 1 {
+				vecs := make([][]float32, len(input))
+				for i := range vecs {
+					vecs[i] = []float32{1}
+				}
+				return http.StatusOK, nil, embedSuccess(embedServedModel, vecs, 42, false)
+			}
+			cancel()
+			time.Sleep(20 * time.Millisecond)
+			return http.StatusInternalServerError, nil, map[string]any{"error": map[string]any{"message": "late"}}
+		})
+		e := buildEmbedder(t, embedProfile(), simpleKeys(embedKeyID, tenantToken("embed")), server.Client(), server.URL, flatEstimator{n: 1})
+		resp, err := e.Embed(ctx, types.EmbedRequest{Texts: texts})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error %v, want context.Canceled", err)
+		}
+		if resp.Usage.InputTokens != 42 || resp.Usage.Estimated {
+			t.Errorf("usage %+v, want the completed batch's 42 reported tokens", resp.Usage)
+		}
+	})
+}

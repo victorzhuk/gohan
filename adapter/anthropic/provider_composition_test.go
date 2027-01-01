@@ -800,26 +800,21 @@ func TestProviderComposition(t *testing.T) {
 					compMsgStart(),
 					compToolStart(0, "toolu_b1", "search"),
 					compBlockStop(0),
+					compMsgDelta("tool_use"),
+					compStop(),
 				}},
 			)
 			recorder := &compRecorder{}
 			stack := compStack(t, compModel(t, fx), recorder, compAssemble)
-			run, errs, afterErr := compSendAll(compCtx(t), compConversation(t, stack), "s-stop-empty-args")
-			if got := recorder.effects(); len(got) != 0 {
-				t.Fatalf("empty-args completion executed effects %v, want zero tool effects", got)
+			run, errs, _ := compSendAll(compCtx(t), compConversation(t, stack), "s-stop-empty-args")
+			if run.err != nil {
+				t.Fatalf("empty-args completion error = %v (%T), want the parameterless tool accepted as {}", run.err, run.err)
 			}
-			if run.err == nil {
-				t.Fatalf("explicit content_block_stop after empty argument bytes surfaced no error, want the public Generate error callback with a zero-effect outcome")
+			if got := recorder.effects(); len(got) != 1 {
+				t.Fatalf("empty-args completion executed effects %v, want one effect with empty object arguments", got)
 			}
-			var modelErr *types.ModelError
-			if !errors.As(run.err, &modelErr) || modelErr.Class != types.ClassPermanent {
-				t.Fatalf("empty-args completion error = %v (%T), want a *types.ModelError with Class ClassPermanent", run.err, run.err)
-			}
-			if errs != 1 {
-				t.Errorf("empty-args completion surfaced %d errors over the whole conversation stream, want exactly one terminal error", errs)
-			}
-			if afterErr != 0 {
-				t.Errorf("empty-args completion emitted %d events after the terminal error, want no usage or finish event after the error", afterErr)
+			if errs != 0 {
+				t.Errorf("empty-args completion surfaced %d errors, want none", errs)
 			}
 		})
 

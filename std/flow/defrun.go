@@ -88,7 +88,7 @@ func (p stepPath) child(part string) stepPath {
 }
 
 func (p stepPath) catch() stepPath {
-	return stepPath{tool: p.tool, sat: appendPath(p.sat, catchBranch)}
+	return stepPath{tool: appendPath(p.tool, catchBranch), sat: appendPath(p.sat, catchBranch)}
 }
 
 // exec runs the whole definition over data. Every body writes into data,
@@ -98,11 +98,32 @@ func (p stepPath) catch() stepPath {
 // unique. The returned path names the wait or listen step that suspended
 // this run, empty for any other end.
 func (e *executor) exec(ctx context.Context, run *runtime.AgentRun, data flowdef.Data, sat map[string]flowdef.Value, prefix stepPath) (flowdef.Data, string, error) {
-	spath, err := e.runBody(ctx, run, data, data, prefix, e.def.Steps, sat)
+	depth, _ := ctx.Value(callDepthKey{}).(int)
+	if depth >= maxCallFlowDepth {
+		return data, "", &types.LimitExceededError{Limit: "MaxDepth", Value: float64(depth)}
+	}
+	ctx = context.WithValue(ctx, callDepthKey{}, depth+1)
+	start := prefix
+	if rid := runIDFrom(ctx); rid != "" && (len(start.tool) == 0 || start.tool[0] != rid) {
+		start.tool = append(append([]string(nil), rid), start.tool...)
+	}
+	spath, err := e.runBody(ctx, run, data, data, start, e.def.Steps, sat)
 	if err != nil {
 		return data, spath, err
 	}
 	return data, "", nil
+}
+
+// callDepthKey bounds nested CallFlow invocation depth per run.
+type callDepthKey struct{}
+
+const maxCallFlowDepth = 64
+
+func runIDFrom(ctx context.Context) string {
+	if info, ok := types.RunInfoFrom(ctx); ok {
+		return info.RunID
+	}
+	return ""
 }
 
 // runBody runs steps sequentially over data. cur is the value a step with
@@ -483,6 +504,26 @@ func pathKey(path []string) string {
 	return strings.Join(path, ".")
 }
 
+// deliveryText returns the external event persisted for the suspended
+// listen path, falling back to the live resume input.
+func deliveryText(run *runtime.AgentRun, path string) (string, bool) {
+	for i := len(run.History.Messages) - 1; i >= 0; i-- {
+		msg := run.History.Messages[i]
+		for j := len(msg.Blocks) - 1; j >= 0; j-- {
+			res, ok := msg.Blocks[j].(types.ToolResult)
+			if !ok || res.ID != path {
+				continue
+			}
+			for k := len(res.Content) - 1; k >= 0; k-- {
+				if b, ok := res.Content[k].(types.Text); ok {
+					return b.Text, true
+				}
+			}
+		}
+	}
+	return deliveredText(run.Input)
+}
+
 // deliveredText returns the last Text block the resume delivered.
 func deliveredText(in []types.Message) (string, bool) {
 	for i := len(in) - 1; i >= 0; i-- {
@@ -631,7 +672,7 @@ func (d *defRuntime) Step(ctx context.Context, st runtime.State) (runtime.State,
 			marker.Satisfied = make(map[string]flowdef.Value)
 		}
 		var res flowdef.Value
-		if text, ok := deliveredText(d.run.Input); ok {
+		if text, ok := deliveryText(&d.run, marker.Resume); ok {
 			res = text
 		}
 		marker.Satisfied[marker.Resume] = res
@@ -660,6 +701,11 @@ func (d *defRuntime) Step(ctx context.Context, st runtime.State) (runtime.State,
 			return st, nil, runtime.Continue, fmt.Errorf("flowdef: suspend payload %T is not a pending call list", se.Payload)
 		}
 		st.Pending = pending
+	}
+	// A listen suspension carries a pending entry so Resume and Recover
+	// persist the external event as the delivery result for its path.
+	if se.Token == "" && se.Reason == types.AwaitingExternal && spath != "" {
+		st.Pending = []types.ToolUse{{ID: spath, Name: "listen", Args: json.RawMessage(`{}`)}}
 	}
 	// A wait or listen suspension records the path that satisfies it on
 	// the next run. Satisfied paths survive every suspension, including

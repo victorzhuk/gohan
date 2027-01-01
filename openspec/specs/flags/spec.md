@@ -90,6 +90,20 @@ ID: `flags.stale-then-deny`
 - WHEN a live evaluation is older than `FreshnessLimit` and no fresh state arrives within `MaxControlWait`
 - THEN the effect is denied and the run continues with a `Failed(Permanent)` tool result
 
+### Requirement: OpenFeature ERROR and empty reasons return the default
+
+Under an `ERROR` or empty evaluation reason the adapter MUST return the caller default with `FromDefault` set and a zero `EvaluatedAt`.
+
+#### Scenario: error reason returns default
+ID: `flags.error-reason-returns-default`
+- **WHEN** the provider returns an evaluation with reason `ERROR`
+- **THEN** `evaluate` returns the caller default, marks it defaulted and reports a zero evaluation time
+
+#### Scenario: empty reason returns default
+ID: `flags.empty-reason-returns-default`
+- **WHEN** the provider returns an evaluation with an empty reason
+- **THEN** `evaluate` returns the caller default, marks it defaulted and reports a zero evaluation time
+
 ### Requirement: OpenFeature flags bridge
 
 `adapter/openfeature` MUST implement `types.Flags` over `github.com/open-feature/go-sdk v1.20.0`. `FromDefault` MUST derive from the evaluation reason and never from value equality. `EvaluatedAt` MUST be the instant the adapter observed a successful evaluation, and MUST be the zero time when the evaluation errored or fell back. The SDK exposes no evaluation instant, so the adapter MUST NOT present its stamp as provider-supplied. Tests MUST use the SDK memory provider.

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/session"
 	workflow "google.golang.org/adk/v2/workflow"
 
 	gohan "github.com/victorzhuk/gohan/core"
@@ -82,12 +81,12 @@ func buildGraph(t *testing.T, m types.Model, tool types.Tool) *workflow.Workflow
 	if err != nil {
 		t.Fatalf("ToolsNode: %v", err)
 	}
-	wf, err := workflow.New("swap", []workflow.Edge{
+	wf, err := NewWorkflow("swap", []workflow.Edge{
 		{From: workflow.Start, To: mn},
 		{From: mn, To: tn},
 	})
 	if err != nil {
-		t.Fatalf("workflow.New: %v", err)
+		t.Fatalf("NewWorkflow: %v", err)
 	}
 	return wf
 }
@@ -109,7 +108,7 @@ func TestGraphFlow(t *testing.T) {
 		if len(out) != 1 {
 			t.Fatalf("out = %+v, want one tool result", out)
 		}
-		if out[0].ID != "ping-1" || out[0].Outcome != types.Succeeded {
+		if out[0].ID != "call_ping" || out[0].Outcome != types.Succeeded {
 			t.Errorf("tool result = %+v, want the ping success result", out[0])
 		}
 		if got := *steps; len(got) != 3 || got[0] != "model-guard" || got[1] != "gate" || got[2] != "guard" {
@@ -158,25 +157,28 @@ func TestGraphFlow(t *testing.T) {
 		raw := workflow.NewFunctionNode("raw", func(_ agent.Context, _ any) (string, error) {
 			return "", nil
 		}, workflow.NodeConfig{})
+		if _, err := NewWorkflow("", []workflow.Edge{{From: workflow.Start, To: raw}}); !errors.Is(err, ErrUnverifiedGraph) {
+			t.Fatalf("NewWorkflow(raw) err = %v, want ErrUnverifiedGraph", err)
+		}
 		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: raw}})
 		if err != nil {
 			t.Fatalf("workflow.New: %v", err)
 		}
 		msgs := Check(wf)
 		if len(msgs) != 1 {
-			t.Fatalf("Check = %+v, want exactly the raw node reported", msgs)
+			t.Fatalf("Check = %+v, want one unverified-graph message", msgs)
 		}
-		if !strings.Contains(msgs[0], `"raw"`) {
-			t.Errorf("message = %q, want the raw node named", msgs[0])
+		if !strings.Contains(msgs[0], "graph governance could not be verified") {
+			t.Errorf("message = %q, want ErrUnverifiedGraph named", msgs[0])
 		}
 		m := gohantest.NewScriptedModel(testProfile, gohantest.Text("ok"))
 		gn, err := ModelNode(m)
 		if err != nil {
 			t.Fatalf("ModelNode: %v", err)
 		}
-		gw, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: gn}})
+		gw, err := NewWorkflow("", []workflow.Edge{{From: workflow.Start, To: gn}})
 		if err != nil {
-			t.Fatalf("workflow.New: %v", err)
+			t.Fatalf("NewWorkflow: %v", err)
 		}
 		if msgs := Check(gw); len(msgs) != 0 {
 			t.Errorf("Check(governed) = %+v, want no messages", msgs)
@@ -199,37 +201,72 @@ func TestGraphFlow(t *testing.T) {
 	})
 }
 
-// hangingNode stalls its Run on a channel receive until the probe context
-// cancels or the test releases it, so no goroutine outlives the test.
-type hangingNode struct {
-	workflow.BaseNode
-	release chan struct{}
-}
-
-func (n *hangingNode) Run(ctx agent.Context, _ any) iter.Seq2[*session.Event, error] {
-	return func(yield func(*session.Event, error) bool) {
-		select {
-		case <-ctx.Done():
-			yield(nil, ctx.Err())
-		case <-n.release:
-			yield(nil, errors.New("adkflow: hanging node released"))
+func TestGraphExportAudited(t *testing.T) {
+	t.Run("runtime.graph-export-audited", func(t *testing.T) {
+		ctx := context.Background()
+		auth := types.WithPrincipal(ctx, types.Principal{Subject: "alice", Tenant: "t1"})
+		foreignCalls := 0
+		foreign := workflow.NewFunctionNode("raw", func(_ agent.Context, _ any) (string, error) {
+			foreignCalls++
+			return "ran", nil
+		}, workflow.NodeConfig{})
+		if _, err := NewWorkflow("", []workflow.Edge{{From: workflow.Start, To: foreign}}); !errors.Is(err, ErrUnverifiedGraph) {
+			t.Fatalf("NewWorkflow(foreign) err = %v, want ErrUnverifiedGraph", err)
 		}
-	}
-}
+		if foreignCalls != 0 {
+			t.Fatalf("refused construction ran the foreign node %d times", foreignCalls)
+		}
 
-// ignoringNode stalls its Run on a channel receive without watching the
-// probe context, so cancellation cannot end its run and Check abandons the
-// probe goroutine at the deadline.
-type ignoringNode struct {
-	workflow.BaseNode
-	release chan struct{}
-}
+		builderModel := gohantest.NewScriptedModel(testProfile, gohantest.Text("ok"))
+		gn, err := ModelNode(builderModel)
+		if err != nil {
+			t.Fatalf("ModelNode: %v", err)
+		}
+		sameName := workflow.NewFunctionNode(gn.Name(), func(_ agent.Context, _ any) (string, error) {
+			return "", nil
+		}, workflow.NodeConfig{})
+		if _, err := NewWorkflow("", []workflow.Edge{{From: workflow.Start, To: sameName}}); !errors.Is(err, ErrUnverifiedGraph) {
+			t.Fatalf("NewWorkflow(same-name foreign) err = %v, want ErrUnverifiedGraph", err)
+		}
 
-func (n *ignoringNode) Run(_ agent.Context, _ any) iter.Seq2[*session.Event, error] {
-	return func(yield func(*session.Event, error) bool) {
-		<-n.release
-		yield(nil, errors.New("adkflow: ignoring node released"))
-	}
+		model := gohantest.NewScriptedModel(testProfile, gohantest.ToolCall("ping", nil))
+		fake := gohantest.NewFakeTool("ping")
+		steps := &[]string{}
+		mn, err := ModelNode(guardedModel{inner: model, steps: steps, sinkSeen: new(bool)})
+		if err != nil {
+			t.Fatalf("ModelNode: %v", err)
+		}
+		tn, err := ToolsNode(fake.Spec(), gatedTool{inner: fake, steps: steps})
+		if err != nil {
+			t.Fatalf("ToolsNode: %v", err)
+		}
+		rawWf, err := workflow.New("swap", []workflow.Edge{
+			{From: workflow.Start, To: mn},
+			{From: mn, To: tn},
+		})
+		if err != nil {
+			t.Fatalf("workflow.New: %v", err)
+		}
+		out, err := FromWorkflow[types.ModelRequest, []types.ToolResult](rawWf).Invoke(auth, types.ModelRequest{})
+		if !errors.Is(err, ErrUnverifiedGraph) {
+			t.Fatalf("Invoke on raw workflow err = %v, want ErrUnverifiedGraph", err)
+		}
+		if out != nil || len(*steps) != 0 || len(model.Requests()) != 0 || len(fake.Calls()) != 0 {
+			t.Fatalf("unverified workflow ran: out = %+v, steps = %v, model calls = %d, tool calls = %d", out, *steps, len(model.Requests()), len(fake.Calls()))
+		}
+
+		runModel := gohantest.NewScriptedModel(testProfile, gohantest.ToolCall("ping", nil))
+		runFake := gohantest.NewFakeTool("ping")
+		runSteps := &[]string{}
+		wf := buildGraph(t, guardedModel{inner: runModel, steps: runSteps, sinkSeen: new(bool)}, gatedTool{inner: runFake, steps: runSteps})
+		result, err := FromWorkflow[types.ModelRequest, []types.ToolResult](wf).Invoke(auth, types.ModelRequest{})
+		if err != nil {
+			t.Fatalf("Invoke audited: %v", err)
+		}
+		if len(result) != 1 || len(runModel.Requests()) != 1 || len(runFake.Calls()) != 1 {
+			t.Fatalf("audited run: result = %+v, model calls = %d, tool calls = %d", result, len(runModel.Requests()), len(runFake.Calls()))
+		}
+	})
 }
 
 func TestFoldChunk(t *testing.T) {
@@ -281,106 +318,6 @@ func TestFoldChunk(t *testing.T) {
 	})
 }
 
-func TestCheckProbeDeadline(t *testing.T) {
-	t.Run("stalled_probe_reports_why_it_stopped", func(t *testing.T) {
-		release := make(chan struct{})
-		defer close(release)
-		hang := &hangingNode{
-			BaseNode: workflow.NewBaseNode("raw-hang", "stalls on a channel receive", workflow.NodeConfig{}),
-			release:  release,
-		}
-		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: hang}})
-		if err != nil {
-			t.Fatalf("workflow.New: %v", err)
-		}
-		start := time.Now()
-		msgs := Check(wf)
-		if elapsed := time.Since(start); elapsed > 2*checkProbeTimeout {
-			t.Fatalf("Check returned after %s, past the probe deadline", elapsed)
-		}
-		stopped := false
-		for _, m := range msgs {
-			if strings.Contains(m, "check probe stopped") {
-				stopped = true
-			}
-		}
-		if !stopped {
-			t.Errorf("Check = %+v, want a probe-stopped message", msgs)
-		}
-	})
-
-	t.Run("runtime.adkflow-check-probe-deadline", func(t *testing.T) {
-		release := make(chan struct{})
-		defer close(release)
-		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: &ignoringNode{
-			BaseNode: workflow.NewBaseNode("raw-ignorer", "ignores cancellation", workflow.NodeConfig{}),
-			release:  release,
-		}}})
-		if err != nil {
-			t.Fatalf("workflow.New: %v", err)
-		}
-		orig := checkProbeTimeout
-		checkProbeTimeout = 50 * time.Millisecond
-		defer func() { checkProbeTimeout = orig }()
-		type probeResult struct {
-			msgs    []string
-			elapsed time.Duration
-		}
-		start := time.Now()
-		returned := make(chan probeResult, 1)
-		go func() {
-			msgs := Check(wf)
-			returned <- probeResult{msgs, time.Since(start)}
-		}()
-		select {
-		case r := <-returned:
-			if r.elapsed > 2*time.Second {
-				t.Fatalf("Check returned after %s, past the deadline", r.elapsed)
-			}
-			timedOut := false
-			for _, m := range r.msgs {
-				if strings.Contains(m, "deadline exceeded") {
-					timedOut = true
-				}
-			}
-			if !timedOut {
-				t.Fatalf("Check = %+v, want a deadline-exceeded message", r.msgs)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("Check did not return within 2s of the probe deadline")
-		}
-	})
-}
-
-// TestCheckEntryInput proves the probe entry consumes the caller's input: a
-// tool-use seed runs the tools node clean, and the zero seed stops the probe.
-func TestCheckEntryInput(t *testing.T) {
-	t.Run("runtime.adkflow-check-entry-input", func(t *testing.T) {
-		tool := gohantest.NewFakeTool("ping")
-		tn, err := ToolsNode(tool.Spec(), tool)
-		if err != nil {
-			t.Fatalf("ToolsNode: %v", err)
-		}
-		wf, err := workflow.New("", []workflow.Edge{{From: workflow.Start, To: tn}})
-		if err != nil {
-			t.Fatalf("workflow.New: %v", err)
-		}
-		if msgs := Check(wf, types.ToolUse{ID: "t1", Name: "ping", Args: jsontext.Value(`{}`)}); len(msgs) != 0 {
-			t.Fatalf("Check with a tool-use seed = %+v, want no messages", msgs)
-		}
-		msgs := Check(wf)
-		stopped := false
-		for _, m := range msgs {
-			if strings.Contains(m, "check probe stopped") {
-				stopped = true
-			}
-		}
-		if !stopped {
-			t.Fatalf("Check with the zero seed = %+v, want a probe-stopped message", msgs)
-		}
-	})
-}
-
 // TestGraphFlowAdmission exercises flow.adk-graph-principal-admission on a
 // real workflow graph: a principal runs it end to end, a missing principal
 // refuses before any node executes.
@@ -399,7 +336,7 @@ func TestGraphFlowAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatalf("authorized Invoke: %v", err)
 		}
-		if len(out) != 1 || out[0].ID != "ping-1" || out[0].Outcome != types.Succeeded {
+		if len(out) != 1 || out[0].ID != "call_ping" || out[0].Outcome != types.Succeeded {
 			t.Fatalf("out = %+v, want one successful ping result", out)
 		}
 		if got := *steps; len(got) != 3 || got[0] != "model-guard" || got[1] != "gate" || got[2] != "guard" {

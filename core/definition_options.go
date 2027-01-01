@@ -272,6 +272,9 @@ func (s *Stack) admitDefinitions(cfg *config, profiles map[string]types.ModelPro
 			return fmt.Errorf("definition %q: version is empty", a.def.Name)
 		}
 	}
+	if err := checkCallCycles(admitted); err != nil {
+		return err
+	}
 	if cfg.definitionCompiler == nil {
 		return fmt.Errorf("definition %q: no definition compiler bound", admitted[0].def.Name)
 	}
@@ -379,50 +382,111 @@ func cheapestProfile(profiles map[string]types.ModelProfile) string {
 }
 
 // definitionEndpoints walks every admitted version of one definition and
-// returns the union of the tools its call-tool steps name, deduped by
-// name, and the first call-model profile named in source order.
+// every definition reachable through its call-flow steps and returns the
+// union of the tools those call-tool steps name, deduped by name, and the
+// first root call-model profile named in source order.
 func definitionEndpoints(name string, admitted []admittedDefinition, registered map[string]types.Tool) ([]types.Tool, string, error) {
 	var tools []types.Tool
 	profile := ""
 	seen := make(map[string]struct{})
-	for _, a := range admitted {
-		if a.def.Name != name {
-			continue
-		}
-		var walk func(steps []flowdef.Step) error
-		walk = func(steps []flowdef.Step) error {
-			for i := range steps {
-				st := steps[i]
-				if st.Call != nil {
-					switch st.Call.Kind {
-					case flowdef.CallTool:
-						if _, dup := seen[st.Call.Name]; !dup {
-							seen[st.Call.Name] = struct{}{}
-							tool, ok := registered[st.Call.Name]
-							if !ok {
-								return fmt.Errorf("definition %q step %q: tool %q is not registered", name, st.ID, st.Call.Name)
-							}
-							tools = append(tools, tool)
-						}
-					case flowdef.CallModel:
-						if profile == "" {
-							profile = st.Call.Name
-						}
-					}
-				}
-				for _, inner := range stepBodies(st) {
-					if err := walk(inner); err != nil {
-						return err
-					}
-				}
-			}
+	seenDefs := make(map[string]struct{})
+	var walkDef func(defName string, root bool) error
+	walkDef = func(defName string, root bool) error {
+		if _, dup := seenDefs[defName]; dup {
 			return nil
 		}
-		if err := walk(a.def.Steps); err != nil {
-			return nil, "", err
+		seenDefs[defName] = struct{}{}
+		for _, a := range admitted {
+			if a.def.Name != defName {
+				continue
+			}
+			var walk func(steps []flowdef.Step) error
+			walk = func(steps []flowdef.Step) error {
+				for i := range steps {
+					st := steps[i]
+					if st.Call != nil {
+						switch st.Call.Kind {
+						case flowdef.CallFlow:
+							if err := walkDef(st.Call.Name, false); err != nil {
+								return err
+							}
+						case flowdef.CallTool:
+							if _, dup := seen[st.Call.Name]; !dup {
+								seen[st.Call.Name] = struct{}{}
+								tool, ok := registered[st.Call.Name]
+								if !ok {
+									return fmt.Errorf("definition %q step %q: tool %q is not registered", defName, st.ID, st.Call.Name)
+								}
+								tools = append(tools, tool)
+							}
+						case flowdef.CallModel:
+							if root && profile == "" {
+								profile = st.Call.Name
+							}
+						}
+					}
+					for _, inner := range stepBodies(st) {
+						if err := walk(inner); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+			if err := walk(a.def.Steps); err != nil {
+				return err
+			}
 		}
+		return nil
+	}
+	if err := walkDef(name, true); err != nil {
+		return nil, "", err
 	}
 	return tools, profile, nil
+}
+
+// checkCallCycles rejects a cyclic CallFlow graph across the admitted
+// definitions before any step executes.
+func checkCallCycles(admitted []admittedDefinition) error {
+	edges := make(map[string][]string, len(admitted))
+	for _, a := range admitted {
+		var walk func(steps []flowdef.Step)
+		walk = func(steps []flowdef.Step) {
+			for i := range steps {
+				if st := steps[i]; st.Call != nil && st.Call.Kind == flowdef.CallFlow {
+					edges[a.def.Name] = append(edges[a.def.Name], st.Call.Name)
+				}
+				for _, inner := range stepBodies(steps[i]) {
+					walk(inner)
+				}
+			}
+		}
+		walk(a.def.Steps)
+	}
+	state := make(map[string]int, len(edges))
+	var visit func(name string) error
+	visit = func(name string) error {
+		switch state[name] {
+		case 1:
+			return fmt.Errorf("definition %q: call flow cycle", name)
+		case 2:
+			return nil
+		}
+		state[name] = 1
+		for _, next := range edges[name] {
+			if err := visit(next); err != nil {
+				return err
+			}
+		}
+		state[name] = 2
+		return nil
+	}
+	for name := range edges {
+		if err := visit(name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // parseDefinitionSource resolves one source to a definition: a carried

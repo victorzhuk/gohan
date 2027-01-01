@@ -197,7 +197,7 @@ func versionOf(v string) string {
 }
 
 // pinnedChatDefinition admits the foreign flow "chat" as a definition of
-// the given version; its call steps call the flow itself.
+// the given version; its call steps call a leaf flow.
 func pinnedChatDefinition(version string) DefinitionSource {
 	return DefinitionSource{Def: flowdef.Definition{
 		Name:    "chat",
@@ -208,7 +208,7 @@ func pinnedChatDefinition(version string) DefinitionSource {
 				Kind: flowdef.StepCall,
 				Call: &flowdef.CallStep{
 					Kind: flowdef.CallFlow,
-					Name: "chat",
+					Name: "leaf",
 					Out:  flowdef.Schema{Doc: json.RawMessage(`{"type":"object"}`)},
 				},
 			},
@@ -217,11 +217,21 @@ func pinnedChatDefinition(version string) DefinitionSource {
 				Kind: flowdef.StepCall,
 				Call: &flowdef.CallStep{
 					Kind: flowdef.CallFlow,
-					Name: "chat",
+					Name: "leaf",
 					In:   flowdef.Schema{Doc: json.RawMessage(`{"type":"object"}`)},
 				},
 			},
 		},
+	}}
+}
+
+func pinnedChatLeaf() DefinitionSource {
+	return DefinitionSource{Def: flowdef.Definition{
+		Name:    "leaf",
+		Version: "1",
+		Steps: []flowdef.Step{{
+			ID: "stop", Kind: flowdef.StepRaise, Raise: &flowdef.RaiseStep{Message: "leaf"},
+		}},
 	}}
 }
 
@@ -248,7 +258,7 @@ func seedPinnedPlan(t *testing.T, seed planSeed) planFixture {
 		}),
 		WithApprovalPolicySource(&roundtripPolicy{}),
 		WithCredentialSource(&authCreds{}),
-		WithDefinitions(pinnedChatDefinition("1"), pinnedChatDefinition("2")),
+		WithDefinitions(pinnedChatDefinition("1"), pinnedChatDefinition("2"), pinnedChatLeaf()),
 		WithDefinitionCompiler(compile),
 	)
 	if err != nil {

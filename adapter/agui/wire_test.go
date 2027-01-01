@@ -77,7 +77,7 @@ func TestWire(t *testing.T) {
 		],
 		"tools": [{"name": "get_weather", "description": "Get weather", "parameters": {"type":"object"}}],
 		"state": {"k":"v"},
-		"resume": {"interruptId": "tok", "status": "ready", "payload": {"answer":42}}
+		"resume": {"interruptId": "tok", "action": "deliver", "payload": {"answer":42}}
 	}`
 	got, err := DecodeRunAgentInput(strings.NewReader(input))
 	if err != nil {
@@ -109,7 +109,7 @@ func TestWire(t *testing.T) {
 	if got.Resume == nil {
 		t.Fatal("resume = nil, want decoded resume input")
 	}
-	if got.Resume.InterruptID != "tok" || got.Resume.Status != "ready" || string(got.Resume.Payload) != `{"answer":42}` {
-		t.Fatalf("resume = %+v, want interrupt tok in ready state", got.Resume)
+	if got.Resume.InterruptID != "tok" || got.Resume.Action != "deliver" || string(got.Resume.Payload) != `{"answer":42}` {
+		t.Fatalf("resume = %+v, want interrupt tok with deliver action", got.Resume)
 	}
 }

@@ -413,15 +413,27 @@ func TestParseResolvers(t *testing.T) {
 	})
 }
 
+func allowEntries(ips []string, port string) []egressAllow {
+	entries := make([]egressAllow, 0, len(ips))
+	for _, ip := range ips {
+		entries = append(entries, egressAllow{ip: ip, port: port})
+	}
+	return entries
+}
+
+func hasAllowIP(allows []egressAllow, ip string) bool {
+	return slices.ContainsFunc(allows, func(allow egressAllow) bool { return allow.ip == ip })
+}
+
 // TestEgressRulesPermitListedIPs checks the rule builder cuts ACCEPT
 // rules only from the permitted address list and keeps the counted deny
 // as the fallthrough.
 func TestEgressRulesPermitListedIPs(t *testing.T) {
 	w := &workspace{
 		policy: types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}}},
-		egressAllowIPs: permittedAllowIPs([]net.IP{
+		egressAllows: allowEntries(permittedAllowIPs([]net.IP{
 			mustIP(t, "203.0.113.9"), mustIP(t, "100.64.0.1"),
-		}, types.DenyPrivate),
+		}, types.DenyPrivate), ""),
 	}
 	rules := strings.Join(w.egressRules(), "\n")
 	if !strings.Contains(rules, "-d 203.0.113.9 -j ACCEPT") {
@@ -448,8 +460,8 @@ func TestEgressRulesRanges(t *testing.T) {
 	t.Run("sandbox.docker-cgnat-private-range", func(t *testing.T) {
 		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
 			w := &workspace{
-				policy:         types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}, PrivateRanges: pr}},
-				egressAllowIPs: []string{"203.0.113.9"},
+				policy:       types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}, PrivateRanges: pr}},
+				egressAllows: []egressAllow{{ip: "203.0.113.9"}},
 			}
 			rules := w.egressRules()
 			lo := ruleIndex(rules, "-o lo -j ACCEPT")
@@ -483,10 +495,10 @@ func TestEgressRulesRanges(t *testing.T) {
 	t.Run("sandbox.docker-link-local-denied", func(t *testing.T) {
 		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
 			w := &workspace{
-				policy:         types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
-				egressAllowIPs: permittedAllowIPs([]net.IP{mustIP(t, "169.254.1.1"), mustIP(t, "203.0.113.9")}, pr),
+				policy:       types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
+				egressAllows: allowEntries(permittedAllowIPs([]net.IP{mustIP(t, "169.254.1.1"), mustIP(t, "203.0.113.9")}, pr), ""),
 			}
-			if slices.Contains(w.egressAllowIPs, "169.254.1.1") {
+			if hasAllowIP(w.egressAllows, "169.254.1.1") {
 				t.Fatal("explicit allowlist reopened IPv4 link-local")
 			}
 			rules := w.egressRules()
@@ -509,9 +521,9 @@ func TestEgressRulesRanges(t *testing.T) {
 		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
 			w := &workspace{
 				policy: types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"host.test"}, PrivateRanges: pr}},
-				egressAllowIPs: permittedAllowIPs([]net.IP{
+				egressAllows: allowEntries(permittedAllowIPs([]net.IP{
 					mustIP(t, "203.0.113.9"), mustIP(t, "2001:db8::1"),
-				}, pr),
+				}, pr), ""),
 				egressResolvers: parseResolvers(strings.NewReader(
 					"nameserver 192.168.65.7\nnameserver fd00::1\n"), pr),
 			}
@@ -530,6 +542,13 @@ func TestEgressRulesRanges(t *testing.T) {
 			}
 			if ndp > linkLocal {
 				t.Fatalf("neighbor discovery ACCEPT at %d follows the link-local deny at %d; discovery must pass under the default deny", ndp, linkLocal)
+			}
+			for _, r := range rules {
+				if strings.Contains(r, "--icmpv6-type") &&
+					!strings.Contains(r, "-d "+linkLocalCIDR6+" ") &&
+					!strings.Contains(r, "-d "+ndpMulticastCIDR6+" ") {
+					t.Fatalf("neighbor discovery rule without link-local or ff02 scope: %s", r)
+				}
 			}
 			if last := rules[len(rules)-1]; last != "ip6tables -A "+egressChain+" -j "+egressDenyChain {
 				t.Fatalf("last rule = %q, want the counted deny jump", last)
@@ -577,7 +596,7 @@ func TestEgressRulesRanges(t *testing.T) {
 		for _, pr := range []types.PrivateRanges{types.DenyPrivate, types.AllowPrivate} {
 			w := &workspace{
 				policy:          types.SandboxPolicy{Egress: types.EgressPolicy{PrivateRanges: pr}},
-				egressAllowIPs:  []string{"203.0.113.9", "2001:db8::1"},
+				egressAllows:    []egressAllow{{ip: "203.0.113.9"}, {ip: "2001:db8::1"}},
 				egressResolvers: []string{"192.168.65.7", "fd00::1"},
 			}
 			for _, rules := range [][]string{w.egressRules(), w.egressRules6()} {
@@ -596,6 +615,78 @@ func TestEgressRulesRanges(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSplitAllowTarget(t *testing.T) {
+	cases := []struct {
+		pattern string
+		host    string
+		port    string
+	}{
+		{"api.example.com", "api.example.com", ""},
+		{"api.example.com:443", "api.example.com", "443"},
+		{"*.example.com:443", "*.example.com", "443"},
+		{"2001:db8::1", "2001:db8::1", ""},
+		{"[2001:db8::1]", "2001:db8::1", ""},
+		{"[2001:db8::1]:8443", "2001:db8::1", "8443"},
+		{"203.0.113.9:8080", "203.0.113.9", "8080"},
+		{"host.test:bad", "host.test:bad", ""},
+	}
+	for _, c := range cases {
+		host, port := splitAllowTarget(c.pattern)
+		if host != c.host || port != c.port {
+			t.Errorf("splitAllowTarget(%q) = (%q, %q), want (%q, %q)", c.pattern, host, port, c.host, c.port)
+		}
+	}
+}
+
+func TestEgressRulesPortScoped(t *testing.T) {
+	w := &workspace{
+		policy: types.SandboxPolicy{Egress: types.EgressPolicy{Allow: []string{"api.example.com:443", "[2001:db8::1]:8443"}}},
+		egressAllows: []egressAllow{
+			{ip: "203.0.113.9", port: "443"},
+			{ip: "203.0.113.10"},
+			{ip: "2001:db8::1", port: "8443"},
+		},
+	}
+	rules4 := strings.Join(w.egressRules(), "\n")
+	for _, want := range []string{
+		"-d 203.0.113.9 -p tcp --dport 443 -j ACCEPT",
+		"-d 203.0.113.9 -p udp --dport 443 -j ACCEPT",
+		"-d 203.0.113.10 -j ACCEPT",
+	} {
+		if !strings.Contains(rules4, want) {
+			t.Errorf("IPv4 rules lack %q", want)
+		}
+	}
+	if strings.Contains(rules4, "-d 203.0.113.9 -j ACCEPT") {
+		t.Error("port-scoped IPv4 address earned an any-port ACCEPT rule")
+	}
+	rules6 := strings.Join(w.egressRules6(), "\n")
+	for _, want := range []string{
+		"-d 2001:db8::1 -p tcp --dport 8443 -j ACCEPT",
+		"-d 2001:db8::1 -p udp --dport 8443 -j ACCEPT",
+	} {
+		if !strings.Contains(rules6, want) {
+			t.Errorf("IPv6 rules lack %q", want)
+		}
+	}
+	if strings.Contains(rules6, "-d 2001:db8::1 -j ACCEPT") {
+		t.Error("port-scoped IPv6 address earned an any-port ACCEPT rule")
+	}
+}
+
+func TestDialFailureMarkersExcludePeerRefusals(t *testing.T) {
+	for _, marker := range []string{"connection refused", "timed out", "try again"} {
+		if containsAny(marker, dialFailureMarkers) {
+			t.Errorf("dialFailureMarkers contains %q", marker)
+		}
+	}
+	for _, marker := range []string{"dial failed", "network unreachable", "bad address", "name resolution", "no route to host"} {
+		if !containsAny(marker, dialFailureMarkers) {
+			t.Errorf("dialFailureMarkers lacks %q", marker)
+		}
+	}
 }
 
 // TestResolveAllowInsideRefusesOversizedList pins the literal-host cap:

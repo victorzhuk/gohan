@@ -343,12 +343,8 @@ func (d *topicDeliverer) deliver(ctx context.Context, session string, t refundTi
 		return types.ToolResult{}, false, err
 	}
 	fp := std.CanonicalFingerprint(refundToolName, args)
-	if res, err := d.recorded(ctx, session, fp); err != nil {
-		return types.ToolResult{}, false, err
-	} else if res != nil {
-		return *res, true, nil
-	}
 	sendCtx := types.WithPrincipal(ctx, triagePrincipal())
+	sendCtx = types.WithIdempotencyKey(sendCtx, t.Ticket)
 	msg := types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: ticketMessage(t)}}}
 	var susp types.Suspended
 	for ev, err := range d.conv.Send(sendCtx, session, msg) {
@@ -358,6 +354,11 @@ func (d *topicDeliverer) deliver(ctx context.Context, session string, t refundTi
 		if s, ok := ev.(types.Suspended); ok {
 			susp = s
 		}
+	}
+	if res, err := d.recorded(ctx, session, fp); err != nil {
+		return types.ToolResult{}, false, err
+	} else if res != nil {
+		return *res, true, nil
 	}
 	if susp.Reason != types.HumanApproval {
 		return types.ToolResult{}, false, fmt.Errorf("delivery of ticket %s suspended with %v, want human_approval", t.Ticket, susp.Reason)

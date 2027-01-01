@@ -211,6 +211,7 @@ type EraseReport struct {
 	Sessions int      `json:"sessions"`
 	Entries  int      `json:"entries"`
 	Outputs  int      `json:"outputs"`
+	Grants   int      `json:"grants"`
 	Held     []string `json:"held"`
 	BlobRefs []string `json:"blob_refs"`
 	Memory   []string `json:"memory"`
@@ -229,6 +230,11 @@ func (s *EraseReport) GetEntries() int {
 // GetOutputs returns the value of Outputs.
 func (s *EraseReport) GetOutputs() int {
 	return s.Outputs
+}
+
+// GetGrants returns the value of Grants.
+func (s *EraseReport) GetGrants() int {
+	return s.Grants
 }
 
 // GetHeld returns the value of Held.
@@ -259,6 +265,11 @@ func (s *EraseReport) SetEntries(val int) {
 // SetOutputs sets the value of Outputs.
 func (s *EraseReport) SetOutputs(val int) {
 	s.Outputs = val
+}
+
+// SetGrants sets the value of Grants.
+func (s *EraseReport) SetGrants(val int) {
+	s.Grants = val
 }
 
 // SetHeld sets the value of Held.
@@ -760,6 +771,14 @@ func (s *HealthReportChecks) init() HealthReportChecks {
 	}
 	return m
 }
+
+type HealthzServiceUnavailable Problem
+
+func (*HealthzServiceUnavailable) healthzRes() {}
+
+type HealthzUnauthorized Problem
+
+func (*HealthzUnauthorized) healthzRes() {}
 
 type InspectRunForbidden Problem
 
@@ -1804,6 +1823,31 @@ type PostFeedbackUnprocessableEntity Problem
 
 func (*PostFeedbackUnprocessableEntity) postFeedbackRes() {}
 
+type Principal struct {
+	Request *http.Request
+	Roles   []string
+}
+
+// GetRequest returns the value of Request.
+func (s *Principal) GetRequest() *http.Request {
+	return s.Request
+}
+
+// GetRoles returns the value of Roles.
+func (s *Principal) GetRoles() []string {
+	return s.Roles
+}
+
+// SetRequest sets the value of Request.
+func (s *Principal) SetRequest(val *http.Request) {
+	s.Request = val
+}
+
+// SetRoles sets the value of Roles.
+func (s *Principal) SetRoles(val []string) {
+	s.Roles = val
+}
+
 // Ref: #/components/schemas/Problem
 type Problem struct {
 	Type     url.URL   `json:"type"`
@@ -1874,16 +1918,21 @@ func (s *Problem) SetCode(val string) {
 	s.Code = val
 }
 
-func (*Problem) healthzRes() {}
-func (*Problem) readyzRes()  {}
+type ReadyzApplicationJSONServiceUnavailable HealthReport
+
+func (*ReadyzApplicationJSONServiceUnavailable) readyzRes() {}
+
+type ReadyzApplicationProblemJSONServiceUnavailable Problem
+
+func (*ReadyzApplicationProblemJSONServiceUnavailable) readyzRes() {}
 
 type ReadyzOK HealthReport
 
 func (*ReadyzOK) readyzRes() {}
 
-type ReadyzServiceUnavailable HealthReport
+type ReadyzUnauthorized Problem
 
-func (*ReadyzServiceUnavailable) readyzRes() {}
+func (*ReadyzUnauthorized) readyzRes() {}
 
 // Ref: #/components/schemas/ResumeInput
 type ResumeInput struct {
@@ -2623,6 +2672,10 @@ func (s *SendRunReq) SetMessage(val Message) {
 func (s *SendRunReq) SetWebhook(val OptString) {
 	s.Webhook = val
 }
+
+type SendRunRequestEntityTooLarge Problem
+
+func (*SendRunRequestEntityTooLarge) sendRunRes() {}
 
 type SendRunServiceUnavailable Problem
 

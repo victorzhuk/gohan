@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -92,8 +93,40 @@ func newClient(c config) *client {
 	return &client{
 		baseURL: c.apiURL,
 		apiKey:  c.apiKey,
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http: &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: checkRedirect,
+		},
 	}
+}
+
+// checkRedirect refuses cross-host redirects and same-host HTTPS to HTTP
+// downgrades so credential headers never cross to another origin.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("gohan/e2b: stopped after 10 redirects")
+	}
+	prev := via[len(via)-1]
+	if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+		return fmt.Errorf("gohan/e2b: refusing cross-host redirect to %s", req.URL.Host)
+	}
+	if prev.URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("gohan/e2b: refusing HTTPS downgrade redirect to %s", req.URL.Scheme)
+	}
+	return nil
+}
+
+// redirectClient returns an HTTP client that enforces checkRedirect.
+func redirectClient(hc *http.Client) *http.Client {
+	if hc == nil {
+		return &http.Client{CheckRedirect: checkRedirect}
+	}
+	if hc.CheckRedirect != nil {
+		return hc
+	}
+	clone := *hc
+	clone.CheckRedirect = checkRedirect
+	return &clone
 }
 
 type networkConfig struct {
@@ -148,7 +181,7 @@ func (c *client) do(ctx context.Context, call, method, path string, body any) (*
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := redirectClient(c.http).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("gohan/e2b: %s: %w", call, err)
 	}
@@ -170,6 +203,17 @@ func statusErr(call string, status int) error {
 // drainLimit bounds what an ignored response may make the client read before the body closes.
 const drainLimit = 64 << 10
 
+func drainBody(r io.Reader) {
+	drainRemaining(r, 0)
+}
+
+func drainRemaining(r io.Reader, already int64) {
+	if already >= drainLimit {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, r, drainLimit-already)
+}
+
 func (c *client) call(ctx context.Context, call, method, path string, in, out any) error {
 	resp, err := c.do(ctx, call, method, path, in)
 	if err != nil {
@@ -177,10 +221,11 @@ func (c *client) call(ctx context.Context, call, method, path string, in, out an
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		drainBody(resp.Body)
 		return statusErr(call, resp.StatusCode)
 	}
 	if out == nil {
-		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+		drainBody(resp.Body)
 		return nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
@@ -199,26 +244,26 @@ func (c *client) create(ctx context.Context, req createRequest) (sandboxInfo, er
 
 func (c *client) connect(ctx context.Context, id string) (sandboxInfo, error) {
 	var info sandboxInfo
-	if err := c.call(ctx, "connect", http.MethodPost, "/v2/sandboxes/"+id+"/connect", nil, &info); err != nil {
+	if err := c.call(ctx, "connect", http.MethodPost, "/v2/sandboxes/"+url.PathEscape(id)+"/connect", nil, &info); err != nil {
 		return sandboxInfo{}, err
 	}
 	return info, nil
 }
 
 func (c *client) pause(ctx context.Context, id string) error {
-	return c.call(ctx, "pause", http.MethodPost, "/sandboxes/"+id+"/pause", nil, nil)
+	return c.call(ctx, "pause", http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/pause", nil, nil)
 }
 
 func (c *client) snapshot(ctx context.Context, id string) (snapshotInfo, error) {
 	var info snapshotInfo
-	if err := c.call(ctx, "snapshot", http.MethodPost, "/sandboxes/"+id+"/snapshots", struct{}{}, &info); err != nil {
+	if err := c.call(ctx, "snapshot", http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/snapshots", struct{}{}, &info); err != nil {
 		return snapshotInfo{}, err
 	}
 	return info, nil
 }
 
 func (c *client) kill(ctx context.Context, id string) error {
-	return c.call(ctx, "kill", http.MethodDelete, "/sandboxes/"+id, nil, nil)
+	return c.call(ctx, "kill", http.MethodDelete, "/sandboxes/"+url.PathEscape(id), nil, nil)
 }
 
 func (c *client) list(ctx context.Context, state, nextToken string) (listPage, error) {
@@ -238,5 +283,5 @@ func (c *client) list(ctx context.Context, state, nextToken string) (listPage, e
 }
 
 func (c *client) setNetwork(ctx context.Context, id string, n networkConfig) error {
-	return c.call(ctx, "set network", http.MethodPut, "/sandboxes/"+id+"/network", n, nil)
+	return c.call(ctx, "set network", http.MethodPut, "/sandboxes/"+url.PathEscape(id)+"/network", n, nil)
 }

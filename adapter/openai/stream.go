@@ -17,6 +17,10 @@ import (
 	"github.com/victorzhuk/gohan/std/tokens"
 )
 
+// maxStagedToolCalls bounds how many calls one stream may stage before it
+// refuses the response, beside the aggregate argument byte cap.
+const maxStagedToolCalls = 128
+
 type wireToolCallDelta struct {
 	Index    int    `json:"index"`
 	ID       string `json:"id"`
@@ -52,12 +56,20 @@ func (u *wireUsage) reported() bool {
 	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens < 0 {
 		return false
 	}
+	cached := 0
+	if u.PromptTokensDetails != nil {
+		cached = u.PromptTokensDetails.CachedTokens
+	}
+	if cached > u.PromptTokens || u.CacheWriteTokens > u.PromptTokens || cached > u.PromptTokens-u.CacheWriteTokens {
+		return false
+	}
 	return u.PromptTokens != 0 || u.CompletionTokens != 0
 }
 
 type wireChunk struct {
 	Model   string `json:"model"`
 	Choices []struct {
+		Index int `json:"index"`
 		Delta struct {
 			Content          string              `json:"content"`
 			ReasoningContent *string             `json:"reasoning_content"`
@@ -140,16 +152,18 @@ type streamRun struct {
 	ctx      context.Context
 	forced   bool
 	observe  func(types.Usage)
+	token    string
 
-	served    string
-	finish    string
-	streamed  textTally
-	pending   map[int]*toolCall
-	order     []int
-	completed []types.ToolUse
-	wire      *wireUsage
-	reported  bool
-	refused   bool
+	served      string
+	finish      string
+	streamed    textTally
+	pending     map[int]*toolCall
+	order       []int
+	completed   []types.ToolUse
+	stagedBytes int
+	wire        *wireUsage
+	reported    bool
+	refused     bool
 }
 
 // canceled reports the caller's cancellation: the context of the run
@@ -229,6 +243,7 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 		ctx:      ctx,
 		forced:   p.forcedSchema(req),
 		observe:  observe,
+		token:    bearerToken(resp),
 		pending:  map[int]*toolCall{},
 	}
 	for frame, err := range sse.Frames(resp.Body) {
@@ -254,7 +269,16 @@ func (p *Provider) stream(ctx context.Context, resp *http.Response, req types.Mo
 			return
 		}
 		if chunk.Error != nil {
-			run.fail(frameErrorClass(*chunk.Error), fmt.Errorf("provider error: %s", chunk.Error.Message))
+			message := redactToken(run.token, chunk.Error.Message)
+			run.fail(frameErrorClass(*chunk.Error), fmt.Errorf("provider error: %s", message))
+			return
+		}
+		if len(chunk.Choices) > 1 {
+			run.fail(types.ClassPermanent, fmt.Errorf("stream chunk carries %d choices; multi-choice responses are unsupported", len(chunk.Choices)))
+			return
+		}
+		if len(chunk.Choices) == 1 && chunk.Choices[0].Index != 0 {
+			run.fail(types.ClassPermanent, fmt.Errorf("stream chunk carries choice index %d; only index 0 is supported", chunk.Choices[0].Index))
 			return
 		}
 		if chunk.Model != "" {
@@ -335,6 +359,10 @@ func (r *streamRun) preview(delta wireToolCallDelta) bool {
 	if r.canceled() {
 		return r.reportCancel()
 	}
+	if _, ok := r.pending[delta.Index]; !ok && len(r.pending) >= maxStagedToolCalls {
+		r.fail(types.ClassPermanent, fmt.Errorf("staged tool calls above the count cap %d", maxStagedToolCalls))
+		return false
+	}
 	acc := r.call(delta.Index)
 	if delta.ID != "" {
 		if acc.id != "" && acc.id != delta.ID {
@@ -354,7 +382,12 @@ func (r *streamRun) preview(delta wireToolCallDelta) bool {
 		r.fail(types.ClassPermanent, fmt.Errorf("tool call %q carries arguments above the byte cap", acc.id))
 		return false
 	}
+	if r.stagedBytes+len(fragment) > types.MaxToolArgsBytes {
+		r.fail(types.ClassPermanent, fmt.Errorf("staged tool arguments above the aggregate byte cap %d", types.MaxToolArgsBytes))
+		return false
+	}
 	acc.bytes += len(fragment)
+	r.stagedBytes += len(fragment)
 	acc.fragments = append(acc.fragments, fragment)
 	if r.forced {
 		return true
@@ -446,6 +479,7 @@ func (r *streamRun) abandon() {
 func (r *streamRun) clear() {
 	clear(r.pending)
 	r.order = nil
+	r.stagedBytes = 0
 }
 
 // end closes the stream: it completes or abandons the pending calls and

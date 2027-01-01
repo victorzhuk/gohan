@@ -253,6 +253,34 @@ func (s *Runs) Start(ctx context.Context, r stores.Run, ttl time.Duration) (stor
 	if err := lockSession(ctx, txConn{tx}, r.SessionID); err != nil {
 		return stores.Lease{}, fmt.Errorf("start run %s: %w", r.RunID, err)
 	}
+	if s.db.schemaVersion >= 11 {
+		var erased bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_erased WHERE run_id = $1)`, r.RunID).Scan(&erased); err != nil {
+			return stores.Lease{}, fmt.Errorf("start run %s: %w", r.RunID, err)
+		}
+		if erased {
+			return stores.Lease{}, fmt.Errorf("%w: run %s awaits erasure cleanup", stores.ErrRunIDExists, r.RunID)
+		}
+	}
+	if s.db.schemaVersion >= runtimeSchemaVersion {
+		var evicting bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_eviction WHERE run_id = $1)`, r.RunID).Scan(&evicting); err != nil {
+			return stores.Lease{}, fmt.Errorf("start run %s: %w", r.RunID, err)
+		}
+		if evicting {
+			return stores.Lease{}, fmt.Errorf("%w: run %s awaits eviction cleanup", stores.ErrRunIDExists, r.RunID)
+		}
+	}
+	var existingSession string
+	err = tx.QueryRow(ctx, `SELECT session_id FROM run_record WHERE run_id = $1`, r.RunID).Scan(&existingSession)
+	switch {
+	case err == nil:
+		if existingSession != r.SessionID {
+			return stores.Lease{}, fmt.Errorf("%w: run %s", stores.ErrRunIDExists, r.RunID)
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return stores.Lease{}, fmt.Errorf("start run %s: %w", r.RunID, err)
+	}
 	if r.OperationID != "" {
 		var recorded string
 		err := tx.QueryRow(ctx, `SELECT run_id FROM run_record WHERE tenant = $1 AND operation_id = $2`, tenant, r.OperationID).Scan(&recorded)
@@ -293,7 +321,13 @@ func (s *Runs) Start(ctx context.Context, r stores.Run, ttl time.Duration) (stor
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO run_record (run_id, session_id, tenant, operation_id, state, seq, result_ref, payload, started_at, heartbeat_at, generation, lease_expires)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		 ON CONFLICT (run_id) DO UPDATE SET
+			tenant = EXCLUDED.tenant, operation_id = EXCLUDED.operation_id, state = EXCLUDED.state,
+			seq = EXCLUDED.seq, result_ref = EXCLUDED.result_ref, payload = EXCLUDED.payload,
+			started_at = EXCLUDED.started_at, heartbeat_at = EXCLUDED.heartbeat_at,
+			generation = EXCLUDED.generation, lease_expires = EXCLUDED.lease_expires,
+			resume_token = NULL, suspend_reason = ''`,
 		r.RunID, r.SessionID, tenant, opID, r.State, r.Seq, r.ResultRef, payload, r.StartedAt, r.Heartbeat, generation, expires); err != nil {
 		return stores.Lease{}, fmt.Errorf("start run %s: %w", r.RunID, err)
 	}
@@ -956,6 +990,26 @@ func (s *Runs) EvictRuns(
 	if len(named) == 0 {
 		return nil, nil
 	}
+	var pending []string
+	if s.db.schemaVersion >= runtimeSchemaVersion {
+		prows, err := s.db.pool.Query(ctx, `SELECT run_id FROM run_eviction WHERE run_id = ANY($1) ORDER BY run_id`, named)
+		if err != nil {
+			return nil, fmt.Errorf("evict runs: %w", err)
+		}
+		for prows.Next() {
+			var id string
+			if err := prows.Scan(&id); err != nil {
+				prows.Close()
+				return nil, fmt.Errorf("evict runs: %w", err)
+			}
+			pending = append(pending, id)
+		}
+		if err := prows.Err(); err != nil {
+			prows.Close()
+			return nil, fmt.Errorf("evict runs: %w", err)
+		}
+		prows.Close()
+	}
 	snapshots := make(map[string]evictSnapshot, len(named))
 	var sessions []string
 	bySession := make(map[string][]string, len(named))
@@ -1048,6 +1102,13 @@ func (s *Runs) EvictRuns(
 			if _, ok := eligibleSet[runID]; !ok {
 				continue
 			}
+			if snap, ok := snapshots[runID]; ok && s.db.schemaVersion >= runtimeSchemaVersion {
+				if _, err := tx.Exec(ctx,
+					`INSERT INTO run_eviction (run_id, session_id) VALUES ($1, $2) ON CONFLICT (run_id) DO NOTHING`,
+					runID, snap.sessionID); err != nil {
+					return nil, fmt.Errorf("evict run %s: %w", runID, err)
+				}
+			}
 			if err := deleteEvictedRun(ctx, txConn{tx}, runID); err != nil {
 				return nil, err
 			}
@@ -1057,9 +1118,100 @@ func (s *Runs) EvictRuns(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("evict runs: %w", err)
 	}
-	sort.Strings(removed)
-	return removed, nil
+	out := append(pending, removed...)
+	sort.Strings(out)
+	return slices.Compact(out), nil
 }
+
+// PendingEvictions reports the evicted run ids whose event cleanup is still
+// unconfirmed, sorted by id.
+func (s *Runs) PendingEvictions(ctx context.Context) ([]string, error) {
+	if s.db.schemaVersion < runtimeSchemaVersion {
+		return nil, nil
+	}
+	rows, err := s.db.pool.Query(ctx, `SELECT run_id FROM run_eviction ORDER BY run_id`)
+	if err != nil {
+		return nil, fmt.Errorf("pending evictions: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("pending evictions: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("pending evictions: %w", err)
+	}
+	return out, nil
+}
+
+// CompleteRunEviction clears the records of the run ids whose event cleanup
+// succeeded; an id an in-flight cleanup claimed stays pending.
+func (s *Runs) CompleteRunEviction(ctx context.Context, runIDs []string) error {
+	if s.db.schemaVersion < runtimeSchemaVersion || len(runIDs) == 0 {
+		return nil
+	}
+	if _, err := s.db.pool.Exec(ctx, `DELETE FROM run_eviction WHERE run_id = ANY($1) AND NOT claimed`, runIDs); err != nil {
+		return fmt.Errorf("complete run eviction: %w", err)
+	}
+	return nil
+}
+
+// CleanupEvictions pins the named pending ids against Start reuse and
+// overlapping cleanups, calls erase without holding a store lock, releases the
+// pins on every exit and clears the records only when erase succeeds.
+func (s *Runs) CleanupEvictions(
+	ctx context.Context,
+	runIDs []string,
+	erase func(context.Context, []string) (int, error),
+) error {
+	if s.db.schemaVersion < runtimeSchemaVersion || len(runIDs) == 0 {
+		return nil
+	}
+	rows, err := s.db.pool.Query(ctx,
+		`UPDATE run_eviction SET claimed = true WHERE run_id = ANY($1) AND NOT claimed RETURNING run_id`, runIDs)
+	if err != nil {
+		return fmt.Errorf("cleanup evictions: %w", err)
+	}
+	var claimed []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("cleanup evictions: %w", err)
+		}
+		claimed = append(claimed, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("cleanup evictions: %w", err)
+	}
+	rows.Close()
+	if len(claimed) == 0 {
+		return nil
+	}
+	sort.Strings(claimed)
+	defer func() {
+		_, _ = s.db.pool.Exec(context.WithoutCancel(ctx),
+			`UPDATE run_eviction SET claimed = false WHERE run_id = ANY($1) AND claimed`, claimed)
+	}()
+	if _, err := erase(ctx, claimed); err != nil {
+		return fmt.Errorf("cleanup evictions: %w", err)
+	}
+	if _, err := s.db.pool.Exec(ctx, `DELETE FROM run_eviction WHERE run_id = ANY($1) AND claimed`, claimed); err != nil {
+		return fmt.Errorf("cleanup evictions: %w", err)
+	}
+	return nil
+}
+
+var (
+	_ stores.RunEvictionCompleter     = (*Runs)(nil)
+	_ stores.RunEvictionPendingLister = (*Runs)(nil)
+	_ stores.RunEvictionCleaner       = (*Runs)(nil)
+)
 
 // deleteEvictedRun removes one run's dependents before its row: the notice
 // outbox entries, signals, checkpoints and run-owned event state. The

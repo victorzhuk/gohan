@@ -52,7 +52,7 @@ func compileGraphText(t *testing.T, ctx context.Context, m types.Model, steps *[
 	if err := g.AddEdge("out", compose.END); err != nil {
 		t.Fatalf("AddEdge end: %v", err)
 	}
-	r, err := g.Compile(ctx)
+	r, err := Compile(ctx, g)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}

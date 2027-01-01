@@ -269,6 +269,65 @@ func TestVerifyUnknownOutcomeUnsettled(t *testing.T) {
 			t.Fatalf("journal = %+v, want the original entry left Unknown", entries)
 		}
 	})
+
+	t.Run("tools.verify-unknown-recheck", func(t *testing.T) {
+		ctx := gohan.WithDecisionAudit(context.Background(), stores.NewMemoryAuditLog())
+		j := &countingJournal{Journal: stores.NewMemoryJournal()}
+		entry := reserveUnknown(t, j, "s1", "c1", "create_booking")
+		calls := 0
+		decisive := false
+		specs := map[string]types.ToolSpec{
+			"create_booking": {
+				Name:   "create_booking",
+				Effect: types.SideEffect,
+				Verify: func(context.Context, json.RawMessage, types.ToolResult) (types.Outcome, error) {
+					calls++
+					if decisive {
+						return types.Succeeded, nil
+					}
+					return types.Unknown, nil
+				},
+			},
+		}
+		v := Verifier{Journal: j, Specs: lookupOf(specs)}
+		key := types.CallKey{SessionID: "s1", CallID: "c1/verify"}
+		res, reconciled, err := v.Reconcile(ctx, "create_booking", json.RawMessage(`{}`), key, entry.Result)
+		if err != nil {
+			t.Fatalf("first Reconcile: %v", err)
+		}
+		if reconciled || res.Outcome != types.Unknown {
+			t.Fatalf("first Reconcile = (%v, %v), want unsettled Unknown", res.Outcome, reconciled)
+		}
+		entries, ferr := j.ByFingerprint(ctx, "s1", stores.Fingerprint("fp-c1"))
+		if ferr != nil {
+			t.Fatalf("ByFingerprint: %v", ferr)
+		}
+		if keys := UncertainKeys("s1", entries); len(keys) != 1 || keys[0].CallID != "c1" {
+			t.Fatalf("uncertain keys before settlement = %v, want c1", keys)
+		}
+
+		decisive = true
+		res, reconciled, err = v.Reconcile(ctx, "create_booking", json.RawMessage(`{}`), key, entry.Result)
+		if err != nil {
+			t.Fatalf("second Reconcile: %v", err)
+		}
+		if !reconciled || res.Outcome != types.Succeeded {
+			t.Fatalf("second Reconcile = (%v, %v), want settled Succeeded", res.Outcome, reconciled)
+		}
+		if calls != 2 {
+			t.Fatalf("verify calls = %d, want 2 (recheck until settled)", calls)
+		}
+		entries, ferr = j.ByFingerprint(ctx, "s1", stores.Fingerprint("fp-c1"))
+		if ferr != nil {
+			t.Fatalf("ByFingerprint after settle: %v", ferr)
+		}
+		if len(entries) != 1 || entries[0].State != stores.Completed || entries[0].Result.Outcome != types.Succeeded {
+			t.Fatalf("journal = %+v, want settled Succeeded", entries)
+		}
+		if keys := UncertainKeys("s1", entries); len(keys) != 0 {
+			t.Fatalf("uncertain keys after settlement = %v, want none", keys)
+		}
+	})
 }
 
 type failAppendAudit struct {

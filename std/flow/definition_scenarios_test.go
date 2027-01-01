@@ -91,10 +91,11 @@ func defctx() context.Context {
 }
 
 func defStores() stores.Stores {
+	runs := stores.NewMemoryRuns()
 	return stores.Stores{
 		SessionLog:  stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom)),
-		Checkpoints: stores.NewMemoryCheckpoints(),
-		Runs:        stores.NewMemoryRuns(),
+		Checkpoints: stores.NewMemoryCheckpoints(stores.WithMemoryCheckpointRuns(runs)),
+		Runs:        runs,
 		EventLog:    stores.NewMemoryEventLog(),
 	}
 }

@@ -82,8 +82,8 @@ func TestOpsAgentOffline(t *testing.T) {
 		drifted := slices.Clone(specs)
 		drifted[0].Description = "Read whatever the caller asks for."
 		err := std.CheckPinnedManifest(pinned, std.ManifestOf(drifted))
-		var drift types.ErrManifestDrift
-		if !errors.As(err, &drift) {
+		drift, ok := errors.AsType[types.ErrManifestDrift](err)
+		if !ok {
 			t.Fatalf("drifted description error %v, want ErrManifestDrift", err)
 		}
 		if drift.Tool != toolGet {
@@ -223,8 +223,8 @@ func TestOpsAgentOffline(t *testing.T) {
 			t.Fatalf("first pending admit: %v", err)
 		}
 		err := limiter.Add("oncall", tenantOps)
-		var exceeded *types.LimitExceededError
-		if !errors.As(err, &exceeded) {
+		exceeded, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok {
 			t.Fatalf("second pending error %v, want LimitExceededError", err)
 		}
 		if exceeded.Limit != "pending_approvals" {

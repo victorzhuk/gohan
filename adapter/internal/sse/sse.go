@@ -118,7 +118,7 @@ func Frames(r io.Reader) iter.Seq2[Frame, error] {
 						}
 						continue
 					}
-					if !d.content('\r', yield) {
+					if !d.lineEnd(yield) {
 						return
 					}
 				}

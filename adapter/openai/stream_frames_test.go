@@ -328,18 +328,15 @@ func TestUsageNormalization(t *testing.T) {
 		}
 	})
 
-	t.Run("prompt_total_below_cached_clamps_to_zero", func(t *testing.T) {
+	t.Run("prompt_total_below_cached_rejects_report", func(t *testing.T) {
 		const invertedUsage = `{"prompt_tokens":50,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":100}}`
 		raw := sse(textFrame("ok"), finishFrame("stop", invertedUsage), sseDone)
 		p := fixtureProvider(t, proofCaps(func(c *types.Caps) { c.Cache = types.CacheExplicit }), &sseTransport{status: 200, raw: raw})
 		req := compositionRequest("inverted cache usage")
 		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.CacheBreak{}}})
-		u := assertSingleUsage(t, drain(t, p, req), false)
-		if u.InputTokens != 0 {
-			t.Errorf("InputTokens %d, want 0; a prompt total below the cached detail clamps the uncounted input to zero", u.InputTokens)
-		}
-		if u.CachedInputTokens != 100 || u.OutputTokens != 10 {
-			t.Errorf("cache and output (read %d, out %d), want the reported (100,10)", u.CachedInputTokens, u.OutputTokens)
+		u := assertSingleUsage(t, drain(t, p, req), true)
+		if u.CachedInputTokens != 0 {
+			t.Errorf("CachedInputTokens %d, want 0; a cache subcount above PromptTokens rejects the report", u.CachedInputTokens)
 		}
 	})
 

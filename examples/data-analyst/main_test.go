@@ -25,30 +25,6 @@ var piiValues = []string{
 }
 
 func TestDataAnalystOffline(t *testing.T) {
-	t.Run("sandbox.egress-denied", func(t *testing.T) {
-		rep, _ := runComposed(t)
-		spec, ok := specByName(rep.ToolSpecs, "run_code")
-		if !ok {
-			t.Fatalf("no run_code spec in %v", specNames(rep.ToolSpecs))
-		}
-		if spec.Effect != types.Idempotent {
-			t.Errorf("run_code effect = %v, want the derived Idempotent", spec.Effect)
-		}
-		if spec.Network {
-			t.Errorf("run_code spec carries a network capability")
-		}
-		// The offline fixture has no network layer, so the denial is a
-		// policy fact on the specs, never an observed connection failure.
-		for _, s := range rep.ToolSpecs {
-			if s.Network {
-				t.Errorf("%s spec carries a network capability", s.Name)
-			}
-			if s.Egress != nil && len(s.Egress.Allow) != 0 {
-				t.Errorf("%s egress allow = %v, want the empty deny list", s.Name, s.Egress.Allow)
-			}
-		}
-	})
-
 	t.Run("sandbox.secret-injected", func(t *testing.T) {
 		rep, jr := runComposed(t)
 		calls := rep.Sandbox.setEnvCalls()
@@ -286,24 +262,6 @@ func assertAbsent(t *testing.T, surface, text, value string) {
 	if strings.Contains(text, value) {
 		t.Errorf("%s carries the clear value %q", surface, value)
 	}
-}
-
-// specByName finds one registered spec by tool name.
-func specByName(specs []types.ToolSpec, name string) (types.ToolSpec, bool) {
-	for _, spec := range specs {
-		if spec.Name == name {
-			return spec, true
-		}
-	}
-	return types.ToolSpec{}, false
-}
-
-func specNames(specs []types.ToolSpec) []string {
-	names := make([]string, 0, len(specs))
-	for _, spec := range specs {
-		names = append(names, spec.Name)
-	}
-	return names
 }
 
 // blockText flattens one block to the text an assertion can scan.

@@ -3,8 +3,10 @@ package redis
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,61 +15,111 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-type expiryPageClient struct {
+type scriptFakeClient struct {
 	goredis.UniversalClient
-	pages   map[string][]goredis.XMessage
-	cursors []string
-	dropped []string
+	reply    any
+	evalKeys [][]string
+	evalArgs [][]any
 }
 
-func (c *expiryPageClient) XRangeN(_ context.Context, _, start, _ string, _ int64) *goredis.XMessageSliceCmd {
-	c.cursors = append(c.cursors, start)
-	return goredis.NewXMessageSliceCmdResult(c.pages[start], nil)
+func (c *scriptFakeClient) Eval(_ context.Context, _ string, keys []string, args ...any) *goredis.Cmd {
+	c.evalKeys = append(c.evalKeys, append([]string(nil), keys...))
+	c.evalArgs = append(c.evalArgs, append([]any(nil), args...))
+	return goredis.NewCmdResult(c.reply, nil)
 }
 
-func (c *expiryPageClient) XDel(_ context.Context, _ string, ids ...string) *goredis.IntCmd {
-	c.dropped = append(c.dropped, ids...)
-	return goredis.NewIntResult(int64(len(ids)), nil)
+type readFakeClient struct {
+	goredis.UniversalClient
+	first   []any
+	entries []goredis.XMessage
+	starts  []string
 }
 
-func TestExpireRunKeepsOldestAcrossPages(t *testing.T) {
-	first := make([]goredis.XMessage, eventReadPage)
-	for i := range first {
-		first[i] = goredis.XMessage{
-			ID:     strconv.Itoa(i+1) + "-0",
-			Values: map[string]any{eventTimeField: "30"},
+func (c *readFakeClient) Eval(_ context.Context, _ string, _ []string, _ ...any) *goredis.Cmd {
+	return goredis.NewCmdResult(c.first, nil)
+}
+
+func (c *readFakeClient) XRangeN(_ context.Context, _, start, _ string, _ int64) *goredis.XMessageSliceCmd {
+	c.starts = append(c.starts, start)
+	return goredis.NewXMessageSliceCmdResult(c.entries, nil)
+}
+
+func TestTimePartsKeepsSubMillisecondPrecision(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 500_000, time.UTC)
+	event := timePartsOf(base)
+	cutoff := timePartsOf(base.Add(200 * time.Microsecond))
+	if event.ms != cutoff.ms || event.ns != 500_000 || cutoff.ns != 700_000 {
+		t.Fatalf("time parts = %+v and %+v, want shared millisecond with nanosecond remainders", event, cutoff)
+	}
+	before := event.ms < cutoff.ms || (event.ms == cutoff.ms && event.ns < cutoff.ns)
+	if !before {
+		t.Fatal("event instant must compare strictly before a later sub-millisecond cutoff")
+	}
+}
+
+func TestReadNegativeCursorStartsAtStreamHead(t *testing.T) {
+	client := &readFakeClient{first: []any{int64(-1), int64(0)}}
+	log := NewEventLog(client)
+	for _, err := range log.Read(t.Context(), "run-1", -5) {
+		t.Fatalf("Read(-5) error = %v, want none", err)
+	}
+	if !slices.Equal(client.starts, []string{"-"}) {
+		t.Fatalf("read cursors = %v, want [-]", client.starts)
+	}
+}
+
+func TestReadDetectsInteriorGap(t *testing.T) {
+	client := &readFakeClient{
+		first:   []any{int64(1), int64(3)},
+		entries: []goredis.XMessage{{ID: "3-0"}},
+	}
+	log := NewEventLog(client)
+	var errs []error
+	for _, err := range log.Read(t.Context(), "run-1", 0) {
+		if err != nil {
+			errs = append(errs, err)
 		}
 	}
-	first[0].Values[eventTimeField] = "10"
-	first[1].Values[eventTimeField] = "20"
-	nextCursor := "(" + first[len(first)-1].ID
+	if len(errs) != 1 || !errors.Is(errs[0], stores.ErrStaleCursor) {
+		t.Fatalf("Read errors = %v, want one stores.ErrStaleCursor", errs)
+	}
+}
 
-	for _, tc := range []struct {
-		name string
-		next []goredis.XMessage
-	}{
-		{name: "empty trailing page"},
-		{name: "newer event on next page", next: []goredis.XMessage{{
-			ID: strconv.Itoa(eventReadPage+1) + "-0", Values: map[string]any{eventTimeField: "40"},
-		}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			client := &expiryPageClient{pages: map[string][]goredis.XMessage{"-": first, nextCursor: tc.next}}
-			log := NewEventLog(client)
-			oldest, empty, err := log.expireRun(t.Context(), "run-1", 15)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if empty || oldest != 20 {
-				t.Errorf("expireRun returned oldest=%d, empty=%t, want oldest=20, empty=false", oldest, empty)
-			}
-			if !slices.Equal(client.cursors, []string{"-", nextCursor}) {
-				t.Errorf("read cursors = %v, want [- %s]", client.cursors, nextCursor)
-			}
-			if !slices.Equal(client.dropped, []string{"1-0"}) {
-				t.Errorf("deleted IDs = %v, want [1-0]", client.dropped)
-			}
-		})
+func TestExpireRunsPassesFullPrecisionCutoff(t *testing.T) {
+	client := &scriptFakeClient{reply: int64(2)}
+	log := NewEventLog(client)
+	cutoff := time.Date(2026, 3, 1, 12, 0, 0, 700_000, time.UTC)
+	n, err := log.ExpireRuns(t.Context(), []string{"run-a", "run-b"}, cutoff)
+	if err != nil || n != 4 {
+		t.Fatalf("ExpireRuns = (%d, %v), want (4, nil)", n, err)
+	}
+	if len(client.evalKeys) != 2 || len(client.evalArgs) != 2 {
+		t.Fatalf("script calls = %d, want one per run", len(client.evalKeys))
+	}
+	if got := client.evalKeys[0]; len(got) != 2 || !strings.Contains(got[0], eventHashTag) || !strings.Contains(got[1], eventHashTag) {
+		t.Fatalf("expire keys = %v, want stream and index under the event hash tag", got)
+	}
+	args := client.evalArgs[0]
+	if args[0] != "run-a" || args[1] != strconv.FormatInt(cutoff.UnixMilli(), 10) || args[2] != "700000" {
+		t.Fatalf("expire args = %v, want full-precision cutoff", args)
+	}
+}
+
+func TestEraseRunsRemovesRunStateTogether(t *testing.T) {
+	client := &scriptFakeClient{reply: int64(3)}
+	log := NewEventLog(client)
+	n, err := log.EraseRuns(t.Context(), []string{"run-a"})
+	if err != nil || n != 3 {
+		t.Fatalf("EraseRuns = (%d, %v), want (3, nil)", n, err)
+	}
+	keys := client.evalKeys[0]
+	if len(keys) != 4 {
+		t.Fatalf("erase keys = %v, want stream, seq, pubs and index", keys)
+	}
+	for _, key := range keys {
+		if !strings.Contains(key, eventHashTag) {
+			t.Fatalf("erase key %q lacks the event hash tag", key)
+		}
 	}
 }
 

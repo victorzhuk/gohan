@@ -46,6 +46,7 @@ type sessionRecord struct {
 	rawMessages [][]byte
 	kidsOf      map[SessionKind][]string
 	linked      bool
+	parentID    string
 	state       sharedStateRow
 	workspace   *workspaceMetaRow
 	blobsRaw    []byte
@@ -131,7 +132,30 @@ func WithSessionPrincipals(src PrincipalSource) MemorySessionOption {
 // WithSessionDependents registers stores that follow the cascade and fork
 // operations.
 func WithSessionDependents(d ...SessionDependent) MemorySessionOption {
-	return func(s *MemorySessionLog) { s.dependents = append(s.dependents, d...) }
+	return func(s *MemorySessionLog) {
+		s.dependents = append(s.dependents, d...)
+		for _, dep := range d {
+			if w, ok := dep.(interface {
+				watchHeldSessions(func(string, string) []string)
+			}); ok {
+				w.watchHeldSessions(s.heldSessions)
+			}
+		}
+	}
+}
+
+// heldSessions reports the subject's legally held session ids, so a
+// subject-wide output erase keeps their claims and bytes.
+func (s *MemorySessionLog) heldSessions(tenant, subject string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []string
+	for id, rec := range s.sessions {
+		if rec.meta.Hold != "" && rec.meta.Owner.Tenant == tenant && rec.meta.Owner.Subject == subject {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // WithSessionLeases injects the lease holder consulted before a delete, a
@@ -615,8 +639,19 @@ func (s *MemorySessionLog) Link(ctx context.Context, parentID, childID string, k
 	if kind != SessionChild && kind != SessionShadow {
 		return fmt.Errorf("session %s: kind %d cannot be linked", childID, kind)
 	}
+	seen := make(map[string]bool)
+	for cur := parent; cur != nil; cur = s.sessions[cur.parentID] {
+		if cur.meta.ID == childID {
+			return fmt.Errorf("session %s: link cycle", childID)
+		}
+		if seen[cur.meta.ID] {
+			break
+		}
+		seen[cur.meta.ID] = true
+	}
 	child.meta.Kind = kind
 	child.linked = true
+	child.parentID = parentID
 	if parent.kidsOf == nil {
 		parent.kidsOf = make(map[SessionKind][]string)
 	}
@@ -643,20 +678,17 @@ func (s *MemorySessionLog) leaseHeld(ctx context.Context, sessionID string) (boo
 // A non-nil record hook fires for each session exactly when it leaves the
 // store, so an erasure can write its durable record no later than the
 // removal it describes; Delete and Purge pass nil.
-func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, erasing map[string]bool, record func(string), keepWorking bool) {
+func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, erasing map[string]bool, record func(string), keepWorking bool) error {
 	rec, ok := s.sessions[sessionID]
 	if !ok {
-		return
+		return nil
 	}
-	if record != nil {
-		record(sessionID)
-	}
-	delete(s.sessions, sessionID)
-	delete(s.blobIDs, sessionID)
-	delete(s.publications, sessionID)
 	for _, kind := range []SessionKind{SessionChild, SessionShadow} {
-		for _, kid := range rec.kidsOf[kind] {
-			s.removeLocked(ctx, kid, erasing, record, keepWorking)
+		kids := slices.Clone(rec.kidsOf[kind])
+		for _, kid := range kids {
+			if err := s.removeLocked(ctx, kid, erasing, record, keepWorking); err != nil {
+				return err
+			}
 		}
 	}
 	for _, d := range s.dependents {
@@ -670,12 +702,30 @@ func (s *MemorySessionLog) removeLocked(ctx context.Context, sessionID string, e
 		}
 		if erasing[sessionID] {
 			if e, ok := d.(SessionErasureDependent); ok {
-				_ = e.EraseSessionDependents(ctx, sessionID)
+				if err := e.EraseSessionDependents(ctx, sessionID); err != nil {
+					return fmt.Errorf("erase dependents %s: %w", sessionID, err)
+				}
 				continue
 			}
 		}
-		_ = d.DeleteSessionDependents(ctx, sessionID)
+		if err := d.DeleteSessionDependents(ctx, sessionID); err != nil {
+			return fmt.Errorf("delete dependents %s: %w", sessionID, err)
+		}
 	}
+	if record != nil {
+		record(sessionID)
+	}
+	if parent := s.sessions[rec.parentID]; parent != nil {
+		for kind, ids := range parent.kidsOf {
+			if i := slices.Index(ids, sessionID); i >= 0 {
+				parent.kidsOf[kind] = slices.Delete(ids, i, i+1)
+			}
+		}
+	}
+	delete(s.sessions, sessionID)
+	delete(s.blobIDs, sessionID)
+	delete(s.publications, sessionID)
+	return nil
 }
 
 // subtreeLocked lists the session and every linked child and shadow
@@ -692,7 +742,11 @@ func (s *MemorySessionLog) subtreeLocked(sessionID string) []string {
 		for _, kind := range []SessionKind{SessionChild, SessionShadow} {
 			for _, kid := range parent.kidsOf[kind] {
 				ids = append(ids, kid)
-				walk(s.sessions[kid])
+				child := s.sessions[kid]
+				if child == nil {
+					continue
+				}
+				walk(child)
 			}
 		}
 	}
@@ -706,11 +760,15 @@ func (s *MemorySessionLog) subtreeLocked(sessionID string) []string {
 func (s *MemorySessionLog) checkSubtreeLocked(ctx context.Context, sessionID string) error {
 	members := s.subtreeLocked(sessionID)
 	for _, member := range members {
-		if s.sessions[member].meta.Hold != "" {
+		rec := s.sessions[member]
+		if rec != nil && rec.meta.Hold != "" {
 			return fmt.Errorf("session %s: %w", member, types.ErrSessionHeld)
 		}
 	}
 	for _, member := range members {
+		if s.sessions[member] == nil {
+			continue
+		}
 		held, err := s.leaseHeld(ctx, member)
 		if err != nil {
 			return fmt.Errorf("session %s: %w", member, err)
@@ -742,7 +800,9 @@ func (s *MemorySessionLog) Delete(ctx context.Context, sessionID string) error {
 	if err := s.checkSubtreeLocked(ctx, sessionID); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
-	s.removeLocked(ctx, sessionID, nil, nil, false)
+	if err := s.removeLocked(ctx, sessionID, nil, nil, false); err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
 	return nil
 }
 
@@ -779,7 +839,9 @@ func (s *MemorySessionLog) Purge(ctx context.Context, olderThan time.Time) (int,
 		}
 	}
 	for _, id := range purged {
-		s.removeLocked(ctx, id, nil, nil, false)
+		if err := s.removeLocked(ctx, id, nil, nil, false); err != nil {
+			return 0, fmt.Errorf("purge session %s: %w", id, err)
+		}
 	}
 	return len(purged), nil
 }
@@ -831,7 +893,9 @@ func (s *MemorySessionLog) PurgeSession(ctx context.Context, tenant, sessionID s
 		}
 		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
 	}
-	s.removeLocked(ctx, sessionID, nil, nil, true)
+	if err := s.removeLocked(ctx, sessionID, nil, nil, true); err != nil {
+		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
+	}
 	return 1, nil
 }
 
@@ -965,13 +1029,15 @@ func (s *MemorySessionLog) Sessions(ctx context.Context, owner types.SessionOwne
 		limit = maxSessionPage
 	}
 
-	var afterNano int64
 	var afterID string
 	var afterTS time.Time
 	if q.After != "" {
-		if _, err := fmt.Sscanf(q.After, "%d:%s", &afterNano, &afterID); err != nil {
+		nanoStr, id, ok := strings.Cut(q.After, ":")
+		afterNano, err := strconv.ParseInt(nanoStr, 10, 64)
+		if !ok || err != nil || id == "" {
 			return nil, "", fmt.Errorf("session page: bad cursor: %w", types.ErrInputInvalid)
 		}
+		afterID = id
 		afterTS = time.Unix(0, afterNano)
 	}
 
@@ -1006,7 +1072,8 @@ func (s *MemorySessionLog) Sessions(ctx context.Context, owner types.SessionOwne
 		}
 		return a.ID < b.ID
 	})
-	if len(matches) > limit {
+	hasMore := len(matches) > limit
+	if hasMore {
 		matches = matches[:limit]
 	}
 	out := make([]SessionMeta, len(matches))
@@ -1014,7 +1081,7 @@ func (s *MemorySessionLog) Sessions(ctx context.Context, owner types.SessionOwne
 	for i, rec := range matches {
 		out[i] = rec.meta
 	}
-	if len(out) == limit && len(out) > 0 {
+	if hasMore && len(matches) > 0 {
 		last := &matches[len(matches)-1].meta
 		cursor = fmt.Sprintf("%d:%s", last.LastActivity.UnixNano(), last.ID)
 	}

@@ -3,6 +3,7 @@ package lispico_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"iter"
 	"os"
 	"os/exec"
@@ -18,7 +19,7 @@ import (
 )
 
 const scenarioLisp = `(flow "greeting" (version "1")
-  (call "greet" (kind "flow") (name "greeting")
+  (call "greet" (kind "tool") (name "users.fetch")
     (in (doc "{\"type\":\"object\"}"))
     (out (doc "{\"type\":\"object\"}")))
   (do "block"
@@ -48,8 +49,8 @@ steps:
   - id: greet
     kind: call
     call:
-      kind: flow
-      name: greeting
+      kind: tool
+      name: users.fetch
       in:
         doc:
           type: object
@@ -120,11 +121,23 @@ steps:
                 expr: "0"
 `
 
-const approvalRequiredLisp = `(flow "gate" (version "1") (call "ask" (kind "flow") (name "gate") (approval "required")))`
+const approvalRequiredLisp = `(flow "gate" (version "1") (call "ask" (kind "tool") (name "users.fetch") (approval "required")))`
 
 // helperHashEnv carries the expected manifest hash into the helper process
 // the cross-process check re-executes.
 const helperHashEnv = "GOHAN_TEST_LISPICO_MANIFEST_HASH"
+
+// fakeTool satisfies the tool port for build-time call resolution; the
+// scenarios never execute it.
+type fakeTool struct{}
+
+func (fakeTool) Spec() types.ToolSpec {
+	return types.ToolSpec{Name: "users.fetch", Description: "fake tool", Effect: types.ReadOnly}
+}
+
+func (fakeTool) Call(context.Context, json.RawMessage) (types.ToolResult, error) {
+	return types.ToolResult{}, nil
+}
 
 // fakeModel satisfies the model port with a profile only; Build resolves
 // flows against it and never generates during admission.
@@ -157,6 +170,11 @@ func buildStack(t *testing.T, parser flowdef.DefinitionParser, src []byte) *goha
 	t.Helper()
 	s, err := gohan.Build(
 		gohan.WithModels(fakeModel{profile: scenarioProfile()}),
+		gohan.WithNativeAgent(gohan.NativeSpec{
+			Request: gohan.FlowRequest{Name: "toolhost"},
+			Profile: "intent",
+			Tools:   []types.Tool{fakeTool{}},
+		}),
 		gohan.WithLimitBaseline(testRunLimits),
 		gohan.WithExprLang(lispico.NewExpression()),
 		gohan.WithExprEnv(flowdef.ExprEnv{}),

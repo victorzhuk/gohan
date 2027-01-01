@@ -676,6 +676,19 @@ func (s *Spool) drainAll(ctx context.Context) (delivered map[string]int64, unres
 		delivered[name] = d
 		unresolved[name] = u
 	}
+	s.mu.Lock()
+	retained := make(map[string]*spoolStream)
+	for name, st := range s.dests {
+		if _, ok := reg[name]; !ok {
+			retained[name] = st
+		}
+	}
+	s.mu.Unlock()
+	for name, st := range retained {
+		st.mu.Lock()
+		unresolved[name] = int64(len(st.pending))
+		st.mu.Unlock()
+	}
 	return delivered, unresolved
 }
 
@@ -875,15 +888,21 @@ func (s *Spool) Shutdown(ctx context.Context) (types.UnresolvedWork, error) {
 		}
 	}
 	work := types.UnresolvedWork{}
-	counts := make(map[string]int64, len(dds)+len(failed))
+	s.mu.Lock()
+	countStreams := make([]*spoolStream, 0, len(s.dests))
+	for _, st := range s.dests {
+		countStreams = append(countStreams, st)
+	}
+	s.mu.Unlock()
+	counts := make(map[string]int64, len(countStreams)+len(failed))
 	for dest, n := range failed {
 		counts[dest] += n
 	}
-	for _, dd := range dds {
-		dd.st.mu.Lock()
-		pending := int64(len(dd.st.pending))
-		dd.st.mu.Unlock()
-		counts[dd.st.name] += pending
+	for _, st := range countStreams {
+		st.mu.Lock()
+		pending := int64(len(st.pending))
+		st.mu.Unlock()
+		counts[st.name] += pending
 	}
 	for _, n := range counts {
 		work.Records += n

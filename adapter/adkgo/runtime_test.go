@@ -118,7 +118,10 @@ func TestCheckpointRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Start error = %v", err)
 	}
-	st := rt.withCheckpoint(runtime.State{Turn: 2})
+	st, err := rt.withCheckpoint(runtime.State{Turn: 2})
+	if err != nil {
+		t.Fatalf("withCheckpoint: %v", err)
+	}
 	if len(st.Backend) == 0 {
 		t.Fatal("checkpoint backend = empty, want an envelope")
 	}

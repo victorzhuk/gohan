@@ -73,13 +73,14 @@ type scoreBody struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
-// Export delivers one ingestion batch per call. Records without a
-// returned outcome row stay unresolved and are retried with their ID
-// unchanged.
+// Export delivers one ingestion batch per call. Records without every
+// expected event acknowledged stay unresolved and are retried with their
+// ID unchanged.
 func (d *Destination) Export(ctx context.Context, recs []types.ExportRecord) ([]types.RecordOutcome, error) {
 	events := make([]scoreEvent, 0, len(recs))
 	outcomes := make([]types.RecordOutcome, len(recs))
 	eventRecords := make(map[string]int, len(recs))
+	expected := make([]map[string]struct{}, len(recs))
 	var withEvents []int
 	now := time.Now().UTC()
 	for i := range recs {
@@ -118,6 +119,10 @@ func (d *Destination) Export(ctx context.Context, recs []types.ExportRecord) ([]
 				},
 			})
 			eventRecords[id] = i
+			if expected[i] == nil {
+				expected[i] = make(map[string]struct{})
+			}
+			expected[i][id] = struct{}{}
 			scored = true
 		}
 		if !scored {
@@ -152,9 +157,10 @@ func (d *Destination) Export(ctx context.Context, recs []types.ExportRecord) ([]
 	if err := json.Unmarshal(body, &res); err != nil {
 		return outcomes, fmt.Errorf("gohan/langfuse: export: decode 207 response: %w", err)
 	}
+	succeeded := make(map[string]bool, len(res.Successes))
 	for _, s := range res.Successes {
-		if i, ok := eventRecords[s.ID]; ok {
-			outcomes[i] = types.RecordOutcome{ID: recs[i].ID, Status: types.OutcomeAccepted}
+		if _, ok := eventRecords[s.ID]; ok {
+			succeeded[s.ID] = true
 		}
 	}
 	for _, e := range res.Errors {
@@ -169,7 +175,31 @@ func (d *Destination) Export(ctx context.Context, recs []types.ExportRecord) ([]
 		if outcomes[i].Status == types.OutcomeRetryable && status == types.OutcomePermanent {
 			continue
 		}
-		outcomes[i] = types.RecordOutcome{ID: recs[i].ID, Status: status, Message: e.Message}
+		outcomes[i] = types.RecordOutcome{ID: recs[i].ID, Status: status, Message: ingestionFailure(e.Status)}
+	}
+	for _, i := range withEvents {
+		if outcomes[i].Status != "" {
+			continue
+		}
+		complete := true
+		for id := range expected[i] {
+			if !succeeded[id] {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			outcomes[i] = types.RecordOutcome{ID: recs[i].ID, Status: types.OutcomeAccepted}
+			continue
+		}
+		outcomes[i] = types.RecordOutcome{ID: recs[i].ID}
 	}
 	return outcomes, nil
+}
+
+// ingestionFailure replaces the server-controlled error body with a fixed
+// reason and the numeric status, so credentials or eval content echoed by
+// the server never reach delivery diagnostics.
+func ingestionFailure(status int) string {
+	return fmt.Sprintf("ingestion rejected score event: status %d", status)
 }

@@ -12,7 +12,10 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
+	"io"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"sync"
@@ -22,37 +25,15 @@ import (
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 	"github.com/victorzhuk/gohan/std"
+	stdflags "github.com/victorzhuk/gohan/std/flags"
 )
 
 // flowName is the session and flow the booking runs under.
 const flowName = "temporal-travel"
 
-// LiveFlags is the rollout flag provider. The scripted model reads it
-// once at the first turn: the value it reads lands in the booking
-// arguments the history captures, and replay sees the captured
-// arguments even after the provider changes.
-type LiveFlags struct {
-	vals map[string]any
-}
-
-func NewLiveFlags(vals map[string]any) *LiveFlags {
-	copied := make(map[string]any, len(vals))
-	for k, v := range vals {
-		copied[k] = v
-	}
-	return &LiveFlags{vals: copied}
-}
-
-func (f *LiveFlags) Set(key string, v any) {
-	f.vals[key] = v
-}
-
-func (f *LiveFlags) Snapshot() map[string]any {
-	out := make(map[string]any, len(f.vals))
-	for k, v := range f.vals {
-		out[k] = v
-	}
-	return out
+// TestFlags builds the std flags provider the demo and tests share.
+func TestFlags() *stdflags.Provider {
+	return stdflags.NewProvider(map[string]any{"booking.online": true})
 }
 
 // travelTools carries what one booking run did: the executed step
@@ -87,7 +68,7 @@ func (tt *travelTools) countBooking() {
 // Trip is one booking run over memory stores.
 type Trip struct {
 	rt       *travelTools
-	flags    *LiveFlags
+	flags    *stdflags.Provider
 	sessions *stores.MemorySessionLog
 	runs     *stores.MemoryRuns
 	cps      *stores.MemoryCheckpoints
@@ -101,7 +82,7 @@ type Trip struct {
 // NewTrip assembles the offline stores — session log, runs, checkpoints,
 // journal, event log — and wires the governed stack and conversation
 // over them.
-func NewTrip(flags *LiveFlags) *Trip {
+func NewTrip(flags *stdflags.Provider) *Trip {
 	runs := stores.NewMemoryRuns()
 	t := &Trip{
 		rt:       &travelTools{},
@@ -139,6 +120,9 @@ func (t *Trip) start() error {
 			Journal:     t.journal,
 		}),
 		gohan.WithModels(&travelModel{trip: t}),
+		gohan.WithFlags(t.flags),
+		gohan.WithFrozenFlags(map[string]any{"booking.online": true}),
+		gohan.WithReleaseIdentity("temporal-travel-dev", "booking.online", "booking.online"),
 		gohan.WithLimitBaseline(types.InteractiveLimits),
 		gohan.WithCredentialSource(offlineCredentials{}),
 		gohan.WithNativeAgent(gohan.NativeSpec{
@@ -184,7 +168,7 @@ func (m *travelModel) Profile() types.ModelProfile {
 	return types.ModelProfile{Name: "scripted", Caps: types.Caps{Tools: true}}
 }
 
-func (m *travelModel) Generate(_ context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
+func (m *travelModel) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[types.ModelChunk, error] {
 	booked := false
 	for _, msg := range req.Messages {
 		for _, b := range msg.Blocks {
@@ -203,7 +187,10 @@ func (m *travelModel) Generate(_ context.Context, req types.ModelRequest) iter.S
 		// The flag value is frozen here: it travels inside the
 		// booking arguments the history captures, never through the
 		// live provider.
-		online, _ := m.trip.flags.Snapshot()["booking.online"].(bool)
+		online := false
+		if snap, ok := types.FlagsFrom(ctx); ok {
+			online, _ = snap["booking.online"].(bool)
+		}
 		search := types.ToolUse{ID: "call_search_flights", Name: "search_flights",
 			Args: jsontext.Value(`{"from":"paris","to":"tokyo"}`)}
 		book := types.ToolUse{ID: "call_book_flight", Name: "book_flight",
@@ -311,7 +298,26 @@ func (t *Trip) ctx(ctx context.Context) context.Context {
 	})
 }
 
+func runExplain(w io.Writer) error {
+	trip := NewTrip(TestFlags())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/explain?flow="+flowName, nil)
+	std.ExplainHandler(trip.stack).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return fmt.Errorf("explain: status %d: %s", rec.Code, rec.Body.String())
+	}
+	_, err := w.Write(rec.Body.Bytes())
+	return err
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "explain" {
+		if err := runExplain(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "temporal-travel:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := runBooking(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, "temporal-travel:", err)
 		os.Exit(1)
@@ -322,7 +328,7 @@ func main() {
 // runBooking is the whole offline story: run to the suspension, deliver
 // the signal, crash after the consume, recover.
 func runBooking(ctx context.Context) error {
-	trip := NewTrip(NewLiveFlags(map[string]any{"booking.online": true}))
+	trip := NewTrip(TestFlags())
 	if err := trip.Run(ctx); err != nil {
 		return err
 	}

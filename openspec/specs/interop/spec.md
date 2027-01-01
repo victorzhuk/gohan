@@ -22,14 +22,14 @@ Any tool or flow may return `gohan.SuspendTool(AwaitingInput, InputRequest{...})
 1. Registration: `mcp.Client(url, mcp.Namespace(ns))` registers each server tool as `<ns>__<tool>` with `ns` matching `^[a-z][a-z0-9]{0,15}$`; the namespace is required when a flow has more than one imported set and is part of the pinned manifest, so a catalog refresh cannot move a tool between namespaces; the server side maps `<ns>__` back when exposing a flow. Server tools register as `Untrusted` + `Deferred`; `MaxEffect` caps at `ReadOnly` unless raised in wiring. Tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are recorded in the manifest and may only **lower** the effective effect, never raise it.
 2. Catalog: `tools/list` `ttlMs`/`cacheScope` set the manifest refresh interval; a refresh that changes a pinned tool's hash fails closed (`tools.rug-pull`); no `initialize` handshake or session header is assumed.
 3. **MRTR.** A `resultType: "input_required"` reply is not an error. A confirmation request (boolean / accept-decline shape) becomes `HumanApproval` with an `ApprovalRequest` built from the pending call; any other request becomes `AwaitingInput` with the server's schema. On `Resume` the adapter replays the original `tools/call` with `inputResponses` filled from `ResumeInput`; the replay uses the same `CallKey`, so the journal sees one call.
-4. **Tasks.** A tool returning a task handle becomes `AwaitingTool{handle}`; the adapter wakes the run from `subscriptions/listen` when available and otherwise registers a `Waker` poll on `tasks/get`; task cancellation follows run cancellation (`SideEffect` shield unchanged).
+4. **Tasks.** A tool returning a task handle becomes `AwaitingTool{handle}`; the adapter registers a `Waker` poll on `tasks/get` and resumes from the polled result; task cancellation follows run cancellation (`SideEffect` shield unchanged). `subscriptions/listen` and other unimplemented task capabilities are not advertised.
 5. Identity: the outbound credential comes from `CredentialSource` (token exchange / on-behalf-of); `RunInfo` ids and `CostTags` travel in `_meta`; deprecated roots/sampling/logging RPCs are not implemented.
 
 ### `adapter/mcp` server
 
 1. One `Flow` is one MCP tool with the `In`/`Out` schemas; the exposure rule stays (single-shot recipes via MCP, agent flows via A2A, both only by explicit option).
 2. `HumanApproval` and `AwaitingInput` from the flow become `input_required` replies; the resume token travels in `_meta.gohan.token`. The client's retry with `inputResponses` is `Resume(token, in)`; `Approver` is the principal authenticated by the MCP OAuth layer, set by the adapter as transport code (ADR-0028/ADR-0044).
-3. A flow whose expected duration exceeds the request budget is exposed through the Tasks extension: `tools/call` returns a task, `Detached` run + `EventLog` back `tasks/get`, `subscriptions/listen` streams `Seq`-ordered status.
+3. A flow whose expected duration exceeds the request budget is exposed through the Tasks extension: `tools/call` returns a task, durable `Runs` rows and `EventLog` back `tasks/get`, `tasks/cancel` and `tasks/updates`, and `tasks/updates` returns `Seq`-ordered status. The server does not advertise unimplemented task capabilities such as `subscriptions/listen`.
 4. `AwaitingExternal`/`AwaitingBatch`/`Scheduled` map to a Tasks status (`working`) with `WakeAt` where known; they are never surfaced as protocol errors.
 5. Requests are stateless: nothing about a run is held in process between `tools/call` and its retry; `Checkpoints` and `Runs` are the only state.
 
@@ -97,7 +97,7 @@ ID: `interop.mrtr-replay`
 #### Scenario: task handle
 ID: `interop.task-handle`
 - WHEN a server returns a task for `tools/call`
-- THEN the run suspends with `AwaitingTool` and resumes when `subscriptions/listen` or the `Waker` poll reports completion
+- THEN the run suspends with `AwaitingTool` and resumes when the `Waker` poll on `tasks/get` reports completion
 
 #### Scenario: catalog ttl
 ID: `interop.catalog-ttl`
@@ -176,9 +176,18 @@ ID: `interop.http-problem-json`
 - WHEN `DELETE /sessions/{id}` hits a held session
 - THEN the response is `409 application/problem+json` with `type: https://gohan.dev/problems/gohan.session_held`
 
+### Requirement: Run-ID-fenced HTTP cancellation
+
+`CancelRun` MUST fence cancellation to the exact `runID` named in the request path at the mutation boundary so a racing successor run on the same session cannot be cancelled.
+
+#### Scenario: CancelRun never cancels a successor run
+ID: `interop.cancel-run-fenced`
+- **WHEN** run `r1` completes and run `r2` starts on the same session between lookup and cancellation for `CancelRun(r1)`
+- **THEN** `r2` remains running and `CancelRun(r1)` does not cancel `r2`
+
 ### Requirement: MCP server
 
-The MCP server MUST expose one flow as one stateless MCP tool and surface flow suspensions as `input_required` replies or Tasks.
+The MCP server MUST expose one flow as one stateless MCP tool and surface flow suspensions as `input_required` replies or Tasks. The server MUST persist task rows through `Runs` and `EventLog`, expose `tasks/get`, `tasks/cancel` and `tasks/updates`, enforce the task owner tenant and subject on every task method, and MUST NOT advertise `subscriptions/listen` or other unimplemented task capabilities (ADR-0259).
 
 #### Scenario: approval as input_required
 ID: `interop.server-input-required`
@@ -193,7 +202,7 @@ ID: `interop.server-stateless-resume`
 #### Scenario: long flow as task
 ID: `interop.server-long-task`
 - WHEN a flow marked for the Tasks extension is called
-- THEN `tools/call` returns a task, `tasks/get` reflects the run state and `subscriptions/listen` delivers `Seq`-ordered updates
+- THEN `tools/call` returns a task, `tasks/get` reflects the run state and `tasks/updates` delivers `Seq`-ordered updates from the durable task rows
 
 ### Requirement: Server suspension surfaces as an error carrying the token
 

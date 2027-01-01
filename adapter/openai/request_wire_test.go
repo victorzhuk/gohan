@@ -269,6 +269,85 @@ func TestTokenLimitWire(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects multi-choice extra n", func(t *testing.T) {
+		for _, n := range []any{2, 0, -1, 1.5, "1", nil} {
+			tp := &captureTransport{}
+			p := wireProvider(t, tp, nil)
+			req := proofRequest("usage estimated")
+			req.Options.Extra["n"] = n
+			err := drainErr(p, req)
+			me, ok := errors.AsType[*types.ModelError](err)
+			if !ok || me.Class != types.ClassPermanent {
+				t.Fatalf("extra n=%v yielded %v, want a permanent refusal", n, err)
+			}
+			if len(tp.requests) != 0 {
+				t.Errorf("transport called %d times before refusal", len(tp.requests))
+			}
+		}
+		tp := &captureTransport{}
+		p := wireProvider(t, tp, nil)
+		req := proofRequest("usage estimated")
+		req.Options.Extra["n"] = 1
+		collect(t, p, req)
+		if got := wireBody(t, tp)["n"]; got != float64(1) {
+			t.Errorf("extra n=1 encoded %v, want 1", got)
+		}
+	})
+
+	t.Run("inline audio plain base64 and format", func(t *testing.T) {
+		for _, tc := range []struct {
+			mime, format string
+		}{
+			{"audio/wav", "wav"},
+			{"audio/mpeg", "mp3"},
+			{"audio/mp3", "mp3"},
+		} {
+			tp := &captureTransport{}
+			p := wireProvider(t, tp, nil)
+			req := proofRequest("usage estimated")
+			req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{
+				types.Audio{MIME: tc.mime, Data: []byte{1, 2, 3}},
+			}})
+			collect(t, p, req)
+			raw, err := json.Marshal(wireBody(t, tp)["messages"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), `"data":"AQID"`) || !strings.Contains(string(raw), `"format":"`+tc.format+`"`) {
+				t.Errorf("audio %s encoded %s, want plain base64 with format %s", tc.mime, raw, tc.format)
+			}
+			if strings.Contains(string(raw), "data:") {
+				t.Errorf("audio %s encoded a data URI: %s", tc.mime, raw)
+			}
+		}
+		for _, mime := range []string{"audio/webm", "audio/ogg", "audio/flac", "text/plain"} {
+			tp := &captureTransport{}
+			p := wireProvider(t, tp, nil)
+			req := proofRequest("usage estimated")
+			req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{
+				types.Audio{MIME: mime, Data: []byte{1, 2, 3}},
+			}})
+			err := drainErr(p, req)
+			me, ok := errors.AsType[*types.ModelError](err)
+			if !ok || me.Class != types.ClassPermanent {
+				t.Fatalf("audio MIME %s yielded %v, want a permanent refusal", mime, err)
+			}
+			if len(tp.requests) != 0 {
+				t.Errorf("transport called %d times for unsupported MIME %s", len(tp.requests), mime)
+			}
+		}
+		tp := &captureTransport{}
+		p := wireProvider(t, tp, nil)
+		req := proofRequest("usage estimated")
+		req.Messages = append(req.Messages, types.Message{Role: types.RoleUser, Blocks: []types.Block{
+			types.Audio{MIME: "audio/wav", Blob: types.Blob{Ref: "r1", ProviderID: "file-1"}},
+		}})
+		err := drainErr(p, req)
+		if me, ok := errors.AsType[*types.ModelError](err); !ok || me.Class != types.ClassPermanent {
+			t.Fatalf("audio provider id yielded %v, want a permanent refusal", err)
+		}
+	})
+
 	t.Run("model.openai-token-limit-collisions", func(t *testing.T) {
 		for _, field := range []string{"", "max_completion_tokens"} {
 			for _, spelling := range []string{"max_tokens", "max_completion_tokens"} {

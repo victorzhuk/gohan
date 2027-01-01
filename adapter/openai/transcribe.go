@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -20,8 +21,10 @@ import (
 // transcriptions endpoint serves gpt-transcribe only and takes at most
 // 25 MiB per file. A profile may lower the byte bound, never raise it.
 const (
-	TranscribeMaxAudioBytes = int64(25 << 20)
-	transcribeModel         = "gpt-transcribe"
+	TranscribeMaxAudioBytes      = int64(25 << 20)
+	transcribeModel              = "gpt-transcribe"
+	maxTranscribeResponseBytes   = 1 << 20
+	maxTranscribeDurationSeconds = 9_223_372_036 // largest whole seconds that fit time.Duration
 )
 
 // transcribeModels lists the transcription models this adapter serves; a
@@ -146,6 +149,9 @@ func (t *ProviderTranscriber) Transcribe(ctx context.Context, req types.Transcri
 				fmt.Sprintf("blob ref %q arrives with no configured blob reader", req.Audio.Blob.Ref))
 		}
 		resolved, err := t.blobs.Get(ctx, req.Audio.Blob.Ref)
+		if ctx.Err() != nil {
+			return types.Transcript{}, context.Cause(ctx)
+		}
 		if err != nil {
 			return types.Transcript{}, &types.ModelError{
 				Class:    types.ClassTransient,
@@ -320,23 +326,40 @@ func (t *ProviderTranscriber) post(ctx context.Context, cred types.ProviderCrede
 	hreq.Header.Set("Authorization", "Bearer "+cred.Token)
 	resp, err := t.transport.Do(hreq)
 	if err != nil {
+		if ctx.Err() != nil {
+			return types.Transcript{}, context.Cause(ctx)
+		}
 		return types.Transcript{}, &types.ModelError{
 			Class:    types.ClassTransient,
 			Provider: t.profile.Name,
-			Err:      fmt.Errorf("send request: %w", err),
+			Err:      errors.New("send request: " + redactToken(cred.Token, err.Error())),
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode/100 != 2 {
-		return types.Transcript{}, classifyResponseError(t.profile.Name, t.now, resp)
+	if ctx.Err() != nil {
+		return types.Transcript{}, context.Cause(ctx)
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		mapped := classifyResponseError(t.profile.Name, cred.Token, t.now, resp)
+		if ctx.Err() != nil {
+			return types.Transcript{}, context.Cause(ctx)
+		}
+		return types.Transcript{}, mapped
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxTranscribeResponseBytes+1))
+	if ctx.Err() != nil {
+		return types.Transcript{}, context.Cause(ctx)
+	}
 	if err != nil {
 		return types.Transcript{}, &types.ModelError{
 			Class:    types.ClassTransient,
 			Provider: t.profile.Name,
 			Err:      fmt.Errorf("read response: %w", err),
 		}
+	}
+	if len(payload) > maxTranscribeResponseBytes {
+		return types.Transcript{}, t.refuse(types.ClassPermanent, "gohan.transcribe_response_cap",
+			fmt.Sprintf("transcription response exceeds %d bytes", maxTranscribeResponseBytes))
 	}
 	var wire wireTranscribeResponse
 	if err := json.Unmarshal(payload, &wire); err != nil {
@@ -345,6 +368,10 @@ func (t *ProviderTranscriber) post(ctx context.Context, cred types.ProviderCrede
 			Provider: t.profile.Name,
 			Err:      fmt.Errorf("decode response: %w", err),
 		}
+	}
+	if wire.Text == nil {
+		return types.Transcript{}, t.refuse(types.ClassPermanent, "gohan.transcribe_field_missing",
+			"transcription response carries no text field")
 	}
 	served := wire.Model
 	if t.profile.Caps.StrictVersion && (served == "" || served != t.profile.Version) {
@@ -355,7 +382,7 @@ func (t *ProviderTranscriber) post(ctx context.Context, cred types.ProviderCrede
 				served, t.profile.Version),
 		}
 	}
-	transcript := types.Transcript{Text: wire.Text, Usage: types.SpeechUsage{KeyID: cred.ID}}
+	transcript := types.Transcript{Text: *wire.Text, Usage: types.SpeechUsage{KeyID: cred.ID}}
 	for _, language := range wire.Languages {
 		transcript.Language = language.Code
 		break
@@ -363,18 +390,26 @@ func (t *ProviderTranscriber) post(ctx context.Context, cred types.ProviderCrede
 	switch {
 	case wire.Usage == nil:
 	case wire.Usage.Type == "duration":
-		transcript.Duration = time.Duration(wire.Usage.Seconds * float64(time.Second))
-		transcript.Usage.AudioSeconds = wire.Usage.Seconds
+		seconds := wire.Usage.Seconds
+		if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds > maxTranscribeDurationSeconds {
+			return types.Transcript{}, t.refuse(types.ClassPermanent, "gohan.transcribe_usage_duration",
+				fmt.Sprintf("transcription reports invalid duration %v seconds", seconds))
+		}
+		transcript.Duration = time.Duration(seconds * float64(time.Second))
+		transcript.Usage.AudioSeconds = seconds
 	case wire.Usage.Type == "tokens":
 		return types.Transcript{}, t.refuse(types.ClassPermanent, "gohan.transcribe_usage_unit",
 			"transcription bills audio seconds; the response reports token usage")
+	default:
+		return types.Transcript{}, t.refuse(types.ClassPermanent, "gohan.transcribe_usage_unit",
+			fmt.Sprintf("transcription reports unknown usage type %q", wire.Usage.Type))
 	}
 	transcript.Usage.ModelVersion = served
 	return transcript, nil
 }
 
 type wireTranscribeResponse struct {
-	Text      string               `json:"text"`
+	Text      *string              `json:"text"`
 	Languages []wireTranscribeCode `json:"languages"`
 	Usage     *wireTranscribeUsage `json:"usage"`
 	Model     string               `json:"model"`

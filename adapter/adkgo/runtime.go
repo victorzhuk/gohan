@@ -50,6 +50,10 @@ type Runtime struct {
 	resumeID    string
 	resumeCalls []types.ToolUse
 	resumeDone  bool
+	// replayMode and replayQueue route checkpointed pending calls through
+	// a runner activation so they run under a live agent.Context.
+	replayMode  bool
+	replayQueue []types.ToolUse
 }
 
 const backendCheckpointVersion = "adkgo-v2"
@@ -141,29 +145,25 @@ func requireFallback(capability string) error {
 
 // withCheckpoint serializes the working history into State.Backend, the
 // opaque carrier the checkpoint envelope persists and a resume restores.
-func (r *Runtime) withCheckpoint(st runtime.State) runtime.State {
-	msgs := r.msgs
-	if r.pending != nil {
-		msgs = append(append([]types.Message(nil), r.msgs...), r.pending.asMessage())
-	}
+func (r *Runtime) withCheckpoint(st runtime.State) (runtime.State, error) {
 	b, err := json.Marshal(backendCheckpoint{
 		Version:      backendCheckpointVersion,
-		Msgs:         msgs,
+		Msgs:         r.msgs,
 		Turn:         st.Turn,
 		InterruptIDs: interruptIDs(r.interrupt),
 	})
 	if err != nil {
-		return st
+		return st, fmt.Errorf("adkgo runtime: encode backend checkpoint: %w", err)
 	}
 	st.Backend = b
-	return st
+	return st, nil
 }
 
 // decodeBackend decodes a checkpointed backend envelope. Empty bytes are
-// a backend-less state and decode to a zero checkpoint.
+// refused; a backend-less start state never reaches this decoder.
 func decodeBackend(b []byte) (backendCheckpoint, error) {
 	if len(b) == 0 {
-		return backendCheckpoint{}, nil
+		return backendCheckpoint{}, errors.New("adkgo runtime: empty backend checkpoint")
 	}
 	var cp backendCheckpoint
 	if err := json.Unmarshal(b, &cp); err != nil {
@@ -281,20 +281,40 @@ func (r *Runtime) Step(ctx context.Context, st runtime.State) (runtime.State, []
 	// recorded ids before another model invocation: an approved call
 	// never regenerates through the model. One pending call clears only
 	// after its result settles.
-	for len(st.Pending) > 0 {
-		call := st.Pending[0]
-		res, err := r.replayCall(ctx, call)
+	if len(st.Pending) > 0 {
+		remaining, err := r.replayPending(ctx, st.Pending)
 		if err != nil {
+			st.Pending = remaining
 			var se *types.SuspendError
 			if errors.As(err, &se) {
-				return r.park(st, se), nil, runtime.Continue, se
+				nst, perr := r.park(st, se)
+				if perr != nil {
+					return st, nil, runtime.Continue, perr
+				}
+				return nst, nil, runtime.Continue, se
 			}
 			return st, nil, runtime.Continue, err
 		}
-		r.msgs = append(r.msgs, res)
-		st.Pending = st.Pending[1:]
+		st.Pending = nil
 	}
 	return r.runTurn(ctx, st)
+}
+
+// replayPending replays checkpointed pending calls inside a runner
+// activation so bridged foreign tools see the runner-supplied
+// agent.Context, and returns the calls left unsettled.
+func (r *Runtime) replayPending(ctx context.Context, calls []types.ToolUse) ([]types.ToolUse, error) {
+	if r.rn == nil {
+		return calls, errors.New("adkgo runtime: step before start")
+	}
+	r.replayQueue = append([]types.ToolUse(nil), calls...)
+	r.replayMode = true
+	defer func() {
+		r.replayMode = false
+		r.replayQueue = nil
+	}()
+	err := r.drain(ctx, r.rn.Run(ctx, "gohan", "adkgo", nil, agent.RunConfig{}))
+	return append([]types.ToolUse(nil), r.replayQueue...), err
 }
 
 // resumeNative answers the live adk pause natively: the runner matches
@@ -324,7 +344,11 @@ func (r *Runtime) resumeNative(ctx context.Context, st runtime.State) (runtime.S
 			// A governed component parked again inside the resumed
 			// activation; the new interrupt replaces the answered one.
 			st.Pending = nil
-			return r.park(st, se), nil, runtime.Continue, se
+			nst, perr := r.park(st, se)
+			if perr != nil {
+				return st, nil, runtime.Continue, perr
+			}
+			return nst, nil, runtime.Continue, se
 		}
 		return st, nil, runtime.Continue, err
 	}
@@ -357,7 +381,11 @@ func (r *Runtime) runTurn(ctx context.Context, st runtime.State) (runtime.State,
 		if errors.As(err, &se) {
 			// A governed component parked the run; the signal crosses
 			// as-is and the parked calls land in the pending queue.
-			return r.park(st, se), nil, runtime.Continue, se
+			nst, perr := r.park(st, se)
+			if perr != nil {
+				return st, nil, runtime.Continue, perr
+			}
+			return nst, nil, runtime.Continue, se
 		}
 		return st, nil, runtime.Continue, err
 	}
@@ -386,6 +414,10 @@ func (r *Runtime) turnNode() func(agent.InvocationContext) iter.Seq2[*session.Ev
 			// under a derived agent.Context so bridged tools that assert
 			// agent.Context accept it.
 			actx := agent.NewContext(ic)
+			if r.replayMode {
+				r.runReplay(actx, ic, yield)
+				return
+			}
 			if r.resumeID != "" {
 				r.runResume(actx, ic, yield)
 				return
@@ -404,6 +436,30 @@ func (r *Runtime) turnNode() func(agent.InvocationContext) iter.Seq2[*session.Ev
 				yield(nil, err)
 			}
 		}
+	}
+}
+
+// runReplay replays the checkpointed pending queue under the live
+// invocation context and skips the model call.
+func (r *Runtime) runReplay(ctx agent.Context, ic agent.InvocationContext, yield func(*session.Event, error) bool) {
+	for len(r.replayQueue) > 0 {
+		call := r.replayQueue[0]
+		msg, err := r.replayCall(ctx, call)
+		if err != nil {
+			var se *types.SuspendError
+			if errors.As(err, &se) {
+				r.suspendID, r.suspendPayload, r.suspendErr = call.ID, se.Payload, se
+				yield(workflow.NewRequestInputEvent(ic, session.RequestInput{
+					InterruptID: call.ID,
+					Payload:     se.Payload,
+				}), nil)
+				return
+			}
+			yield(nil, err)
+			return
+		}
+		r.msgs = append(r.msgs, msg)
+		r.replayQueue = r.replayQueue[1:]
 	}
 }
 
@@ -461,6 +517,7 @@ func (r *Runtime) drain(ctx context.Context, it iter.Seq2[*session.Event, error]
 func (r *Runtime) takeSuspend() *types.SuspendError {
 	se := r.suspendErr
 	r.suspendErr = nil
+	r.suspendPayload = nil
 	return se
 }
 
@@ -567,7 +624,13 @@ func (r *Runtime) replayCall(ctx context.Context, call types.ToolUse) (types.Mes
 	if t == nil {
 		return types.Message{}, fmt.Errorf("adkgo runtime: pending call %q names no declared tool", call.Name)
 	}
-	res, err := t.Call(types.WithToolUse(ctx, call), call.Args)
+	var callCtx context.Context
+	if ac, ok := ctx.(agent.Context); ok {
+		callCtx = withToolUse(ac, call)
+	} else {
+		callCtx = types.WithToolUse(ctx, call)
+	}
+	res, err := t.Call(callCtx, call.Args)
 	if err != nil {
 		return types.Message{}, err
 	}
@@ -580,7 +643,7 @@ var _ runtime.Runtime = (*Runtime)(nil)
 // park records the calls a governed component suspended on into the
 // state's pending queue, so the driver's approval persistence sees the
 // same head-of-queue shape a native batch park produces.
-func (r *Runtime) park(st runtime.State, se *types.SuspendError) runtime.State {
+func (r *Runtime) park(st runtime.State, se *types.SuspendError) (runtime.State, error) {
 	// The pause lives in the runner's in-memory session: with interrupt
 	// ids in the envelope the next Step can resume it natively.
 	r.paused = true

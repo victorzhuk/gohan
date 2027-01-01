@@ -331,12 +331,8 @@ func (s *MemorySessionLog) eraseSessions(ctx context.Context, tenant, subject st
 			out.Held = append(out.Held, id)
 			continue
 		}
-		held, err := s.leaseHeld(context.Background(), id)
-		if err != nil {
+		if err := s.checkSubtreeLocked(ctx, id); err != nil {
 			return ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
-		}
-		if held {
-			return ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, types.ErrRunActive)
 		}
 		live = append(live, id)
 	}
@@ -395,7 +391,9 @@ func (s *MemorySessionLog) eraseSessions(ctx context.Context, tenant, subject st
 		out.BlobRefs = append(out.BlobRefs, refsOf[id]...)
 	}
 	for _, id := range live {
-		s.removeLocked(context.Background(), id, erasing, record, false)
+		if err := s.removeLocked(ctx, id, erasing, record, false); err != nil {
+			return ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
+		}
 		if err := s.appendErasure(ctx, id, tenant, subject, "erased"); err != nil {
 			return ErasedSessions{}, err
 		}

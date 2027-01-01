@@ -2,10 +2,13 @@ package redis
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,12 +69,12 @@ type Pool struct {
 	client goredis.UniversalClient
 }
 
-// Token bucket per class. Server TIME is read inside the script so no
-// caller's clock can decide a refill; the retry value is the time to one
+// Token bucket per class. nowms comes from the store clock read by the
+// caller: Redis server TIME unless WithClock replaces it, so the bucket and
+// queue-wait scripts share one instant. The retry value is the time to one
 // token, not the window remainder.
 const bucketScript = `
-local t = redis.call('TIME')
-local nowms = tonumber(t[1])*1000 + math.floor(tonumber(t[2])/1000)
+local nowms = tonumber(ARGV[4])
 local cap = tonumber(ARGV[1])
 local windowms = tonumber(ARGV[2])
 local rate = cap / windowms
@@ -124,6 +127,28 @@ return {nowms, count, sum, oldest}
 `
 
 var waitSeq atomic.Uint64
+
+var (
+	waitPrefixOnce sync.Once
+	waitPrefix     string
+	waitPrefixErr  error
+)
+
+func ensureWaitPrefix() (string, error) {
+	waitPrefixOnce.Do(func() {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			waitPrefixErr = fmt.Errorf("generate wait prefix: %w", err)
+			return
+		}
+		waitPrefix = strconv.FormatUint(binary.BigEndian.Uint64(b[:]), 36)
+	})
+	return waitPrefix, waitPrefixErr
+}
+
+func poolTag(name string) string {
+	return "{pool:" + name + "}"
+}
 
 func classKey(class types.LatencyClass) string {
 	switch class {
@@ -206,6 +231,11 @@ func (cfg PoolConfig) validate() error {
 		if math.Abs(sum-1) > 1e-9 {
 			return fmt.Errorf("pool %q: shares sum to %g, want 1", cfg.Name, sum)
 		}
+		for _, s := range shares {
+			if s.value == 0 {
+				return fmt.Errorf("pool %q: %s is zero", cfg.Name, s.name)
+			}
+		}
 	}
 	return nil
 }
@@ -217,8 +247,12 @@ func (p *Pool) shares() ClassShares {
 	return p.cfg.Shares
 }
 
-func encodeWaitSample(waited time.Duration) string {
-	return strconv.FormatInt(int64(waited), 10) + ":" + strconv.FormatUint(waitSeq.Add(1), 10)
+func encodeWaitSample(waited time.Duration) (string, error) {
+	prefix, err := ensureWaitPrefix()
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(int64(waited), 10) + ":" + prefix + ":" + strconv.FormatUint(waitSeq.Add(1), 10), nil
 }
 
 // intsReply decodes a Lua reply expected to be a flat array of integers.
@@ -241,6 +275,17 @@ func intsReply(raw any, op string, n int) ([]int64, error) {
 // Admit runs the decision chain for one admission attempt.
 func (p *Pool) Admit(ctx context.Context, a Admission) (Decision, error) {
 	const op = "pool admit"
+	interactive, agentic, batch := classCaps(p.cfg.Limit, p.shares())
+	admitCap := interactive
+	switch a.Class {
+	case types.Agentic:
+		admitCap = agentic
+	case types.Batch:
+		admitCap = batch
+	}
+	if admitCap <= 0 {
+		return Decision{}, fmt.Errorf("%s: class %s capacity is zero", op, classKey(a.Class))
+	}
 	nowMS, err := p.c.nowMS(ctx, p.client)
 	if err != nil {
 		return Decision{}, fmt.Errorf("%s: %w", op, err)
@@ -259,10 +304,13 @@ func (p *Pool) Admit(ctx context.Context, a Admission) (Decision, error) {
 
 	member := ""
 	if a.Class == types.Interactive && a.Waited > 0 {
-		member = encodeWaitSample(a.Waited)
+		member, err = encodeWaitSample(a.Waited)
+		if err != nil {
+			return Decision{}, fmt.Errorf("%s: %w", op, err)
+		}
 	}
 	raw, err := p.client.Eval(
-		ctx, waitScript, []string{p.c.key("pool", p.cfg.Name, "wait")},
+		ctx, waitScript, []string{p.c.key(poolTag(p.cfg.Name), "wait")},
 		strconv.FormatInt(nowMS, 10),
 		strconv.FormatInt(windowMS, 10),
 		member,
@@ -302,20 +350,12 @@ func (p *Pool) Admit(ctx context.Context, a Admission) (Decision, error) {
 		return Decision{RetryAfter: time.Duration(retry) * time.Millisecond, QueueWait: mean}, ErrDeferred
 	}
 
-	interactive, agentic, batch := classCaps(p.cfg.Limit, p.shares())
-	admitCap := interactive
-	switch a.Class {
-	case types.Agentic:
-		admitCap = agentic
-	case types.Batch:
-		admitCap = batch
-	}
-
 	raw, err = p.client.Eval(
-		ctx, bucketScript, []string{p.c.key("pool", p.cfg.Name, "bucket", classKey(a.Class))},
+		ctx, bucketScript, []string{p.c.key(poolTag(p.cfg.Name), "bucket", classKey(a.Class))},
 		strconv.FormatInt(admitCap, 10),
 		strconv.FormatInt(windowMS, 10),
 		strconv.FormatInt(2*windowMS, 10),
+		strconv.FormatInt(nowMS, 10),
 	).Result()
 	if err != nil {
 		return Decision{}, fmt.Errorf("%s: %w", op, err)

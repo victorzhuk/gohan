@@ -24,6 +24,9 @@ const (
 	runRecordTimeout    = 2 * time.Second
 	runPollEvery        = 5 * time.Millisecond
 	noticeResolveBudget = 2 * time.Second
+	// sseWriteTimeout bounds one SSE frame write so a stalled client cannot
+	// pin the handler; every frame rolls the deadline forward.
+	sseWriteTimeout = 30 * time.Second
 )
 
 type pumpTuple struct {
@@ -63,7 +66,7 @@ func pump(seq iter.Seq2[gohan.Event, error], out chan<- pumpTuple) {
 // waiting while the store catches up. A terminal tuple that lands before any
 // run record — the human-control hand-off path ends Done without recording
 // a run — is returned as terminal for the caller to render.
-func (a *api) startRun(ctx context.Context, seq iter.Seq2[gohan.Event, error]) (runRef, gohan.Event, error) {
+func (a *api) startRun(ctx context.Context, sessionID string, seq iter.Seq2[gohan.Event, error]) (runRef, gohan.Event, error) {
 	tuples := make(chan pumpTuple, 4)
 	go pump(seq, tuples)
 	p, _ := gohan.PrincipalFrom(ctx)
@@ -72,6 +75,9 @@ func (a *api) startRun(ctx context.Context, seq iter.Seq2[gohan.Event, error]) (
 	for {
 		run, err := a.stack.Stores().Runs.ByOperation(ctx, p.Tenant, key)
 		if err == nil {
+			if run.SessionID != sessionID {
+				return runRef{}, nil, fmt.Errorf("operation %s names run %s on session %s: %w", key, run.RunID, run.SessionID, types.ErrSessionForbidden)
+			}
 			return runRef{runID: run.RunID, sessionID: run.SessionID, flow: run.Flow}, nil, nil
 		}
 		if !errors.Is(err, stores.ErrRunNotFound) {
@@ -155,9 +161,15 @@ func (a *api) renderNoRun(w http.ResponseWriter, sessionID, flow, mode string, t
 		h.Set("Content-Type", "text/event-stream")
 		h.Set("Cache-Control", "no-cache")
 		h.Set("Connection", "keep-alive")
+		rc := http.NewResponseController(w)
+		if err := setSSEDeadline(rc); err != nil {
+			return err
+		}
 		w.WriteHeader(http.StatusOK)
-		writeUnnumberedFrame(w, runRef{sessionID: sessionID, flow: flow}, done)
-		_ = http.NewResponseController(w).Flush()
+		if err := writeUnnumberedFrame(w, runRef{sessionID: sessionID, flow: flow}, done); err != nil {
+			return nil
+		}
+		_ = flushSSE(rc)
 		return nil
 	}
 	writeJSON(w, http.StatusOK, gen.RunResult{
@@ -282,33 +294,47 @@ func (a *api) streamEvents(ctx context.Context, w http.ResponseWriter, conv goha
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
 	// The generated server wraps the writer in a recorder that hides
 	// http.Flusher, so the flush goes through the response controller,
 	// which unwraps to the underlying writer. Without it the headers stay
 	// in the server's buffer and a client waits for them until the
 	// handler returns.
 	rc := http.NewResponseController(w)
-	_ = rc.Flush()
+	if err := setSSEDeadline(rc); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusOK)
+	if err := flushSSE(rc); err != nil {
+		return nil
+	}
 	var last int64
 	// Once the headers are sent the error handler would append problem JSON
 	// mid-stream, so every failure closes with one unnumbered terminal
-	// frame instead of returning to the transport.
+	// frame. A write or flush error ends delivery at once.
 	fail := func(cause error) {
-		writeUnnumberedFrame(w, ref, types.TerminalFailure(cause, ref.runID, last+1))
-		_ = rc.Flush()
+		if err := setSSEDeadline(rc); err != nil {
+			return
+		}
+		if err := writeUnnumberedFrame(w, ref, types.TerminalFailure(cause, ref.runID, last+1)); err != nil {
+			return
+		}
+		_ = flushSSE(rc)
 	}
 	for ev, err := range ms.AttachStream(ctx, ref.runID, after) {
 		if err != nil {
 			fail(err)
 			return nil
 		}
+		if err := setSSEDeadline(rc); err != nil {
+			return nil
+		}
 		if ferr := writeFrame(w, ev.Meta, ev.Payload); ferr != nil {
-			fail(ferr)
 			return nil
 		}
 		last = ev.Meta.Seq
-		_ = rc.Flush()
+		if err := flushSSE(rc); err != nil {
+			return nil
+		}
 		switch ev.Payload.(type) {
 		case types.Done, types.Suspended, types.TerminalError:
 			return nil
@@ -316,8 +342,28 @@ func (a *api) streamEvents(ctx context.Context, w http.ResponseWriter, conv goha
 	}
 	// The attach ended without a terminal record: the run boundary was
 	// reached through a lost tail, not a Done or a failure.
-	writeUnnumberedFrame(w, ref, types.InterruptedStream(last+1))
-	_ = rc.Flush()
+	if err := setSSEDeadline(rc); err != nil {
+		return nil
+	}
+	if err := writeUnnumberedFrame(w, ref, types.InterruptedStream(last+1)); err != nil {
+		return nil
+	}
+	_ = flushSSE(rc)
+	return nil
+}
+
+// setSSEDeadline arms one rolling write deadline for the next SSE frame.
+func setSSEDeadline(rc *http.ResponseController) error {
+	if err := rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return fmt.Errorf("httpapi: set SSE write deadline: %w", err)
+	}
+	return nil
+}
+
+func flushSSE(rc *http.ResponseController) error {
+	if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
 	return nil
 }
 
@@ -325,7 +371,7 @@ func (a *api) streamEvents(ctx context.Context, w http.ResponseWriter, conv goha
 // events that were never recorded in the run's log — a transport failure or
 // an operation that ended without a run — so the client is never handed a
 // fabricated Last-Event-ID position.
-func writeUnnumberedFrame(w http.ResponseWriter, ref runRef, payload types.Event) {
+func writeUnnumberedFrame(w http.ResponseWriter, ref runRef, payload types.Event) error {
 	name := reflect.TypeOf(payload).Name()
 	data, err := json.Marshal(eventFrame{
 		Type:      name,
@@ -336,9 +382,10 @@ func writeUnnumberedFrame(w http.ResponseWriter, ref runRef, payload types.Event
 		Payload:   payload,
 	})
 	if err != nil {
-		return
+		return err
 	}
-	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+	return err
 }
 
 func sendMode(o gen.OptSendRunMode) string {
@@ -421,7 +468,7 @@ func (a *api) SendRun(ctx context.Context, req *gen.SendRunReq, params gen.SendR
 	} else if live, lerr := conv.ActiveRun(ctx, params.ID); lerr == nil {
 		return a.runActiveProblem(ctx, live)
 	}
-	ref, noRun, err := a.startRun(ctx, conv.Send(ctx, params.ID, msg))
+	ref, noRun, err := a.startRun(ctx, params.ID, conv.Send(ctx, params.ID, msg))
 	if err != nil {
 		if errors.Is(err, types.ErrRunActive) {
 			// Another run won the session between the check and the send;
@@ -447,7 +494,7 @@ func (a *api) ContinueSession(ctx context.Context, params gen.ContinueSessionPar
 	if err != nil {
 		return err
 	}
-	ref, noRun, err := a.startRun(ctx, conv.Continue(ctx, params.ID))
+	ref, noRun, err := a.startRun(ctx, params.ID, conv.Continue(ctx, params.ID))
 	if err != nil {
 		return err
 	}
@@ -493,6 +540,8 @@ func (a *api) ResumeRun(ctx context.Context, req *gen.ResumeRequest, params gen.
 		if err := a.awaitAdmission(ctx, ref, tuples); err != nil {
 			return err
 		}
+	} else if err := a.awaitPreAdmissionError(ctx, ref, tuples); err != nil {
+		return err
 	}
 	return a.deliver(ctx, w, conv, ref, mode, after)
 }
@@ -531,6 +580,39 @@ func (a *api) awaitAdmission(ctx context.Context, ref runRef, tuples <-chan pump
 		}
 		if time.Now().After(deadline) {
 			return errors.New("httpapi: resume was not admitted in time")
+		}
+	}
+}
+
+// awaitPreAdmissionError waits for a resume error raised before the run is
+// admitted, so wait and stream modes report it instead of parking on a
+// suspended row whose error tuple was never delivered.
+func (a *api) awaitPreAdmissionError(ctx context.Context, ref runRef, tuples <-chan pumpTuple) error {
+	deadline := time.Now().Add(runRecordTimeout)
+	for {
+		select {
+		case t, ok := <-tuples:
+			if !ok {
+				return nil
+			}
+			return admissionOutcome(t)
+		default:
+		}
+		if view, err := a.stack.Inspect(ctx, ref.runID); err == nil && view.State != stores.Suspended {
+			return nil
+		}
+		select {
+		case t, ok := <-tuples:
+			if !ok {
+				return nil
+			}
+			return admissionOutcome(t)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(runPollEvery):
+		}
+		if time.Now().After(deadline) {
+			return nil
 		}
 	}
 }
@@ -582,27 +664,53 @@ func resumeInputFromReq(req *gen.ResumeRequest) (stores.ResumeInput, error) {
 }
 
 func (a *api) CancelRun(ctx context.Context, params gen.CancelRunParams) (gen.CancelRunRes, error) {
-	view, err := a.stack.Inspect(ctx, params.ID)
-	if err != nil {
+	if _, err := a.stack.Inspect(ctx, params.ID); err != nil {
 		return nil, err
 	}
-	conv, err := a.stack.Conversation(view.Flow)
-	if err != nil {
+	runs := a.stack.Stores().Runs
+	if runs == nil {
+		return nil, errors.New("httpapi: cancel needs a runs store")
+	}
+	// The cancel signal names the URL run itself, so a successor run on the
+	// session cannot be hit if the lookup raced its start.
+	if err := runs.Signal(ctx, params.ID, stores.Signal{Kind: stores.SignalCancel}); err != nil {
 		return nil, err
 	}
-	live, err := conv.ActiveRun(ctx, view.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if live != params.ID {
-		// The URL names a run the session is not driving: cancelling the
-		// session would kill a different run.
-		return nil, types.ErrRunNotActive
-	}
-	if err := conv.Cancel(ctx, view.SessionID); err != nil {
+	if err := a.waitRunInactive(ctx, params.ID); err != nil {
 		return nil, err
 	}
 	return &gen.CancelRunNoContent{}, nil
+}
+
+// waitRunInactive waits for the cancelled run's row to leave its live
+// lease. Only the exact run id is polled; a successor run on the session
+// is neither observed nor touched.
+func (a *api) waitRunInactive(ctx context.Context, runID string) error {
+	deadline := time.Now().Add(stores.LeaseTTL)
+	delay := time.Millisecond
+	for {
+		view, err := a.stack.Inspect(ctx, runID)
+		if err != nil {
+			return err
+		}
+		if !stores.RunActive(view.Run, time.Now()) {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		if delay < 50*time.Millisecond {
+			delay *= 2
+			if delay > 50*time.Millisecond {
+				delay = 50 * time.Millisecond
+			}
+		}
+	}
 }
 
 func (a *api) InspectRun(ctx context.Context, params gen.InspectRunParams) (gen.InspectRunRes, error) {

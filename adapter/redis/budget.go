@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -18,21 +19,26 @@ return v
 
 const dayFormat = "2006-01-02"
 
+const spendTTL = 9 * 24 * time.Hour
+
 // Spend records the cost in the day accumulator of the store clock. It
 // returns the day limit error only when the recorded spend exceeds
 // DailyLimit, while Admit refuses at >= DailyLimit: recording a cost that
 // lands exactly on the bound is not an overrun, and admission at the bound
 // refuses the next call.
 func (p *Pool) Spend(ctx context.Context, cost float64) error {
+	if math.IsNaN(cost) || math.IsInf(cost, 0) || cost < 0 {
+		return fmt.Errorf("pool spend: cost %v: %w", cost, types.ErrInputInvalid)
+	}
 	nowMS, err := p.c.nowMS(ctx, p.client)
 	if err != nil {
 		return fmt.Errorf("pool spend: %w", err)
 	}
 	day := time.UnixMilli(nowMS).UTC().Format(dayFormat)
 	raw, err := p.client.Eval(
-		ctx, spendScript, []string{p.c.key("pool", p.cfg.Name, "spend", day)},
+		ctx, spendScript, []string{p.c.key(poolTag(p.cfg.Name), "spend", day)},
 		strconv.FormatFloat(cost, 'f', -1, 64),
-		strconv.FormatInt(48*time.Hour.Milliseconds(), 10),
+		strconv.FormatInt(spendTTL.Milliseconds(), 10),
 	).Result()
 	if err != nil {
 		return fmt.Errorf("pool spend: %w", err)
@@ -49,7 +55,13 @@ func (p *Pool) Spend(ctx context.Context, cost float64) error {
 		}
 		if spend > factor*baseline {
 			if hook := p.c.telemetry.CostAnomaly; hook != nil {
-				hook()
+				first, err := p.client.SetNX(ctx, p.c.key(poolTag(p.cfg.Name), "anomaly", day), "1", spendTTL).Result()
+				if err != nil {
+					return fmt.Errorf("pool spend: %w", err)
+				}
+				if first {
+					hook()
+				}
 			}
 		}
 	}
@@ -66,7 +78,7 @@ func (p *Pool) baseline(ctx context.Context, nowMS int64) (float64, error) {
 	today := time.UnixMilli(nowMS).UTC()
 	keys := make([]string, 0, 7)
 	for i := 1; i <= 7; i++ {
-		keys = append(keys, p.c.key("pool", p.cfg.Name, "spend", today.AddDate(0, 0, -i).Format(dayFormat)))
+		keys = append(keys, p.c.key(poolTag(p.cfg.Name), "spend", today.AddDate(0, 0, -i).Format(dayFormat)))
 	}
 	raws, err := p.client.MGet(ctx, keys...).Result()
 	if err != nil {
@@ -104,7 +116,7 @@ func (p *Pool) dayValue(ctx context.Context, key string) (float64, error) {
 
 func (p *Pool) dailySpend(ctx context.Context, nowMS int64) (float64, error) {
 	day := time.UnixMilli(nowMS).UTC().Format(dayFormat)
-	value, err := p.dayValue(ctx, p.c.key("pool", p.cfg.Name, "spend", day))
+	value, err := p.dayValue(ctx, p.c.key(poolTag(p.cfg.Name), "spend", day))
 	if err != nil {
 		return 0, fmt.Errorf("read day accumulator: %w", err)
 	}

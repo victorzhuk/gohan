@@ -232,6 +232,9 @@ func (s *EventLog) AppendCompactionEvent(ctx context.Context, publicationID stri
 // error wrapping stores.ErrStaleCursor. Breaking early stops the scan.
 func (s *EventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.Seq2[stores.Event, error] {
 	return func(yield func(stores.Event, error) bool) {
+		if afterSeq < 0 {
+			afterSeq = 0
+		}
 		first, err := s.firstSeq(ctx, runID)
 		if err != nil {
 			yield(stores.Event{}, err)
@@ -239,6 +242,10 @@ func (s *EventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.
 		}
 		if first > 0 && afterSeq+1 < first {
 			err := fmt.Errorf("gohan: oldest retained seq is %d: %w", first, stores.ErrStaleCursor)
+			yield(stores.Event{}, err)
+			return
+		}
+		if err := s.checkContiguous(ctx, runID, afterSeq); err != nil {
 			yield(stores.Event{}, err)
 			return
 		}
@@ -269,6 +276,26 @@ func (s *EventLog) Read(ctx context.Context, runID string, afterSeq int64) iter.
 			yield(stores.Event{}, fmt.Errorf("event read: %w", err))
 		}
 	}
+}
+
+// checkContiguous refuses a cursor whose retained events do not form one
+// sequence starting at afterSeq+1, so an interior gap from non-chronological
+// expiry is refused before any event is served.
+func (s *EventLog) checkContiguous(ctx context.Context, runID string, afterSeq int64) error {
+	var minSeq, maxSeq, n int64
+	if err := s.db.pool.QueryRow(ctx,
+		`SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0), count(*)
+		   FROM event_record WHERE run_id = $1 AND seq > $2`, runID, afterSeq).
+		Scan(&minSeq, &maxSeq, &n); err != nil {
+		return fmt.Errorf("event read: %w", err)
+	}
+	if n == 0 {
+		return nil
+	}
+	if minSeq != afterSeq+1 || maxSeq-minSeq+1 != n {
+		return fmt.Errorf("gohan: retained sequence %d follows %d: %w", minSeq, afterSeq, stores.ErrStaleCursor)
+	}
+	return nil
 }
 
 // firstSeq reports the oldest retained Seq, or, once every recorded event

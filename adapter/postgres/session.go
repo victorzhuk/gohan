@@ -78,7 +78,7 @@ func WithRowOnlyWrites() SessionLogOption {
 
 // NewSessionLog builds the session store on db.
 func NewSessionLog(db *DB, opts ...SessionLogOption) *SessionLog {
-	s := &SessionLog{db: db, reg: stores.NewSchemaRegistry()}
+	s := &SessionLog{db: db, reg: stores.NewSchemaRegistry(), principals: types.PrincipalFrom}
 	for _, o := range opts {
 		o(s)
 	}
@@ -172,11 +172,11 @@ func scanSessionRowStamp(row pgx.Row) (*sessionRow, time.Time, error) {
 
 func (s *SessionLog) principal(ctx context.Context) (types.Principal, error) {
 	if s.principals == nil {
-		return types.Principal{}, errors.New("gohan: no principal source wired")
+		return types.Principal{}, types.ErrNoPrincipal
 	}
 	p, ok := s.principals(ctx)
 	if !ok {
-		return types.Principal{}, errors.New("gohan: no principal in context")
+		return types.Principal{}, types.ErrNoPrincipal
 	}
 	return p, nil
 }
@@ -458,6 +458,53 @@ func (s *SessionLog) SetControl(ctx context.Context, sessionID string, control s
 	return nil
 }
 
+// SetControlIf moves the control state from one value to another under the
+// locked row: it reports false and writes nothing when the stored value is
+// not from. Admission follows the target value, matching SetControl.
+func (s *SessionLog) SetControlIf(ctx context.Context, sessionID string, from, to stores.SessionControl) (bool, error) {
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+
+	scope := types.ScopeSessionControl
+	if to == stores.ControlHandoffRequested {
+		scope = types.ScopeSessionWrite
+	}
+	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scope)
+	if err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	meta, err := s.meta(ctx, r)
+	if err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	if meta.Control != from {
+		return false, nil
+	}
+	meta.Control = to
+	payload, err := encodeRecord("SessionMeta", meta)
+	if err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	updatedAt, err := s.db.now(ctx, txConn{tx})
+	if err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE session_record SET payload = $1, updated_at = $2 WHERE session_id = $3`,
+		payload, updatedAt, sessionID); err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("set session %s control: %w", sessionID, err)
+	}
+	return true, nil
+}
+
+var _ stores.ConditionalSessionControlWriter = (*SessionLog)(nil)
+
 // Append assigns message ids, wraps every message in a record envelope and
 // advances the version only when the caller held the expected one.
 func (s *SessionLog) Append(ctx context.Context, sessionID string, expectedVersion int64, msgs ...types.Message) (int64, error) {
@@ -491,6 +538,11 @@ func (s *SessionLog) Append(ctx context.Context, sessionID string, expectedVersi
 				`UPDATE session_record SET version = $1, history = $2, payload = $3, updated_at = $4 WHERE session_id = $5`,
 				plan.version, plan.history, payload, plan.now, sessionID)
 		}
+	} else if plan.rowsOnly {
+		_, err = tx.Exec(ctx,
+			`INSERT INTO session_record (session_id, owner, kind, archived, version, history, payload, updated_at)
+			 VALUES ($1, $2, 0, false, $3, '[]'::jsonb, $4, $5)`,
+			sessionID, ownerRaw, plan.version, payload, plan.now)
 	} else {
 		_, err = tx.Exec(ctx,
 			`INSERT INTO session_record (session_id, owner, kind, archived, version, history, payload, updated_at)
@@ -1407,7 +1459,7 @@ type sessionCursorFilters struct {
 //
 // The listing is a materialized snapshot: the first page freezes the
 // complete matching membership, ordered by LastActivity descending then
-// session_id descending, into a session_cursor in SQL. Continuations walk
+// session_id ascending, into a session_cursor in SQL. Continuations walk
 // the frozen ordinal range and resolve every surviving member against its
 // live row, so returned metadata is current while membership and order stay
 // frozen; deleted members leave gaps the scan continues past.
@@ -1421,6 +1473,16 @@ type sessionCursorFilters struct {
 // Purge prunes them inside its own transaction. Limit defaults to 25 and is
 // capped at 200.
 func (s *SessionLog) Sessions(ctx context.Context, owner types.SessionOwner, q stores.SessionQuery) ([]stores.SessionMeta, string, error) {
+	p, err := s.principal(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if p.Tenant != owner.Tenant {
+		return nil, "", fmt.Errorf("tenant %s: %w", p.Tenant, types.ErrSessionForbidden)
+	}
+	if p.Subject != owner.Subject && !slices.Contains(p.Scopes, scopeSessionRead) {
+		owner.Subject = p.Subject
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = defaultSessionPage
@@ -1487,7 +1549,7 @@ func (s *SessionLog) materializeSessionCursor(ctx context.Context, cursorID stri
 		return fmt.Sprintf("$%d", len(args)+1)
 	}
 	if q.Control != nil {
-		where += ` AND convert_from(payload, 'utf8')::jsonb->'payload'->>'control' = ` + addArg(strconv.Itoa(int(*q.Control)))
+		where += ` AND COALESCE(convert_from(payload, 'utf8')::jsonb->'payload'->>'control', '0') = ` + addArg(strconv.Itoa(int(*q.Control)))
 	}
 	now, err := s.db.now(ctx, poolConn{s.db.pool})
 	if err != nil {
@@ -1506,7 +1568,7 @@ func (s *SessionLog) materializeSessionCursor(ctx context.Context, cursorID stri
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO session_cursor_item (cursor_id, ordinal, session_id)
-		 SELECT $1, row_number() OVER (ORDER BY act DESC, session_id DESC), session_id
+		 SELECT $1, row_number() OVER (ORDER BY act DESC, session_id ASC), session_id
 		 FROM (
 		   SELECT session_id,
 		          COALESCE((convert_from(payload, 'utf8')::jsonb->'payload'->>'last_activity')::timestamptz, '-infinity'::timestamptz) AS act
@@ -1734,11 +1796,7 @@ func (s *SessionLog) SetGeneratedTitle(ctx context.Context, sessionID, title str
 		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	r, err := scanSessionMetaRow(tx.QueryRow(ctx,
-		`SELECT `+sessionMetaColumns+` FROM session_record WHERE session_id = $1 FOR UPDATE`, sessionID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, fmt.Errorf("session %s: %w", sessionID, stores.ErrSessionNotFound)
-	}
+	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
 		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
 	}
@@ -1761,8 +1819,8 @@ func (s *SessionLog) SetGeneratedTitle(ctx context.Context, sessionID, title str
 	}
 	tag, err := tx.Exec(ctx,
 		`UPDATE session_record SET payload = $1, updated_at = $2 WHERE session_id = $3
-		 AND COALESCE(payload->'payload'->>'title', '') = ''
-		 AND COALESCE((payload->'payload'->>'title_locked')::boolean, false) = false`,
+		 AND COALESCE(convert_from(payload, 'utf8')::jsonb->'payload'->>'title', '') = ''
+		 AND COALESCE((convert_from(payload, 'utf8')::jsonb->'payload'->>'title_locked')::boolean, false) = false`,
 		payload, now, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)

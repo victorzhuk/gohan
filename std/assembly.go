@@ -271,9 +271,54 @@ func (p StablePrefix) serve(ctx context.Context, in AssembleInput, req types.Mod
 		// carries the writer's tags until the reader's run reclaims them.
 		req.Metadata.CostTags = in.Run.CostTags
 	}
-	o := chains.Outcome{Hit: hit, Tokens: tokens.Heuristic.Estimate(req, in.Profile.Caps)}
+	o := chains.Outcome{Hit: hit, Tokens: cachedPrefixTokens(req, in.Profile.Caps)}
 	countCache(ctx, hit, version)
 	return chains.Mark(req, o)
+}
+
+// cachedPrefixTokens estimates the cached prefix only: the request content
+// through its last CacheBreak. History, turn providers and new input after
+// the break are excluded so a provider without cache usage counters charges
+// only the cached prefix.
+func cachedPrefixTokens(req types.ModelRequest, caps types.Caps) int {
+	prefix, ok := prefixThroughBreak(req)
+	if !ok {
+		return tokens.Heuristic.Estimate(req, caps)
+	}
+	return tokens.Heuristic.Estimate(prefix, caps)
+}
+
+// prefixThroughBreak truncates req after its last CacheBreak in canonical
+// order: system blocks first, then messages. ok is false when req carries no
+// CacheBreak.
+func prefixThroughBreak(req types.ModelRequest) (types.ModelRequest, bool) {
+	lastMsg, lastBlock := -1, -1
+	for i, m := range req.Messages {
+		for j, b := range m.Blocks {
+			if _, ok := b.(types.CacheBreak); ok {
+				lastMsg, lastBlock = i, j
+			}
+		}
+	}
+	if lastMsg >= 0 {
+		prefix := req
+		prefix.Messages = append([]types.Message(nil), req.Messages[:lastMsg+1]...)
+		prefix.Messages[lastMsg].Blocks = prefix.Messages[lastMsg].Blocks[:lastBlock+1]
+		return prefix, true
+	}
+	lastSystem := -1
+	for i, b := range req.System {
+		if _, ok := b.(types.CacheBreak); ok {
+			lastSystem = i
+		}
+	}
+	if lastSystem < 0 {
+		return types.ModelRequest{}, false
+	}
+	prefix := req
+	prefix.System = req.System[:lastSystem+1]
+	prefix.Messages = nil
+	return prefix, true
 }
 
 // cacheKey builds the contract key over the freshly built request. ok ==

@@ -20,7 +20,7 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
-const stagedRetireFile = "00013_session_history_retire.sql"
+const stagedRetireFile = "00015_session_history_retire.sql"
 
 // retireMapFS composes the real embedded-eligible migrations with the
 // staged retirement migration, as migrateFS would see it after the retire

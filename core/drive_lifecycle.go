@@ -17,6 +17,45 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
+// soleSuspension reports the suspension err carries when it is the only
+// failure in the chain. A failure joined beside a suspension means the
+// state the suspension would persist is incomplete, so the error stays
+// terminal instead of saving a checkpoint.
+func soleSuspension(err error) *types.SuspendError {
+	if err == nil {
+		return nil
+	}
+	var first *types.SuspendError
+	var walk func(error) bool
+	walk = func(e error) bool {
+		if e == nil {
+			return true
+		}
+		if se, ok := e.(*types.SuspendError); ok {
+			if first == nil {
+				first = se
+			}
+			return true
+		}
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, inner := range multi.Unwrap() {
+				if !walk(inner) {
+					return false
+				}
+			}
+			return true
+		}
+		if single, ok := e.(interface{ Unwrap() error }); ok {
+			return walk(single.Unwrap())
+		}
+		return false
+	}
+	if !walk(err) {
+		return nil
+	}
+	return first
+}
+
 // steerNotes carries the steers a safe point drained to the next model
 // effect, which folds them into its working history. The lifecycle owns
 // the mailbox; the effect owns the history it assembles from.
@@ -392,7 +431,7 @@ func (lc *Lifecycle) drive(ctx context.Context, rt runtime.Runtime, r runtime.Ag
 				yield(lc.done(st, nil, types.StopHandedOff), herr)
 				return
 			}
-			if se, ok := errors.AsType[*types.SuspendError](err); ok {
+			if se := soleSuspension(err); se != nil {
 				st = next
 				if shadowRun(sctx) {
 					lc.stopHeartbeat()

@@ -18,6 +18,7 @@ func (a *api) EraseSubject(ctx context.Context, params gen.EraseSubjectParams) (
 		Sessions: rep.Sessions,
 		Entries:  rep.Entries,
 		Outputs:  rep.Outputs,
+		Grants:   rep.Grants,
 		Held:     rep.Held,
 		BlobRefs: rep.BlobRefs,
 		Memory:   rep.Memory,

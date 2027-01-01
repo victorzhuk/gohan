@@ -15,6 +15,7 @@ const maxUnaryResponseBytes = 8 << 20
 type unaryCompletion struct {
 	Model   string `json:"model"`
 	Choices []struct {
+		Index   int `json:"index"`
 		Message struct {
 			Content   string            `json:"content"`
 			Refusal   string            `json:"refusal"`
@@ -41,14 +42,18 @@ func usesTools(req types.ModelRequest) bool {
 	return false
 }
 
-func (p *Provider) unary(ctx context.Context, body io.Reader, req types.ModelRequest, keyID string, yield func(types.ModelChunk, error) bool) {
+func (p *Provider) unary(ctx context.Context, body io.Reader, req types.ModelRequest, keyID, token string, yield func(types.ModelChunk, error) bool) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxUnaryResponseBytes+1))
 	if ctx.Err() != nil {
 		yield(types.ModelChunk{}, context.Cause(ctx))
 		return
 	}
 	fail := func(class types.ErrorClass, err error) {
-		yield(types.ModelChunk{}, &types.ModelError{Class: class, Provider: p.profile.Name, Err: err})
+		yield(types.ModelChunk{}, &types.ModelError{
+			Class:    class,
+			Provider: p.profile.Name,
+			Err:      errors.New(redactToken(token, err.Error())),
+		})
 	}
 	if err != nil {
 		fail(types.ClassTransient, fmt.Errorf("read completion: %w", err))
@@ -71,7 +76,15 @@ func (p *Provider) unary(ctx context.Context, body io.Reader, req types.ModelReq
 		fail(types.ClassTransient, errors.New("completion has no choice"))
 		return
 	}
+	if len(result.Choices) > 1 {
+		fail(types.ClassPermanent, fmt.Errorf("completion carries %d choices; multi-choice responses are unsupported", len(result.Choices)))
+		return
+	}
 	choice := result.Choices[0]
+	if choice.Index != 0 {
+		fail(types.ClassPermanent, fmt.Errorf("completion carries choice index %d; only index 0 is supported", choice.Index))
+		return
+	}
 	if len(choice.Message.ToolCalls) != 0 {
 		fail(types.ClassPermanent, errors.New("unary completion returned tool calls"))
 		return

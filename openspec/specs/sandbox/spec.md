@@ -340,6 +340,16 @@ ID: `sandbox.close-failure-retains-snapshot`
 - WHEN closing a tracked handle fails
 - THEN a cleanup record remains and the durable snapshot reference is unchanged
 
+#### Scenario: Killed pod swept by next pod
+ID: `sandbox.docker-killed-pod-swept-by-next-pod`
+- WHEN a pod's workspace handle is never released and its lease expires
+- THEN the next pod's sweep removes the container and cleanup record while retaining the durable snapshot reference
+
+#### Scenario: Live handle excluded from sweep
+ID: `sandbox.docker-live-handle-excluded-from-sweep`
+- WHEN a pod sweeps while another workspace holds a live lease
+- THEN the live container and its cleanup record remain and the handle still executes
+
 ### Requirement: Per-session build admission
 
 A build that declares `PerSession` MUST fail `Build` when no workspace coordinator or no durable workspace-metadata surface is wired, and MUST return no tool set.
@@ -540,6 +550,16 @@ ID: `sandbox.workload-posture-locked`
 ID: `sandbox.admin-channel-isolated`
 - WHEN a private administration operation on the anchor exceeds ten seconds
 - THEN the operation is cancelled, the failure stays visible and retryable, and no workload process started before policy setup completed
+
+#### Scenario: Administration environment stays isolated
+ID: `sandbox.admin-env-isolated`
+- WHEN workload environment values are set and an exec triggers the anchor egress counter read
+- THEN the workload exec carries the values while the anchor administration command never does
+
+#### Scenario: Administration counter read bounded
+ID: `sandbox.admin-counter-bounded`
+- WHEN the anchor egress counter read stalls beyond the ten-second administration bound during a public `Exec`
+- THEN `Exec` returns within the bound with success and records no fabricated egress denial
 
 ### Requirement: E2B drains are bounded
 

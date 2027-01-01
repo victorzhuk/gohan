@@ -56,7 +56,7 @@ func BackfillHistory(ctx context.Context, pool *pgxpool.Pool, opts HistoryBackfi
 	if batch <= 0 {
 		batch = defaultHistoryBatch
 	}
-	sessions, err := historySessionIDs(ctx, pool, schema, opts.SessionID)
+	sessions, err := historySessionIDs(ctx, poolConn{pool}, schema, opts.SessionID)
 	if err != nil {
 		return HistoryBackfillReport{}, err
 	}
@@ -279,7 +279,7 @@ func historyCopyStep(ctx context.Context, tx pgx.Tx, schema, sessionID string, b
 	}
 	tag, err := tx.Exec(ctx,
 		`INSERT INTO `+quoteIdent(schema)+`.session_message (session_id, ordinal, message_id, envelope)
-		 SELECT $1, g.ord, r.history -> ((g.ord - 1)::int) -> 'payload' ->> 'ID', r.history -> ((g.ord - 1)::int)
+		 SELECT $1, g.ord, COALESCE(r.history -> ((g.ord - 1)::int) -> 'payload' ->> 'ID', ''), r.history -> ((g.ord - 1)::int)
 		 FROM `+quoteIdent(schema)+`.session_record r
 		 CROSS JOIN generate_series($2::bigint, $3::bigint) AS g(ord)
 		 WHERE r.session_id = $1
@@ -401,7 +401,15 @@ func ReconcileHistory(ctx context.Context, pool *pgxpool.Pool, opts HistoryRecon
 // reconcileHistoryAll runs the reconcile checks without turning mismatches
 // into an error, so the cutover can read the full report.
 func reconcileHistoryAll(ctx context.Context, pool *pgxpool.Pool, schema, sessionID string) (HistoryReconcileReport, error) {
-	sessions, err := historySessionIDs(ctx, pool, schema, sessionID)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return HistoryReconcileReport{}, fmt.Errorf("history reconcile: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`); err != nil {
+		return HistoryReconcileReport{}, fmt.Errorf("history reconcile: %w", err)
+	}
+	sessions, err := historySessionIDs(ctx, txConn{tx}, schema, sessionID)
 	if err != nil {
 		return HistoryReconcileReport{}, err
 	}
@@ -409,7 +417,7 @@ func reconcileHistoryAll(ctx context.Context, pool *pgxpool.Pool, schema, sessio
 	for _, id := range sessions {
 		report.Sessions++
 		var phase int16
-		err := pool.QueryRow(ctx,
+		err := tx.QueryRow(ctx,
 			`SELECT phase FROM `+quoteIdent(schema)+`.session_message_backfill WHERE session_id = $1`, id).
 			Scan(&phase)
 		switch {
@@ -424,7 +432,7 @@ func reconcileHistoryAll(ctx context.Context, pool *pgxpool.Pool, schema, sessio
 
 		var version, length int64
 		var payload []byte
-		err = pool.QueryRow(ctx,
+		err = tx.QueryRow(ctx,
 			`SELECT version, payload, jsonb_array_length(history)
 			 FROM `+quoteIdent(schema)+`.session_record WHERE session_id = $1`, id).
 			Scan(&version, &payload, &length)
@@ -443,7 +451,7 @@ func reconcileHistoryAll(ctx context.Context, pool *pgxpool.Pool, schema, sessio
 		}
 
 		var count, distinct, min, max int64
-		err = pool.QueryRow(ctx,
+		err = tx.QueryRow(ctx,
 			`SELECT count(*), count(DISTINCT ordinal), coalesce(min(ordinal), 0), coalesce(max(ordinal), 0)
 			 FROM `+quoteIdent(schema)+`.session_message
 			 WHERE session_id = $1`, id).
@@ -459,7 +467,7 @@ func reconcileHistoryAll(ctx context.Context, pool *pgxpool.Pool, schema, sessio
 			report.Mismatches = append(report.Mismatches, HistoryMismatch{SessionID: id, Detail: fmt.Sprintf("non-contiguous ordinals: %d rows, distinct %d, range %d..%d", count, distinct, min, max)})
 		}
 
-		rows, err := pool.Query(ctx,
+		rows, err := tx.Query(ctx,
 			`SELECT g.ord
 			 FROM `+quoteIdent(schema)+`.session_record r
 			 CROSS JOIN generate_series(1::bigint, $2::bigint) AS g(ord)
@@ -566,7 +574,7 @@ type HistoryReconstructReport struct {
 // a downgraded schema must not miss row-only appends.
 func ReconstructLegacyHistory(ctx context.Context, pool *pgxpool.Pool, opts HistoryReconstructOptions) (HistoryReconstructReport, error) {
 	schema := historySchema(opts.Schema)
-	sessions, err := historySessionIDs(ctx, pool, schema, opts.SessionID)
+	sessions, err := historySessionIDs(ctx, poolConn{pool}, schema, opts.SessionID)
 	if err != nil {
 		return HistoryReconstructReport{}, err
 	}
@@ -596,10 +604,10 @@ func reconstructSession(ctx context.Context, pool *pgxpool.Pool, schema, session
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
-	var exists bool
+	var version int64
 	err = tx.QueryRow(ctx,
-		`SELECT true FROM `+quoteIdent(schema)+`.session_record WHERE session_id = $1 FOR UPDATE`,
-		sessionID).Scan(&exists)
+		`SELECT version FROM `+quoteIdent(schema)+`.session_record WHERE session_id = $1 FOR UPDATE`,
+		sessionID).Scan(&version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if cerr := tx.Commit(ctx); cerr != nil {
 			return 0, fmt.Errorf("reconstruct session %s: %w", sessionID, cerr)
@@ -645,6 +653,9 @@ func reconstructSession(ctx context.Context, pool *pgxpool.Pool, schema, session
 		return 0, fmt.Errorf("reconstruct session %s: read rows: %w", sessionID, err)
 	}
 
+	if int64(len(envelopes)) != version {
+		return 0, fmt.Errorf("reconstruct session %s: history rows hold %d messages at version %d", sessionID, len(envelopes), version)
+	}
 	history, err := json.Marshal(envelopes)
 	if err != nil {
 		return 0, fmt.Errorf("reconstruct session %s: encode history: %w", sessionID, err)
@@ -699,10 +710,10 @@ func reconstructSession(ctx context.Context, pool *pgxpool.Pool, schema, session
 
 // historySessionIDs lists the session ids of schema ordered by id, or the
 // named one after proving it exists.
-func historySessionIDs(ctx context.Context, pool *pgxpool.Pool, schema, sessionID string) ([]string, error) {
+func historySessionIDs(ctx context.Context, q reader, schema, sessionID string) ([]string, error) {
 	if sessionID != "" {
 		var exists bool
-		err := pool.QueryRow(ctx,
+		err := q.QueryRow(ctx,
 			`SELECT true FROM `+quoteIdent(schema)+`.session_record WHERE session_id = $1`,
 			sessionID).Scan(&exists)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -713,7 +724,7 @@ func historySessionIDs(ctx context.Context, pool *pgxpool.Pool, schema, sessionI
 		}
 		return []string{sessionID}, nil
 	}
-	rows, err := pool.Query(ctx, `SELECT session_id FROM `+quoteIdent(schema)+`.session_record ORDER BY session_id`)
+	rows, err := q.Query(ctx, `SELECT session_id FROM `+quoteIdent(schema)+`.session_record ORDER BY session_id`)
 	if err != nil {
 		return nil, fmt.Errorf("history sessions: %w", err)
 	}

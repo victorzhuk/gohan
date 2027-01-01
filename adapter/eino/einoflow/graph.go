@@ -7,6 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"weak"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
@@ -27,6 +33,14 @@ const graphCheckpointVersion = "eino-graph-v1"
 // not own. Graph flows resume through the conversation that registered
 // them, never through the standalone flow value.
 var ErrNotSuspendable = errors.New("einoflow: graph flow is not suspendable")
+
+// ErrUnverifiedGraph reports a graph whose governance could not be
+// verified, either at compile time or at export.
+var ErrUnverifiedGraph = errors.New("einoflow: graph governance could not be verified")
+
+// builtTools records builder-produced tools nodes by weak pointer so Check
+// and Compile can tell them from foreign nodes. Entries carry no names.
+var builtTools sync.Map // weak.Pointer[compose.ToolsNode] -> struct{}
 
 // ModelNode bridges a governed gohan model into the eino chat model port.
 // The bridge is non-mutating: WithTools records nothing, because the
@@ -57,6 +71,11 @@ func ToolsNode(ctx context.Context, tools ...types.Tool) (*compose.ToolsNode, er
 	if err != nil {
 		return nil, fmt.Errorf("einoflow: tools node: %w", err)
 	}
+	key := weak.Make(node)
+	builtTools.Store(key, struct{}{})
+	runtime.AddCleanup(node, func(k weak.Pointer[compose.ToolsNode]) {
+		builtTools.Delete(k)
+	}, key)
 	return node, nil
 }
 
@@ -208,15 +227,89 @@ func schemaToMessage(m *schema.Message) types.Message {
 	return msg
 }
 
+type compilable[In, Out any] interface {
+	Compile(context.Context, ...compose.GraphCompileOption) (compose.Runnable[In, Out], error)
+}
+
+type issueCapture struct {
+	issues []Issue
+}
+
+func (c *issueCapture) OnFinish(_ context.Context, info *compose.GraphInfo) {
+	if info == nil {
+		return
+	}
+	walkIssues(info, &c.issues)
+}
+
+func walkIssues(info *compose.GraphInfo, issues *[]Issue) {
+	for _, key := range slices.Sorted(maps.Keys(info.Nodes)) {
+		node := info.Nodes[key]
+		*issues = append(*issues, Check(node.Instance)...)
+		if node.GraphInfo != nil {
+			walkIssues(node.GraphInfo, issues)
+		}
+	}
+}
+
+// Compile compiles an eino graph, chain or workflow and audits every node
+// instance eino reports at compile time. Any component outside the builders
+// fails the compile with ErrUnverifiedGraph. Compilation never runs a node.
+func Compile[In, Out any](ctx context.Context, g compilable[In, Out], opts ...compose.GraphCompileOption) (compose.Runnable[In, Out], error) {
+	capture := &issueCapture{}
+	compileOpts := make([]compose.GraphCompileOption, 0, len(opts)+1)
+	compileOpts = append(compileOpts, compose.WithGraphCompileCallbacks(capture))
+	compileOpts = append(compileOpts, opts...)
+	r, err := g.Compile(ctx, compileOpts...)
+	if err != nil {
+		return nil, err
+	}
+	if len(capture.issues) > 0 {
+		reasons := make([]string, 0, len(capture.issues))
+		for _, issue := range capture.issues {
+			reasons = append(reasons, fmt.Sprintf("%s: %s", issue.Component, issue.Reason))
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUnverifiedGraph, strings.Join(reasons, "; "))
+	}
+	return &auditedRunnable[In, Out]{Runnable: r}, nil
+}
+
+type auditedRunnable[In, Out any] struct {
+	compose.Runnable[In, Out]
+}
+
+func (*auditedRunnable[In, Out]) gohanAudited() {}
+
 // FromRunnable presents a compiled eino runnable as a gohan Flow. One Step
 // is one whole graph run, so Drive owns the limits, the events, the
 // journal, checkpoint publication, preemption and Done. Invoke requires a
-// principal and refuses with types.ErrNoPrincipal before any node runs.
+// principal and refuses with types.ErrNoPrincipal before any node runs. A
+// runnable that did not come from Compile fails closed: Invoke refuses with
+// ErrUnverifiedGraph before the principal check and before any node runs.
 func FromRunnable[In, Out any](r compose.Runnable[In, Out]) gohan.Flow[In, Out] {
 	if r == nil {
 		panic("einoflow: FromRunnable without a runnable")
 	}
+	if _, ok := r.(interface{ gohanAudited() }); !ok {
+		return &unverifiedFlow[In, Out]{err: fmt.Errorf("%w: runnable was not compiled by einoflow.Compile", ErrUnverifiedGraph)}
+	}
 	return &graphFlow[In, Out]{run: r}
+}
+
+// unverifiedFlow is the FromRunnable flow for a runnable Compile did not
+// produce. Invoke fails before the principal check and before any node runs.
+type unverifiedFlow[In, Out any] struct {
+	err error
+}
+
+func (f *unverifiedFlow[In, Out]) Invoke(context.Context, In) (Out, error) {
+	var out Out
+	return out, f.err
+}
+
+func (f *unverifiedFlow[In, Out]) Resume(context.Context, types.ResumeToken, stores.ResumeInput) (Out, error) {
+	var out Out
+	return out, ErrNotSuspendable
 }
 
 // graphFlow is the FromRunnable flow value. Per-run state lives on the
@@ -325,9 +418,8 @@ type governed interface{ gohanGoverned() }
 
 // Check reports the components a graph carries outside the builders. Pass
 // the node values the graph was built with. A chat model that did not come
-// from ModelNode is reported; a nil value is skipped. eino v0.9 exposes no
-// introspection over a *compose.ToolsNode instance, so tools nodes are
-// skipped where introspection is unavailable.
+// from ModelNode is reported; a tools node or tool that did not come from
+// ToolsNode is reported; a nil value is skipped.
 func Check(nodes ...any) []Issue {
 	var issues []Issue
 	for _, n := range nodes {
@@ -336,11 +428,30 @@ func Check(nodes ...any) []Issue {
 			continue
 		case isGoverned(n):
 			continue
-		case isChatModel(n):
+		}
+		switch v := n.(type) {
+		case *compose.ToolsNode:
+			if v == nil {
+				continue
+			}
+			if _, ok := builtTools.Load(weak.Make(v)); !ok {
+				issues = append(issues, Issue{
+					Component: "*compose.ToolsNode",
+					Reason:    "tools node not built by einoflow.ToolsNode",
+				})
+			}
+		case tool.BaseTool:
 			issues = append(issues, Issue{
 				Component: fmt.Sprintf("%T", n),
-				Reason:    "chat model not built by einoflow.ModelNode",
+				Reason:    "tool node not built by einoflow.ToolsNode",
 			})
+		default:
+			if isChatModel(n) {
+				issues = append(issues, Issue{
+					Component: fmt.Sprintf("%T", n),
+					Reason:    "chat model not built by einoflow.ModelNode",
+				})
+			}
 		}
 	}
 	return issues

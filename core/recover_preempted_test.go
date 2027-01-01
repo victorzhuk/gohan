@@ -3,6 +3,7 @@ package gohan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +12,33 @@ import (
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
+
+type failPendingInputCheckpoints struct {
+	*stores.MemoryCheckpoints
+	err error
+}
+
+func (c failPendingInputCheckpoints) PendingInput(context.Context, string) (stores.Checkpoint, stores.ResumeInput, error) {
+	return stores.Checkpoint{}, stores.ResumeInput{}, c.err
+}
+
+type failConsumeIfCheckpoints struct {
+	*stores.MemoryCheckpoints
+	err error
+}
+
+func (c failConsumeIfCheckpoints) ConsumeIf(context.Context, types.ResumeToken, stores.Checkpoint, stores.ResumeInput) (stores.Checkpoint, error) {
+	return stores.Checkpoint{}, c.err
+}
+
+type failSuspensionTokenRuns struct {
+	*stores.MemoryRuns
+	err error
+}
+
+func (r failSuspensionTokenRuns) SuspensionToken(context.Context, string) (types.ResumeToken, error) {
+	return "", r.err
+}
 
 // bareRuns hides MemoryRuns' PreemptedLister so Recover falls back to the
 // stale-only path.
@@ -239,6 +267,50 @@ func TestRecoverPreemptedFirst(t *testing.T) {
 		}
 		if cp.Originator.Subject != "u1" || cp.Originator.Tenant != "t1" {
 			t.Fatalf("second checkpoint originator = %+v, want u1/t1", cp.Originator)
+		}
+	})
+
+	t.Run("lifecycle.preempted-recovery-store-errors", func(t *testing.T) {
+		boom := errors.New("store outage")
+		cases := []struct {
+			name  string
+			setup func(*recoverFixture)
+		}{
+			{
+				name: "pending input",
+				setup: func(f *recoverFixture) {
+					f.stack.stores.Checkpoints = failPendingInputCheckpoints{MemoryCheckpoints: f.cps, err: boom}
+				},
+			},
+			{
+				name: "suspension token",
+				setup: func(f *recoverFixture) {
+					f.stack.stores.Runs = failSuspensionTokenRuns{MemoryRuns: f.runs, err: boom}
+				},
+			},
+			{
+				name: "consume if",
+				setup: func(f *recoverFixture) {
+					f.stack.stores.Checkpoints = failConsumeIfCheckpoints{MemoryCheckpoints: f.cps, err: boom}
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newRecoverFixture(t, "agent")
+				f.seedPreempted(t, "pre1")
+				tc.setup(f)
+				err := f.stack.Recover(f.reaperCtx(), 10)
+				if !errors.Is(err, boom) {
+					t.Fatalf("Recover error = %v, want store outage", err)
+				}
+				if f.rt.modelCalls() != 0 {
+					t.Fatalf("model calls = %d, want 0", f.rt.modelCalls())
+				}
+				if st := runState(t, f.runs, "pre1"); st != stores.Suspended {
+					t.Fatalf("run state = %v, want Suspended", st)
+				}
+			})
 		}
 	})
 }

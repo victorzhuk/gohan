@@ -362,21 +362,17 @@ func (s *MemoryAuditLog) recordsLocked(sessionID string) []auditRow {
 
 func (s *MemoryAuditLog) resealLocked(tenant string) error {
 	chain := s.byTenant[tenant]
-	var prev *AuditRecord
+	prevBySession := make(map[string]string)
 	for i := range chain {
 		rec := chain[i].rec
-		if prev == nil || prev.SessionID != rec.SessionID {
-			rec.PrevHash = ""
-		} else {
-			rec.PrevHash = prev.Hash
-		}
+		rec.PrevHash = prevBySession[rec.SessionID]
 		rec.Hash = auditHash(rec)
 		raw, err := encodeEnvelope("AuditRecord", rec)
 		if err != nil {
 			return err
 		}
 		chain[i] = auditRow{rec: rec, raw: raw}
-		prev = &chain[i].rec
+		prevBySession[rec.SessionID] = rec.Hash
 	}
 	return nil
 }

@@ -76,6 +76,15 @@ ID: `cache.miss-write-usage`
 - WHEN a run's model call misses and repopulates the cache
 - THEN its usage reports the written prefix as cache-write tokens
 
+### Requirement: Cached prefix excludes post-CacheBreak suffix
+
+The cached-prefix estimate and write accounting MUST exclude the post-`CacheBreak` suffix, so providers without cache counters charge only the byte-stable prefix at cache rates.
+
+#### Scenario: post-break suffix excluded from cache accounting
+ID: `cache.prefix-suffix-excluded`
+- **WHEN** a request has a `CacheBreak` before history, turn and input blocks
+- **THEN** the reported cached-prefix tokens cover only the stable prefix before the break, and a hit reports the same prefix count
+
 ### Requirement: Cache metrics
 
 A cache hit MUST increment `gohan.cache.hit`, tagged with the cached `Version`, and a cache miss MUST increment `gohan.cache.miss`, subject to the `telemetry` capability's metric policy.

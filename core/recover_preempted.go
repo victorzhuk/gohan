@@ -41,8 +41,11 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	}
 	cp, in, err := s.stores.Checkpoints.PendingInput(ctx, run.RunID)
 	if err != nil {
-		// No checkpoint to re-drive.
-		return nil
+		if errors.Is(err, stores.ErrCheckpointNotFound) {
+			// No checkpoint to re-drive.
+			return nil
+		}
+		return fmt.Errorf("recover preempted run %s: pending input: %w", run.RunID, err)
 	}
 	cr, ok := s.stores.Runs.(stores.CheckpointRuns)
 	if !ok {
@@ -53,9 +56,12 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	}
 	tok, err := cr.SuspensionToken(ctx, run.RunID)
 	if err != nil {
-		// The run no longer waits on a token: a client or a competitor
-		// moved it.
-		return nil
+		if errors.Is(err, stores.ErrRunNotFound) || recoveryContention(err) {
+			// The run no longer waits on a token: a client or a competitor
+			// moved it.
+			return nil
+		}
+		return fmt.Errorf("recover preempted run %s: suspension token: %w", run.RunID, err)
 	}
 	if cp.Reason != types.Preempted {
 		// Recovery never decides a suspension it did not cause: a human
@@ -80,7 +86,7 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	gate.Lock()
 	if reader, ok := s.stores.SessionLog.(SessionControlReader); ok {
 		ctrl, cerr := reader.Control(ctx, run.SessionID)
-		if errors.Is(cerr, types.ErrSessionForbidden) && (cp.Originator.Tenant != "" || cp.Originator.Subject != "") {
+		if (errors.Is(cerr, types.ErrSessionForbidden) || errors.Is(cerr, types.ErrNoPrincipal)) && (cp.Originator.Tenant != "" || cp.Originator.Subject != "") {
 			// The reaper may run under a principal that does not own the
 			// session. The checkpoint originator is the session authority
 			// the suspension was recorded under; read control as that
@@ -96,11 +102,20 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 			return nil
 		}
 	}
+	pre := NewPreemptor()
+	if berr := s.beginRun(run.RunID, pre); berr != nil {
+		gate.Unlock()
+		return berr
+	}
+	defer s.endRun(run.RunID, pre)
 	if _, cerr := resumer.ConsumeIf(ctx, tok, cp, stores.ResumeInput{}); cerr != nil {
 		gate.Unlock()
-		// The decision is already recorded or the token expired: the
-		// consumed-token pass completes it exactly once.
-		return nil
+		if recoveryContention(cerr) {
+			// The decision is already recorded or the token expired: the
+			// consumed-token pass completes it exactly once.
+			return nil
+		}
+		return fmt.Errorf("recover preempted run %s: consume token: %w", run.RunID, cerr)
 	}
 	lease, err := cr.ResumingCheckpoint(ctx, run.RunID, tok, stores.LeaseTTL)
 	if err != nil {
@@ -127,5 +142,5 @@ func (s *Stack) recoverPreemptedRun(ctx context.Context, run stores.Run) error {
 	if err != nil {
 		return s.abandonWith(ctx, lease, run, err)
 	}
-	return s.driveRecovered(rctx, cctx, lease, run, rt, st, &cp, env, in, p)
+	return s.driveRecovered(rctx, cctx, lease, run, rt, st, &cp, env, in, p, pre)
 }

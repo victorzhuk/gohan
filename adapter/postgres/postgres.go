@@ -50,6 +50,13 @@ type Telemetry struct {
 	SchemaAhead func(delta int)
 }
 
+// erasureFenceSchemaVersion adds the notes clock stamp and the session
+// erasure generation column.
+const erasureFenceSchemaVersion = 13
+
+// runtimeSchemaVersion adds cleanup records and eviction retry state.
+const runtimeSchemaVersion = 14
+
 // DB is the connection surface every store in this package is built from.
 type DB struct {
 	pool          *pgxpool.Pool

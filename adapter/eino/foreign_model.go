@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"slices"
+	"strings"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -110,7 +111,9 @@ func (f *foreignModel) Generate(ctx context.Context, req types.ModelRequest) ite
 			return
 		}
 		msgs := foreignMessages(withForeignSystem(req))
-		reader, err := f.cm.Stream(ctx, msgs, foreignOptions(req)...)
+		streamCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		reader, err := f.cm.Stream(streamCtx, msgs, foreignOptions(req)...)
 		if err != nil {
 			yield(types.ModelChunk{}, classifyForeignErr(f.profile.Name, ctx, err))
 			return
@@ -152,6 +155,7 @@ func (f *foreignModel) Generate(ctx context.Context, req types.ModelRequest) ite
 				return
 			}
 			if !fold.consume(ctx, chunk, yield) {
+				cancel()
 				reader.Close()
 				return
 			}
@@ -387,19 +391,29 @@ type foreignFold struct {
 	profile types.ModelProfile
 	req     types.ModelRequest
 
-	units   []*foreignCallAcc
-	indexed map[int]*foreignCallAcc
-	lastNil *foreignCallAcc
-	text    string
-	usage   *schema.TokenUsage
-	finish  string
+	units     []*foreignCallAcc
+	indexed   map[int]*foreignCallAcc
+	lastNil   *foreignCallAcc
+	text      string
+	argsTotal int
+	usage     *schema.TokenUsage
+	finish    string
 }
 
 type foreignCallAcc struct {
-	id   string
-	name string
-	args string
+	id        string
+	name      string
+	args      string
+	previewed bool
 }
+
+// maxForeignTextRetained bounds the streamed text copy kept for the usage
+// estimate, and maxForeignToolArgsTotal bounds staged arguments across all
+// calls of one response.
+const (
+	maxForeignTextRetained  = types.MaxToolArgsBytes
+	maxForeignToolArgsTotal = types.MaxToolArgsBytes
+)
 
 func newForeignFold(profile types.ModelProfile, req types.ModelRequest) *foreignFold {
 	return &foreignFold{profile: profile, req: req, indexed: map[int]*foreignCallAcc{}}
@@ -407,7 +421,14 @@ func newForeignFold(profile types.ModelProfile, req types.ModelRequest) *foreign
 
 func (f *foreignFold) consume(ctx context.Context, chunk *schema.Message, yield func(types.ModelChunk, error) bool) bool {
 	if chunk.Content != "" {
-		f.text += chunk.Content
+		if len(f.text) < maxForeignTextRetained {
+			room := maxForeignTextRetained - len(f.text)
+			if len(chunk.Content) <= room {
+				f.text += chunk.Content
+			} else {
+				f.text += chunk.Content[:room]
+			}
+		}
 		if !yield(types.ModelChunk{Kind: types.DeltaText, Delta: chunk.Content}, nil) {
 			return false
 		}
@@ -424,8 +445,14 @@ func (f *foreignFold) consume(ctx context.Context, chunk *schema.Message, yield 
 		}
 	}
 	if meta := chunk.ResponseMeta; meta != nil {
-		if u := meta.Usage; u != nil && (u.PromptTokens != 0 || u.CompletionTokens != 0) {
-			f.usage = u
+		if u := meta.Usage; u != nil {
+			if u.PromptTokens < 0 || u.CompletionTokens < 0 || u.PromptTokenDetails.CachedTokens < 0 {
+				f.fail(yield, errors.New("negative token usage in model response"))
+				return false
+			}
+			if u.PromptTokens != 0 || u.CompletionTokens != 0 {
+				f.usage = u
+			}
 		}
 		if meta.FinishReason != "" {
 			f.finish = meta.FinishReason
@@ -481,7 +508,19 @@ func (f *foreignFold) foldCall(tc schema.ToolCall, yield func(types.ModelChunk, 
 		f.fail(yield, fmt.Errorf("tool call %q carries arguments above the byte cap", acc.id))
 		return false
 	}
+	if f.argsTotal+len(tc.Function.Arguments) > maxForeignToolArgsTotal {
+		f.fail(yield, fmt.Errorf("tool call %q carries arguments above the aggregate byte cap", acc.id))
+		return false
+	}
 	acc.args += tc.Function.Arguments
+	f.argsTotal += len(tc.Function.Arguments)
+	if acc.id != "" && acc.name != "" && (!acc.previewed || tc.Function.Arguments != "") {
+		acc.previewed = true
+		preview := types.ToolUse{ID: acc.id, Name: acc.name}
+		if !yield(types.ModelChunk{Kind: types.DeltaToolArgs, ToolUse: &preview, Delta: tc.Function.Arguments}, nil) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -500,6 +539,9 @@ func (f *foreignFold) open() *foreignCallAcc {
 // yields nothing further and reports false, so Generate closes the reader
 // and propagates the context cause; every other outcome reports true.
 func (f *foreignFold) complete(ctx context.Context, yield func(types.ModelChunk, error) bool) bool {
+	if len(f.units) > 0 && !foreignCallsPermitted(f.finish) {
+		f.units = nil
+	}
 	calls := make([]types.ToolUse, 0, len(f.units))
 	for _, acc := range f.units {
 		if acc.id == "" || acc.name == "" {
@@ -557,11 +599,22 @@ func (f *foreignFold) reportedUsage() *types.Usage {
 }
 
 func (f *foreignFold) streamed() string {
-	s := f.text
+	var b strings.Builder
+	b.Grow(len(f.text) + f.argsTotal)
+	b.WriteString(f.text)
 	for _, acc := range f.units {
-		s += acc.args
+		b.WriteString(acc.args)
 	}
-	return s
+	return b.String()
+}
+
+func foreignCallsPermitted(reason string) bool {
+	switch reason {
+	case "", "stop", "tool_calls":
+		return true
+	default:
+		return false
+	}
 }
 
 func foreignFinish(raw string) types.FinishReason {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -83,7 +84,8 @@ func TestRestartReplay(t *testing.T) {
 		if fr.id == "" {
 			continue
 		}
-		v, err := strconv.ParseInt(fr.id, 10, 64)
+		seqPart, _, _ := strings.Cut(fr.id, ":")
+		v, err := strconv.ParseInt(seqPart, 10, 64)
 		if err != nil {
 			t.Fatalf("server B frame id %q: %v", fr.id, err)
 		}

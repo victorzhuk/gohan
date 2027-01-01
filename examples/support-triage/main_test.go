@@ -346,8 +346,8 @@ func TestSupportTriageOffline(t *testing.T) {
 			}
 		}
 		err := limiter.Add("triage-agent", "local")
-		var exceeded *types.LimitExceededError
-		if !errors.As(err, &exceeded) || exceeded.Limit != "pending_approvals" {
+		exceeded, ok := errors.AsType[*types.LimitExceededError](err)
+		if !ok || exceeded.Limit != "pending_approvals" {
 			t.Fatalf("third Add err = %v, want pending_approvals", err)
 		}
 		limiter.Release("triage-agent", "local")

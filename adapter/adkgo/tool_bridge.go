@@ -154,7 +154,7 @@ func (t *foreignTool) Call(ctx context.Context, args json.RawMessage) (types.Too
 	}
 	var in any
 	if len(args) > 0 {
-		if err := json.Unmarshal(args, &in); err != nil {
+		if err := unmarshalUseNumber(args, &in); err != nil {
 			return types.ToolResult{}, fmt.Errorf("bridge: foreign tool %q: decode arguments: %w", t.spec.Name, err)
 		}
 	}

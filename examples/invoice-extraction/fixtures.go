@@ -15,9 +15,7 @@ import (
 	"sync"
 
 	"github.com/victorzhuk/gohan/core/permission"
-	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
-	"github.com/victorzhuk/gohan/std"
 )
 
 // Invoice is the document the extraction flow yields for one delivered
@@ -272,15 +270,10 @@ func (e *fakeERP) writeCount() int {
 	return e.writes
 }
 
-// bookingTool is the booking path: it reserves the invoice's call key in
-// the journal, writes the ERP once, and completes the entry so a replay of
-// the same key returns the recorded result instead of a second write. A
-// reserved key with no recorded outcome reports Unknown and names the
-// read-back tool, so a retried call verifies instead of re-writing.
+// bookingTool is the booking path: the journal tool-chain step owns the
+// reservation and completion, so the tool only writes the ERP.
 type bookingTool struct {
-	erp     *fakeERP
-	journal *stores.MemoryJournal
-	session string
+	erp *fakeERP
 }
 
 func (t bookingTool) Spec() types.ToolSpec {
@@ -293,7 +286,7 @@ func (t bookingTool) Spec() types.ToolSpec {
 	}
 }
 
-func (t bookingTool) Call(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
+func (t bookingTool) Call(_ context.Context, args json.RawMessage) (types.ToolResult, error) {
 	var in struct {
 		InvoiceID   string `json:"invoice_id"`
 		AmountCents int64  `json:"amount_cents"`
@@ -301,29 +294,11 @@ func (t bookingTool) Call(ctx context.Context, args json.RawMessage) (types.Tool
 	if err := json.Unmarshal(args, &in); err != nil {
 		return types.ToolResult{}, err
 	}
-	key := types.CallKey{SessionID: t.session, CallID: in.InvoiceID}
-	entry, created, err := t.journal.Reserve(ctx, key, "book_invoice", std.CanonicalFingerprint("book_invoice", args), args)
-	if err != nil {
-		return types.ToolResult{}, err
-	}
-	if !created && entry.State == stores.Completed {
-		return entry.Result, nil
-	}
-	if !created {
-		return types.ToolResult{
-			Outcome: types.Unknown,
-			Content: []types.Block{types.Text{Text: "booking outcome unknown for " + in.InvoiceID + "; verify with erp_invoice"}},
-		}, nil
-	}
 	ref := t.erp.book(in.InvoiceID, in.AmountCents)
-	res := types.ToolResult{
+	return types.ToolResult{
 		Outcome: types.Succeeded,
 		Content: []types.Block{types.Text{Text: "booked invoice " + in.InvoiceID + " as " + ref}},
-	}
-	if err := t.journal.Complete(ctx, key, res); err != nil {
-		return types.ToolResult{}, err
-	}
-	return res, nil
+	}, nil
 }
 
 // policyDecider is the fixture policy: the booking and the read-back pass,

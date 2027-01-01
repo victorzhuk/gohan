@@ -29,7 +29,7 @@ func NewFactory(opts ...Option) (*Factory, error) {
 // Sandbox returns a fresh adapter bound to no live workspace.
 func (f *Factory) Sandbox(t *testing.T) types.Sandbox {
 	t.Helper()
-	return &Sandbox{cfg: f.cfg, c: f.c}
+	return &Sandbox{cfg: f.cfg, c: f.c, rec: f.rec}
 }
 
 // Probe declares the argv shapes the adapter runs inside a workspace.

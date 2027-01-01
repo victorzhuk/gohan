@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +140,29 @@ type erasedSessionRecord struct {
 // until CompleteErasure clears the completed ids, so an interrupted
 // erasure resumes instead of stranding the id-keyed records.
 func (s *SessionLog) EraseSessions(ctx context.Context, tenant, subject string) (stores.ErasedSessions, error) {
+	return s.eraseSessions(ctx, tenant, subject, "")
+}
+
+// EraseSessionsWithGeneration implements GenerationSessionEraser: every
+// pending entry the call reports carries the fresh generation it returns, so
+// an earlier attempt's completion cannot clear a newer erasure record.
+func (s *SessionLog) EraseSessionsWithGeneration(ctx context.Context, tenant, subject string) (stores.ErasedSessions, stores.ErasureGeneration, error) {
+	if s.db.schemaVersion < erasureFenceSchemaVersion {
+		return stores.ErasedSessions{}, "", fmt.Errorf("erase sessions: migration %d required: %w", erasureFenceSchemaVersion, types.ErrSchemaTooOld)
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return stores.ErasedSessions{}, "", fmt.Errorf("erase generation: %w", err)
+	}
+	generation := stores.ErasureGeneration(hex.EncodeToString(b[:]))
+	out, err := s.eraseSessions(ctx, tenant, subject, generation)
+	if err != nil {
+		return stores.ErasedSessions{}, "", err
+	}
+	return out, generation, nil
+}
+
+func (s *SessionLog) eraseSessions(ctx context.Context, tenant, subject string, generation stores.ErasureGeneration) (stores.ErasedSessions, error) {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
@@ -146,10 +171,18 @@ func (s *SessionLog) EraseSessions(ctx context.Context, tenant, subject string) 
 
 	out := stores.ErasedSessions{}
 	deleted := make(map[string]struct{})
+	genAware := s.db.schemaVersion >= erasureFenceSchemaVersion
 	// The record seeds the result first: a retry resumes the ids an
-	// earlier interrupted call still owes the id-keyed stores. A schema
-	// below the record's migration refuses here, before anything is
-	// removed.
+	// earlier interrupted call still owes the id-keyed stores. Every
+	// pending entry rides in this call's batch, so it takes this call's
+	// generation and a stale completion cannot clear it.
+	if genAware {
+		if _, err := tx.Exec(ctx,
+			`UPDATE session_erased SET generation = $3 WHERE tenant = $1 AND subject = $2`,
+			tenant, subject, string(generation)); err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+		}
+	}
 	seedRows, err := tx.Query(ctx,
 		`SELECT session_id, blob_refs FROM session_erased WHERE tenant = $1 AND subject = $2`, tenant, subject)
 	if err != nil {
@@ -235,11 +268,17 @@ func (s *SessionLog) EraseSessions(ctx context.Context, tenant, subject string) 
 		}
 		// The upsert covers a removed id that was re-created and erased
 		// again before its earlier record entry was completed.
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO session_erased (tenant, subject, session_id, blob_refs)
+		insertSQL := `INSERT INTO session_erased (tenant, subject, session_id, blob_refs)
 			 SELECT $1, $2, r.session_id, r.blob_refs FROM jsonb_to_recordset($3::jsonb) AS r(session_id text, blob_refs jsonb)
-			 ON CONFLICT (tenant, subject, session_id) DO UPDATE SET blob_refs = EXCLUDED.blob_refs`,
-			tenant, subject, raw); err != nil {
+			 ON CONFLICT (tenant, subject, session_id) DO UPDATE SET blob_refs = EXCLUDED.blob_refs`
+		args := []any{tenant, subject, raw}
+		if genAware {
+			insertSQL = `INSERT INTO session_erased (tenant, subject, session_id, blob_refs, generation)
+			 SELECT $1, $2, r.session_id, r.blob_refs, $4 FROM jsonb_to_recordset($3::jsonb) AS r(session_id text, blob_refs jsonb)
+			 ON CONFLICT (tenant, subject, session_id) DO UPDATE SET blob_refs = EXCLUDED.blob_refs, generation = EXCLUDED.generation`
+			args = append(args, string(generation))
+		}
+		if _, err := tx.Exec(ctx, insertSQL, args...); err != nil {
 			return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
 		}
 	}
@@ -352,15 +391,36 @@ func (s *SessionLog) historyRefs(ctx context.Context, tx pgx.Tx, versions map[st
 // session ids. Ids left out keep their row, so one batch finishing its own
 // sessions cannot clear the record another batch still owes.
 func (s *SessionLog) CompleteErasure(ctx context.Context, tenant, subject string, sessionIDs []string) error {
-	if _, err := s.db.pool.Exec(ctx,
-		`DELETE FROM session_erased WHERE tenant = $1 AND subject = $2 AND session_id = ANY($3)`,
-		tenant, subject, sessionIDs); err != nil {
+	return s.CompleteErasureIf(ctx, tenant, subject, "", sessionIDs)
+}
+
+// CompleteErasureIf clears only completed entries stamped with generation; an
+// entry another generation stamped stays pending.
+func (s *SessionLog) CompleteErasureIf(ctx context.Context, tenant, subject string, generation stores.ErasureGeneration, sessionIDs []string) error {
+	if generation != "" && s.db.schemaVersion < erasureFenceSchemaVersion {
+		return fmt.Errorf("complete erasure %s/%s: migration %d required: %w", tenant, subject, erasureFenceSchemaVersion, types.ErrSchemaTooOld)
+	}
+	var err error
+	if s.db.schemaVersion >= erasureFenceSchemaVersion {
+		_, err = s.db.pool.Exec(ctx,
+			`DELETE FROM session_erased WHERE tenant = $1 AND subject = $2 AND generation = $3 AND session_id = ANY($4)`,
+			tenant, subject, string(generation), sessionIDs)
+	} else {
+		_, err = s.db.pool.Exec(ctx,
+			`DELETE FROM session_erased WHERE tenant = $1 AND subject = $2 AND session_id = ANY($3)`,
+			tenant, subject, sessionIDs)
+	}
+	if err != nil {
 		return fmt.Errorf("complete erasure %s/%s: %w", tenant, subject, err)
 	}
 	return nil
 }
 
-var _ stores.ErasureCompleter = (*SessionLog)(nil)
+var (
+	_ stores.ErasureCompleter           = (*SessionLog)(nil)
+	_ stores.GenerationSessionEraser    = (*SessionLog)(nil)
+	_ stores.GenerationErasureCompleter = (*SessionLog)(nil)
+)
 
 // EraseSessions removes the sessions' run rows with their signals and
 // notices, and reports the removed run ids. The removal records every run

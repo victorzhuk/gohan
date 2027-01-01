@@ -76,14 +76,16 @@ func TestQuickstartOffline(t *testing.T) {
 	})
 
 	t.Run("governed send appends the user and assistant messages", func(t *testing.T) {
-		sessionLog = nil
-		_ = collectEvents(t, "Say hello.")
+		_, sessions, err := runWithLog(context.Background(), "Say hello.")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
 		ctx := types.WithPrincipal(context.Background(), types.Principal{
 			Tenant:  "local",
 			Subject: "reader",
 			Scopes:  []string{types.ScopeSessionRead, types.ScopeSessionWrite},
 		})
-		hist, err := sessionLog.Load(ctx, "quickstart")
+		hist, err := sessions.Load(ctx, "quickstart")
 		if err != nil {
 			t.Fatalf("load session: %v", err)
 		}

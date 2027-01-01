@@ -587,7 +587,7 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 
 		switch {
 		case ownApproval && r.Verdict == stores.VerdictEdit:
-			next, nerr := applyEdit(env, cp, r)
+			next, nerr := applyEdit(credCtx, env, cp, r, c.lifecycleRedaction(), c.toolSpecs)
 			if nerr != nil {
 				yield(nil, nerr)
 				return
@@ -833,29 +833,39 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 				prepFail(herr)
 				return
 			}
-			var target types.Tool
-			for _, tl := range ag.Tools {
-				if tl.Spec().Name == head.Name {
-					target = tl
+			children := chainResumeChildren(&st, head, cp.Child)
+			var settledChild bool
+			var inner *types.SuspendError
+			for _, ch := range children {
+				var target types.Tool
+				for _, tl := range ag.Tools {
+					if tl.Spec().Name == ch.call.Name {
+						target = tl
+						break
+					}
+				}
+				if target == nil {
+					prepFail(fmt.Errorf("resume: tool %q is not registered on the resumed run: %w", ch.call.Name, types.ErrCheckpointIncompatible))
+					return
+				}
+				sr, ok := target.(subflowResumer)
+				if !ok {
+					prepFail(fmt.Errorf("resume: tool %q cannot resume a child flow: %w", ch.call.Name, types.ErrCheckpointIncompatible))
+					return
+				}
+				out, cerr := sr.ResumeChild(runCtx, ch.token, r)
+				if se, ok := errors.AsType[*types.SuspendError](cerr); ok {
+					if berr := bindSuspendedChild(&st, ch.call.ID, se.Token); berr != nil {
+						prepFail(berr)
+						return
+					}
+					inner = se
 					break
 				}
-			}
-			if target == nil {
-				prepFail(fmt.Errorf("resume: tool %q is not registered on the resumed run: %w", head.Name, types.ErrCheckpointIncompatible))
-				return
-			}
-			sr, ok := target.(subflowResumer)
-			if !ok {
-				prepFail(fmt.Errorf("resume: tool %q cannot resume a child flow: %w", head.Name, types.ErrCheckpointIncompatible))
-				return
-			}
-			out, cerr := sr.ResumeChild(runCtx, cp.Child, r)
-			if inner, ok := errors.AsType[*types.SuspendError](cerr); ok {
-				rt = &chainSuspendRuntime{Runtime: rt, sig: inner}
-			} else if cerr != nil {
-				prepFail(cerr)
-				return
-			} else {
+				if cerr != nil {
+					prepFail(cerr)
+					return
+				}
 				// Pin the child's post-resume spend on the run row before
 				// the result becomes durable: a crash after the append
 				// leaves a durable settlement the next recovery skips,
@@ -875,10 +885,13 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 					Outcome: types.Succeeded,
 					Content: []types.Block{types.Text{Text: string(out)}},
 				}
-				if aerr := settleChainResult(credCtx, c.log, cp.SessionID, &st, head, res, c.lifecycleRedaction()); aerr != nil {
+				if aerr := settleChainResult(credCtx, c.log, cp.SessionID, &st, ch.call, res, c.lifecycleRedaction()); aerr != nil {
 					prepFail(aerr)
 					return
 				}
+				settledChild = true
+			}
+			if settledChild {
 				// The settle appended the child's result after the run
 				// builders snapshotted the history: rebuild the drive so
 				// the model turn sees the settled call and never re-issues
@@ -905,6 +918,9 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 					runCtx, rt, ag, ledger = rctx, nrt, nag, nled
 					restoreTokenWarnings(ledger, env)
 				}
+			}
+			if inner != nil {
+				rt = &chainSuspendRuntime{Runtime: rt, sig: inner}
 			}
 		}
 		// The resumed drive carries the original run's identity: the gate
@@ -1003,19 +1019,62 @@ func (c *conversation) Resume(ctx context.Context, t ResumeToken, r stores.Resum
 	}
 }
 
+// chainChildResume pairs a parked child call slot with the child token
+// that resumes it.
+type chainChildResume struct {
+	call  types.ToolUse
+	token types.ResumeToken
+}
+
+// chainResumeChildren lists every parked child the checkpoint binds: the
+// selected head slot and, in batch call order, every other slot whose
+// child token was persisted. A legacy single-call checkpoint carries only
+// the head and its checkpoint token.
+func chainResumeChildren(st *runtime.State, head types.ToolUse, headToken types.ResumeToken) []chainChildResume {
+	b, err := decodeNativeBackend(*st)
+	if err != nil || b.Driver == nil || b.Driver.Batch == nil {
+		return []chainChildResume{{call: head, token: headToken}}
+	}
+	batch := b.Driver.Batch
+	children := make([]chainChildResume, 0, len(batch.Calls))
+	foundHead := false
+	for _, cu := range batch.Calls {
+		token := batch.ChildTokens[cu.ID]
+		if cu.ID == head.ID {
+			foundHead = true
+			if headToken != "" {
+				token = headToken
+			}
+		}
+		if token == "" {
+			continue
+		}
+		children = append(children, chainChildResume{call: cu, token: token})
+	}
+	if !foundHead && headToken != "" {
+		children = append([]chainChildResume{{call: head, token: headToken}}, children...)
+	}
+	return children
+}
+
 // chainResumeHead names the pending call a child checkpoint settles: the
-// state's active ask, or the single call the driver record carries when the
-// suspension came from a tool error instead of a gate ask.
+// slot its binding names, or the single call a legacy driver record
+// carries. A multi-call checkpoint always carries its slot binding; without
+// one the driver cannot tell which child parked and refuses the resume.
 func chainResumeHead(st *runtime.State) (types.ToolUse, error) {
 	b, err := decodeNativeBackend(*st)
 	if err == nil && b.Driver != nil && b.Driver.Batch != nil {
-		if id := b.Driver.Batch.SuspendedCall; id != "" {
-			for _, cu := range b.Driver.Batch.Calls {
+		batch := b.Driver.Batch
+		if id := batch.SuspendedCall; id != "" {
+			for _, cu := range batch.Calls {
 				if cu.ID == id {
 					return cu, nil
 				}
 			}
 			return types.ToolUse{}, fmt.Errorf("%w: suspended call %q has no batch slot", types.ErrCheckpointIncompatible, id)
+		}
+		if len(batch.Calls) > 1 {
+			return types.ToolUse{}, fmt.Errorf("%w: multi-call child checkpoint without a suspended call binding", types.ErrCheckpointIncompatible)
 		}
 	}
 	if len(st.Pending) == 1 {
@@ -1046,19 +1105,43 @@ func (r *chainSuspendRuntime) Step(ctx context.Context, st runtime.State) (runti
 // applyEdit builds the edited active request: arguments replaced, the
 // argument generation advanced once, its recorded approvals cleared. The
 // editing principal must submit a separate approval for the new generation,
-// and the queue tail keeps its arguments and results.
-func applyEdit(env checkpointEnvelope, cp stores.Checkpoint, r stores.ResumeInput) (stores.Checkpoint, error) {
+// and the queue tail keeps its arguments and results. The configured
+// redaction pass tokenizes the edited arguments before both checkpoint
+// representations encode them.
+func applyEdit(ctx context.Context, env checkpointEnvelope, cp stores.Checkpoint, r stores.ResumeInput, redaction redactionBundle, specs func(string) (types.ToolSpec, bool)) (stores.Checkpoint, error) {
 	if env.Generation == ^uint64(0) {
 		return stores.Checkpoint{}, fmt.Errorf("resume: argument generation exhausted: %w", types.ErrCheckpointIncompatible)
 	}
 	if len(env.Approvals) == 0 || len(env.State.Pending) == 0 {
 		return stores.Checkpoint{}, fmt.Errorf("resume: edit without an active ask: %w", types.ErrCheckpointIncompatible)
 	}
+	call := env.Approvals[0].Call
+	call.Args = json.RawMessage(r.Args)
+	fingerprint := env.Approvals[0].Fingerprint
+	if redaction.enabled() {
+		redacted, err := redaction.redactBlocks(ctx, cp.SessionID, []types.Block{call})
+		if err != nil {
+			return stores.Checkpoint{}, err
+		}
+		redactedCall, ok := redacted[0].(types.ToolUse)
+		if !ok {
+			return stores.Checkpoint{}, fmt.Errorf("redact edited approval: %s became %T", call.Name, redacted[0])
+		}
+		call = redactedCall
+		spec := types.ToolSpec{Name: call.Name}
+		if specs != nil {
+			if s, ok := specs(call.Name); ok {
+				spec = s
+			}
+		}
+		fingerprint = ToolFingerprint(spec, json.RawMessage(call.Args))
+	}
 	env.Generation++
-	env.Approvals[0].Call.Args = json.RawMessage(r.Args)
+	env.Approvals[0].Call = call
+	env.Approvals[0].Fingerprint = fingerprint
 	env.Approvals[0].ApprovedBy = nil
 	head := env.State.Pending[0]
-	head.Args = json.RawMessage(r.Args)
+	head.Args = call.Args
 	env.State.Pending[0] = head
 	data, err := encodeCheckpoint(env)
 	if err != nil {
@@ -1171,6 +1254,7 @@ func advanceSettledResume(st *runtime.State, settled map[string]types.ToolResult
 		if b.Driver.Batch.SuspendedCall == id {
 			b.Driver.Batch.SuspendedCall = ""
 		}
+		delete(b.Driver.Batch.ChildTokens, id)
 		delete(b.Driver.Batch.Pending, id)
 		return nil
 	}

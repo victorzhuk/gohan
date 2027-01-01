@@ -87,11 +87,11 @@ func (s *Outputs) Get(ctx context.Context, ref string) ([]byte, error) {
 	return slices.Clone(raw), nil
 }
 
-// EraseSubject drops the subject's claims from both claim ledgers and then
-// deletes every referenced output_record with no claim left, reporting the
-// refs actually removed. A ref another subject or session still claims
-// survives. Rows written before migration 00005 fall back to their own
-// (tenant, subject) scope on the output_record row.
+// EraseSubject drops the subject's claims from both claim ledgers, except
+// claims held by a session under a legal hold, and then deletes every
+// referenced output_record with no claim left, reporting the refs actually
+// removed. A ref another subject, session or held session still claims
+// survives. Rows written before migration 00005 live in the legacy ledger.
 func (s *Outputs) EraseSubject(ctx context.Context, tenant, subject string) (int, error) {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
@@ -108,20 +108,32 @@ func (s *Outputs) EraseSubject(ctx context.Context, tenant, subject string) (int
 	if err := lockRefsTx(ctx, tx, refs); err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
+	held, err := heldOutputSessions(ctx, tx, tenant, subject)
+	if err != nil {
+		return 0, fmt.Errorf("erase outputs: %w", err)
+	}
 	if _, err := tx.Exec(ctx,
-		`DELETE FROM output_claim WHERE tenant = $1 AND subject = $2`, tenant, subject); err != nil {
+		`DELETE FROM output_claim WHERE tenant = $1 AND subject = $2
+		   AND NOT (session_id = ANY($3::text[]))`,
+		tenant, subject, held); err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM output_legacy_claim WHERE tenant = $1 AND subject = $2`, tenant, subject); err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
+	if len(refs) == 0 {
+		if err := tx.Commit(ctx); err != nil {
+			return 0, fmt.Errorf("erase outputs: %w", err)
+		}
+		return 0, nil
+	}
 	tag, err := tx.Exec(ctx,
 		`DELETE FROM output_record o
-		 WHERE (o.tenant = $1 AND o.subject = $2)
+		 WHERE o.ref = ANY($1::text[])
 		   AND NOT EXISTS (SELECT 1 FROM output_claim c WHERE c.ref = o.ref)
 		   AND NOT EXISTS (SELECT 1 FROM output_legacy_claim l WHERE l.ref = o.ref)`,
-		tenant, subject)
+		refs)
 	if err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
@@ -129,6 +141,37 @@ func (s *Outputs) EraseSubject(ctx context.Context, tenant, subject string) (int
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// heldOutputSessions lists the subject's claimed sessions under a legal
+// hold; a legacy payload that does not decode as a session record is not
+// held.
+func heldOutputSessions(ctx context.Context, tx pgx.Tx, tenant, subject string) ([]string, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT c.session_id, coalesce(s.payload, ''::bytea)
+		   FROM (SELECT DISTINCT session_id FROM output_claim WHERE tenant = $1 AND subject = $2) c
+		   LEFT JOIN session_record s ON s.session_id = c.session_id`,
+		tenant, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	held := []string{}
+	for rows.Next() {
+		var id string
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
+			return nil, err
+		}
+		meta, err := decodeSessionMeta(payload)
+		if err == nil && meta.Hold != "" {
+			held = append(held, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return held, nil
 }
 
 // DeleteSessionDependents drops the session's output claims and the refs

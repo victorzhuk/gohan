@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,9 +18,36 @@ import (
 // may or may not emit the end event after SIGKILL, both are handled.
 const execGrace = 2 * time.Second
 
+// maxExecOutput caps each captured stream. The sandbox contract caps
+// inline output at the tools output default; bytes beyond it are dropped
+// and the result is marked truncated.
+const maxExecOutput = 64 << 10
+
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.truncated {
+		return len(p), nil
+	}
+	room := maxExecOutput - b.buf.Len()
+	if len(p) > room {
+		if room > 0 {
+			b.buf.Write(p[:room])
+		}
+		b.truncated = true
+		return len(p), nil
+	}
+	b.buf.Write(p)
+	return len(p), nil
+}
+
 type workspace struct {
-	c  *client
-	id string
+	c   *client
+	rec *Recorder
+	id  string
 
 	envd    *envdClient
 	maxExec time.Duration
@@ -43,6 +71,14 @@ type execFrame struct {
 }
 
 func (w *workspace) Exec(ctx context.Context, req types.ExecRequest) (types.ExecResult, error) {
+	res, err := w.exec(ctx, req)
+	if err == nil && w.rec != nil {
+		w.observeEgress(res)
+	}
+	return res, err
+}
+
+func (w *workspace) exec(ctx context.Context, req types.ExecRequest) (types.ExecResult, error) {
 	if len(req.Argv) == 0 {
 		return types.ExecResult{}, errors.New("gohan/e2b: exec: empty argv")
 	}
@@ -63,10 +99,10 @@ func (w *workspace) Exec(ctx context.Context, req types.ExecRequest) (types.Exec
 		eff = w.maxExec
 	}
 
-	// The stream context outlives the caller deadline so the adapter,
-	// not the transport, owns teardown when the exec deadline fires.
-	streamCtx := context.WithoutCancel(ctx)
-	stream, err := w.envd.start(streamCtx, spec)
+	// start bounds its handshake under caller cancellation and the envd
+	// client deadline; after it returns the stream outlives both so the
+	// exec loop owns teardown when the policy timer fires.
+	stream, err := w.envd.start(ctx, spec)
 	if err != nil {
 		return types.ExecResult{}, fmt.Errorf("gohan/e2b: exec: %w", err)
 	}
@@ -87,7 +123,7 @@ func (w *workspace) Exec(ctx context.Context, req types.ExecRequest) (types.Exec
 	}
 
 	begin := time.Now()
-	var out, errBuf bytes.Buffer
+	var out, errBuf cappedBuffer
 	waitingStart := len(req.Stdin) > 0
 	expired := false
 
@@ -113,17 +149,24 @@ loop:
 			case f.ev.Start != nil:
 				if waitingStart {
 					if err := w.sendStdin(ctx, req.Stdin, tag); err != nil {
+						killErr := w.killProcess(ctx, tag)
 						stopReader()
+						if killErr != nil {
+							return types.ExecResult{}, errors.Join(
+								fmt.Errorf("gohan/e2b: exec: %w", err),
+								fmt.Errorf("gohan/e2b: exec: signal after stdin failure: %w", killErr),
+							)
+						}
 						return types.ExecResult{}, fmt.Errorf("gohan/e2b: exec: %w", err)
 					}
 					waitingStart = false
 				}
 			case f.ev.Data != nil:
-				out.Write(f.ev.Data.Stdout)
-				errBuf.Write(f.ev.Data.Stderr)
+				_, _ = out.Write(f.ev.Data.Stdout)
+				_, _ = errBuf.Write(f.ev.Data.Stderr)
 			case f.ev.End != nil:
 				stopReader()
-				res, err := execResultFromEnd(f.ev.End, out.Bytes(), errBuf.Bytes(), time.Since(begin))
+				res, err := execResultFromEnd(f.ev.End, out.buf.Bytes(), errBuf.buf.Bytes(), out.truncated || errBuf.truncated, time.Since(begin))
 				if err != nil {
 					return types.ExecResult{}, err
 				}
@@ -136,13 +179,7 @@ loop:
 	// context (the exec context is already done), then drain for the
 	// end event within the grace window. The stream stays open so the
 	// drain can still see frames.
-	killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), execGrace)
-	err = w.envd.unary(killCtx, "SendSignal", sendSignalRequest{
-		Process: processSelector{Tag: tag},
-		Signal:  execSignalKill,
-	})
-	cancel()
-	if err != nil {
+	if err = w.killProcess(ctx, tag); err != nil {
 		stopReader()
 		return types.ExecResult{}, fmt.Errorf("gohan/e2b: exec: %w", err)
 	}
@@ -159,7 +196,7 @@ loop:
 				continue
 			}
 			stopReader()
-			res, err := execResultFromEnd(f.ev.End, out.Bytes(), errBuf.Bytes(), time.Since(begin))
+			res, err := execResultFromEnd(f.ev.End, out.buf.Bytes(), errBuf.buf.Bytes(), out.truncated || errBuf.truncated, time.Since(begin))
 			if err != nil {
 				return types.ExecResult{}, err
 			}
@@ -171,7 +208,7 @@ loop:
 	}
 }
 
-func execResultFromEnd(end *endEvent, stdout, stderr []byte, elapsed time.Duration) (types.ExecResult, error) {
+func execResultFromEnd(end *endEvent, stdout, stderr []byte, truncated bool, elapsed time.Duration) (types.ExecResult, error) {
 	if end.Error != "" && !end.Exited {
 		return types.ExecResult{}, fmt.Errorf("gohan/e2b: exec: process error: %s", end.Error)
 	}
@@ -179,9 +216,42 @@ func execResultFromEnd(end *endEvent, stdout, stderr []byte, elapsed time.Durati
 		ExitCode:  int(end.ExitCode),
 		Stdout:    stdout,
 		Stderr:    stderr,
-		Truncated: false,
+		Truncated: truncated,
 		Seconds:   elapsed.Seconds(),
 	}, nil
+}
+
+func (w *workspace) killProcess(ctx context.Context, tag string) error {
+	killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), execGrace)
+	defer cancel()
+	return w.envd.unary(killCtx, "SendSignal", sendSignalRequest{
+		Process: processSelector{Tag: tag},
+		Signal:  execSignalKill,
+	})
+}
+
+// dialFailureMarkers are the error signatures of a connection refused at
+// the network layer. A process failure or a reachable host refusing a
+// connection is not policy denial.
+var dialFailureMarkers = []string{
+	"dial failed",
+	"bad address",
+	"name resolution",
+	"network unreachable",
+	"no route to host",
+}
+
+func (w *workspace) observeEgress(res types.ExecResult) {
+	if res.ExitCode == 0 {
+		return
+	}
+	text := strings.ToLower(string(res.Stdout) + "\n" + string(res.Stderr))
+	for _, marker := range dialFailureMarkers {
+		if strings.Contains(text, marker) {
+			w.rec.RecordDenial()
+			return
+		}
+	}
 }
 
 func execDeadlineErr(expired bool, eff time.Duration, ctx context.Context) (types.ExecResult, error) {
@@ -273,22 +343,28 @@ func (w *workspace) envSnapshot() map[string]string {
 }
 
 // Close kills the sandbox once. An already-killed sandbox is success.
-// The network call happens outside the mutex.
+// The network call happens outside the mutex; dead flips only after the
+// kill succeeds or the provider reports the sandbox already gone.
 func (w *workspace) Close(ctx context.Context) error {
 	w.mu.Lock()
 	if w.dead {
 		w.mu.Unlock()
 		return nil
 	}
-	w.dead = true
 	w.mu.Unlock()
 
 	if err := w.c.kill(ctx, w.id); err != nil {
 		if errors.Is(err, ErrNotFound) {
+			w.mu.Lock()
+			w.dead = true
+			w.mu.Unlock()
 			return nil
 		}
 		return fmt.Errorf("gohan/e2b: close sandbox: %w", err)
 	}
+	w.mu.Lock()
+	w.dead = true
+	w.mu.Unlock()
 	return nil
 }
 

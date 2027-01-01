@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -120,7 +121,26 @@ func Client(url string, opts ...ClientOption) (*Set, error) {
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "gohan-mcp", Version: "v0.3.0"},
 		&mcp.ClientOptions{MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true}})
-	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: url}, nil)
+	for _, register := range []func(*mcp.Client) error{
+		func(c *mcp.Client) error {
+			return mcp.AddSendingCustomMethod[*tasksGetParams, *tasksGetResult](c, MethodTasksGet)
+		},
+		func(c *mcp.Client) error {
+			return mcp.AddSendingCustomMethod[*tasksGetParams, *tasksCancelResult](c, MethodTasksCancel)
+		},
+		func(c *mcp.Client) error {
+			return mcp.AddSendingCustomMethod[*tasksGetParams, *tasksUpdatesResult](c, MethodTasksUpdates)
+		},
+	} {
+		if err := register(client); err != nil {
+			return nil, fmt.Errorf("mcp: register task method: %w", err)
+		}
+	}
+	transport := &mcp.StreamableClientTransport{Endpoint: url}
+	if cfg.credentials != nil {
+		transport.HTTPClient = &http.Client{Transport: credentialTransport{source: cfg.credentials}}
+	}
+	session, err := client.Connect(context.Background(), transport, nil)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: connect %s: %w", url, err)
 	}
@@ -171,17 +191,22 @@ type importedTool struct {
 	serverName  string
 	callTimeout time.Duration
 	cps         stores.Checkpoints
+	set         *Set
 }
 
 func (t *importedTool) Spec() types.ToolSpec { return t.spec }
 
 func (t *importedTool) Call(ctx context.Context, args json.RawMessage) (types.ToolResult, error) {
+	if t.set != nil && t.set.revoked(t.spec.Name) {
+		return types.ToolResult{}, types.ErrManifestDrift{Tool: t.spec.Name}
+	}
 	if t.callTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, t.callTimeout)
 		defer cancel()
 	}
 	res, err := t.session.CallTool(ctx, &mcp.CallToolParams{
+		Meta:      runAttribution(ctx),
 		Name:      t.serverName,
 		Arguments: json.RawMessage(args),
 	})
@@ -255,6 +280,61 @@ func joinText(res *mcp.CallToolResult) string {
 	return b.String()
 }
 
+type credentialTransport struct {
+	source types.CredentialSource
+	base   http.RoundTripper
+}
+
+func (t credentialTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if t.source == nil {
+		return base.RoundTrip(req)
+	}
+	p, _ := types.PrincipalFrom(req.Context())
+	cred, err := t.source.Credentials(req.Context(), p)
+	if err != nil {
+		if p.Subject == "" && p.Tenant == "" {
+			return base.RoundTrip(req)
+		}
+		return nil, fmt.Errorf("mcp: resolve credential: %w", err)
+	}
+	if cred.Token != "" {
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+cred.Token)
+	}
+	return base.RoundTrip(req)
+}
+
+func runAttribution(ctx context.Context) mcp.Meta {
+	g := map[string]any{}
+	if ri, ok := types.RunInfoFrom(ctx); ok {
+		g["flow"] = ri.Flow
+		g["sessionId"] = ri.SessionID
+		g["runId"] = ri.RunID
+		g["rootRunId"] = ri.RootRunID
+		g["parentRunId"] = ri.ParentRunID
+		g["depth"] = ri.Depth
+		g["turn"] = ri.Turn
+		if ri.CostTags != (types.CostTags{}) {
+			g["costTags"] = map[string]any{
+				"feature":     ri.CostTags.Feature,
+				"environment": ri.CostTags.Environment,
+				"costCenter":  ri.CostTags.CostCenter,
+			}
+		}
+		if ri.Principal.Subject != "" {
+			g["subject"] = ri.Principal.Subject
+		}
+		if ri.Principal.Tenant != "" {
+			g["tenant"] = ri.Principal.Tenant
+		}
+	}
+	return mcp.Meta{MetaKeyGohan: g}
+}
+
 func (s *Set) buildTool(t *mcp.Tool) (*importedTool, types.ToolSpec, error) {
 	schema, err := json.Marshal(t.InputSchema)
 	if err != nil {
@@ -285,5 +365,6 @@ func (s *Set) buildTool(t *mcp.Tool) (*importedTool, types.ToolSpec, error) {
 		serverName:  t.Name,
 		callTimeout: s.callTimeout,
 		cps:         s.cps,
+		set:         s,
 	}, spec, nil
 }

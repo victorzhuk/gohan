@@ -134,6 +134,53 @@ func TestHTTPScenarios(t *testing.T) {
 		})
 	})
 
+	t.Run("interop.cancel-run-fenced", func(t *testing.T) {
+		model := &gatedModel{
+			profile: types.ModelProfile{Name: "native"},
+			turns:   []modelTurn{textTurn(1), textTurn(3)},
+			pause:   0,
+		}
+		f := newFixture(t, model)
+		t.Cleanup(func() { model.release(0); model.release(1) })
+
+		firstRes := f.postRun(t, "sc", "?mode=background", sendBody("first"), nil)
+		expectProblemStatus(t, firstRes, http.StatusAccepted)
+		var first struct {
+			RunID string `json:"run_id"`
+		}
+		if err := json.NewDecoder(firstRes.Body).Decode(&first); err != nil {
+			t.Fatalf("decode first acceptance: %v", err)
+		}
+		model.release(0)
+		pollUntil(t, 2*time.Second, "r1 finished", func() bool {
+			run, err := f.runs.ByID(context.Background(), first.RunID)
+			return err == nil && run.State == stores.Finished
+		})
+
+		secondRes := f.postRun(t, "sc", "?mode=background", sendBody("second"), nil)
+		expectProblemStatus(t, secondRes, http.StatusAccepted)
+		var second struct {
+			RunID string `json:"run_id"`
+		}
+		if err := json.NewDecoder(secondRes.Body).Decode(&second); err != nil {
+			t.Fatalf("decode second acceptance: %v", err)
+		}
+		pollUntil(t, 2*time.Second, "r2 running", func() bool {
+			run, err := f.runs.ByID(context.Background(), second.RunID)
+			return err == nil && run.State == stores.Running
+		})
+
+		cancel := f.doJSON(t, http.MethodPost, "/runs/"+first.RunID+"/cancel", nil)
+		defer func() { _ = cancel.Body.Close() }()
+		if cancel.StatusCode != http.StatusConflict {
+			t.Fatalf("cancel finished run status = %d, want 409; body %q", cancel.StatusCode, bodySnippet(t, cancel))
+		}
+		live, err := f.runs.RunForSession(context.Background(), "sc")
+		if err != nil || live.RunID != second.RunID || live.State != stores.Running {
+			t.Fatalf("successor after cancel = (%+v, %v), want r2 %s still running", live, err, second.RunID)
+		}
+	})
+
 	t.Run("interop.http-problem-json", func(t *testing.T) {
 		model := &scriptedModel{
 			profile: types.ModelProfile{Name: "native"},

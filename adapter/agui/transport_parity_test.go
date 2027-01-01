@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -209,13 +210,13 @@ func TestTransportParity(t *testing.T) {
 // wsReplay sends one run input over the WebSocket transport and collects
 // the text frames until the terminal event, a server close or the five
 // second deadline.
-func wsReplay(t *testing.T, url string, in RunAgentInput) []json.RawMessage {
+func wsReplay(t *testing.T, target string, in RunAgentInput) []json.RawMessage {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, url, nil)
+	c, _, err := websocket.Dial(ctx, target+"?threadId="+url.QueryEscape(in.ThreadID), nil)
 	if err != nil {
-		t.Fatalf("dial %s: %v", url, err)
+		t.Fatalf("dial %s: %v", target, err)
 	}
 	defer func() { _ = c.Close(websocket.StatusNormalClosure, "") }()
 

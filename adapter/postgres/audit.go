@@ -235,6 +235,12 @@ func auditHash(r stores.AuditRecord) string {
 	// historical hash bytes byte for byte. The memory hasher appends the
 	// same shared segment, so the two implementations cannot drift.
 	h.Write(stores.CompactionAuditHashBytes(r.Compaction))
+	if r.ReleaseID != "" || r.Variant != "" {
+		_, _ = fmt.Fprintf(h, "\n%s\n%s", r.ReleaseID, r.Variant)
+	}
+	if r.PromptName != "" || r.PromptVersion != "" {
+		_, _ = fmt.Fprintf(h, "\n%s\n%s", r.PromptName, r.PromptVersion)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

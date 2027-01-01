@@ -104,8 +104,8 @@ func TestCatalogEnrichmentOffline(t *testing.T) {
 				continue
 			}
 		}
-		var exceeded *types.LimitExceededError
-		if !errors.Is(refusal, types.ErrBatchOverrun) && (!errors.As(refusal, &exceeded) || exceeded.Limit != "MaxToolCalls") {
+		exceeded, hit := errors.AsType[*types.LimitExceededError](refusal)
+		if !errors.Is(refusal, types.ErrBatchOverrun) && (!hit || exceeded.Limit != "MaxToolCalls") {
 			t.Fatalf("refusal %v: want the MaxToolCalls batch refusal", refusal)
 		}
 		if got := len(narrow.Enrich.Calls()); got != 0 {

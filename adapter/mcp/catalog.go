@@ -45,11 +45,11 @@ type Set struct {
 func (s *Set) Tools(ctx context.Context) ([]types.Tool, error) {
 	s.mu.Lock()
 	if !s.started {
-		s.started = true
 		if err := s.refresh(ctx); err != nil {
 			s.mu.Unlock()
 			return nil, err
 		}
+		s.started = true
 		s.loopWG.Add(1)
 		go s.loop()
 	}
@@ -67,8 +67,29 @@ func (s *Set) Close() error {
 		close(s.done)
 		s.loopWG.Wait()
 		s.closeErr = s.session.Close()
+		taskPendings.Range(func(k, v any) bool {
+			if rec, ok := v.(taskPollRecord); ok && rec.tool != nil && rec.tool.set == s {
+				taskPendings.Delete(k)
+			}
+			return true
+		})
+		if v, ok := setWakes.LoadAndDelete(s); ok {
+			l := v.(*wakeLedger)
+			l.mu.Lock()
+			clear(l.wakes)
+			clear(l.results)
+			l.mu.Unlock()
+		}
 	})
 	return s.closeErr
+}
+
+// revoked reports whether a previously issued handle's tool was disabled
+// by manifest drift or disappearance.
+func (s *Set) revoked(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disabled[name]
 }
 
 func (s *Set) loop() {
@@ -98,7 +119,7 @@ func (s *Set) loop() {
 // refresh fetches the catalog, applies the pin drift rule and rebuilds the
 // accepted snapshot. The caller holds s.mu.
 func (s *Set) refresh(ctx context.Context) error {
-	res, err := s.session.ListTools(ctx, nil)
+	res, err := s.session.ListTools(ctx, &mcp.ListToolsParams{Meta: runAttribution(ctx)})
 	if err != nil {
 		return err
 	}

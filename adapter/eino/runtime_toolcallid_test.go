@@ -92,8 +92,8 @@ func TestEinoToolCallIDHandler(t *testing.T) {
 		if !rec.ok {
 			t.Fatal("ToolUseFrom inside the tool: ok = false, want the carried call")
 		}
-		if rec.got.ID != "call-1" {
-			t.Fatalf("carried ID = %q, want call-1", rec.got.ID)
+		if rec.got.ID != "call-1" || rec.got.Name != "rec" || string(rec.got.Args) != "{}" {
+			t.Fatalf("carried call = %+v, want call-1 rec with args {}", rec.got)
 		}
 	})
 }

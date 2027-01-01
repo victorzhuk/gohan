@@ -363,14 +363,20 @@ func TestForeignModel(t *testing.T) {
 		if calls[0].opts.temperature == nil || *calls[0].opts.temperature != float32(temp) {
 			t.Fatalf("temperature option = %v, want %v", calls[0].opts.temperature, temp)
 		}
-		if len(chunks) != 2 {
-			t.Fatalf("chunks = %d, want the complete tool use and the terminal", len(chunks))
+		var complete []types.ModelChunk
+		for _, c := range chunks {
+			if c.Kind != types.DeltaToolArgs {
+				complete = append(complete, c)
+			}
 		}
-		use := chunks[0].ToolUse
+		if len(complete) != 2 {
+			t.Fatalf("chunks = %+v, want the complete tool use and the terminal", chunks)
+		}
+		use := complete[0].ToolUse
 		if use == nil || use.ID != "out-1" || use.Name != "swap" || string(use.Args) != `{"a":1}` {
-			t.Fatalf("chunks[0].ToolUse = %+v, want the complete out-1 call", chunks[0].ToolUse)
+			t.Fatalf("chunks[0].ToolUse = %+v, want the complete out-1 call", complete[0].ToolUse)
 		}
-		got := chunks[1].Usage
+		got := complete[1].Usage
 		if got == nil {
 			t.Fatalf("terminal chunk carries no usage")
 		}
@@ -380,8 +386,8 @@ func TestForeignModel(t *testing.T) {
 		if got.KeyID != "" || got.Estimated || got.ModelVersion != "v9" {
 			t.Fatalf("usage identity = %+v, want empty key id, no estimate, version v9", got)
 		}
-		if chunks[1].Finish != types.FinishStop {
-			t.Fatalf("finish = %q, want stop", chunks[1].Finish)
+		if complete[1].Finish != types.FinishStop {
+			t.Fatalf("finish = %q, want stop", complete[1].Finish)
 		}
 
 		t.Run("result-only turn", func(t *testing.T) {
@@ -501,6 +507,9 @@ func TestForeignModel(t *testing.T) {
 		var uses []types.ToolUse
 		usageChunks := 0
 		for _, c := range chunks {
+			if c.Kind == types.DeltaToolArgs {
+				continue
+			}
 			switch {
 			case c.ToolUse != nil:
 				uses = append(uses, *c.ToolUse)
@@ -539,8 +548,10 @@ func TestForeignModel(t *testing.T) {
 			if !strings.Contains(err.Error(), "from a to b") {
 				t.Fatalf("err = %v, want the id change named", err)
 			}
-			if len(chunks) != 0 {
-				t.Fatalf("chunks = %+v, want none before the refusal", chunks)
+			for _, c := range chunks {
+				if c.Kind != types.DeltaToolArgs {
+					t.Fatalf("chunks = %+v, want no complete tool use before the refusal", chunks)
+				}
 			}
 		})
 		t.Run("empty id at completion", func(t *testing.T) {
@@ -563,8 +574,117 @@ func TestForeignModel(t *testing.T) {
 			if !strings.Contains(err.Error(), "invalid arguments") {
 				t.Fatalf("err = %v, want the broken arguments named", err)
 			}
-			if len(chunks) != 0 {
-				t.Fatalf("chunks = %+v, want none before the refusal", chunks)
+			for _, c := range chunks {
+				if c.Kind != types.DeltaToolArgs {
+					t.Fatalf("chunks = %+v, want no complete tool use before the refusal", chunks)
+				}
+			}
+		})
+
+		t.Run("identity-only previews", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("c1", 0, "swap", `{"a":`),
+				foreignCallChunk("", 0, "", `1}`),
+				foreignMetaChunk("tool_calls", nil),
+			}})
+			previewModel, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			chunks, err := drainForeign(t, previewModel, foreignRequest())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var previews []types.ModelChunk
+			var complete []types.ToolUse
+			for _, c := range chunks {
+				if c.Kind == types.DeltaToolArgs {
+					previews = append(previews, c)
+				}
+				if c.ToolUse != nil && c.Kind != types.DeltaToolArgs {
+					complete = append(complete, *c.ToolUse)
+				}
+			}
+			if len(previews) != 2 {
+				t.Fatalf("previews = %+v, want one per argument fragment", previews)
+			}
+			for i, want := range []string{`{"a":`, `1}`} {
+				if previews[i].ToolUse == nil || previews[i].ToolUse.ID != "c1" || previews[i].ToolUse.Name != "swap" {
+					t.Fatalf("preview[%d] = %+v, want identity-only c1 swap", i, previews[i])
+				}
+				if previews[i].Delta != want || len(previews[i].ToolUse.Args) != 0 {
+					t.Fatalf("preview[%d] = %+v, want identity-only delta %q", i, previews[i], want)
+				}
+			}
+			if len(complete) != 1 || complete[0].ID != "c1" || string(complete[0].Args) != `{"a":1}` {
+				t.Fatalf("complete calls = %+v, want the single complete c1 call", complete)
+			}
+		})
+
+		t.Run("gated calls on disallowed finish", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("c1", 0, "swap", `{"a":1}`),
+				foreignMetaChunk("length", nil),
+			}})
+			gated, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			chunks, err := drainForeign(t, gated, foreignRequest())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			for _, c := range chunks {
+				if c.ToolUse != nil && c.Kind != types.DeltaToolArgs {
+					t.Fatalf("gated emission yielded complete ToolUse %+v on disallowed finish", c)
+				}
+			}
+			if last := chunks[len(chunks)-1]; last.Finish != types.FinishMaxTokens {
+				t.Fatalf("terminal chunk = %+v, want max_tokens finish", last)
+			}
+		})
+
+		t.Run("streamed text retention bounded", func(t *testing.T) {
+			fold := newForeignFold(foreignProfile, foreignRequest())
+			content := strings.Repeat("x", maxForeignTextRetained+32)
+			var got []types.ModelChunk
+			if !fold.consume(context.Background(), foreignText(content), func(c types.ModelChunk, err error) bool {
+				got = append(got, c)
+				return true
+			}) {
+				t.Fatal("consume refused a retained text chunk")
+			}
+			if len(fold.text) != maxForeignTextRetained {
+				t.Fatalf("retained text = %d bytes, want bounded %d", len(fold.text), maxForeignTextRetained)
+			}
+			if len(got) != 1 || got[0].Delta != content {
+				t.Fatalf("yielded = %+v, want the full text delta", got)
+			}
+		})
+
+		t.Run("aggregate tool args cap", func(t *testing.T) {
+			half := maxForeignToolArgsTotal/2 + 1
+			big := strings.Repeat("a", half)
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignCallChunk("c1", 0, "swap", big),
+				foreignCallChunk("c2", 1, "swap", big),
+				foreignMetaChunk("tool_calls", nil),
+			}})
+			capped, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			chunks, err := foreignTerminal(t, capped, foreignRequest())
+			if modelErrClass(t, err) != types.ClassPermanent {
+				t.Fatalf("err = %v, want permanent aggregate cap refusal", err)
+			}
+			if !strings.Contains(err.Error(), "aggregate byte cap") {
+				t.Fatalf("err = %v, want aggregate byte cap named", err)
+			}
+			for _, c := range chunks {
+				if c.ToolUse != nil && c.Kind != types.DeltaToolArgs {
+					t.Fatalf("chunks = %+v, want no complete ToolUse after aggregate refusal", chunks)
+				}
 			}
 		})
 	})
@@ -606,6 +726,27 @@ func TestForeignModel(t *testing.T) {
 		if use.KeyID != "" {
 			t.Fatalf("usage key id = %q, want empty", use.KeyID)
 		}
+		t.Run("negative usage refused", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{chunks: []*schema.Message{
+				foreignMetaChunk("stop", &schema.TokenUsage{
+					PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: -1},
+				}),
+			}})
+			neg, err := NewForeignModel(fake, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			chunks, err := drainForeign(t, neg, foreignRequest())
+			if modelErrClass(t, err) != types.ClassPermanent {
+				t.Fatalf("err = %v, want permanent negative usage refusal", err)
+			}
+			if !strings.Contains(err.Error(), "negative token usage") {
+				t.Fatalf("err = %v, want negative token usage named", err)
+			}
+			if len(chunks) != 0 {
+				t.Fatalf("chunks = %+v, want none before the refusal", chunks)
+			}
+		})
 	})
 
 	t.Run("runtime.eino-foreign-model-stream-teardown", func(t *testing.T) {
@@ -630,6 +771,28 @@ func TestForeignModel(t *testing.T) {
 			c, err, ok = next()
 			if ok {
 				t.Fatalf("pull after break = (%+v, %v, %v), want nothing after the break", c, err, ok)
+			}
+		})
+
+		t.Run("child cancel on early exit", func(t *testing.T) {
+			fake := newFakeForeignModel(foreignScript{
+				chunks: []*schema.Message{foreignText("one"), foreignText("two")},
+			})
+			probe := &ctxWatchModel{inner: fake, done: make(chan struct{})}
+			m, err := NewForeignModel(probe, foreignProfile)
+			if err != nil {
+				t.Fatalf("NewForeignModel: %v", err)
+			}
+			next, stop := iter.Pull2(m.Generate(context.Background(), foreignRequest()))
+			c, err, ok := next()
+			if !ok || err != nil || c.Delta != "one" {
+				t.Fatalf("first pull = (%+v, %v, %v), want the first chunk", c, err, ok)
+			}
+			stop()
+			select {
+			case <-probe.done:
+			case <-time.After(time.Second):
+				t.Fatal("child context was not canceled after consumer early exit")
 			}
 		})
 
@@ -722,6 +885,9 @@ func TestForeignModel(t *testing.T) {
 				t.Fatalf("first pull = (%+v, %v, %v), want the served text chunk", c, err, ok)
 			}
 			c, err, ok = next()
+			for ok && err == nil && c.Kind == types.DeltaToolArgs {
+				c, err, ok = next()
+			}
 			if !ok {
 				t.Fatalf("pull after cancel = (%+v, %v, %v), want the terminal cancellation", c, err, ok)
 			}
@@ -935,6 +1101,9 @@ func TestForeignModel(t *testing.T) {
 		var uses []types.ToolUse
 		var terminal types.ModelChunk
 		for _, c := range chunks {
+			if c.Kind == types.DeltaToolArgs {
+				continue
+			}
 			switch {
 			case c.ToolUse != nil:
 				uses = append(uses, *c.ToolUse)
@@ -1090,6 +1259,9 @@ func TestForeignModel(t *testing.T) {
 		}
 		var uses []types.ToolUse
 		for _, c := range thirdChunks {
+			if c.Kind == types.DeltaToolArgs {
+				continue
+			}
 			if c.ToolUse != nil {
 				uses = append(uses, *c.ToolUse)
 			}
@@ -1336,6 +1508,9 @@ func TestForeignModel(t *testing.T) {
 			}
 			var uses []types.ToolUse
 			for _, c := range chunks {
+				if c.Kind == types.DeltaToolArgs {
+					continue
+				}
 				if c.ToolUse != nil {
 					uses = append(uses, *c.ToolUse)
 				}
@@ -1370,8 +1545,10 @@ func TestForeignModel(t *testing.T) {
 			if !strings.Contains(err.Error(), `tool call "call-1" carries arguments above the byte cap`) {
 				t.Fatalf("err = %v, want the capped call named", err)
 			}
-			if len(chunks) != 0 {
-				t.Fatalf("chunks = %+v, want no executable call, finish or usage", chunks)
+			for _, c := range chunks {
+				if c.Kind != types.DeltaToolArgs || c.Usage != nil || c.Finish != "" {
+					t.Fatalf("chunks = %+v, want no executable call, finish or usage", chunks)
+				}
 			}
 		})
 	})

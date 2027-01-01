@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 	gohan "github.com/victorzhuk/gohan/core"
@@ -84,9 +85,14 @@ func (t gatedTool) Call(ctx context.Context, args json.RawMessage) (types.ToolRe
 }
 
 // rawChatModel is a chat model built outside the builders.
-type rawChatModel struct{}
+type rawChatModel struct {
+	calls *int
+}
 
-func (rawChatModel) Generate(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+func (m rawChatModel) Generate(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	if m.calls != nil {
+		*m.calls++
+	}
 	return &schema.Message{Role: schema.Assistant}, nil
 }
 
@@ -129,7 +135,7 @@ func compileGraph(t *testing.T, ctx context.Context, m types.Model, tools ...typ
 	if err := g.AddEdge("tools", compose.END); err != nil {
 		t.Fatalf("AddEdge end: %v", err)
 	}
-	r, err := g.Compile(ctx)
+	r, err := Compile(ctx, g)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -184,18 +190,148 @@ func TestGraphFlow(t *testing.T) {
 	})
 
 	t.Run("ungoverned_component_reported", func(t *testing.T) {
-		issues := Check(rawChatModel{}, (*compose.ToolsNode)(nil))
-		if len(issues) != 1 {
-			t.Fatalf("Check = %+v, want exactly the raw chat model reported", issues)
+		issues := Check(rawChatModel{}, &compose.ToolsNode{}, governedTool{t: rawTool{}})
+		if len(issues) != 3 {
+			t.Fatalf("Check = %+v, want the raw chat model, raw tools node and raw tool reported", issues)
 		}
 		if issues[0].Reason != "chat model not built by einoflow.ModelNode" {
 			t.Errorf("reason = %q, want the ModelNode reason", issues[0].Reason)
+		}
+		if issues[1].Component != "*compose.ToolsNode" || issues[1].Reason != "tools node not built by einoflow.ToolsNode" {
+			t.Errorf("issue = %+v, want the unbuilt tools node reported", issues[1])
+		}
+		if issues[2].Reason != "tool node not built by einoflow.ToolsNode" {
+			t.Errorf("reason = %q, want the ToolsNode reason for a tool", issues[2].Reason)
 		}
 		m := &scriptGraphModel{}
 		if issues := Check(ModelNode(m)); len(issues) != 0 {
 			t.Errorf("Check(ModelNode) = %+v, want no issues", issues)
 		}
+		ctx := context.Background()
+		tn, err := ToolsNode(ctx, rawTool{})
+		if err != nil {
+			t.Fatalf("ToolsNode: %v", err)
+		}
+		if issues := Check(tn); len(issues) != 0 {
+			t.Errorf("Check(ToolsNode) = %+v, want no issues", issues)
+		}
 	})
+}
+
+func TestGraphExportAudited(t *testing.T) {
+	t.Run("runtime.graph-export-audited", func(t *testing.T) {
+		ctx := context.Background()
+		auth := types.WithPrincipal(ctx, types.Principal{Subject: "alice", Tenant: "t1"})
+		steps := &[]string{}
+		tn, err := ToolsNode(ctx, gatedTool{inner: rawTool{steps: steps}, steps: steps})
+		if err != nil {
+			t.Fatalf("ToolsNode: %v", err)
+		}
+
+		rawCalls := 0
+		rawGraph := compose.NewGraph[string, []*schema.Message]()
+		if err := rawGraph.AddLambdaNode("in", compose.InvokableLambda(func(_ context.Context, s string) ([]*schema.Message, error) {
+			return []*schema.Message{{Role: schema.User, Content: s}}, nil
+		})); err != nil {
+			t.Fatalf("AddLambdaNode: %v", err)
+		}
+		if err := rawGraph.AddChatModelNode("model", rawChatModel{calls: &rawCalls}); err != nil {
+			t.Fatalf("AddChatModelNode: %v", err)
+		}
+		if err := rawGraph.AddToolsNode("tools", tn); err != nil {
+			t.Fatalf("AddToolsNode: %v", err)
+		}
+		wireModelGraph(t, rawGraph)
+		if _, err := Compile(ctx, rawGraph); !errors.Is(err, ErrUnverifiedGraph) || !strings.Contains(err.Error(), "rawChatModel") {
+			t.Fatalf("Compile(raw model) err = %v, want ErrUnverifiedGraph naming rawChatModel", err)
+		}
+		if rawCalls != 0 || len(*steps) != 0 {
+			t.Fatalf("refused compile ran nodes: model calls = %d, steps = %v", rawCalls, *steps)
+		}
+
+		modelCalls := &scriptGraphModel{chunks: []types.ModelChunk{toolUseChunk()}}
+		rawTools, err := compose.NewToolNode(ctx, &compose.ToolsNodeConfig{
+			Tools: []tool.BaseTool{governedTool{t: rawTool{steps: steps}}},
+		})
+		if err != nil {
+			t.Fatalf("NewToolNode: %v", err)
+		}
+		toolsGraph := compose.NewGraph[string, []*schema.Message]()
+		if err := toolsGraph.AddLambdaNode("in", compose.InvokableLambda(func(_ context.Context, s string) ([]*schema.Message, error) {
+			return []*schema.Message{{Role: schema.User, Content: s}}, nil
+		})); err != nil {
+			t.Fatalf("AddLambdaNode: %v", err)
+		}
+		if err := toolsGraph.AddChatModelNode("model", ModelNode(modelCalls)); err != nil {
+			t.Fatalf("AddChatModelNode: %v", err)
+		}
+		if err := toolsGraph.AddToolsNode("tools", rawTools); err != nil {
+			t.Fatalf("AddToolsNode: %v", err)
+		}
+		wireModelGraph(t, toolsGraph)
+		if _, err := Compile(ctx, toolsGraph); !errors.Is(err, ErrUnverifiedGraph) || !strings.Contains(err.Error(), "tools node not built by einoflow.ToolsNode") {
+			t.Fatalf("Compile(raw tools) err = %v, want ErrUnverifiedGraph naming the tools node", err)
+		}
+		if modelCalls.calls != 0 || len(*steps) != 0 {
+			t.Fatalf("refused tools compile ran nodes: model calls = %d, steps = %v", modelCalls.calls, *steps)
+		}
+
+		bypassModel := &scriptGraphModel{chunks: []types.ModelChunk{{Kind: types.DeltaText, Delta: "ok"}}}
+		ran := &[]string{}
+		bypass := compose.NewGraph[string, string]()
+		if err := bypass.AddLambdaNode("in", compose.InvokableLambda(func(_ context.Context, s string) ([]*schema.Message, error) {
+			*ran = append(*ran, "in")
+			return []*schema.Message{{Role: schema.User, Content: s}}, nil
+		})); err != nil {
+			t.Fatalf("AddLambdaNode: %v", err)
+		}
+		if err := bypass.AddChatModelNode("model", ModelNode(bypassModel)); err != nil {
+			t.Fatalf("AddChatModelNode: %v", err)
+		}
+		if err := bypass.AddLambdaNode("out", compose.InvokableLambda(func(_ context.Context, msg *schema.Message) (string, error) {
+			*ran = append(*ran, "out")
+			return msg.Content, nil
+		})); err != nil {
+			t.Fatalf("AddLambdaNode out: %v", err)
+		}
+		for _, edge := range [][2]string{{compose.START, "in"}, {"in", "model"}, {"model", "out"}, {"out", compose.END}} {
+			if err := bypass.AddEdge(edge[0], edge[1]); err != nil {
+				t.Fatalf("AddEdge %s->%s: %v", edge[0], edge[1], err)
+			}
+		}
+		bypassRun, err := bypass.Compile(ctx)
+		if err != nil {
+			t.Fatalf("Compile bypass: %v", err)
+		}
+		got, err := FromRunnable[string, string](bypassRun).Invoke(auth, "hi")
+		if !errors.Is(err, ErrUnverifiedGraph) {
+			t.Fatalf("Invoke on raw-compiled runnable err = %v, want ErrUnverifiedGraph", err)
+		}
+		if got != "" || len(*ran) != 0 || bypassModel.calls != 0 {
+			t.Fatalf("unverified runnable ran: out = %q, steps = %v, model calls = %d", got, *ran, bypassModel.calls)
+		}
+
+		runModel := &scriptGraphModel{chunks: []types.ModelChunk{toolUseChunk()}}
+		runSteps := &[]string{}
+		audited := compileGraph(t, ctx, runModel, gatedTool{inner: rawTool{steps: runSteps}, steps: runSteps})
+		out, err := FromRunnable[string, []*schema.Message](audited).Invoke(auth, "hi")
+		if err != nil {
+			t.Fatalf("Invoke audited: %v", err)
+		}
+		if len(out) != 1 || runModel.calls != 1 || len(*runSteps) != 3 {
+			t.Fatalf("audited run: out = %+v, model calls = %d, steps = %v", out, runModel.calls, *runSteps)
+		}
+	})
+}
+
+// wireModelGraph connects the governed model-then-tools graph shape.
+func wireModelGraph(t *testing.T, g *compose.Graph[string, []*schema.Message]) {
+	t.Helper()
+	for _, edge := range [][2]string{{compose.START, "in"}, {"in", "model"}, {"model", "tools"}, {"tools", compose.END}} {
+		if err := g.AddEdge(edge[0], edge[1]); err != nil {
+			t.Fatalf("AddEdge %s->%s: %v", edge[0], edge[1], err)
+		}
+	}
 }
 
 func TestGraphFlowGoverning(t *testing.T) {

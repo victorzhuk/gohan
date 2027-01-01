@@ -74,6 +74,9 @@ func (m *Model) ProviderKeyID() string { return m.cfg.KeyID }
 // deprecated static APIKey seeds one, and no credential refuses construction
 // instead of serving unauthenticated calls.
 func credentialSource(cfg Config) (types.ProviderKeySource, error) {
+	if cfg.APIKey != "" && cfg.Profile.Keys == types.TenantKey {
+		return nil, fmt.Errorf("anthropic: deprecated static APIKey cannot serve TenantKey: %w", types.ErrNoProviderKey)
+	}
 	if cfg.KeySource != nil {
 		return cfg.KeySource, nil
 	}
@@ -136,8 +139,12 @@ func (s staticKey) ProviderKey(_ context.Context, _, _ string) (types.ProviderCr
 // the platform credential.
 func resolveKey(ctx context.Context, keys types.ProviderKeySource, profile types.ModelProfile) (types.ProviderCredential, error) {
 	tenant := ""
-	if principal, ok := types.PrincipalFrom(ctx); ok {
+	principal, hasPrincipal := types.PrincipalFrom(ctx)
+	if hasPrincipal {
 		tenant = principal.Tenant
+	}
+	if profile.Keys == types.TenantKey && (!hasPrincipal || tenant == "") {
+		return types.ProviderCredential{}, types.ErrNoPrincipal
 	}
 	switch profile.Keys {
 	case types.PlatformKey:
@@ -191,18 +198,19 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 			yield(types.ModelChunk{}, err)
 			return
 		}
-		resp, keyID, err := m.send(ctx, body)
+		resp, keyID, token, err := m.sendCred(ctx, body)
 		if err != nil {
 			yield(types.ModelChunk{}, err)
 			return
 		}
+		state.token = token
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			if ctx.Err() != nil {
 				yield(types.ModelChunk{}, context.Cause(ctx))
 				return
 			}
-			mapped := mapError(resp.StatusCode, resp.Header, resp.Body)
+			mapped := mapErrorWithToken(resp.StatusCode, resp.Header, resp.Body, token)
 			// A caller cancel that lands while the error frame is read
 			// wins over the classification of a body nobody waits for.
 			if ctx.Err() != nil {
@@ -224,7 +232,7 @@ func (m *Model) Generate(ctx context.Context, req types.ModelRequest) iter.Seq2[
 	}
 }
 
-func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, error) {
+func (m *Model) sendCred(ctx context.Context, body []byte) (*http.Response, string, string, error) {
 	endpoint := m.cfg.Endpoint
 	if endpoint == defaultEndpoint && m.cfg.Profile.Endpoint != "" {
 		endpoint = m.cfg.Profile.Endpoint
@@ -232,13 +240,13 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, 
 	cred, err := resolveKey(ctx, m.keys, m.cfg.Profile)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, "", context.Cause(ctx)
+			return nil, "", "", context.Cause(ctx)
 		}
-		return nil, "", &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
+		return nil, "", "", &types.ModelError{Class: types.ClassAuth, Provider: providerName, Err: err}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(body)))
 	if err != nil {
-		return nil, "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
+		return nil, "", "", &types.ModelError{Class: types.ClassPermanent, Provider: providerName, Err: err}
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("anthropic-version", anthropicVersion)
@@ -246,15 +254,15 @@ func (m *Model) send(ctx context.Context, body []byte) (*http.Response, string, 
 	resp, err := m.hc.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, "", context.Cause(ctx)
+			return nil, "", "", context.Cause(ctx)
 		}
-		return nil, "", &types.ModelError{
+		return nil, "", "", &types.ModelError{
 			Class:    types.ClassTransient,
 			Provider: providerName,
-			Err:      fmt.Errorf("send request: %w", err),
+			Err:      errors.New(redactToken(cred.Token, fmt.Sprintf("send request: %v", err))),
 		}
 	}
-	return resp, cred.ID, nil
+	return resp, cred.ID, cred.Token, nil
 }
 
 func servedVersionDrift(h http.Header, profile types.ModelProfile) string {

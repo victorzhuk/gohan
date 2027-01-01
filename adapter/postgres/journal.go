@@ -45,16 +45,12 @@ func NewJournal(db *DB, opts ...JournalOption) *Journal {
 // A fingerprint mismatch on a live entry is refused with
 // stores.ErrJournalFingerprintMismatch; an expired entry is replaced.
 func (j *Journal) Reserve(ctx context.Context, k types.CallKey, tool string, fp stores.Fingerprint, args json.RawMessage) (stores.Entry, bool, error) {
-	now, err := j.db.now(ctx, poolConn{j.db.pool})
-	if err != nil {
-		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
-	}
 	tx, err := j.db.pool.Begin(ctx)
 	if err != nil {
 		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
-	entry, created, err := reserveOnTx(ctx, txConn{tx}, j.schemas, k, tool, fp, args, now, j.ttl)
+	entry, created, err := reserveOnTx(ctx, txConn{tx}, j.db, j.schemas, k, tool, fp, args, j.ttl)
 	if err != nil {
 		return stores.Entry{}, false, err
 	}
@@ -69,15 +65,12 @@ func (j *Journal) Reserve(ctx context.Context, k types.CallKey, tool string, fp 
 // commit. It shares the advisory-lock statement path with Reserve, so both
 // entry points stay atomic inside a caller transaction.
 func (j *Journal) ReserveTx(ctx context.Context, tx pgx.Tx, k types.CallKey, tool string, fp stores.Fingerprint, args json.RawMessage) (stores.Entry, bool, error) {
-	now, err := j.db.now(ctx, txConn{tx})
-	if err != nil {
-		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
-	}
-	return reserveOnTx(ctx, txConn{tx}, j.schemas, k, tool, fp, args, now, j.ttl)
+	return reserveOnTx(ctx, txConn{tx}, j.db, j.schemas, k, tool, fp, args, j.ttl)
 }
 
 // Complete records the result on the pool. The entry must be live and
-// reserved, else stores.ErrJournalCompleteMissed.
+// unsettled — Reserved, or Completed with an Unknown outcome — else
+// stores.ErrJournalCompleteMissed.
 func (j *Journal) Complete(ctx context.Context, k types.CallKey, res types.ToolResult) error {
 	return j.completePool(ctx, k, res, stores.ModelCompletion{})
 }
@@ -128,14 +121,19 @@ func (j *Journal) ByFingerprint(ctx context.Context, sessionID string, fp stores
 	return j.list(ctx, `SELECT payload FROM journal_record WHERE session_id = $1 AND fingerprint = $2 AND expires_at > $3 ORDER BY at DESC`, sessionID, string(fp), now)
 }
 
-// Unknown lists the reserved entries whose outcome the process never
-// recorded, so a crash window is visible per session.
+// Unknown lists the reserved and provisionally unknown entries whose outcome
+// the process never settled, so a crash window is visible per session.
 func (j *Journal) Unknown(ctx context.Context, sessionID string) ([]stores.Entry, error) {
 	now, err := j.db.now(ctx, poolConn{j.db.pool})
 	if err != nil {
 		return nil, fmt.Errorf("journal list: %w", err)
 	}
-	return j.list(ctx, `SELECT payload FROM journal_record WHERE session_id = $1 AND state = 0 AND expires_at > $2 ORDER BY at`, sessionID, now)
+	unknownOutcome := fmt.Sprint(int(types.Unknown))
+	return j.list(ctx,
+		`SELECT payload FROM journal_record WHERE session_id = $1
+		   AND (state = 0 OR (state = 1 AND result->>'Outcome' = $3))
+		   AND expires_at > $2 ORDER BY at`,
+		sessionID, now, unknownOutcome)
 }
 
 func (j *Journal) list(ctx context.Context, sql string, args ...any) ([]stores.Entry, error) {
@@ -249,13 +247,16 @@ func decodeEntry(ctx context.Context, reg *stores.SchemaRegistry, raw []byte) (s
 // clock_timestamp guards the expiry and stamps the entry unless WithClock
 // overrides it, so no separate clock read runs.
 func completeOnTx(ctx context.Context, db *DB, q executor, reg *stores.SchemaRegistry, k types.CallKey, res types.ToolResult, mc stores.ModelCompletion, ttl time.Duration) (stores.Entry, error) {
-	tsExpr, tsArgs := db.clockExpr(3)
+	unknownOutcome := fmt.Sprint(int(types.Unknown))
+	tsExpr, tsArgs := db.clockExpr(4)
 	var raw []byte
 	var at time.Time
 	err := q.QueryRow(ctx, `
 SELECT payload, `+tsExpr+` FROM journal_record
-WHERE session_id = $1 AND call_id = $2 AND state = 0 AND expires_at > `+tsExpr+`
-FOR UPDATE`, append([]any{k.SessionID, k.CallID}, tsArgs...)...).Scan(&raw, &at)
+WHERE session_id = $1 AND call_id = $2
+  AND (state = 0 OR (state = 1 AND result->>'Outcome' = $3))
+  AND expires_at > `+tsExpr+`
+FOR UPDATE`, append([]any{k.SessionID, k.CallID, unknownOutcome}, tsArgs...)...).Scan(&raw, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stores.Entry{}, stores.ErrJournalCompleteMissed
 	}
@@ -279,8 +280,9 @@ FOR UPDATE`, append([]any{k.SessionID, k.CallID}, tsArgs...)...).Scan(&raw, &at)
 	tag, err := q.Exec(ctx, `
 UPDATE journal_record
 SET state = 1, result = $3, at = $4, attempts = $5, endpoint = $6, payload = $7
-WHERE session_id = $1 AND call_id = $2 AND state = 0`,
-		k.SessionID, k.CallID, res, at, mc.Attempts, mc.Endpoint, encoded)
+WHERE session_id = $1 AND call_id = $2
+  AND (state = 0 OR (state = 1 AND result->>'Outcome' = $8))`,
+		k.SessionID, k.CallID, res, at, mc.Attempts, mc.Endpoint, encoded, unknownOutcome)
 	if err != nil {
 		return stores.Entry{}, fmt.Errorf("journal complete: %w", err)
 	}
@@ -290,19 +292,7 @@ WHERE session_id = $1 AND call_id = $2 AND state = 0`,
 	return entry, nil
 }
 
-func reserveOnTx(ctx context.Context, q executor, reg *stores.SchemaRegistry, k types.CallKey, tool string, fp stores.Fingerprint, args json.RawMessage, now time.Time, ttl time.Duration) (stores.Entry, bool, error) {
-	fresh := stores.Entry{
-		State:       stores.Reserved,
-		Fingerprint: fp,
-		Tool:        tool,
-		Key:         k.CallID,
-		Args:        append(json.RawMessage(nil), args...),
-		At:          now,
-	}
-	encoded, err := encodeEntry(fresh)
-	if err != nil {
-		return stores.Entry{}, false, err
-	}
+func reserveOnTx(ctx context.Context, q executor, db *DB, reg *stores.SchemaRegistry, k types.CallKey, tool string, fp stores.Fingerprint, args json.RawMessage, ttl time.Duration) (stores.Entry, bool, error) {
 	// The exactly-once point is an advisory transaction lock: the
 	// partitioned journal has no (session_id, call_id) unique index, so
 	// concurrent first reservations serialise on the lock, the loser
@@ -312,10 +302,31 @@ func reserveOnTx(ctx context.Context, q executor, reg *stores.SchemaRegistry, k 
 		k.SessionID, k.CallID); err != nil {
 		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
 	}
+	// The statement reads store time after the advisory lock and locks any
+	// existing row in the same round trip.
+	tsExpr, tsArgs := db.clockExpr(3)
+	var now time.Time
 	var raw []byte
-	err = q.QueryRow(ctx, `SELECT payload FROM journal_record WHERE session_id = $1 AND call_id = $2 FOR UPDATE`, k.SessionID, k.CallID).Scan(&raw)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	err := q.QueryRow(ctx, `
+SELECT `+tsExpr+`,
+       coalesce((SELECT payload FROM journal_record WHERE session_id = $1 AND call_id = $2 FOR UPDATE), ''::bytea)`,
+		append([]any{k.SessionID, k.CallID}, tsArgs...)...).Scan(&now, &raw)
+	if err != nil {
+		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
+	}
+	if len(raw) == 0 {
+		fresh := stores.Entry{
+			State:       stores.Reserved,
+			Fingerprint: fp,
+			Tool:        tool,
+			Key:         k.CallID,
+			Args:        append(json.RawMessage(nil), args...),
+			At:          now,
+		}
+		encoded, err := encodeEntry(fresh)
+		if err != nil {
+			return stores.Entry{}, false, err
+		}
 		if _, err := q.Exec(ctx, `
 INSERT INTO journal_record
     (session_id, call_id, state, fingerprint, tool, args, at, expires_at, payload)
@@ -324,8 +335,6 @@ VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8)`,
 			return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", mapPartitionErr(err))
 		}
 		return fresh, true, nil
-	case err != nil:
-		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
 	}
 	entry, err := decodeEntry(ctx, reg, raw)
 	if err != nil {
@@ -342,6 +351,18 @@ VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8)`,
 			return stores.Entry{}, false, stores.ErrJournalFingerprintMismatch
 		}
 		return entry, false, nil
+	}
+	fresh := stores.Entry{
+		State:       stores.Reserved,
+		Fingerprint: fp,
+		Tool:        tool,
+		Key:         k.CallID,
+		Args:        append(json.RawMessage(nil), args...),
+		At:          now,
+	}
+	encoded, err := encodeEntry(fresh)
+	if err != nil {
+		return stores.Entry{}, false, err
 	}
 	tag, err := q.Exec(ctx, `
 UPDATE journal_record

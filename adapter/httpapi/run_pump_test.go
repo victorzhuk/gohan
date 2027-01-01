@@ -89,7 +89,7 @@ func TestRunPump(t *testing.T) {
 		seq := func(yield func(gohan.Event, error) bool) {
 			yield(types.Done{Reason: types.StopHandedOff}, nil)
 		}
-		ref, terminal, err := a.startRun(pumpContext(context.Background(), "t1"), seq)
+		ref, terminal, err := a.startRun(pumpContext(context.Background(), "t1"), "s1", seq)
 		if err != nil {
 			t.Fatalf("startRun: %v", err)
 		}
@@ -121,7 +121,7 @@ func TestRunPump(t *testing.T) {
 			<-returned
 			yield(types.Done{Reason: types.StopCompleted}, nil)
 		}
-		ref, terminal, err := a.startRun(pumpContext(context.Background(), "t1"), seq)
+		ref, terminal, err := a.startRun(pumpContext(context.Background(), "t1"), "s1", seq)
 		close(returned)
 		if err := <-startErr; err != nil {
 			t.Fatalf("record row: %v", err)
@@ -147,7 +147,7 @@ func TestRunPump(t *testing.T) {
 			t.Fatalf("record foreign row: %v", err)
 		}
 		synctest.Test(t, func(t *testing.T) {
-			_, _, err := a.startRun(pumpContext(context.Background(), "t1"), emptySeq)
+			_, _, err := a.startRun(pumpContext(context.Background(), "t1"), "s1", emptySeq)
 			if err == nil || err.Error() != "httpapi: run did not record its operation in time" {
 				t.Fatalf("err = %v, want run-record timeout", err)
 			}
@@ -157,7 +157,7 @@ func TestRunPump(t *testing.T) {
 			stores.LeaseTTL); err != nil {
 			t.Fatalf("record own row: %v", err)
 		}
-		ref, terminal, err := a.startRun(pumpContext(context.Background(), "t1"), emptySeq)
+		ref, terminal, err := a.startRun(pumpContext(context.Background(), "t1"), "s1", emptySeq)
 		if err != nil {
 			t.Fatalf("startRun: %v", err)
 		}
@@ -177,7 +177,7 @@ func TestRunPump(t *testing.T) {
 			<-ctx.Done()
 		}
 		time.AfterFunc(10*time.Millisecond, cancel)
-		if _, _, err := a.startRun(ctx, seq); !errors.Is(err, context.Canceled) {
+		if _, _, err := a.startRun(ctx, "s1", seq); !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
@@ -185,7 +185,7 @@ func TestRunPump(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			a := &api{stack: newPumpStack(t).stack}
-			_, _, err := a.startRun(pumpContext(context.Background(), "t1"), emptySeq)
+			_, _, err := a.startRun(pumpContext(context.Background(), "t1"), "s1", emptySeq)
 			if err == nil || err.Error() != "httpapi: run did not record its operation in time" {
 				t.Fatalf("err = %v, want run-record timeout", err)
 			}
@@ -197,7 +197,7 @@ func TestRunPump(t *testing.T) {
 		seq := func(yield func(gohan.Event, error) bool) {
 			yield(types.TerminalError{Problem: types.Problem{Code: types.CodeRunActive, Title: "Run active"}}, nil)
 		}
-		_, _, err := a.startRun(pumpContext(context.Background(), "t1"), seq)
+		_, _, err := a.startRun(pumpContext(context.Background(), "t1"), "s1", seq)
 		var pe problemError
 		if !errors.As(err, &pe) {
 			t.Fatalf("err = %v, want problemError", err)

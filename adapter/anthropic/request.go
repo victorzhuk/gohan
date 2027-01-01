@@ -20,6 +20,7 @@ type assembled struct {
 	schemaForced bool
 	dropped      int
 	specs        []types.ToolSpec
+	token        string
 }
 
 func (m *Model) assemble(ctx context.Context, req types.ModelRequest) ([]byte, *assembled, error) {

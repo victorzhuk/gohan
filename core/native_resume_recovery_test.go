@@ -523,7 +523,7 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("recovery context: %v", err)
 		}
-		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, nil, stores.ResumeInput{}, p); err != nil {
+		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, nil, stores.ResumeInput{}, p, NewPreemptor()); err != nil {
 			t.Fatalf("driveRecovered: %v", err)
 		}
 		if ran := note.ran(); len(ran) != 1 || ran[0] != "n1" {
@@ -546,7 +546,7 @@ func TestRecoveredDriveRestoresRunIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("recovery context: %v", err)
 		}
-		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, nil, stores.ResumeInput{}, p); err != nil {
+		if err := stack.driveRecovered(rctx, cctx, lease, run, runtime.NewNative(), st, cp, nil, stores.ResumeInput{}, p, NewPreemptor()); err != nil {
 			t.Fatalf("driveRecovered: %v", err)
 		}
 		if ran := note.ran(); len(ran) != 0 {
@@ -1260,4 +1260,72 @@ func TestNativeResumeNoRecorderLegacyStartsEmpty(t *testing.T) {
 	if ran := book.ran(); len(ran) != 1 || ran[0] != "c1" {
 		t.Fatalf("book executions: %v, want [c1] once", ran)
 	}
+}
+
+func TestApprovalEditRedaction(t *testing.T) {
+	t.Run("lifecycle.approval-edit-redacted", func(t *testing.T) {
+		h := newAuthHarness(t)
+		token := h.token(t, 1)
+		maps := stores.NewMemoryRedactionMaps()
+		conv := h.conv(t, &authPolicySource{}, &authCreds{})
+		c := conv.(*conversation)
+		c.redactor = scenarioRedactor()
+		c.redactionPolicy = scenarioPolicy()
+		c.redactionMaps = maps
+		spec := types.ToolSpec{Name: "book", Risk: types.RiskHigh, Effect: types.SideEffect}
+		c.toolSpecs = func(name string) (types.ToolSpec, bool) {
+			if name == spec.Name {
+				return spec, true
+			}
+			return types.ToolSpec{}, false
+		}
+
+		errs := h.errors(t, conv.Resume(types.WithPrincipal(context.Background(), authOp), token, EditArgs(json.RawMessage(`{"guest":"Ada Lovelace"}`))))
+		if len(errs) != 0 {
+			t.Fatalf("Resume edit: unexpected error %v", errs)
+		}
+		cp, err := h.cps.Peek(context.Background(), token)
+		if err != nil {
+			t.Fatalf("Peek: %v", err)
+		}
+		if strings.Contains(string(cp.Data), "Ada Lovelace") {
+			t.Fatalf("checkpoint data carries the raw edited entity: %s", cp.Data)
+		}
+		env, _, err := decodeCheckpoint(cp, h.rt, "flights")
+		if err != nil {
+			t.Fatalf("decode checkpoint: %v", err)
+		}
+		ctx := types.WithPrincipal(context.Background(), authOwner)
+		redactionMap, err := maps.Get(ctx, authOwner.Tenant, "s1")
+		if err != nil {
+			t.Fatalf("load redaction map: %v", err)
+		}
+		tokens := make(map[string]string, len(redactionMap.Entries))
+		for tok, entry := range redactionMap.Entries {
+			tokens[entry.Value] = tok
+		}
+		replaced, ok := tokens["Ada Lovelace"]
+		if !ok {
+			t.Fatalf("redaction map = %+v, want an entry for Ada Lovelace", redactionMap)
+		}
+		if len(env.State.Pending) != 1 {
+			t.Fatalf("pending = %+v, want the active ask", env.State.Pending)
+		}
+		if got := string(env.State.Pending[0].Args); strings.Contains(got, "Ada Lovelace") || !strings.Contains(got, replaced) {
+			t.Fatalf("pending args = %s, want token %q", got, replaced)
+		}
+		if len(env.Approvals) != 1 {
+			t.Fatalf("approvals = %+v, want the active ask", env.Approvals)
+		}
+		if got := string(env.Approvals[0].Call.Args); strings.Contains(got, "Ada Lovelace") || !strings.Contains(got, replaced) {
+			t.Fatalf("approval args = %s, want token %q", got, replaced)
+		}
+		wantFingerprint := ToolFingerprint(spec, json.RawMessage(env.Approvals[0].Call.Args))
+		if env.Approvals[0].Fingerprint != wantFingerprint {
+			t.Fatalf("approval fingerprint = %q, want %q from the redacted arguments", env.Approvals[0].Fingerprint, wantFingerprint)
+		}
+		if strings.Contains(string(env.Approvals[0].Fingerprint), "Ada Lovelace") {
+			t.Fatalf("approval fingerprint carries the raw entity: %q", env.Approvals[0].Fingerprint)
+		}
+	})
 }

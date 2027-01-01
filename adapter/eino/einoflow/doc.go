@@ -14,6 +14,15 @@
 // already carries — so a tool round trip inside a graph traverses exactly
 // the chains the native runtime runs.
 //
+// Compile compiles a graph, chain or workflow and audits every node instance
+// eino reports at compile time:
+//
+//	func Compile[In, Out any](ctx context.Context, g compilable[In, Out], opts ...compose.GraphCompileOption) (compose.Runnable[In, Out], error)
+//
+// A chat model that did not come from ModelNode is refused, and a tools node
+// or tool that did not come from ToolsNode is refused, with an error wrapping
+// ErrUnverifiedGraph. Compiling never executes a node.
+//
 // FromRunnable presents a compiled eino compose.Runnable[In, Out] as a
 // gohan Flow:
 //
@@ -27,15 +36,16 @@
 // replaying a compiled shape the running adapter can no longer decode.
 // Invocation requires a principal: without one, Invoke refuses with
 // types.ErrNoPrincipal before any node executes. A nil runnable fails
-// construction with a panic.
+// construction with a panic. A runnable that did not come from Compile fails
+// closed: Invoke refuses with ErrUnverifiedGraph before the principal check
+// and before any node executes.
 //
 // Check reports a component a graph carries outside the builders:
 //
 //	func Check(nodes ...any) []Issue
 //
 // Pass the node values the graph was built with. A chat model that did not
-// come from ModelNode is reported. eino v0.9 exposes no introspection over
-// a *compose.ToolsNode instance, so tools nodes are skipped where
-// introspection is unavailable; nothing is refused silently, and the
-// builders remain the only way to place governed components.
+// come from ModelNode is reported; a tools node or tool that did not come
+// from ToolsNode is reported; a nil value is skipped. The builders remain
+// the only way to place governed components.
 package einoflow

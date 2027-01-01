@@ -26,7 +26,7 @@ func TestScenarios(t *testing.T) {
 		requireFinished(t, frames)
 
 		ctx := types.WithPrincipal(t.Context(), f.principal)
-		run, err := f.runs.ByOperation(ctx, f.principal.Tenant, "agui:s1:r1")
+		run, err := f.runs.ByOperation(ctx, f.principal.Tenant, operationKey(RunAgentInput{ThreadID: "s1", RunID: "r1"}))
 		if err != nil {
 			t.Fatalf("runs.ByOperation: %v", err)
 		}
@@ -144,7 +144,7 @@ func TestScenarios(t *testing.T) {
 		}
 
 		ctx := types.WithPrincipal(t.Context(), f.principal)
-		run, err := f.runs.ByOperation(ctx, f.principal.Tenant, "agui:s2:r2")
+		run, err := f.runs.ByOperation(ctx, f.principal.Tenant, operationKey(RunAgentInput{ThreadID: "s2", RunID: "r2"}))
 		if err != nil {
 			t.Fatalf("runs.ByOperation: %v", err)
 		}

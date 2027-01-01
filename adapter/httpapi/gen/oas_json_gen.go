@@ -689,6 +689,10 @@ func (s *EraseReport) encodeFields(e *jx.Encoder) {
 		e.Int(s.Outputs)
 	}
 	{
+		e.FieldStart("grants")
+		e.Int(s.Grants)
+	}
+	{
 		e.FieldStart("held")
 		e.ArrStart()
 		for _, elem := range s.Held {
@@ -714,13 +718,14 @@ func (s *EraseReport) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfEraseReport = [6]string{
+var jsonFieldsNameOfEraseReport = [7]string{
 	0: "sessions",
 	1: "entries",
 	2: "outputs",
-	3: "held",
-	4: "blob_refs",
-	5: "memory",
+	3: "grants",
+	4: "held",
+	5: "blob_refs",
+	6: "memory",
 }
 
 // Decode decodes EraseReport from json.
@@ -768,8 +773,20 @@ func (s *EraseReport) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"outputs\"")
 			}
-		case "held":
+		case "grants":
 			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Int()
+				s.Grants = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"grants\"")
+			}
+		case "held":
+			requiredBitSet[0] |= 1 << 4
 			if err := func() error {
 				s.Held = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -789,7 +806,7 @@ func (s *EraseReport) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"held\"")
 			}
 		case "blob_refs":
-			requiredBitSet[0] |= 1 << 4
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
 				s.BlobRefs = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -809,7 +826,7 @@ func (s *EraseReport) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"blob_refs\"")
 			}
 		case "memory":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
 				s.Memory = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -838,7 +855,7 @@ func (s *EraseReport) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00111111,
+		0b01111111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -2981,6 +2998,82 @@ func (s HealthReportChecks) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *HealthReportChecks) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes HealthzServiceUnavailable as json.
+func (s *HealthzServiceUnavailable) Encode(e *jx.Encoder) {
+	unwrapped := (*Problem)(s)
+
+	unwrapped.Encode(e)
+}
+
+// Decode decodes HealthzServiceUnavailable from json.
+func (s *HealthzServiceUnavailable) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode HealthzServiceUnavailable to nil")
+	}
+	var unwrapped Problem
+	if err := func() error {
+		if err := unwrapped.Decode(d); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = HealthzServiceUnavailable(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *HealthzServiceUnavailable) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *HealthzServiceUnavailable) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes HealthzUnauthorized as json.
+func (s *HealthzUnauthorized) Encode(e *jx.Encoder) {
+	unwrapped := (*Problem)(s)
+
+	unwrapped.Encode(e)
+}
+
+// Decode decodes HealthzUnauthorized from json.
+func (s *HealthzUnauthorized) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode HealthzUnauthorized to nil")
+	}
+	var unwrapped Problem
+	if err := func() error {
+		if err := unwrapped.Decode(d); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = HealthzUnauthorized(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *HealthzUnauthorized) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *HealthzUnauthorized) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -5153,6 +5246,82 @@ func (s *Problem) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes ReadyzApplicationJSONServiceUnavailable as json.
+func (s *ReadyzApplicationJSONServiceUnavailable) Encode(e *jx.Encoder) {
+	unwrapped := (*HealthReport)(s)
+
+	unwrapped.Encode(e)
+}
+
+// Decode decodes ReadyzApplicationJSONServiceUnavailable from json.
+func (s *ReadyzApplicationJSONServiceUnavailable) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ReadyzApplicationJSONServiceUnavailable to nil")
+	}
+	var unwrapped HealthReport
+	if err := func() error {
+		if err := unwrapped.Decode(d); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = ReadyzApplicationJSONServiceUnavailable(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ReadyzApplicationJSONServiceUnavailable) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ReadyzApplicationJSONServiceUnavailable) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ReadyzApplicationProblemJSONServiceUnavailable as json.
+func (s *ReadyzApplicationProblemJSONServiceUnavailable) Encode(e *jx.Encoder) {
+	unwrapped := (*Problem)(s)
+
+	unwrapped.Encode(e)
+}
+
+// Decode decodes ReadyzApplicationProblemJSONServiceUnavailable from json.
+func (s *ReadyzApplicationProblemJSONServiceUnavailable) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ReadyzApplicationProblemJSONServiceUnavailable to nil")
+	}
+	var unwrapped Problem
+	if err := func() error {
+		if err := unwrapped.Decode(d); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = ReadyzApplicationProblemJSONServiceUnavailable(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ReadyzApplicationProblemJSONServiceUnavailable) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ReadyzApplicationProblemJSONServiceUnavailable) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes ReadyzOK as json.
 func (s *ReadyzOK) Encode(e *jx.Encoder) {
 	unwrapped := (*HealthReport)(s)
@@ -5191,19 +5360,19 @@ func (s *ReadyzOK) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
-// Encode encodes ReadyzServiceUnavailable as json.
-func (s *ReadyzServiceUnavailable) Encode(e *jx.Encoder) {
-	unwrapped := (*HealthReport)(s)
+// Encode encodes ReadyzUnauthorized as json.
+func (s *ReadyzUnauthorized) Encode(e *jx.Encoder) {
+	unwrapped := (*Problem)(s)
 
 	unwrapped.Encode(e)
 }
 
-// Decode decodes ReadyzServiceUnavailable from json.
-func (s *ReadyzServiceUnavailable) Decode(d *jx.Decoder) error {
+// Decode decodes ReadyzUnauthorized from json.
+func (s *ReadyzUnauthorized) Decode(d *jx.Decoder) error {
 	if s == nil {
-		return errors.New("invalid: unable to decode ReadyzServiceUnavailable to nil")
+		return errors.New("invalid: unable to decode ReadyzUnauthorized to nil")
 	}
-	var unwrapped HealthReport
+	var unwrapped Problem
 	if err := func() error {
 		if err := unwrapped.Decode(d); err != nil {
 			return err
@@ -5212,19 +5381,19 @@ func (s *ReadyzServiceUnavailable) Decode(d *jx.Decoder) error {
 	}(); err != nil {
 		return errors.Wrap(err, "alias")
 	}
-	*s = ReadyzServiceUnavailable(unwrapped)
+	*s = ReadyzUnauthorized(unwrapped)
 	return nil
 }
 
 // MarshalJSON implements stdjson.Marshaler.
-func (s *ReadyzServiceUnavailable) MarshalJSON() ([]byte, error) {
+func (s *ReadyzUnauthorized) MarshalJSON() ([]byte, error) {
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
 }
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
-func (s *ReadyzServiceUnavailable) UnmarshalJSON(data []byte) error {
+func (s *ReadyzUnauthorized) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -6714,6 +6883,44 @@ func (s *SendRunReq) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *SendRunReq) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SendRunRequestEntityTooLarge as json.
+func (s *SendRunRequestEntityTooLarge) Encode(e *jx.Encoder) {
+	unwrapped := (*Problem)(s)
+
+	unwrapped.Encode(e)
+}
+
+// Decode decodes SendRunRequestEntityTooLarge from json.
+func (s *SendRunRequestEntityTooLarge) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SendRunRequestEntityTooLarge to nil")
+	}
+	var unwrapped Problem
+	if err := func() error {
+		if err := unwrapped.Decode(d); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = SendRunRequestEntityTooLarge(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *SendRunRequestEntityTooLarge) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SendRunRequestEntityTooLarge) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

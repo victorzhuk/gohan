@@ -53,6 +53,25 @@ ID: `decider.observable`
 - WHEN a decider decides inside a chain step
 - THEN a `gohan.decide` span records decider name, confidence and the step that consulted it
 
+### Requirement: Jev answer schema validation and decoding
+
+`adapter/jev` MUST enforce the JSON Schema keywords it emits (`minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, required and additional-property rules), refuse unsupported keywords at construction, compare numeric enums exactly against JSON numbers, and accept exactly one bounded JSON document in `decodeAnswer`.
+
+#### Scenario: schema keywords enforced
+ID: `jev.schema-keywords-enforced`
+- **WHEN** a schema declares bounds, lengths or patterns and an answer violates one
+- **THEN** validation rejects the answer; an unsupported keyword is refused before any provider call
+
+#### Scenario: numeric enum matches JSON number
+ID: `jev.numeric-enum-matches-json-number`
+- **WHEN** a numeric enum contains `1` and `2.5` and the answer carries `1.0` or `2.500`
+- **THEN** the answer matches the enum; an unrelated number is rejected
+
+#### Scenario: trailing data rejected
+ID: `jev.decode-answer-trailing-data`
+- **WHEN** an answer carries a second JSON value, trailing bytes or exceeds the answer size bound
+- **THEN** decoding fails before a decision is produced
+
 ### Requirement: Jev decider adapter
 
 `adapter/jev` MUST implement `types.Decider[S, D]` by marshalling `S` as the state sent to the provider, requesting output typed by `D`'s schema, and mapping the returned probability onto `Decision.Confidence`. A successful decision MUST carry a value that matches `D`'s schema and a `Confidence` in `[0, 1]`, and the consulted decider MUST record a `gohan.decide` span naming the decider. The adapter MUST NOT add a port method, a `Decision` field or a metric name.

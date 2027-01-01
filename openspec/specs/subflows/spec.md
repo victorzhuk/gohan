@@ -65,6 +65,30 @@ Rules:
 
 ## Requirements
 
+### Requirement: Nested recovery settlement, cost lineage, and tool admission
+
+A batch with multiple suspending children MUST settle every continuation and MUST surface a sibling history append failure instead of persisting an incomplete suspension. Cost lineage MUST subtract each resumed child's restored seed. Tools reachable through `CallFlow` MUST be bound at admission so a child-declared tool resolves in the nested run.
+
+#### Scenario: dual-child suspension settled
+ID: `subflows.dual-child-suspension-settled`
+- **WHEN** two children in one batch both suspend
+- **THEN** the parent checkpoint binds a continuation for each child slot and resume settles both
+
+#### Scenario: sibling append failure surfaced
+ID: `subflows.sibling-append-failure-surfaced`
+- **WHEN** appending a settled sibling result fails while another call suspends
+- **THEN** invoke returns the append error and no suspension token is published
+
+#### Scenario: nested resume cost lineage
+ID: `subflows.nested-resume-cost-lineage`
+- **WHEN** a depth-two chain resumes twice and the child cost seed is restored
+- **THEN** the parent `RowCost` reflects one seed and the persisted total matches the observed spend
+
+#### Scenario: nested tool admission
+ID: `subflows.nested-tool-admission`
+- **WHEN** a parent definition calls a child that declares a tool available only to the child
+- **THEN** the nested run resolves and executes that tool
+
 ### Requirement: Isolation and typing
 
 A child run MUST start with an empty history in its child session, and its typed output MUST pass `StageToolResult` guards.

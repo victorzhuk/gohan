@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"strings"
 
 	"github.com/victorzhuk/gohan/core/types"
@@ -116,6 +117,16 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 					continue
 				}
 				if raw, ok := bl.Opaque.Value.(json.RawMessage); ok && len(raw) > 0 {
+					trimmed := bytes.TrimSpace(raw)
+					if len(trimmed) > 0 && trimmed[0] == '[' {
+						var items []json.RawMessage
+						if json.Unmarshal(trimmed, &items) == nil {
+							for _, item := range items {
+								messages = append(messages, item)
+							}
+							continue
+						}
+					}
 					messages = append(messages, raw)
 				}
 			}
@@ -231,6 +242,14 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 	if meta := costTagMetadata(req.Metadata.CostTags); len(meta) > 0 {
 		body["metadata"] = meta
 	}
+	if n, ok := req.Options.Extra["n"]; ok && !singleChoice(n) {
+		return nil, &types.ModelError{
+			Class:    types.ClassPermanent,
+			Provider: p.profile.Name,
+			Code:     "gohan.extra_multi_choice",
+			Err:      fmt.Errorf("option extra \"n\" requests %v choices; only a single choice is supported", n),
+		}
+	}
 	for key, value := range req.Options.Extra {
 		if types.IsGovernedModelOptionKey(key) {
 			continue
@@ -238,6 +257,34 @@ func (p *Provider) assembleBody(ctx context.Context, req types.ModelRequest) (ma
 		body[key] = value
 	}
 	return body, nil
+}
+
+// singleChoice reports whether an Extra["n"] value asks for exactly one
+// completion choice.
+func singleChoice(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n == 1
+	case int32:
+		return n == 1
+	case int64:
+		return n == 1
+	case uint:
+		return n == 1
+	case uint32:
+		return n == 1
+	case uint64:
+		return n == 1
+	case float32:
+		return n == 1
+	case float64:
+		return n == 1
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f == 1
+	default:
+		return false
+	}
 }
 
 // strictMarked reports whether the caller pinned strict mode on the schema's
@@ -300,11 +347,31 @@ func (p *Provider) openaiBlobPart(block types.Block) (map[string]any, error) {
 		}
 		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}, nil
 	case types.Audio:
-		ref, ok := blobRef(bl.Blob, bl.MIME, bl.Data)
+		format, ok := audioFormat(bl.MIME)
 		if !ok {
+			return nil, &types.ModelError{
+				Class:    types.ClassPermanent,
+				Provider: p.profile.Name,
+				Err:      fmt.Errorf("audio MIME %q is not an input_audio format; want wav or mp3", bl.MIME),
+			}
+		}
+		if len(bl.Data) == 0 {
+			if bl.Blob.ProviderID != "" {
+				return nil, &types.ModelError{
+					Class:    types.ClassPermanent,
+					Provider: p.profile.Name,
+					Err:      errors.New("audio input_audio takes inline bytes; a provider file id is not accepted"),
+				}
+			}
 			return nil, p.unresolvedBlob("audio")
 		}
-		return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": ref, "format": mimeFormat(bl.MIME)}}, nil
+		return map[string]any{
+			"type": "input_audio",
+			"input_audio": map[string]any{
+				"data":   base64.StdEncoding.EncodeToString(bl.Data),
+				"format": format,
+			},
+		}, nil
 	case types.File:
 		ref, ok := blobRef(bl.Blob, bl.MIME, bl.Data)
 		if !ok {
@@ -339,11 +406,20 @@ func blobRef(b types.Blob, mime string, data []byte) (string, bool) {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), true
 }
 
-func mimeFormat(mime string) string {
-	if _, rest, ok := strings.Cut(mime, "/"); ok {
-		return rest
+// audioFormat maps an audio MIME onto the two input_audio format values
+// the endpoint documents.
+func audioFormat(mimeType string) (string, bool) {
+	mediaType, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		return "", false
 	}
-	return mime
+	switch mediaType {
+	case "audio/wav", "audio/wave", "audio/x-wav":
+		return "wav", true
+	case "audio/mpeg", "audio/mp3":
+		return "mp3", true
+	}
+	return "", false
 }
 
 func marshalBody(body map[string]any) (*bytes.Reader, error) {

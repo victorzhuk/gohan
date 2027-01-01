@@ -592,9 +592,8 @@ func ComposeWiderFanout(ctx context.Context, topic string) (FanoutReport, error)
 			rep.ParentCost = done.Cost
 		}
 	}
-	var exceeded *types.LimitExceededError
 	if refusal != nil {
-		if errors.As(refusal, &exceeded) && exceeded.Limit == "MaxCost" {
+		if exceeded, ok := errors.AsType[*types.LimitExceededError](refusal); ok && exceeded.Limit == "MaxCost" {
 			rep.Refused = true
 			rep.Reason = refusal.Error()
 			rep.ParentCost = exceeded.Value

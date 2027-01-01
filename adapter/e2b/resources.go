@@ -17,25 +17,35 @@ var ErrUnknownRef = errors.New("gohan/e2b: unknown workspace ref")
 // Enumerate lists the durable running and paused sandboxes this adapter
 // created, following the list cursor to exhaustion and filtering rows
 // on the adapter marker. Snapshots are never listed.
+const maxEnumeratePages = 1000
+
 func (s *Sandbox) Enumerate(ctx context.Context) ([]types.WorkspaceRef, error) {
 	var refs []types.WorkspaceRef
 	for _, state := range []string{"running", "paused"} {
 		token := ""
-		for {
-			page, err := s.c.list(ctx, state, token)
+		seen := map[string]struct{}{}
+		for page := 0; ; page++ {
+			if page >= maxEnumeratePages {
+				return nil, fmt.Errorf("gohan/e2b: enumerate sandboxes: pagination exceeded %d pages", maxEnumeratePages)
+			}
+			result, err := s.c.list(ctx, state, token)
 			if err != nil {
 				return nil, fmt.Errorf("gohan/e2b: enumerate sandboxes: %w", err)
 			}
-			for _, row := range page.Sandboxes {
+			for _, row := range result.Sandboxes {
 				if row.Metadata[metadataAdapterKey] != metadataAdapterValue {
 					continue
 				}
 				refs = append(refs, types.WorkspaceRef(sandboxRefPrefix+row.SandboxID))
 			}
-			if page.NextToken == "" {
+			if result.NextToken == "" {
 				break
 			}
-			token = page.NextToken
+			if _, ok := seen[result.NextToken]; ok {
+				return nil, fmt.Errorf("gohan/e2b: enumerate sandboxes: pagination loop at token %q", result.NextToken)
+			}
+			seen[result.NextToken] = struct{}{}
+			token = result.NextToken
 		}
 	}
 	return refs, nil

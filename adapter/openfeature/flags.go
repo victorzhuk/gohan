@@ -87,6 +87,11 @@ func evaluate[T any](
 		// control suspends on default and denies only after its control
 		// wait.
 		return def, defaulted(), nil
+	case details.Reason == sdk.ErrorReason || details.Reason == "":
+		// The SDK may surface ERROR or an empty reason without an error
+		// value. Either way the provider evaluation did not decide, so
+		// the caller default is the value and no instant was observed.
+		return def, defaulted(), nil
 	default:
 		return value, f.observation(details.Reason), nil
 	}

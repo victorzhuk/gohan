@@ -51,9 +51,9 @@ func assembleHistory(_ context.Context, in types.AssembleInput) (types.ModelRequ
 	return types.ModelRequest{Messages: slices.Clone(in.History)}, nil
 }
 
-// batchTools builds the fixture tools: the journal-backed booking and the
-// ERP read-back over the mock ERP.
-func batchTools(erp *fakeERP, journal *stores.MemoryJournal) []types.Tool {
+// batchTools builds the fixture tools: the booking and the ERP read-back
+// over the mock ERP.
+func batchTools(erp *fakeERP) []types.Tool {
 	readBack, err := gohan.NewTool("erp_invoice",
 		"Read a booked invoice back from the ERP.",
 		func(_ context.Context, args struct {
@@ -71,14 +71,28 @@ func batchTools(erp *fakeERP, journal *stores.MemoryJournal) []types.Tool {
 		// Unreachable: the name and the argument schema are always valid.
 		panic(err)
 	}
-	return []types.Tool{bookingTool{erp: erp, journal: journal, session: batchSession}, readBack}
+	return []types.Tool{bookingTool{erp: erp}, readBack}
 }
 
 // buildBatchStack registers the invoice_extraction native flow over the
 // fixture tools and stores: the flow declares its File block, the scripted
-// profile carries it Preserved, and the booking journals through the store
-// journal the booking tool holds.
+// profile carries it Preserved, and std.Journal owns reservation and
+// completion of the side-effecting booking calls.
 func buildBatchStack(model types.Model, erp *fakeERP, journal *stores.MemoryJournal) (*gohan.Stack, *stores.MemorySessionLog, error) {
+	tools := batchTools(erp)
+	specs := func(name string) (types.ToolSpec, bool) {
+		for _, tool := range tools {
+			if tool.Spec().Name == name {
+				return tool.Spec(), true
+			}
+		}
+		return types.ToolSpec{}, false
+	}
+	toolChain := chains.ToolChain{{
+		Name: "journal",
+		Kind: chains.KindJournal,
+		Use:  std.Journal(journal, std.WithJournalSpecs(specs)),
+	}}
 	sessions := stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
 	batchLimits := types.RunLimits{
 		MaxTurns:            20,
@@ -91,7 +105,7 @@ func buildBatchStack(model types.Model, erp *fakeERP, journal *stores.MemoryJour
 		MaxParallelTools:    4,
 	}
 	stack, err := gohan.Build(append(std.Defaults(),
-		gohan.WithStores(stores.Stores{SessionLog: sessions, Audit: stores.NewMemoryAuditLog()}),
+		gohan.WithStores(stores.Stores{SessionLog: sessions, Audit: stores.NewMemoryAuditLog(), Journal: journal}),
 		gohan.WithModels(model),
 		gohan.WithEstimator(stdtokens.Heuristic),
 		gohan.WithLimitBaseline(batchLimits),
@@ -101,10 +115,11 @@ func buildBatchStack(model types.Model, erp *fakeERP, journal *stores.MemoryJour
 				Name:   flowName,
 				Blocks: []types.BlockKind{types.KindFile},
 			},
-			Profile:  model.Profile().Name,
-			Assemble: assembleHistory,
-			Tools:    batchTools(erp, journal),
-			Decider:  policyDecider{"book_invoice": permission.Allow, "erp_invoice": permission.Allow},
+			Profile:   model.Profile().Name,
+			Assemble:  assembleHistory,
+			Tools:     tools,
+			ToolChain: toolChain,
+			Decider:   policyDecider{"book_invoice": permission.Allow, "erp_invoice": permission.Allow},
 		}),
 	)...)
 	if err != nil {
@@ -127,26 +142,33 @@ func batchConversation(stack *gohan.Stack, checkpoints stores.Checkpoints) (goha
 	return gohan.NewNativeConversation(stack, flowName, opts...)
 }
 
-// extractInvoice runs the extraction recipe over the delivered File block:
+// extractFlow builds the extraction recipe over the delivered File block:
 // the strict schema NewToolSchema(true) derives for Invoice pins the
 // request, and NewValidateRepair(1) bounds the repair turns before
 // ErrStructuredOutput. The model's own answer is the scripted fixture.
-func extractInvoice(ctx context.Context, model types.Model) (Invoice, error) {
+func extractFlow(model types.Model) (gohan.Flow[[]types.Block, Invoice], error) {
 	schema, err := stdstructured.NewToolSchema(true).Schema(reflect.TypeFor[Invoice]())
 	if err != nil {
-		return Invoice{}, err
+		return nil, err
 	}
 	stack, err := gohan.Build(
 		gohan.WithModels(model),
 		gohan.WithPrompts(chains.PromptSet{}),
 	)
 	if err != nil {
-		return Invoice{}, err
+		return nil, err
 	}
-	extract := flow.Extract[Invoice](stack, model.Profile().Name,
+	return flow.Extract[Invoice](stack, model.Profile().Name,
 		flow.WithSchema(schema),
 		flow.WithRepairs(stdstructured.NewValidateRepair(1).Max),
-	)
+	), nil
+}
+
+func extractInvoice(ctx context.Context, model types.Model) (Invoice, error) {
+	extract, err := extractFlow(model)
+	if err != nil {
+		return Invoice{}, err
+	}
 	ctx = types.WithPrincipal(ctx, fixturePrincipal())
 	return extract.Invoke(ctx, []types.Block{fixtureInvoiceFile()})
 }
@@ -192,35 +214,38 @@ func resultText(res types.ToolResult) string {
 // extracted total: one offline pass over the extraction recipe and the
 // governed flow, with no provider, no network and no credential.
 func Run(ctx context.Context) (demoReport, error) {
-	inv, err := extractInvoice(ctx, answerModel(constrainedProfile(), types.DeltaText, fixtureInvoiceText))
+	extract, err := extractFlow(answerModel(constrainedProfile(), types.DeltaText, fixtureInvoiceText))
 	if err != nil {
 		return demoReport{}, fmt.Errorf("extract %s: %w", fixtureInvoiceID, err)
 	}
-	erp := newFakeERP()
-	journal := stores.NewMemoryJournal()
-	model := &scriptedModel{profile: fixtureProfile("scripted", types.Preserved), turns: [][]types.ModelChunk{
-		bookTurn("call_book_1", bookingArgs(inv)),
-		readBackTurn("call_readback_1", inv.ID),
-		closeTurn("Batch booked " + inv.ID + "."),
-	}}
-	booking, readBack, err := runNightlyBatch(ctx, erp, journal, model)
-	if err != nil {
-		return demoReport{}, fmt.Errorf("book %s: %w", inv.ID, err)
-	}
-	b, ok := erp.lookup(inv.ID)
-	if !ok {
-		return demoReport{}, fmt.Errorf("the batch booked no %s in the ERP", inv.ID)
-	}
-	if b.Cents != invoiceCents(inv.Total) {
-		return demoReport{}, fmt.Errorf("the ERP booked %d cents for %s: want the extracted total %d", b.Cents, inv.ID, invoiceCents(inv.Total))
-	}
-	if !strings.Contains(booking, b.Ref) {
-		return demoReport{}, fmt.Errorf("booking result %q does not name the booked reference %q", booking, b.Ref)
-	}
-	if want := readBackText(inv.ID, b); readBack != want {
-		return demoReport{}, fmt.Errorf("ERP read-back %q: want %q", readBack, want)
-	}
-	return demoReport{Invoice: inv, Booking: booking, ReadBack: readBack}, nil
+	book := gohan.FlowFunc[Invoice, demoReport]("book_invoice", func(ctx context.Context, inv Invoice) (demoReport, error) {
+		erp := newFakeERP()
+		journal := stores.NewMemoryJournal()
+		model := &scriptedModel{profile: fixtureProfile("scripted", types.Preserved), turns: [][]types.ModelChunk{
+			bookTurn("call_book_1", bookingArgs(inv)),
+			readBackTurn("call_readback_1", inv.ID),
+			closeTurn("Batch booked " + inv.ID + "."),
+		}}
+		booking, readBack, err := runNightlyBatch(ctx, erp, journal, model)
+		if err != nil {
+			return demoReport{}, fmt.Errorf("book %s: %w", inv.ID, err)
+		}
+		b, ok := erp.lookup(inv.ID)
+		if !ok {
+			return demoReport{}, fmt.Errorf("the batch booked no %s in the ERP", inv.ID)
+		}
+		if b.Cents != invoiceCents(inv.Total) {
+			return demoReport{}, fmt.Errorf("the ERP booked %d cents for %s: want the extracted total %d", b.Cents, inv.ID, invoiceCents(inv.Total))
+		}
+		if !strings.Contains(booking, b.Ref) {
+			return demoReport{}, fmt.Errorf("booking result %q does not name the booked reference %q", booking, b.Ref)
+		}
+		if want := readBackText(inv.ID, b); readBack != want {
+			return demoReport{}, fmt.Errorf("ERP read-back %q: want %q", readBack, want)
+		}
+		return demoReport{Invoice: inv, Booking: booking, ReadBack: readBack}, nil
+	})
+	return flow.Pipeline(extract, book).Invoke(types.WithPrincipal(ctx, fixturePrincipal()), []types.Block{fixtureInvoiceFile()})
 }
 
 // runNightlyBatch drives one batch delivery through the governed flow: the
@@ -369,7 +394,7 @@ func composeBatchReplay(ctx context.Context) (replayRun, error) {
 		turns: [][]types.ModelChunk{
 			bookTurn("call_book_1", bookingArgs(fixtureInvoice())),
 			closeTurn("Booked " + fixtureInvoiceID + " on the first delivery."),
-			bookTurn("call_book_2", bookingArgs(fixtureInvoice())),
+			bookTurn("call_book_1", bookingArgs(fixtureInvoice())),
 			closeTurn("Replayed the booking for " + fixtureInvoiceID + "."),
 		},
 	}

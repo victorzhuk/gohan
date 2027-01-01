@@ -26,9 +26,32 @@ import (
 // The embedded interface panics on any method the transport must not call.
 type fakeConv struct {
 	gohan.Conversation
-	h      *wsHarness
-	script convScript
-	idx    int
+	h         *wsHarness
+	script    convScript
+	idx       int
+	sessionID string
+}
+
+// runSession returns the forked session this conversation's run executes on.
+// The harness seeds the parent thread in newWSHarness, so every run belongs
+// to a real session lineage the server can verify.
+func (c *fakeConv) runSession(ctx context.Context, threadID string) (string, error) {
+	if c.sessionID != "" {
+		return c.sessionID, nil
+	}
+	hist, err := c.h.sessions.Load(ctx, threadID)
+	if err != nil {
+		return "", err
+	}
+	if len(hist.Messages) == 0 {
+		return "", errors.New("ws harness: authorized thread has no message to fork")
+	}
+	id, err := c.h.sessions.Fork(ctx, threadID, hist.Messages[0].ID)
+	if err != nil {
+		return "", err
+	}
+	c.sessionID = id
+	return id, nil
 }
 
 // convScript drives one conversation instance: steerErr makes a run
@@ -55,8 +78,13 @@ func (c *fakeConv) Send(ctx context.Context, sessionID string, msg types.Message
 	return func(yield func(types.Event, error) bool) {
 		c.h.recordSend()
 		key, _ := gohan.IdempotencyKey(ctx)
-		_, err := c.h.runs.Start(ctx, stores.Run{
-			SessionID:   fmt.Sprintf("%s#%d", sessionID, c.idx),
+		sid, err := c.runSession(ctx, sessionID)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		_, err = c.h.runs.Start(ctx, stores.Run{
+			SessionID:   sid,
 			RunID:       fmt.Sprintf("wsr-%d", c.idx),
 			OperationID: key,
 		}, stores.LeaseTTL)
@@ -133,6 +161,11 @@ func newWSHarness(t *testing.T, scripts ...convScript) *wsHarness {
 	t.Helper()
 	h := &wsHarness{scripts: scripts}
 	h.sessions = stores.NewMemorySessionLog(stores.WithSessionPrincipals(types.PrincipalFrom))
+	seedCtx := types.WithPrincipal(context.Background(), types.Principal{Subject: "u1", Tenant: "t1"})
+	if _, err := h.sessions.Append(seedCtx, "t1", 0,
+		types.Message{ID: "seed", Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "seed"}}}); err != nil {
+		t.Fatalf("seed authorized thread: %v", err)
+	}
 	h.runs = stores.NewMemoryRuns(
 		stores.WithMemoryRunClock(time.Now),
 		stores.WithMemoryRunInfo(func(ctx context.Context) (types.RunInfo, bool) {
@@ -192,7 +225,7 @@ type wsLive struct {
 func dialWS(t *testing.T, base string) *wsLive {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	c, _, err := websocket.Dial(ctx, strings.Replace(base, "http", "ws", 1)+"/ws", nil)
+	c, _, err := websocket.Dial(ctx, strings.Replace(base, "http", "ws", 1)+"/ws?threadId=t1", nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("dial ws: %v", err)

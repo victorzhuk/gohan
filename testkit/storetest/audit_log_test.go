@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"iter"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -93,7 +94,17 @@ func (f *fakeAudit) Purge(_ context.Context, tenant string, olderThan time.Time)
 func fakeAuditHash(r AuditRecord) string {
 	h := sha256.New()
 	// Writing to a hash.Hash never fails; discard the count and error explicitly.
-	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s", r.SessionID, r.Tenant, r.Kind, r.ArgsChecksum, r.PrevHash)
+	_, _ = fmt.Fprintf(h, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n%d\n%s\n%d\n%d\n%s\n%s\n%s\n%s\n",
+		r.Kind, r.At.UTC().Format(time.RFC3339Nano), r.SessionID, r.RunID, r.RootRunID,
+		r.Flow, r.Subject, r.Tenant, r.Tool, int(r.Effect), r.ArgsChecksum, r.Decision,
+		r.Approver, strconv.FormatFloat(r.Confidence, 'b', -1, 64), r.Verdict, int(r.Outcome), r.ResultSHA,
+		r.ResultBytes, int(r.Stage), r.Model, r.ModelVersion, r.ManifestHash, r.PrevHash)
+	if r.ReleaseID != "" || r.Variant != "" {
+		_, _ = fmt.Fprintf(h, "\n%s\n%s", r.ReleaseID, r.Variant)
+	}
+	if r.PromptName != "" || r.PromptVersion != "" {
+		_, _ = fmt.Fprintf(h, "\n%s\n%s", r.PromptName, r.PromptVersion)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

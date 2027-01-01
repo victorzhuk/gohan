@@ -983,6 +983,8 @@ Method sets compare each port interface block in the capability specs with the e
 | `EventEraser` | `-` | - | `EraseRuns` | not declared |
 | `EventLog` | `streams` | `Append`, `Read`, `Expire` | `Append`, `Expire`, `Read` | match |
 | `EventLogStore` | `-` | - | `Append`, `Expire`, `Read` | not declared |
+| `EventRunsEraser` | `-` | - | `EraseRuns` | not declared |
+| `EventRunsExpirer` | `-` | - | `ExpireRuns` | not declared |
 | `ExportDestination` | `telemetry` | `Name`, `Capabilities`, `Export` | `Capabilities`, `Export`, `Name` | match |
 | `ExprLang` | `languages` | `Compile` | `Compile` | match |
 | `Factory` | `-` | - | `Probe`, `Recorder`, `Sandbox` | not declared |
@@ -1000,6 +1002,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `IdentityFieldExcluder` | `-` | - | `Match` | not declared |
 | `Journal` | `stores` | `Reserve`, `Complete`, `ByFingerprint`, `Unknown` | `ByFingerprint`, `Complete`, `Reserve`, `Unknown` | match |
 | `JournalStore` | `-` | - | `ByFingerprint`, `Complete`, `Reserve` | not declared |
+| `JournalUnknownStore` | `-` | - | `Unknown` | not declared |
 | `KeySource` | `redaction` | `Key` | `Key` | match |
 | `Lang` | `languages` | `Name`, `Capabilities` | `Capabilities`, `Name` | match |
 | `MemoryConsolidator` | `-` | - | `Run` | not declared |
@@ -1016,6 +1019,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `OutputEraser` | `-` | - | `EraseSubject` | not declared |
 | `OutputGuard` | `-` | - | `Guard`, `Name` | not declared |
 | `OutputStore` | `working-state` | `Put`, `Get` | `Get`, `Put` | match |
+| `OutputsStore` | `-` | - | `DeleteSessionDependents`, `EraseSubject`, `Get`, `Put` | not declared |
 | `PreemptedLister` | `stores` | `Preempted` | `Preempted` | match |
 | `Probe` | `-` | - | `Dial`, `Echo`, `Sleep` | not declared |
 | `Program` | `languages` | `Eval`, `Cost` | `Cost`, `Eval` | match |
@@ -1047,6 +1051,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `RunEvictionCompleter` | `stores` | `CompleteRunEviction` | `CompleteRunEviction` | match |
 | `RunEvictionPendingLister` | `stores` | `PendingEvictions` | `PendingEvictions` | match |
 | `RunEvictor` | `stores` | `EvictRuns` | `EvictRuns` | match |
+| `RunFinishReasonStore` | `-` | - | `FinishWithReason` | not declared |
 | `RunProgressRecorder` | `stores` | `RecordProgress` | `RecordProgress` | match |
 | `RunSpendRecorder` | `stores` | `RecordSpend` | `RecordSpend` | match |
 | `RunStore` | `-` | - | `AckNotice`, `ByOperation`, `Drain`, `Finish`, `Heartbeat`, `Notices`, `Reclaim`, `Resuming`, `Signal`, `Stale`, `Start`, `Suspend` | not declared |
@@ -1059,6 +1064,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `SecretResolver` | `-` | - | `Resolve` | not declared |
 | `SerializedRecordStore` | `-` | - | `SeedRecord`, `StoredRecord` | not declared |
 | `SessionBlobs` | `-` | - | `BlobProviderID`, `SetBlobProviderID` | not declared |
+| `SessionClock` | `-` | - | `Advance`, `Now` | not declared |
 | `SessionCompactionAppender` | `stores` | `AppendCompaction` | `AppendCompaction` | match |
 | `SessionControlReader` | `flow` | `Control` | `Control` | match |
 | `SessionControlWriter` | `flow` | `SetControl` | `SetControl` | match |
@@ -1070,6 +1076,7 @@ Method sets compare each port interface block in the capability specs with the e
 | `SessionIndex` | `stores` | `Sessions`, `UpdateSession` | `Sessions`, `UpdateSession` | match |
 | `SessionLeaseHolder` | `-` | - | `SessionLeaseActive` | not declared |
 | `SessionLeaseProbe` | `stores` | `SessionLease` | `SessionLease` | match |
+| `SessionLinker` | `-` | - | `Link` | not declared |
 | `SessionLog` | `stores` | `Load`, `Append`, `Purge`, `Delete` | `Append`, `Delete`, `Load`, `Purge` | match |
 | `SessionLogStore` | `-` | - | `Append`, `Delete`, `Load`, `Purge` | not declared |
 | `SessionMetaReader` | `-` | - | `Meta` | not declared |

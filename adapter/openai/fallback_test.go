@@ -36,6 +36,17 @@ func tenantCtx(t *testing.T, tenant string) context.Context {
 	return types.WithPrincipal(t.Context(), types.Principal{Subject: "u1", Tenant: tenant})
 }
 
+// drainErrCtx runs one Generate under ctx and returns the first error.
+func drainErrCtx(t *testing.T, ctx context.Context, p *openai.Provider) error {
+	t.Helper()
+	for _, err := range p.Generate(ctx, proofRequest("usage reported")) {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func TestResolveKeyFallback(t *testing.T) {
 	t.Run("tenant key preferred", func(t *testing.T) {
 		keys := &keySource{
@@ -79,6 +90,39 @@ func TestResolveKeyFallback(t *testing.T) {
 		auth := tp.requests[len(tp.requests)-1].Header.Get("Authorization")
 		if !strings.Contains(auth, "platform-token") {
 			t.Errorf("authorization header %q, want the platform credential", auth)
+		}
+	})
+
+	t.Run("tenant key fails closed without principal or tenant", func(t *testing.T) {
+		keys := &keySource{id: fixtureKeyID, token: "platform" + "-token"}
+		tp := &captureTransport{}
+		p, err := openai.New(openai.Config{
+			Profile: types.ModelProfile{
+				Name:    fixtureProfile,
+				Version: fixtureVersion,
+				Keys:    types.TenantKey,
+				Caps:    proofCaps(nil),
+			},
+			Keys:      keys,
+			Transport: tp,
+		})
+		if err != nil {
+			t.Fatalf("build provider: %v", err)
+		}
+		for _, ctx := range []context.Context{
+			context.Background(),
+			types.WithPrincipal(context.Background(), types.Principal{Subject: "u1"}),
+		} {
+			err := drainErrCtx(t, ctx, p)
+			if !errors.Is(err, types.ErrNoPrincipal) {
+				t.Fatalf("tenant mode error %v, want ErrNoPrincipal", err)
+			}
+		}
+		if len(keys.calls) != 0 {
+			t.Errorf("key source saw %+v, want no lookup without a tenant", keys.calls)
+		}
+		if len(tp.requests) != 0 {
+			t.Errorf("transport called %d times, want none", len(tp.requests))
 		}
 	})
 

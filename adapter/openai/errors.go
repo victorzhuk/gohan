@@ -41,13 +41,17 @@ type wireError struct {
 // the status and the error code decide the class, the retry headers decide
 // the delay. The response body is the only content read and never carries
 // the credential.
-func (p *Provider) mapResponseError(resp *http.Response) *types.ModelError {
-	return classifyResponseError(p.profile.Name, p.now, resp)
+func (p *Provider) mapResponseError(resp *http.Response, token string) *types.ModelError {
+	return classifyResponseError(p.profile.Name, token, p.now, resp)
 }
 
-// classifyResponseError is the classifier body the chat and embeddings
-// paths share.
-func classifyResponseError(provider string, now func() time.Time, resp *http.Response) *types.ModelError {
+// classifyResponseError is the classifier body the chat, embeddings and
+// transcription paths share. The resolved credential is redacted from every
+// provider-controlled field.
+func classifyResponseError(provider, token string, now func() time.Time, resp *http.Response) *types.ModelError {
+	if token == "" {
+		token = bearerToken(resp)
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var wire wireError
 	var code, message string
@@ -62,14 +66,14 @@ func classifyResponseError(provider string, now func() time.Time, resp *http.Res
 	if !ok {
 		retry = 0
 	}
-	return &types.ModelError{
+	return redactModelError(&types.ModelError{
 		Class:      classifyProviderError(resp.StatusCode, code),
 		Provider:   provider,
 		Status:     resp.StatusCode,
 		Code:       code,
 		RetryAfter: retry,
 		Err:        fmt.Errorf("provider error: %s", message),
-	}
+	}, token)
 }
 
 // classifyProviderError maps an OpenAI failure onto the adapter's error

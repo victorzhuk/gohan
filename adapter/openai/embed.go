@@ -24,6 +24,8 @@ const (
 	EmbedMaxTokensPerInput   = 8192
 )
 
+const maxEmbedResponseBytes = 8 << 20
+
 // EmbedConfig builds a ProviderEmbedder. The profile carries the capability
 // decisions; the endpoint and key source carry the deployment specifics.
 type EmbedConfig struct {
@@ -130,12 +132,18 @@ func (e *ProviderEmbedder) Embed(ctx context.Context, req types.EmbedRequest) (t
 	usage := types.EmbedUsage{KeyID: cred.ID}
 	var expected int
 	for _, batch := range splitEmbedInput(estimates) {
+		if cause := context.Cause(ctx); cause != nil {
+			return types.EmbedResponse{Usage: usage}, cause
+		}
 		served, data, promptTokens, err := e.post(ctx, cred, req.Texts[batch.offset:batch.offset+batch.count], req.Dimensions)
 		if err != nil {
 			if ctx.Err() != nil {
-				return types.EmbedResponse{}, context.Cause(ctx)
+				return types.EmbedResponse{Usage: usage}, context.Cause(ctx)
 			}
 			return types.EmbedResponse{Usage: usage}, err
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			return types.EmbedResponse{Usage: usage}, cause
 		}
 		if served == "" {
 			return types.EmbedResponse{Usage: usage}, e.refuse(types.ClassPermanent, "gohan.embed_model_missing",
@@ -144,8 +152,8 @@ func (e *ProviderEmbedder) Embed(ctx context.Context, req types.EmbedRequest) (t
 		if usage.ModelVersion == "" {
 			usage.ModelVersion = served
 		} else if served != usage.ModelVersion {
-			return types.EmbedResponse{Usage: usage}, e.refuse(types.ClassPermanent, "gohan.embed_model_changed",
-				fmt.Sprintf("embeddings response served model %q, request started with %q", served, usage.ModelVersion))
+			return types.EmbedResponse{Usage: usage}, redactModelError(e.refuse(types.ClassPermanent, "gohan.embed_model_changed",
+				fmt.Sprintf("embeddings response served model %q, request started with %q", served, usage.ModelVersion)), cred.Token)
 		}
 		if len(data) != batch.count {
 			return types.EmbedResponse{Usage: usage}, e.refuse(types.ClassPermanent, "gohan.embed_response_shape",
@@ -161,11 +169,14 @@ func (e *ProviderEmbedder) Embed(ctx context.Context, req types.EmbedRequest) (t
 				Class:    types.ClassVersionDrift,
 				Provider: e.profile.Name,
 				Err: fmt.Errorf("served model version %q drifts from pinned profile version %q",
-					served, e.profile.Version),
+					redactToken(cred.Token, served), e.profile.Version),
 			}
 		}
 		copy(vectors[batch.offset:], sub)
 		usage.InputTokens += batchTokens(batch, promptTokens, &usage)
+		if cause := context.Cause(ctx); cause != nil {
+			return types.EmbedResponse{Usage: usage}, cause
+		}
 	}
 	return types.EmbedResponse{Vectors: vectors, Usage: usage}, nil
 }
@@ -189,26 +200,36 @@ func (e *ProviderEmbedder) placeEmbeddings(served string, data []wireEmbedding, 
 	seen := make([]bool, count)
 	sub := make([]types.Embedding, count)
 	for _, item := range data {
-		if item.Index < 0 || item.Index >= count || seen[item.Index] {
+		if item.Index == nil {
 			return nil, e.refuse(types.ClassPermanent, "gohan.embed_response_shape",
-				fmt.Sprintf("embeddings response index %d is outside 0..%d or repeated", item.Index, count-1))
+				"embeddings response entry carries no index")
 		}
-		seen[item.Index] = true
+		index := *item.Index
+		if index < 0 || index >= count || seen[index] {
+			return nil, e.refuse(types.ClassPermanent, "gohan.embed_response_shape",
+				fmt.Sprintf("embeddings response index %d is outside 0..%d or repeated", index, count-1))
+		}
+		seen[index] = true
+		width := len(item.Embedding)
+		if width == 0 {
+			return nil, e.refuse(types.ClassPermanent, "gohan.embed_vector_length",
+				fmt.Sprintf("embeddings vector %d carries no dimensions", index))
+		}
 		if dimensions == 0 && *expected == 0 {
-			*expected = len(item.Embedding)
+			*expected = width
 		}
 		want := *expected
 		if dimensions != 0 {
 			want = dimensions
 		}
-		if len(item.Embedding) != want {
+		if width != want {
 			return nil, e.refuse(types.ClassPermanent, "gohan.embed_vector_length",
-				fmt.Sprintf("embeddings vector %d carries %d dimensions, want %d", item.Index, len(item.Embedding), want))
+				fmt.Sprintf("embeddings vector %d carries %d dimensions, want %d", index, width, want))
 		}
-		sub[item.Index] = types.Embedding{
+		sub[index] = types.Embedding{
 			Vector:       item.Embedding,
 			ModelVersion: served,
-			Dimensions:   len(item.Embedding),
+			Dimensions:   width,
 		}
 	}
 	for i, ok := range seen {
@@ -336,30 +357,43 @@ func (e *ProviderEmbedder) post(ctx context.Context, cred types.ProviderCredenti
 	hreq.Header.Set("Authorization", "Bearer "+cred.Token)
 	resp, err := e.transport.Do(hreq)
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return "", nil, 0, cause
+		}
 		return "", nil, 0, &types.ModelError{
 			Class:    types.ClassTransient,
 			Provider: e.profile.Name,
-			Err:      fmt.Errorf("send request: %w", err),
+			Err:      errors.New("send request: " + redactToken(cred.Token, err.Error())),
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode/100 != 2 {
-		return "", nil, 0, classifyResponseError(e.profile.Name, e.now, resp)
+	if cause := context.Cause(ctx); cause != nil {
+		return "", nil, 0, cause
 	}
-	payload, err := io.ReadAll(resp.Body)
+	if resp.StatusCode/100 != 2 {
+		return "", nil, 0, classifyResponseError(e.profile.Name, cred.Token, e.now, resp)
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbedResponseBytes+1))
+	if cause := context.Cause(ctx); cause != nil {
+		return "", nil, 0, cause
+	}
 	if err != nil {
 		return "", nil, 0, &types.ModelError{
 			Class:    types.ClassTransient,
 			Provider: e.profile.Name,
-			Err:      fmt.Errorf("read response: %w", err),
+			Err:      errors.New("read response: " + redactToken(cred.Token, err.Error())),
 		}
+	}
+	if len(payload) > maxEmbedResponseBytes {
+		return "", nil, 0, e.refuse(types.ClassPermanent, "gohan.embed_response_cap",
+			fmt.Sprintf("embeddings response exceeds %d bytes", maxEmbedResponseBytes))
 	}
 	var wire wireEmbedResponse
 	if err := json.Unmarshal(payload, &wire); err != nil {
 		return "", nil, 0, &types.ModelError{
 			Class:    types.ClassPermanent,
 			Provider: e.profile.Name,
-			Err:      fmt.Errorf("decode response: %w", err),
+			Err:      errors.New("decode response: " + redactToken(cred.Token, err.Error())),
 		}
 	}
 	return wire.Model, wire.Data, wire.Usage.PromptTokens, nil
@@ -372,7 +406,7 @@ type wireEmbedRequest struct {
 }
 
 type wireEmbedding struct {
-	Index     int       `json:"index"`
+	Index     *int      `json:"index"`
 	Embedding []float32 `json:"embedding"`
 }
 

@@ -59,41 +59,41 @@ The design target is evolution without rewrites: a service starts as a small, cl
 <!-- scenario-counts:begin -->
 | Capability | Title | Scenarios |
 |---|---|---|
-| `agui` | Client transport: AG-UI | 18 |
+| `agui` | Client transport: AG-UI | 21 |
 | `assembly` | Context assembly | 4 |
 | `build` | Strategies and Build | 9 |
-| `cache` | Cache contract | 9 |
+| `cache` | Cache contract | 10 |
 | `chains` | Chains, prompts and Explain | 36 |
 | `context` | Context management | 49 |
-| `decider` | Decider | 6 |
+| `decider` | Decider | 9 |
 | `engines` | External engines, dedup and run states | 18 |
-| `flags` | Feature flags | 8 |
+| `flags` | Feature flags | 10 |
 | `flow` | Flow and Conversation | 69 |
 | `guards` | Guards and provenance | 11 |
 | `identity` | Identity, approval and run trees | 34 |
-| `interop` | Interop: MCP client and server | 23 |
-| `languages` | Embedded languages and definitions | 10 |
-| `lifecycle` | Retirement, schema evolution and cost | 7 |
+| `interop` | Interop: MCP client and server | 24 |
+| `languages` | Embedded languages and definitions | 11 |
+| `lifecycle` | Retirement, schema evolution and cost | 11 |
 | `limits` | Run limits and uncertainty | 34 |
 | `messages` | Messages and blocks | 18 |
-| `model` | Model and profiles | 114 |
+| `model` | Model and profiles | 116 |
 | `performance` | Harness performance budgets | 9 |
 | `permission` | Permission gate and approvals | 31 |
 | `recovery` | Crash recovery | 31 |
 | `redaction` | Redaction, erasure and residency | 24 |
-| `release` | Release safety: shadow runs, release identity, evals | 47 |
+| `release` | Release safety: shadow runs, release identity, evals | 48 |
 | `routing` | Routing | 9 |
-| `runtime` | Runtimes and stepper | 89 |
-| `sandbox` | Sandboxed execution | 64 |
+| `runtime` | Runtimes and stepper | 91 |
+| `sandbox` | Sandboxed execution | 68 |
 | `skills` | Skills | 18 |
-| `stores` | Store ports | 139 |
+| `stores` | Store ports | 152 |
 | `streams` | Events, cancellation and streams | 33 |
-| `structured-output` | Structured output | 23 |
-| `subflows` | Sub-flows | 34 |
+| `structured-output` | Structured output | 24 |
+| `subflows` | Sub-flows | 38 |
 | `suspension` | Suspension and resume | 11 |
 | `taint` | Information-flow control (taint) | 21 |
-| `telemetry` | Telemetry and prompt sources | 35 |
-| `tools` | Tools | 66 |
+| `telemetry` | Telemetry and prompt sources | 38 |
+| `tools` | Tools | 67 |
 | `working-state` | Durable working state | 15 |
 <!-- scenario-counts:end -->
 
@@ -102,12 +102,18 @@ Counts group every entry in `openspec/scenarios.json` by its `capability` field.
 New capability specs require an approved proposal. Record candidates in the [backlog](backlog.md). The temporary ADR-0098 freeze ended at M4 ([ADR-0244](adr/0244-embedding-port.md)).
 
 <!-- scenario-exceptions:begin -->
-Total: 1176 scenarios in `openspec/scenarios.json`.
+Total: 1222 scenarios in `openspec/scenarios.json`.
 
 Every registered ID has a scenario block in its owning capability spec.
 <!-- scenario-exceptions:end -->
 
 <!-- scenario-deferred:begin -->
+- `sandbox.admin-counter-bounded` deferred to `post-v1`
+- `sandbox.admin-env-isolated` deferred to `post-v1`
+- `sandbox.docker-killed-pod-swept-by-next-pod` deferred to `post-v1`
+- `sandbox.docker-live-handle-excluded-from-sweep` deferred to `post-v1`
+- `stores.bloat-bound` deferred to `post-v1`
+- `stores.bloat-bound-strict` deferred to `post-v1`
 - `tools.activation-persists-across-resume` deferred to `post-v1`
 - `tools.governed-while-deferred` deferred to `post-v1`
 <!-- scenario-deferred:end -->

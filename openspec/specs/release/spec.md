@@ -283,6 +283,15 @@ ID: `release.historical-baseline-bounded`
 - **WHEN** the verified historical pair needs the approved correction
 - **THEN** the report identifies the correction and every unrelated dependency stays unchanged
 
+### Requirement: Judge error usage is charged before retry
+
+Usage reported on a terminal error chunk MUST be charged to the judge job and online ledger before a retry is issued.
+
+#### Scenario: judge error usage charged
+ID: `release.judge-error-usage-charged`
+- **WHEN** a judge attempt reports token usage on a terminal error chunk and a retry runs
+- **THEN** the reported usage and its ledger cost are charged exactly once and the retry result is accounted separately
+
 ### Requirement: Judge usage uses ledger pricing
 
 Judge cost SHALL follow the run ledger's usage pricing rule. Judge retries SHALL retain their immediate retry timing.

@@ -42,8 +42,25 @@ type taskPending struct {
 var taskPendings sync.Map
 
 type taskPollRecord struct {
-	tool *importedTool
-	args json.RawMessage
+	tool   *importedTool
+	args   json.RawMessage
+	taskID string
+}
+
+func callTasksGet(ctx context.Context, cs *mcp.ClientSession, taskID string) (*tasksGetResult, error) {
+	return mcp.CallCustomMethod[*tasksGetParams, *tasksGetResult](ctx, cs, MethodTasksGet, &tasksGetParams{TaskID: taskID})
+}
+
+func (t *importedTool) forgetTask(token types.ResumeToken) {
+	taskPendings.Delete(token)
+	if t.set != nil {
+		if v, ok := setWakes.Load(t.set); ok {
+			l := v.(*wakeLedger)
+			l.mu.Lock()
+			delete(l.wakes, token)
+			l.mu.Unlock()
+		}
+	}
 }
 
 // suspendTask checkpoints the pending task and suspends with AwaitingTool.
@@ -56,7 +73,7 @@ func (t *importedTool) suspendTask(ctx context.Context, args json.RawMessage, h 
 	if err != nil {
 		return nil, fmt.Errorf("mcp: checkpoint: %w", err)
 	}
-	taskPendings.Store(token, taskPollRecord{tool: t, args: args})
+	taskPendings.Store(token, taskPollRecord{tool: t, args: args, taskID: h.TaskID})
 	return &types.SuspendError{Token: token, Reason: types.AwaitingTool, Payload: h, WakeAt: h.WakeAt}, nil
 }
 
@@ -104,7 +121,11 @@ func (s *Set) wakes() *wakeLedger {
 	if v, ok := setWakes.Load(s); ok {
 		return v.(*wakeLedger)
 	}
-	l := &wakeLedger{wakes: map[types.ResumeToken]time.Time{}, poll: defaultTaskPoll}
+	l := &wakeLedger{
+		wakes:   map[types.ResumeToken]time.Time{},
+		poll:    defaultTaskPoll,
+		results: map[types.ResumeToken]json.RawMessage{},
+	}
 	v, _ := setWakes.LoadOrStore(s, l)
 	return v.(*wakeLedger)
 }
@@ -121,8 +142,8 @@ func (s *Set) Schedule(ctx context.Context, t types.ResumeToken, at time.Time) e
 	return nil
 }
 
-// PollResult reissues the original tools/call for the task suspension once
-// per poll interval and records the result bytes under the child token.
+// PollResult polls tasks/get for the suspended task once and records the
+// result bytes under the child token when the task settled.
 func (s *Set) PollResult(ctx context.Context, child types.ResumeToken) (json.RawMessage, error) {
 	l := s.wakes()
 	v, ok := taskPendings.Load(child)
@@ -130,23 +151,34 @@ func (s *Set) PollResult(ctx context.Context, child types.ResumeToken) (json.Raw
 		return nil, fmt.Errorf("%w: task child %s", ErrReplayStateLost, child)
 	}
 	rec := v.(taskPollRecord)
-	res, err := rec.tool.session.CallTool(ctx, &mcp.CallToolParams{Name: rec.tool.serverName, Arguments: rec.args})
+	got, err := callTasksGet(ctx, rec.tool.session, rec.taskID)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: task poll %s: %w", rec.tool.serverName, err)
 	}
-	if res.NeedsInput() {
-		susp, serr := rec.tool.suspendInput(ctx, rec.args, res)
-		if serr != nil {
-			return nil, serr
-		}
-		return nil, susp
+	switch got.Status {
+	case "working":
+		return nil, nil
+	case "failed":
+		taskPendings.Delete(child)
+		l.mu.Lock()
+		delete(l.wakes, child)
+		l.mu.Unlock()
+		return nil, fmt.Errorf("mcp: task poll %s failed", rec.tool.serverName)
+	case "cancelled":
+		taskPendings.Delete(child)
+		l.mu.Lock()
+		delete(l.wakes, child)
+		l.mu.Unlock()
+		return nil, fmt.Errorf("mcp: task poll %s cancelled", rec.tool.serverName)
 	}
-	if res.IsError {
-		return nil, fmt.Errorf("mcp: task poll %s failed: %s", rec.tool.serverName, joinText(res))
+	raw := got.Result
+	if len(raw) == 0 {
+		raw = json.RawMessage(`null`)
 	}
-	text := joinText(res)
+	taskPendings.Delete(child)
 	l.mu.Lock()
-	l.results[child] = json.RawMessage(text)
+	l.results[child] = raw
+	delete(l.wakes, child)
 	l.mu.Unlock()
-	return json.RawMessage(text), nil
+	return raw, nil
 }

@@ -49,6 +49,15 @@ ID: `structured-output.validate-and-repair`
 - WHEN the model returns invalid JSON for `Out` under `ValidateRepair(max=2)`
 - THEN one repair turn with the validation error is sent; after `max` failures `ErrStructuredOutput` is returned
 
+### Requirement: Integer bounds compare exactly
+
+`Validate` and `Partial` MUST compare integer fields and declared bounds exactly without float64 rounding.
+
+#### Scenario: integer bounds exact
+ID: `structured-output.int-bounds-exact`
+- **WHEN** an `int64` field declares min and max at `±9007199254740992`
+- **THEN** values at the bounds pass and one unit beyond either bound returns `ErrStructuredOutput`
+
 ### Requirement: Structured output hardening
 
 `Extract` MUST validate decoded output against the effective schema — a pinned `WithSchema` override when set, otherwise the tag-derived schema — on both the constrained and the fallback path before any value reaches business code. Schema-valid refusals MUST be classified `ContentPolicy` by whole-string match against the frozen phrase set, `FinishRefusal` MUST refuse the extraction, and `ReasonFirst` is removed, so every constrained attempt carries `ResponseSchema`.

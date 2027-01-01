@@ -141,17 +141,27 @@ func (s *MemoryJournal) Reserve(ctx context.Context, k types.CallKey, tool strin
 	return out, true, nil
 }
 
+// settled reports whether an entry already records an authoritative
+// outcome: a Completed entry whose result is not Unknown. A live
+// reservation and a Completed entry that still carries an Unknown outcome
+// can still record their result.
+func settled(e Entry) bool {
+	return e.State == Completed && e.Result.Outcome != types.Unknown
+}
+
 // Complete records the result and moves the entry to Completed. The result
 // is copied: nothing the caller passed stays aliased. Completing an expired
 // or never-reserved entry returns ErrJournalCompleteMissed: silently
 // dropping the result would let a run report clean without a replayable
-// outcome.
+// outcome. A settled entry records its outcome once and refuses a second
+// completion; an entry that still carries an Unknown outcome is provisional,
+// so verification may settle it with the authoritative result.
 func (s *MemoryJournal) Complete(ctx context.Context, k types.CallKey, res types.ToolResult) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	rec, ok := s.byKey[k]
-	if !ok || !s.now().Before(rec.expireAt) {
+	if !ok || !s.now().Before(rec.expireAt) || settled(rec.entry) {
 		return ErrJournalCompleteMissed
 	}
 	rec.entry.State = Completed
@@ -190,7 +200,7 @@ func (s *MemoryJournal) CompleteModel(ctx context.Context, k types.CallKey, res 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.byKey[k]
-	if !ok || !s.now().Before(rec.expireAt) {
+	if !ok || !s.now().Before(rec.expireAt) || settled(rec.entry) {
 		return ErrJournalCompleteMissed
 	}
 	rec.entry.State = Completed

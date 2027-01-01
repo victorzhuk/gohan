@@ -200,7 +200,7 @@ func (s *liveStream) waitID(id string) {
 	s.t.Helper()
 	s.await("frame id "+id, func(frames []sseFrame) bool {
 		for _, fr := range frames {
-			if fr.id == id {
+			if fr.id == id || strings.HasPrefix(fr.id, id+":") {
 				return true
 			}
 		}
@@ -431,7 +431,8 @@ func TestScenariosLive(t *testing.T) {
 			if fr.id == "" {
 				continue
 			}
-			v, err := strconv.ParseInt(fr.id, 10, 64)
+			seqPart, _, _ := strings.Cut(fr.id, ":")
+			v, err := strconv.ParseInt(seqPart, 10, 64)
 			if err != nil {
 				t.Fatalf("reconnect frame id %q: %v", fr.id, err)
 			}

@@ -431,4 +431,28 @@ func TestMetricLabelAllowlistParity(t *testing.T) {
 			t.Fatal("Build accepted forbidden session_id label")
 		}
 	})
+
+	t.Run("telemetry.cache-hit-version-label", func(t *testing.T) {
+		sink := &recordingSink{}
+		metrics, err := Build(sink, []Metric{
+			{Name: MetricCacheHit, Labels: []string{"version"}},
+		})
+		if err != nil {
+			t.Fatalf("Build refused version on cache-hit metric: %v", err)
+		}
+		metrics.Count(t.Context(), MetricCacheHit, 1, types.Attr{Key: "version", Value: "profile-v7"})
+		if len(sink.counts) != 1 {
+			t.Fatalf("cache-hit emissions = %d, want 1", len(sink.counts))
+		}
+		if got := attrValue(t, sink.counts[0].attrs, "version"); got != "profile-v7" {
+			t.Fatalf("version label = %q, want profile-v7", got)
+		}
+		if _, err := Build(&recordingSink{}, []Metric{
+			{Name: MetricLoopDetected, Labels: []string{"version"}},
+		}); err == nil {
+			t.Fatal("Build admitted version on a non-cache-hit metric")
+		} else if !strings.Contains(err.Error(), MetricLoopDetected) || !strings.Contains(err.Error(), "version") {
+			t.Fatalf("rejection error %q does not name metric and version label", err)
+		}
+	})
 }

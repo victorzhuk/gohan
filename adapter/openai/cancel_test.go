@@ -290,3 +290,56 @@ func TestCallerCancel(t *testing.T) {
 		}
 	})
 }
+
+type echoingTransport struct{ token string }
+
+func (t echoingTransport) Do(*http.Request) (*http.Response, error) {
+	return nil, errors.New("dial failed with " + t.token)
+}
+
+type cancelAfterResponseTransport struct{ cancel context.CancelFunc }
+
+func (t *cancelAfterResponseTransport) Do(r *http.Request) (*http.Response, error) {
+	t.cancel()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+		Request:    r,
+	}, nil
+}
+
+func TestChatTransportWitnesses(t *testing.T) {
+	t.Run("redacts-transport-error-credential", func(t *testing.T) {
+		p := wireProvider(t, echoingTransport{token: fixtureToken}, nil)
+		err := drainErr(p, proofRequest("usage estimated"))
+		if err == nil {
+			t.Fatal("transport failure was swallowed")
+		}
+		if strings.Contains(err.Error(), fixtureToken) {
+			t.Fatalf("error %v carries the credential", err)
+		}
+		if me, ok := errors.AsType[*types.ModelError](err); !ok || me.Class != types.ClassTransient {
+			t.Fatalf("error %v, want a transient model error", err)
+		}
+	})
+
+	t.Run("rechecks-cancellation-after-response", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		p := wireProvider(t, &cancelAfterResponseTransport{cancel: cancel}, nil)
+		var got error
+		for _, err := range p.Generate(ctx, proofRequest("usage estimated")) {
+			if err != nil {
+				got = err
+				break
+			}
+		}
+		if !errors.Is(got, context.Canceled) {
+			t.Fatalf("error %v, want context.Canceled", got)
+		}
+		if _, ok := errors.AsType[*types.ModelError](got); ok {
+			t.Fatalf("error %T is a provider failure, want the bare cancellation", got)
+		}
+	})
+}

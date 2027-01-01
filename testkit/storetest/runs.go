@@ -7,10 +7,12 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
 )
 
@@ -88,6 +90,31 @@ type RunStore interface {
 
 // RunFactory returns a fresh, empty store with its own clock.
 type RunFactory func(t *testing.T) (RunStore, RunClock)
+
+// RunFinishReasonStore is the optional terminal-reason surface.
+type RunFinishReasonStore interface {
+	RunStore
+	FinishWithReason(ctx context.Context, l Lease, state RunState, uncertain []types.CallKey, resultRef string, reason types.StopReason) error
+}
+
+func steerSignal(i int) Signal {
+	return Signal{
+		Kind: SignalSteer,
+		Message: types.Message{
+			Role:   types.RoleUser,
+			Blocks: []types.Block{types.Text{Text: fmt.Sprintf("sig-%d", i)}},
+		},
+	}
+}
+
+func signalText(sig Signal) string {
+	for _, b := range sig.Message.Blocks {
+		if text, ok := b.(types.Text); ok {
+			return text.Text
+		}
+	}
+	return ""
+}
 
 // Runs runs the Runs conformance suite against the implementation
 // produced by newRuns. It covers stores.lease-exclusivity,
@@ -427,11 +454,11 @@ func Runs(t *testing.T, newRuns RunFactory) {
 			t.Fatalf("Start: %v", err)
 		}
 		for i := range maxPendingSignals {
-			if err := s.Signal(ctx, "run-i1", Signal{Kind: SignalSteer}); err != nil {
+			if err := s.Signal(ctx, "run-i1", steerSignal(i)); err != nil {
 				t.Fatalf("Signal %d: %v", i+1, err)
 			}
 		}
-		if err := s.Signal(ctx, "run-i1", Signal{Kind: SignalSteer}); !errors.Is(err, types.ErrMailboxFull) {
+		if err := s.Signal(ctx, "run-i1", steerSignal(maxPendingSignals)); !errors.Is(err, types.ErrMailboxFull) {
 			t.Fatalf("eleventh Signal: %v, want ErrMailboxFull", err)
 		}
 		got, err := s.Drain(ctx, l)
@@ -444,6 +471,9 @@ func Runs(t *testing.T, newRuns RunFactory) {
 		for i, sig := range got {
 			if sig.Kind != SignalSteer {
 				t.Fatalf("signal %d kind %v, want steer", i, sig.Kind)
+			}
+			if want := fmt.Sprintf("sig-%d", i); signalText(sig) != want {
+				t.Fatalf("signal %d text = %q, want %q in arrival order", i, signalText(sig), want)
 			}
 		}
 	})
@@ -578,6 +608,297 @@ func Runs(t *testing.T, newRuns RunFactory) {
 		}
 		if _, err := s.Drain(ctx, Lease{RunID: "run-missing"}); err == nil {
 			t.Fatal("Drain unknown lease succeeded")
+		}
+	})
+
+	t.Run("run_id_exists_refused", func(t *testing.T) {
+		ctx := context.Background()
+		s, _ := newRuns(t)
+		l, err := s.Start(ctx, RunRow{SessionID: "sess-id-a", RunID: "run-id-a", OperationID: "op-id-a"}, time.Minute)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := s.Finish(ctx, l, RunFinished, nil, ""); err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+		if _, err := s.Start(ctx, RunRow{SessionID: "sess-id-b", RunID: "run-id-a", OperationID: "op-id-b"}, time.Minute); !errors.Is(err, stores.ErrRunIDExists) {
+			t.Fatalf("cross-session run id reuse = %v, want ErrRunIDExists", err)
+		}
+		got, err := s.ByOperation(ctx, "", "op-id-a")
+		if err != nil {
+			t.Fatalf("ByOperation after refusal: %v", err)
+		}
+		if got.RunID != "run-id-a" || got.SessionID != "sess-id-a" {
+			t.Fatalf("original alias = run %q session %q, want run-id-a/sess-id-a", got.RunID, got.SessionID)
+		}
+		if _, err := s.Start(ctx, RunRow{SessionID: "sess-id-a", RunID: "run-id-a", OperationID: "op-id-c"}, time.Minute); err != nil {
+			t.Fatalf("same-session restart: %v", err)
+		}
+	})
+
+	t.Run("drain-order", func(t *testing.T) {
+		ctx := context.Background()
+		s, _ := newRuns(t)
+		l, err := s.Start(ctx, RunRow{SessionID: "sess-drain", RunID: "run-drain"}, time.Minute)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := s.Signal(ctx, "run-drain", Signal{Kind: SignalCancel}); err != nil {
+			t.Fatalf("Signal cancel: %v", err)
+		}
+		for i := range 3 {
+			if err := s.Signal(ctx, "run-drain", steerSignal(i)); err != nil {
+				t.Fatalf("Signal steer %d: %v", i, err)
+			}
+		}
+		if err := s.Signal(ctx, "run-drain", Signal{Kind: SignalCancel}); err != nil {
+			t.Fatalf("second Signal cancel: %v", err)
+		}
+		got, err := s.Drain(ctx, l)
+		if err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+		if len(got) != 5 {
+			t.Fatalf("Drain returned %d signals, want 5", len(got))
+		}
+		if got[0].Kind != SignalCancel || got[4].Kind != SignalCancel {
+			t.Fatalf("Drain order = %v, want cancel first and last", got)
+		}
+		for i, sig := range got[1:4] {
+			if sig.Kind != SignalSteer {
+				t.Fatalf("signal %d kind %v, want steer", i+1, sig.Kind)
+			}
+			if want := fmt.Sprintf("sig-%d", i); signalText(sig) != want {
+				t.Fatalf("drain position %d text = %q, want %q", i+1, signalText(sig), want)
+			}
+		}
+		got, err = s.Drain(ctx, l)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("second Drain returned %v, %v, want empty", got, err)
+		}
+	})
+
+	t.Run("concurrent-signal-mailbox-full-finish", func(t *testing.T) {
+		ctx := context.Background()
+		s, _ := newRuns(t)
+		l, err := s.Start(ctx, RunRow{SessionID: "sess-cm", RunID: "run-cm"}, time.Minute)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		for i := range maxPendingSignals {
+			if err := s.Signal(ctx, "run-cm", steerSignal(i)); err != nil {
+				t.Fatalf("Signal %d: %v", i, err)
+			}
+		}
+		var wg sync.WaitGroup
+		sigErrs := make(chan error, maxPendingSignals)
+		start := make(chan struct{})
+		for i := range maxPendingSignals {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				sigErrs <- s.Signal(ctx, "run-cm", steerSignal(100+i))
+			}(i)
+		}
+		finishErr := make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			finishErr <- s.Finish(ctx, l, RunFinished, nil, "")
+		}()
+		close(start)
+		wg.Wait()
+		close(sigErrs)
+		for err := range sigErrs {
+			if !errors.Is(err, types.ErrMailboxFull) {
+				t.Fatalf("concurrent Signal on full mailbox = %v, want ErrMailboxFull", err)
+			}
+		}
+		if err := <-finishErr; !errors.Is(err, types.ErrSignalsPending) {
+			t.Fatalf("Finish with pending signals = %v, want ErrSignalsPending", err)
+		}
+		got, err := s.Drain(ctx, l)
+		if err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+		if len(got) != maxPendingSignals {
+			t.Fatalf("Drain returned %d signals, want %d", len(got), maxPendingSignals)
+		}
+		for i, sig := range got {
+			if want := fmt.Sprintf("sig-%d", i); signalText(sig) != want {
+				t.Fatalf("signal %d text = %q, want %q", i, signalText(sig), want)
+			}
+		}
+		if err := s.Finish(ctx, l, RunFinished, nil, ""); err != nil {
+			t.Fatalf("Finish after drain: %v", err)
+		}
+	})
+
+	t.Run("concurrent-signal-and-finish", func(t *testing.T) {
+		ctx := context.Background()
+		const workers = 8
+		for iter := range 25 {
+			s, _ := newRuns(t)
+			runID := fmt.Sprintf("run-race-%d", iter)
+			sessID := fmt.Sprintf("sess-race-%d", iter)
+			l, err := s.Start(ctx, RunRow{SessionID: sessID, RunID: runID}, time.Minute)
+			if err != nil {
+				t.Fatalf("iteration %d Start: %v", iter, err)
+			}
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			sigErrs := make(chan error, workers)
+			accepted := make(chan string, workers)
+			for i := range workers {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-start
+					sig := steerSignal(i)
+					err := s.Signal(ctx, runID, sig)
+					sigErrs <- err
+					if err == nil {
+						accepted <- signalText(sig)
+					}
+				}(i)
+			}
+			finishErr := make(chan error, 1)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				finishErr <- s.Finish(ctx, l, RunFinished, nil, "")
+			}()
+			close(start)
+			wg.Wait()
+			close(sigErrs)
+			close(accepted)
+
+			acceptedTexts := map[string]bool{}
+			acceptedCount := 0
+			for err := range sigErrs {
+				if err == nil {
+					acceptedCount++
+					continue
+				}
+				if !errors.Is(err, types.ErrRunNotActive) && !errors.Is(err, types.ErrMailboxFull) {
+					t.Fatalf("iteration %d Signal: unexpected error %v", iter, err)
+				}
+			}
+			for text := range accepted {
+				acceptedTexts[text] = true
+			}
+			switch err := <-finishErr; {
+			case err == nil:
+				if acceptedCount != 0 {
+					t.Fatalf("iteration %d Finish succeeded with %d accepted signals", iter, acceptedCount)
+				}
+			case errors.Is(err, types.ErrSignalsPending):
+				if acceptedCount == 0 {
+					t.Fatalf("iteration %d Finish refused with no accepted signals", iter)
+				}
+				got, err := s.Drain(ctx, l)
+				if err != nil {
+					t.Fatalf("iteration %d Drain: %v", iter, err)
+				}
+				if len(got) != acceptedCount {
+					t.Fatalf("iteration %d Drain returned %d signals, want %d", iter, len(got), acceptedCount)
+				}
+				drained := map[string]bool{}
+				for _, sig := range got {
+					if sig.Kind != SignalSteer {
+						t.Fatalf("iteration %d drained kind %v, want steer", iter, sig.Kind)
+					}
+					drained[signalText(sig)] = true
+				}
+				for text := range acceptedTexts {
+					if !drained[text] {
+						t.Fatalf("iteration %d drained signals missing accepted %q", iter, text)
+					}
+				}
+				if err := s.Finish(ctx, l, RunFinished, nil, ""); err != nil {
+					t.Fatalf("iteration %d Finish after drain: %v", iter, err)
+				}
+			default:
+				t.Fatalf("iteration %d Finish: unexpected error %v", iter, err)
+			}
+		}
+	})
+
+	t.Run("stores.finish-notice-recorded-reason", func(t *testing.T) {
+		ctx := context.Background()
+		for _, tc := range []types.StopReason{types.StopLimit, types.StopHandedOff, types.StopCompleted} {
+			s, _ := newRuns(t)
+			rs, ok := s.(RunFinishReasonStore)
+			if !ok {
+				t.Skip("store does not implement FinishWithReason")
+			}
+			l, err := rs.Start(ctx, RunRow{SessionID: "sess-fr", RunID: "run-fr", OperationID: "op-fr"}, time.Minute)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if err := rs.FinishWithReason(ctx, l, RunFinished, nil, "res", tc); err != nil {
+				t.Fatalf("FinishWithReason(%s): %v", tc, err)
+			}
+			notices, err := rs.Notices(ctx, 10)
+			if err != nil {
+				t.Fatalf("Notices: %v", err)
+			}
+			if len(notices) != 1 || notices[0].Kind != types.NoticeFinished || notices[0].Reason != string(tc) {
+				t.Fatalf("notice for %s = %+v, want finished/%s", tc, notices, tc)
+			}
+			got, err := rs.ByOperation(ctx, "", "op-fr")
+			if err != nil {
+				t.Fatalf("ByOperation: %v", err)
+			}
+			if got.State != RunFinished {
+				t.Fatalf("state after FinishWithReason = %v, want finished", got.State)
+			}
+		}
+	})
+
+	t.Run("stores.finish-notice-cancelled", func(t *testing.T) {
+		ctx := context.Background()
+		s, _ := newRuns(t)
+		rs, ok := s.(RunFinishReasonStore)
+		if !ok {
+			t.Skip("store does not implement FinishWithReason")
+		}
+		l, err := rs.Start(ctx, RunRow{SessionID: "sess-fc", RunID: "run-fc"}, time.Minute)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := rs.FinishWithReason(ctx, l, RunFinished, nil, "", types.StopCancelled); err != nil {
+			t.Fatalf("FinishWithReason(cancelled): %v", err)
+		}
+		notices, err := rs.Notices(ctx, 10)
+		if err != nil {
+			t.Fatalf("Notices: %v", err)
+		}
+		if len(notices) != 1 || notices[0].Kind != types.NoticeCancelled || notices[0].Reason != string(types.StopCancelled) {
+			t.Fatalf("cancelled notice = %+v, want NoticeCancelled/cancelled", notices)
+		}
+
+		s2, _ := newRuns(t)
+		rs2, ok := s2.(RunFinishReasonStore)
+		if !ok {
+			t.Skip("store does not implement FinishWithReason")
+		}
+		l2, err := rs2.Start(ctx, RunRow{SessionID: "sess-fd", RunID: "run-fd"}, time.Minute)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := rs2.Finish(ctx, l2, RunFinished, nil, ""); err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+		notices, err = rs2.Notices(ctx, 10)
+		if err != nil {
+			t.Fatalf("Notices: %v", err)
+		}
+		if len(notices) != 1 || notices[0].Kind != types.NoticeFinished || notices[0].Reason != string(types.StopCompleted) {
+			t.Fatalf("default finish notice = %+v, want NoticeFinished/completed", notices)
 		}
 	})
 }

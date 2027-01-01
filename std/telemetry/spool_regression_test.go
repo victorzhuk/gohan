@@ -391,8 +391,12 @@ func TestWalBacklogRetainSurvives(t *testing.T) {
 	if err := s.RemoveDestination(ctx, "c2", telemetry.BacklogRetain); err != nil {
 		t.Fatalf("RemoveDestination retain: %v", err)
 	}
-	if _, err := s.Shutdown(ctx); err != nil {
+	work, err := s.Shutdown(ctx)
+	if err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+	if work.Records != 2 || work.ByDestination["c2"] != 2 {
+		t.Fatalf("shutdown work = %+v, want 2 retained c2 records", work)
 	}
 
 	c1b := newAcceptDest("c1")
@@ -745,4 +749,37 @@ func TestWalPermissionHardening(t *testing.T) {
 	if _, err := s.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
+}
+
+func TestSpoolRetainedDrainCount(t *testing.T) {
+	t.Run("telemetry.spool-retained-drain-count", func(t *testing.T) {
+		ctx := boundedCtx(t)
+		dir := t.TempDir()
+		c2 := newAcceptDest("c2")
+		c2.script(nil, errors.New("transient"))
+		s := walOpenDests(t, dir, nil, walConfig(1<<20, 1<<20), c2)
+		if err := s.Append(ctx, "c2", []types.ExportRecord{spanRecord("m1"), spanRecord("m2")}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+		if _, err := s.Flush(ctx); err != nil {
+			t.Fatalf("Flush: %v", err)
+		}
+		if err := s.RemoveDestination(ctx, "c2", telemetry.BacklogRetain); err != nil {
+			t.Fatalf("RemoveDestination retain: %v", err)
+		}
+		f, err := s.Flush(ctx)
+		if err != nil {
+			t.Fatalf("Flush after retain: %v", err)
+		}
+		if f.Undelivered.Records != 2 || f.Undelivered.ByDestination["c2"] != 2 {
+			t.Fatalf("flush undelivered = %+v, want 2 retained c2 records", f.Undelivered)
+		}
+		work, err := s.Shutdown(ctx)
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		if work.Records != 2 || work.ByDestination["c2"] != 2 {
+			t.Fatalf("shutdown work = %+v, want 2 retained c2 records", work)
+		}
+	})
 }

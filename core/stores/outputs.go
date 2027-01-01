@@ -50,10 +50,15 @@ type outputClaim struct {
 // Put adds one claim per session; a ref lives until its last claim goes,
 // through the session cascade, a fork or the subject erasure.
 type MemoryOutputs struct {
-	mu      sync.Mutex
-	blobs   map[string][]byte
-	claims  map[string]map[outputClaim]struct{}
-	subject map[types.SessionOwner]map[string]struct{}
+	mu          sync.Mutex
+	blobs       map[string][]byte
+	claims      map[string]map[outputClaim]struct{}
+	subject     map[types.SessionOwner]map[string]struct{}
+	heldSources []func(string, string) []string
+}
+
+func (s *MemoryOutputs) watchHeldSessions(src func(string, string) []string) {
+	s.heldSources = append(s.heldSources, src)
 }
 
 // NewMemoryOutputs builds an empty store.
@@ -140,6 +145,12 @@ func (s *MemoryOutputs) CopySessionDependents(_ context.Context, from, to string
 // EraseSubject drops the subject's claims across all its sessions; a ref
 // another subject still claims stays. It reports how many refs it removed.
 func (s *MemoryOutputs) EraseSubject(_ context.Context, tenant, subject string) (int, error) {
+	held := make(map[string]struct{})
+	for _, src := range s.heldSources {
+		for _, id := range src(tenant, subject) {
+			held[id] = struct{}{}
+		}
+	}
 	owner := types.SessionOwner{Tenant: tenant, Subject: subject}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,26 +158,45 @@ func (s *MemoryOutputs) EraseSubject(_ context.Context, tenant, subject string) 
 	for ref := range s.subject[owner] {
 		claims := s.claims[ref]
 		for claim := range claims {
+			if claim.owner != owner {
+				continue
+			}
+			if _, ok := held[claim.session]; ok {
+				continue
+			}
+			delete(claims, claim)
+		}
+		if s.dropIfUnclaimed(ref, claims) {
+			n++
+		}
+	}
+	kept := make(map[string]struct{})
+	for ref, claims := range s.claims {
+		for claim := range claims {
 			if claim.owner == owner {
-				delete(claims, claim)
+				kept[ref] = struct{}{}
+				break
 			}
 		}
-		s.dropIfUnclaimed(ref, claims)
-		n++
 	}
-	delete(s.subject, owner)
+	if len(kept) == 0 {
+		delete(s.subject, owner)
+	} else {
+		s.subject[owner] = kept
+	}
 	return n, nil
 }
 
 // dropIfUnclaimed removes a ref with no claims left, from the blob map and
 // every subject index that names it.
-func (s *MemoryOutputs) dropIfUnclaimed(ref string, claims map[outputClaim]struct{}) {
+func (s *MemoryOutputs) dropIfUnclaimed(ref string, claims map[outputClaim]struct{}) bool {
 	if len(claims) > 0 {
-		return
+		return false
 	}
 	delete(s.claims, ref)
 	delete(s.blobs, ref)
 	for _, refs := range s.subject {
 		delete(refs, ref)
 	}
+	return true
 }
