@@ -137,7 +137,7 @@ func (m fakeModel) Generate(context.Context, types.ModelRequest) iter.Seq2[types
 }
 
 func scenarioProfile() types.ModelProfile {
-	return types.ModelProfile{Name: "fake", Version: "1"}
+	return types.ModelProfile{Name: "intent", Version: "1"}
 }
 
 // testRunLimits is permissive: stacks that do not exercise limits keep
