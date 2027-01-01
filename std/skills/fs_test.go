@@ -363,6 +363,51 @@ func TestFilesystemSource(t *testing.T) {
 		}
 	})
 
+	t.Run("symlink-refused-during-open", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		writeSkill(t, dir, "refund",
+			"name: refund\ndescription: Refund policy skill",
+			"Refund body.\n",
+			map[string]string{"scripts/run.py": "print('inside')"})
+		outside := filepath.Join(dir, "elsewhere")
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatalf("mkdir elsewhere: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, "run.py"), []byte("print('outside')"), 0o644); err != nil {
+			t.Fatalf("write elsewhere/run.py: %v", err)
+		}
+		link := filepath.Join(dir, "refund", "scripts", "linked")
+		if err := os.Symlink("../../elsewhere", link); err != nil {
+			t.Fatalf("symlink scripts/linked: %v", err)
+		}
+		src, err := NewFS(dir)
+		if err != nil {
+			t.Fatalf("NewFS: %v", err)
+		}
+		if _, err := src.Resource(ctx, "refund", "scripts/linked/run.py"); err == nil {
+			t.Fatal("Resource through an intermediate symlink succeeded, want refusal")
+		}
+		root, err := openDirRoot(dir)
+		if err != nil {
+			t.Fatalf("openDirRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+		if _, err := root.openDir("refund/scripts/linked"); err == nil {
+			t.Fatal("openDir resolved an intermediate symlink, want open-time refusal")
+		}
+		if _, err := root.openFile("refund/scripts/linked/run.py"); err == nil {
+			t.Fatal("openFile resolved an intermediate symlink, want open-time refusal")
+		}
+		fsrc, ok := src.(*fsSource)
+		if !ok {
+			t.Fatalf("source %T, want *fsSource", src)
+		}
+		if _, _, err := fsrc.loadScript(ctx, "refund", "scripts/linked/run.py"); err == nil {
+			t.Fatal("loadScript through an intermediate symlink succeeded, want refusal")
+		}
+	})
+
 	t.Run("skills.source-refuses-oversized-files", func(t *testing.T) {
 		ctx := t.Context()
 

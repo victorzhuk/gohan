@@ -30,6 +30,10 @@ var ErrNilSandbox = errors.New("gohan: sandbox tool set requires a sandbox")
 // lifecycle.
 var ErrZeroLifecycle = errors.New("gohan: sandbox policy declares no lifecycle")
 
+// maxFileBytes bounds one read_file read against host memory exhaustion;
+// files above the inline cap below this ceiling spill to the output store.
+const maxFileBytes = 16 << 20
+
 // ToolSet is the registered shape of a sandbox: the tools flow into the
 // NativeSpec.Tools field like any other native tool.
 type ToolSet interface {
@@ -228,7 +232,7 @@ func readFile(ctx context.Context, w types.Workspace, sp spiller, a readFileArgs
 		return nil, fmt.Errorf("read %s: %w", a.Path, err)
 	}
 	defer func() { _ = r.Close() }()
-	limit := int64(max(sp.max, outputs.DefaultMaxOutput))
+	limit := int64(max(sp.max, maxFileBytes))
 	readLimit := limit
 	if readLimit < math.MaxInt64 {
 		readLimit++

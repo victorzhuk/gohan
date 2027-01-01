@@ -8,6 +8,7 @@ import (
 
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/redact"
 )
 
 type notesRedactor struct{}
@@ -116,7 +117,7 @@ func TestMemoryWriteRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("memory_read: %v", err)
 	}
-	text := res.Content[0].(types.Text).Text
+	text := memoryReadText(t, res)
 	if strings.Contains(text, "anna@example.com") {
 		t.Fatalf("recalled memory contains raw entity: %q", text)
 	}
@@ -126,6 +127,74 @@ func TestMemoryWriteRedaction(t *testing.T) {
 	if _, err := maps.Get(ctx, "acme", "memory-redacted"); err != nil {
 		t.Fatalf("redaction map: %v", err)
 	}
+}
+
+func builtinNotesRedactor() *redact.Redactor {
+	return redact.New(redact.KeyFunc(func(context.Context, string) ([]byte, error) {
+		return []byte("fixed-key"), nil
+	}))
+}
+
+func TestMemoryWriteRedactsIDAndKeepsJSONValid(t *testing.T) {
+	t.Run("redacts persisted id", func(t *testing.T) {
+		store := stores.NewMemoryNotes()
+		maps := stores.NewMemoryRedactionMaps()
+		write, _, err := Memory(store, stores.MemoryPolicy{}, WithRedaction(builtinNotesRedactor(), types.RedactionPolicy{}, maps))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := runInfo("memory-id-redacted")
+		ctx := types.WithRunInfo(context.Background(), info)
+		res, err := write.Call(ctx, json.RawMessage(`{"id":"contact anna@example.com","value":{"email":"anna@example.com"}}`))
+		if err != nil || res.Outcome != types.Succeeded {
+			t.Fatalf("memory_write = %#v, err %v", res, err)
+		}
+		entries, err := store.Entries(context.Background(), memoryKey(info))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("entries = %d, want 1", len(entries))
+		}
+		if strings.Contains(entries[0].ID, "anna@example.com") || !strings.Contains(entries[0].ID, "<gohan:email:") {
+			t.Fatalf("stored id = %q, want redacted token", entries[0].ID)
+		}
+		if !json.Valid(entries[0].Value) || strings.Contains(string(entries[0].Value), "anna@example.com") {
+			t.Fatalf("stored value = %s, want valid redacted JSON", entries[0].Value)
+		}
+	})
+
+	t.Run("rejects redaction that breaks json", func(t *testing.T) {
+		store := stores.NewMemoryNotes()
+		maps := stores.NewMemoryRedactionMaps()
+		write, read, err := Memory(store, stores.MemoryPolicy{}, WithRedaction(builtinNotesRedactor(), types.RedactionPolicy{}, maps))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := runInfo("memory-invalid-redaction")
+		ctx := types.WithRunInfo(context.Background(), info)
+		res, err := write.Call(ctx, json.RawMessage(`{"id":"card","value":{"balance":4532015112830366}}`))
+		if err != nil {
+			t.Fatalf("memory_write: %v", err)
+		}
+		if res.Outcome != types.Failed || res.Error == nil || res.Error.Kind != types.Permanent {
+			t.Fatalf("result = %#v, want Failed(Permanent)", res)
+		}
+		if !strings.Contains(res.Error.Message, types.ErrMemoryWriteInvalid.Error()) {
+			t.Fatalf("denial = %q, want ErrMemoryWriteInvalid", res.Error.Message)
+		}
+		entries, err := store.Entries(context.Background(), memoryKey(info))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("entries = %d, want 0", len(entries))
+		}
+		readRes, err := read.Call(ctx, json.RawMessage(`{}`))
+		if err != nil || readRes.Outcome != types.Succeeded {
+			t.Fatalf("memory_read = %#v, err %v", readRes, err)
+		}
+	})
 }
 
 type badResultRedactor struct{ blocks []types.Block }

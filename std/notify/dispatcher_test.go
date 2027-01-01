@@ -129,6 +129,17 @@ func tenantCtx(tenant string) context.Context {
 	return types.WithPrincipal(context.Background(), types.Principal{Tenant: tenant, Subject: "u1"})
 }
 
+// assertAcknowledged lapses any outstanding claim before reading the
+// outbox: a skipped notice still returns, so an empty read proves the
+// notice was acknowledged rather than merely claimed.
+func assertAcknowledged(t *testing.T, f *fixture, ctx context.Context) {
+	t.Helper()
+	*f.storeNow = f.storeNow.Add(2 * stores.LeaseTTL)
+	if rest, err := f.runs.Notices(ctx, 10); err != nil || len(rest) != 0 {
+		t.Fatalf("notice not acknowledged: err = %v, pending = %+v", err, rest)
+	}
+}
+
 // seedFinish starts a run under tenant and finishes it, so the outbox
 // carries one finished notice.
 func seedFinish(t *testing.T, f *fixture, tenant string) types.RunNotice {
@@ -276,9 +287,7 @@ func TestNonHTTPSchemeRefusalSettles(t *testing.T) {
 	if hits := inert.hits.Load(); hits != 0 {
 		t.Fatalf("scheme-refused notice reached the transport %d times", hits)
 	}
-	if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
-		t.Fatal("refused notice stayed pending")
-	}
+	assertAcknowledged(t, f, ctx)
 	if f.tel.total(metricRetried) != 0 || f.tel.total(metricDead) != 0 {
 		t.Fatalf("scheme refusal retried %d, dead %d; want none", f.tel.total(metricRetried), f.tel.total(metricDead))
 	}
@@ -502,9 +511,7 @@ func TestGovernedEgress(t *testing.T) {
 		c.attrs["tool"] != "notice" || c.attrs["host"] != "127.0.0.1" || c.attrs["decision"] != "denied" {
 		t.Fatalf("egress metric = %#v", c)
 	}
-	if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
-		t.Fatal("refused notice stayed pending")
-	}
+	assertAcknowledged(t, f, ctx)
 	if f.tel.total(metricRetried) != 0 || f.tel.total(metricDead) != 0 {
 		t.Fatalf("refusal retried %d times, dead %d; want none", f.tel.total(metricRetried), f.tel.total(metricDead))
 	}
@@ -529,9 +536,7 @@ func TestRetryAfterCannotParkPastBudget(t *testing.T) {
 	if err := d.Deliver(ctx); err != nil {
 		t.Fatalf("second Deliver() error = %v", err)
 	}
-	if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
-		t.Fatal("notice stayed pending past its dead-letter budget")
-	}
+	assertAcknowledged(t, f, ctx)
 	if f.tel.total(metricDead) != 1 {
 		t.Fatalf("dead count = %d, want 1", f.tel.total(metricDead))
 	}

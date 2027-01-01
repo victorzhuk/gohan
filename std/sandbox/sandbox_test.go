@@ -117,6 +117,38 @@ func (s *countingOutputStore) Put(ctx context.Context, ri types.RunInfo, content
 	return s.OutputStore.Put(ctx, ri, content)
 }
 
+type repeatWorkspace struct {
+	*fakeWorkspace
+	size int64
+	read int64
+	fill []byte
+}
+
+func (w *repeatWorkspace) Get(_ context.Context, path string) (io.ReadCloser, error) {
+	w.reads = append(w.reads, path)
+	w.read = 0
+	return &repeatReader{w: w}, nil
+}
+
+type repeatReader struct{ w *repeatWorkspace }
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	if r.w.read >= r.w.size {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if rem := r.w.size - r.w.read; int64(n) > rem {
+		n = int(rem)
+	}
+	for filled := 0; filled < n; {
+		filled += copy(p[filled:n], r.w.fill)
+	}
+	r.w.read += int64(n)
+	return n, nil
+}
+
+func (*repeatReader) Close() error { return nil }
+
 func TestReadFileBounded(t *testing.T) {
 	limit := outputs.DefaultMaxOutput + 16
 	newTool := func(t *testing.T, body string) (types.Tool, *boundedReadWorkspace, *countingOutputStore) {
@@ -130,23 +162,57 @@ func TestReadFileBounded(t *testing.T) {
 		return ts.Tools()[2], w, store
 	}
 
-	t.Run("oversized", func(t *testing.T) {
-		tool, w, store := newTool(t, strings.Repeat("a", limit+1024))
+	t.Run("above inline cap spills to store", func(t *testing.T) {
+		body := strings.Repeat("a", limit+1024)
+		tool, w, store := newTool(t, body)
 		res, err := tool.Call(context.Background(), args(t, readFileArgs{Path: "big.txt"}))
-		if err == nil {
-			t.Fatalf("read_file succeeded, want a size-limit error; content = %#v", res)
+		if err != nil {
+			t.Fatalf("read_file above inline cap: %v", err)
 		}
-		if !strings.Contains(err.Error(), "size limit") || !strings.Contains(err.Error(), "big.txt") {
+		var ref string
+		for _, b := range res.Content {
+			if f, ok := b.(types.File); ok {
+				ref = f.Blob.Ref
+			}
+		}
+		if ref == "" {
+			t.Fatalf("read_file above inline cap returned no ref: %#v", res.Content)
+		}
+		if w.reader == nil || w.reader.n != len(body) {
+			t.Fatalf("read_file consumed %v bytes, want %d", w.reader, len(body))
+		}
+		if store.puts != 1 {
+			t.Fatalf("read_file stored %d outputs, want 1", store.puts)
+		}
+		if got := readBack(t, store, ref); got != body {
+			t.Fatalf("stored file is %d bytes, want the full %d-byte file", len(got), len(body))
+		}
+		head, ok := res.Content[0].(types.Text)
+		if !ok || len(head.Text) > limit+256 {
+			t.Fatalf("read_file head = %#v, want a bounded excerpt over the %d-byte inline cap", res.Content[0], limit)
+		}
+	})
+
+	t.Run("above safety ceiling", func(t *testing.T) {
+		w := &repeatWorkspace{
+			fakeWorkspace: &fakeWorkspace{},
+			size:          maxFileBytes + 1,
+			fill:          []byte(strings.Repeat("a", 32<<10)),
+		}
+		store := &countingOutputStore{OutputStore: stores.NewMemoryOutputs()}
+		ts, err := New(&fakeSandbox{ws: w}, types.SandboxPolicy{Lifecycle: types.PerCall}, WithOutputStore(store), WithMaxOutput(limit))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		_, err = ts.Tools()[2].Call(context.Background(), args(t, readFileArgs{Path: "huge.txt"}))
+		if err == nil {
+			t.Fatal("read_file succeeded, want a size-limit error")
+		}
+		if !strings.Contains(err.Error(), "size limit") || !strings.Contains(err.Error(), "huge.txt") {
 			t.Fatalf("read_file err = %q, want the path and a size-limit message", err)
 		}
-		if strings.Contains(err.Error(), "aaaa") {
-			t.Fatalf("read_file err = %q, leaked file bytes", err)
-		}
-		if w.reader == nil {
-			t.Fatal("read_file did not read the workspace file")
-		}
-		if w.reader.n != limit+1 {
-			t.Fatalf("read_file consumed %d bytes, want the bounded head of %d bytes", w.reader.n, limit+1)
+		if w.read != maxFileBytes+1 {
+			t.Fatalf("read_file consumed %d bytes, want the bounded head of %d bytes", w.read, maxFileBytes+1)
 		}
 		if store.puts != 0 {
 			t.Fatalf("read_file stored %d outputs, want 0", store.puts)

@@ -390,6 +390,83 @@ func (metadataSpanDetector) Detect(_ context.Context, blocks []types.Block) ([]t
 	return []types.Span{{Block: 1, Start: 0, End: len("secret"), Kind: types.EntityCustom}}, nil
 }
 
+type nestedCustomDetector struct{ target string }
+
+func (d nestedCustomDetector) Detect(_ context.Context, blocks []types.Block) ([]types.Span, error) {
+	var spans []types.Span
+	find := func(i int, text string) {
+		if idx := strings.Index(text, d.target); idx >= 0 {
+			spans = append(spans, types.Span{Block: i, Start: idx, End: idx + len(d.target), Kind: types.EntityCustom})
+		}
+	}
+	for i, block := range blocks {
+		switch block := block.(type) {
+		case types.Text:
+			find(i, block.Text)
+		case types.Reasoning:
+			find(i, block.Text)
+		case types.Document:
+			if len(block.Content) == 1 {
+				if text, ok := block.Content[0].(types.Text); ok {
+					find(i, text.Text)
+				}
+			}
+		case types.ToolResult:
+			if len(block.Content) == 1 {
+				if text, ok := block.Content[0].(types.Text); ok {
+					find(i, text.Text)
+				}
+			}
+		}
+	}
+	return spans, nil
+}
+
+func TestNestedCustomDetectorSpans(t *testing.T) {
+	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
+	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))
+	const target = "secret-key"
+	blocks := []types.Block{
+		types.Document{
+			BlockBase: types.BlockBase{Seq: 1},
+			Source:    "upload",
+			Content: []types.Block{
+				types.Text{BlockBase: types.BlockBase{Seq: 2}, Text: "doc "},
+				types.ToolResult{
+					BlockBase: types.BlockBase{Seq: 3},
+					ID:        "call-1",
+					Content: []types.Block{
+						types.Text{BlockBase: types.BlockBase{Seq: 4}, Text: "tool " + target + " end"},
+					},
+				},
+			},
+		},
+		types.Text{BlockBase: types.BlockBase{Seq: 5}, Text: "top " + target + " end"},
+	}
+	redacted, mapping, err := r.Redact(ctx, blocks, types.RedactionPolicy{Mode: types.HMACToken, Detectors: []types.Detector{nestedCustomDetector{target: target}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantToken := tokenFor([]byte("fixed-key"), "s1", types.EntityCustom, canonical(types.EntityCustom, target))
+	doc := redacted[0].(types.Document)
+	if got := doc.Content[1].(types.ToolResult).Content[0].(types.Text).Text; got != "tool "+wantToken+" end" {
+		t.Fatalf("nested tool text = %q, want token %q", got, wantToken)
+	}
+	if got := redacted[1].(types.Text).Text; got != "top "+wantToken+" end" {
+		t.Fatalf("top-level text = %q, want token %q", got, wantToken)
+	}
+	if entity, ok := mapping.Entries[wantToken]; !ok || entity.Value != target {
+		t.Fatalf("entries = %+v, want custom entity %q", mapping.Entries, target)
+	}
+	restored, err := r.Rehydrate(ctx, redacted, mapping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored, blocks) {
+		t.Fatalf("rehydrated = %#v, want %#v", restored, blocks)
+	}
+}
+
 func TestCustomDetectorUsesOriginalBlockCoordinates(t *testing.T) {
 	ctx := types.WithRunInfo(context.Background(), types.RunInfo{SessionID: "s1", Principal: types.Principal{Tenant: "t1"}})
 	r := New(KeyFunc(func(context.Context, string) ([]byte, error) { return []byte("fixed-key"), nil }))

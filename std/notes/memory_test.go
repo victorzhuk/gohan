@@ -12,6 +12,26 @@ import (
 	"github.com/victorzhuk/gohan/core/types"
 )
 
+func memoryReadText(t *testing.T, res types.ToolResult) string {
+	t.Helper()
+	if len(res.Content) == 0 {
+		t.Fatal("memory_read returned no content")
+	}
+	b := res.Content[0]
+	if text, ok := b.(types.Text); ok {
+		return text.Text
+	}
+	if entry, ok := b.(types.ToolResult); ok {
+		for _, child := range entry.Content {
+			if text, ok := child.(types.Text); ok {
+				return text.Text
+			}
+		}
+	}
+	t.Fatalf("memory_read block is %T, want Text or ToolResult entry", b)
+	return ""
+}
+
 func runCtx(tenant, subject string) context.Context {
 	return types.WithRunInfo(context.Background(), types.RunInfo{
 		Principal: types.Principal{Tenant: tenant, Subject: subject},
@@ -61,7 +81,7 @@ func TestMemory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read: %v", err)
 		}
-		out := res.Content[0].(types.Text).Text
+		out := memoryReadText(t, res)
 		if !strings.Contains(out, `"theme":"dark"`) {
 			t.Fatalf("read = %s, want the stored value", out)
 		}
@@ -148,7 +168,7 @@ func TestMemory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read: %v", err)
 		}
-		b := res.Content[0].(types.Text)
+		b := res.Content[0]
 		if b.BlockOrigin().Kind != types.OriginTool || b.BlockOrigin().Name != "memory_read" {
 			t.Fatalf("read block origin = %+v, want OriginTool{memory_read}", b.BlockOrigin())
 		}
@@ -174,22 +194,32 @@ func TestMemory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read with two origins: %v", err)
 		}
-		if len(res.Content) != 2 {
-			t.Fatalf("two-origin read blocks = %d, want 2", len(res.Content))
+		if len(res.Content) != 1 {
+			t.Fatalf("two-origin read blocks = %d, want 1", len(res.Content))
+		}
+		entry, ok := res.Content[0].(types.ToolResult)
+		if !ok {
+			t.Fatalf("two-origin entry is %T, want ToolResult", res.Content[0])
+		}
+		if got := entry.BlockOrigin(); got != (types.Origin{Kind: types.OriginTool, Name: "memory_read"}) {
+			t.Fatalf("two-origin entry origin = %+v, want OriginTool{memory_read}", got)
+		}
+		if len(entry.Content) != 2 {
+			t.Fatalf("two-origin attached blocks = %d, want 2", len(entry.Content))
 		}
 		for i, want := range []types.Origin{
 			{Kind: types.OriginTool, Name: "web"},
 			{Kind: types.OriginUser},
 		} {
-			text, ok := res.Content[i].(types.Text)
+			text, ok := entry.Content[i].(types.Text)
 			if !ok {
-				t.Fatalf("two-origin block %d is %T, want Text", i, res.Content[i])
+				t.Fatalf("two-origin attached block %d is %T, want Text", i, entry.Content[i])
 			}
 			if text.BlockOrigin() != want {
-				t.Fatalf("two-origin block %d origin = %+v, want %+v", i, text.BlockOrigin(), want)
+				t.Fatalf("two-origin attached block %d origin = %+v, want %+v", i, text.BlockOrigin(), want)
 			}
 			if !strings.Contains(text.Text, `"token":"abc"`) {
-				t.Fatalf("two-origin block %d text = %q, want stored value", i, text.Text)
+				t.Fatalf("two-origin attached block %d text = %q, want stored value", i, text.Text)
 			}
 		}
 		singleStore := stores.NewMemoryNotes()
@@ -208,8 +238,15 @@ func TestMemory(t *testing.T) {
 		if len(res.Content) != 1 {
 			t.Fatalf("one-origin read blocks = %d, want 1", len(res.Content))
 		}
-		if got := res.Content[0].(types.Text).BlockOrigin(); got != (types.Origin{Kind: types.OriginTool, Name: "web"}) {
-			t.Fatalf("one-origin block origin = %+v, want OriginTool{web}", got)
+		oneEntry, ok := res.Content[0].(types.ToolResult)
+		if !ok {
+			t.Fatalf("one-origin entry is %T, want ToolResult", res.Content[0])
+		}
+		if got := oneEntry.BlockOrigin(); got != (types.Origin{Kind: types.OriginTool, Name: "memory_read"}) {
+			t.Fatalf("one-origin entry origin = %+v, want OriginTool{memory_read}", got)
+		}
+		if len(oneEntry.Content) != 1 || oneEntry.Content[0].BlockOrigin() != (types.Origin{Kind: types.OriginTool, Name: "web"}) {
+			t.Fatalf("one-origin attached origins = %+v, want [OriginTool{web}]", oneEntry.Content)
 		}
 	})
 
@@ -346,7 +383,7 @@ func TestMemoryVerdictConfidence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read: %v", err)
 		}
-		if out := res.Content[0].(types.Text).Text; !strings.Contains(out, `"theme":"dark"`) {
+		if out := memoryReadText(t, res); !strings.Contains(out, `"theme":"dark"`) {
 			t.Fatalf("read = %s, want the stored value", out)
 		}
 	})
@@ -444,7 +481,7 @@ func TestMemoryWriteRewrite(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read: %v", err)
 		}
-		out := res.Content[0].(types.Text).Text
+		out := memoryReadText(t, res)
 		if !strings.Contains(out, `"id":"safe-id"`) || !strings.Contains(out, `"fact":"rewritten"`) {
 			t.Fatalf("read = %s, want rewritten id and value", out)
 		}

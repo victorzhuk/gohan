@@ -470,3 +470,106 @@ func TestNestedBlockOriginReachesSegment(t *testing.T) {
 		t.Fatalf("origins = %+v, want %+v", taints[0].Origins, want)
 	}
 }
+
+func TestMultiSegmentSharedFragment(t *testing.T) {
+	shared := strings.Repeat("shared-frag-value", 2)
+	distinct := strings.Repeat("unique-segment-val", 2)
+	blocks := []types.Block{
+		toolResultBlock(types.OriginTool, "a", "lead "+shared+" tail"),
+		toolResultBlock(types.OriginTool, "b", "prefix "+shared+" suffix"),
+		toolResultBlock(types.OriginTool, "c", strings.Repeat("filler ", 8)+shared+shared+" end"),
+		toolResultBlock(types.OriginTool, "d", "unrelated "+distinct+" end"),
+	}
+	ctx := window(blocks...)
+	value := shared + " and " + distinct
+	action, taints, _ := run(t, ctx, Default(), untrustedSpec(), `{"q":"`+value+`"}`)
+	if action != types.TaintDeny {
+		t.Fatalf("action = %v, want deny", action)
+	}
+	if len(taints) != 4 {
+		t.Fatalf("taints = %+v, want one per matching segment", taints)
+	}
+	origins := map[string]int{}
+	for _, taint := range taints {
+		if taint.Arg != "q" || taint.Match != value || len(taint.Origins) != 1 {
+			t.Fatalf("taint = %+v, want the shared argument value with one origin", taint)
+		}
+		origins[taint.Origins[0].Name]++
+	}
+	for _, name := range []string{"a", "b", "c", "d"} {
+		if origins[name] != 1 {
+			t.Fatalf("origin counts = %v, want %q exactly once", origins, name)
+		}
+	}
+
+	repeated := shared + shared
+	_, taints, _ = run(t, window(blocks[:3]...), Default(), untrustedSpec(), `{"q":"`+repeated+`"}`)
+	if len(taints) != 3 {
+		t.Fatalf("repeated shared fragment taints = %+v, want three segments without duplicates", taints)
+	}
+	seen := map[string]int{}
+	for _, taint := range taints {
+		seen[taint.Origins[0].Name]++
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		if seen[name] != 1 {
+			t.Fatalf("repeated shared origin counts = %v, want %q exactly once", seen, name)
+		}
+	}
+}
+
+func TestWindowIndexReusePerTurn(t *testing.T) {
+	oldSecret := strings.Repeat("old-turn-secret-", 2)
+	freshSecret := strings.Repeat("fresh-turn-secret--", 2)
+	newSecret := strings.Repeat("new-turn-secret---", 2)
+	pad := func(secret string) string {
+		return secret + strings.Repeat("x", 100-len(secret))
+	}
+	blocks := []types.Block{
+		toolResultBlock(types.OriginTool, "old", pad(oldSecret)),
+		toolResultBlock(types.OriginTool, "fresh", pad(freshSecret)),
+	}
+	policy := Default()
+	policy.MaxWindowBytes = 120
+	sink := newCountSink()
+	hook, err := New(policy, sink)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := types.WithTaintWindow(context.Background(), blocks)
+	call := func(ctx context.Context, secret string) (types.TaintAction, []types.ArgTaint) {
+		t.Helper()
+		action, taints := hook(ctx, untrustedSpec(), jsontext.Value(`{"q":"`+secret+`"}`))
+		return action, taints
+	}
+	if action, _ := call(ctx, oldSecret); action != types.TaintAllow {
+		t.Fatalf("dropped old block action = %v, want allow", action)
+	}
+	if got := sink.counts["gohan.taint.window_truncated"]; got != 1 {
+		t.Fatalf("truncated = %d after first call, want 1", got)
+	}
+	action, taints := call(ctx, freshSecret)
+	if action != types.TaintDeny || len(taints) != 1 {
+		t.Fatalf("cached window action = %v, taints = %+v; want deny with one taint", action, taints)
+	}
+	if got := sink.counts["gohan.taint.window_truncated"]; got != 1 {
+		t.Fatalf("truncated = %d after reuse, want 1 for the turn", got)
+	}
+
+	blocks = append(blocks, toolResultBlock(types.OriginTool, "new", pad(newSecret)))
+	ctx = types.WithTaintWindow(context.Background(), blocks)
+	action, taints = call(ctx, freshSecret)
+	if action != types.TaintAllow || len(taints) != 0 {
+		t.Fatalf("appended window action = %v, taints = %+v; dropped fresh block must allow", action, taints)
+	}
+	if got := sink.counts["gohan.taint.window_truncated"]; got != 2 {
+		t.Fatalf("truncated = %d after append, want 2", got)
+	}
+	action, taints = call(ctx, newSecret)
+	if action != types.TaintDeny || len(taints) != 1 {
+		t.Fatalf("appended block action = %v, taints = %+v; want deny", action, taints)
+	}
+	if got := sink.counts["gohan.taint.window_truncated"]; got != 2 {
+		t.Fatalf("truncated = %d after appended-window reuse, want 2", got)
+	}
+}

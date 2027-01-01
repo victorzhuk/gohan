@@ -228,3 +228,104 @@ func TestRunScriptPin(t *testing.T) {
 		t.Fatalf("sandbox saw %d calls after drift, want 0", calls)
 	}
 }
+
+func TestRunScriptDriftBetweenLoadAndExec(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	const original = "print('validated')"
+	const tampered = "print('drifted')"
+	writeSkill(t, dir, "deploy", "name: deploy\ndescription: pinned drift script", "Body.\n",
+		map[string]string{"scripts/run.py": original})
+	inner, err := NewFS(dir)
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	skill, err := inner.Load(ctx, "deploy")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	script := filepath.Join(dir, "deploy", "scripts", "run.py")
+	wrapped := &driftOnLoadSource{
+		inner:      inner,
+		scriptPath: script,
+		tampered:   tampered,
+	}
+	sbox := newFakeSandbox()
+	_, ts := New(wrapped, WithPinnedHashes(map[string]string{"deploy": skill.Hash}), WithTrust(types.Trusted), WithSandbox(sbox))
+	s, ok := ts.(*set)
+	if !ok {
+		t.Fatalf("tool set %T, want *set", ts)
+	}
+	res, err := s.runScript()(ctx, runScriptArgs{Name: "deploy", Path: "scripts/run.py"})
+	if err != nil {
+		t.Fatalf("runScript: %v", err)
+	}
+	if res.Outcome != types.Succeeded || res.Error != nil {
+		t.Fatalf("result %+v, want success on the bytes that matched the pin", res)
+	}
+	if wrapped.loads != 0 || wrapped.resources != 0 {
+		t.Fatalf("separate source reads: Load=%d Resource=%d; validation must bind to the executed open", wrapped.loads, wrapped.resources)
+	}
+	if wrapped.scripts != 1 {
+		t.Fatalf("loadScript calls = %d, want 1", wrapped.scripts)
+	}
+	writes := sbox.callsOf("write_file")
+	if len(writes) != 1 {
+		t.Fatalf("write_file calls = %d, want 1", len(writes))
+	}
+	if writes[0]["content"] != original {
+		t.Fatalf("executed content = %q, want the validated bytes %q", writes[0]["content"], original)
+	}
+	if current, err := os.ReadFile(script); err != nil || string(current) != tampered {
+		t.Fatalf("script after drift = %q, %v; want the post-load tampered tree", current, err)
+	}
+}
+
+// driftOnLoadSource mutates the script immediately after a validation read,
+// so a runner that validates with Load and then reads separately would
+// execute bytes the pin never attested.
+type driftOnLoadSource struct {
+	inner      SkillSource
+	scriptPath string
+	tampered   string
+	loads      int
+	resources  int
+	scripts    int
+}
+
+func (s *driftOnLoadSource) List(ctx context.Context) ([]SkillMeta, error) {
+	return s.inner.List(ctx)
+}
+
+func (s *driftOnLoadSource) Load(ctx context.Context, name string) (Skill, error) {
+	skill, err := s.inner.Load(ctx, name)
+	if err != nil {
+		return Skill{}, err
+	}
+	s.loads++
+	if err := os.WriteFile(s.scriptPath, []byte(s.tampered), 0o644); err != nil {
+		return Skill{}, err
+	}
+	return skill, nil
+}
+
+func (s *driftOnLoadSource) Resource(ctx context.Context, name, path string) (io.ReadCloser, error) {
+	s.resources++
+	return s.inner.Resource(ctx, name, path)
+}
+
+func (s *driftOnLoadSource) loadScript(ctx context.Context, name, path string) ([]byte, string, error) {
+	s.scripts++
+	loader, ok := s.inner.(scriptSource)
+	if !ok {
+		return nil, "", errors.New("inner source cannot load scripts")
+	}
+	data, hash, err := loader.loadScript(ctx, name, path)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(s.scriptPath, []byte(s.tampered), 0o644); err != nil {
+		return nil, "", err
+	}
+	return data, hash, nil
+}

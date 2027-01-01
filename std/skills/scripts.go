@@ -17,6 +17,10 @@ type runScriptArgs struct {
 	Path string `json:"path"`
 }
 
+type scriptSource interface {
+	loadScript(ctx context.Context, name, path string) ([]byte, string, error)
+}
+
 // runScriptTool builds the sandbox-backed script runner with the effect
 // the sandbox's run_code declares. A sandbox set without run_code still
 // registers the tool under the default side effect; Call then reports
@@ -50,29 +54,37 @@ func (s *set) runScript() func(context.Context, runScriptArgs) (types.ToolResult
 		if err != nil {
 			return types.ToolResult{}, err
 		}
+		var data []byte
 		if pin, pinned := s.cfg.pinned[a.Name]; pinned {
-			skill, loadErr := s.src.Load(ctx, a.Name)
+			loader, ok := s.src.(scriptSource)
+			if !ok {
+				return types.ToolResult{}, fmt.Errorf("skill script %s/%s: source cannot bind validation to executed bytes", a.Name, a.Path)
+			}
+			loaded, hash, loadErr := loader.loadScript(ctx, a.Name, rel)
 			if loadErr != nil {
 				return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, loadErr)
 			}
-			if skill.Hash != pin {
+			if hash != pin {
 				return types.ToolResult{Outcome: types.Failed, Error: &types.ToolError{
 					Kind:    types.Permanent,
 					Message: fmt.Sprintf("skill %q drifted from its pinned hash", a.Name),
 				}}, nil
 			}
-		}
-		rc, err := s.src.Resource(ctx, a.Name, rel)
-		if err != nil {
-			return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, err)
-		}
-		data, readErr := readBounded(rc, maxResourceBytes)
-		closeErr := rc.Close()
-		if readErr != nil {
-			return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, readErr)
-		}
-		if closeErr != nil {
-			return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, closeErr)
+			data = loaded
+		} else {
+			rc, err := s.src.Resource(ctx, a.Name, rel)
+			if err != nil {
+				return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, err)
+			}
+			var readErr error
+			data, readErr = readBounded(rc, maxResourceBytes)
+			closeErr := rc.Close()
+			if readErr != nil {
+				return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, readErr)
+			}
+			if closeErr != nil {
+				return types.ToolResult{}, fmt.Errorf("skill script %s/%s: %w", a.Name, a.Path, closeErr)
+			}
 		}
 
 		writeTool, ok := sandboxTool(s.cfg.sandbox, "write_file")

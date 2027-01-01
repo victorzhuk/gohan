@@ -98,8 +98,9 @@ func (r *Redactor) Redact(ctx context.Context, blocks []types.Block, policy type
 		}
 		spans = append(spans, detected...)
 	} else {
+		detectorInput := flattenDetectorBlocks(blocks)
 		for _, detector := range policy.Detectors {
-			detected, err := detector.Detect(ctx, blocks)
+			detected, err := detector.Detect(ctx, detectorInput)
 			if err != nil {
 				return nil, types.RedactionMap{}, fmt.Errorf("detect entities: %w", err)
 			}
@@ -190,53 +191,108 @@ func applyTextLeaves(blocks, leaves []types.Block) []types.Block {
 	return out
 }
 
-// translateSpans validates custom detector spans against the original blocks
-// and maps each text block index to its flattened leaf index.
+// translateSpans validates custom detector spans against the flattened
+// detector view and maps them to the flattened text leaf coordinates.
 func translateSpans(spans []types.Span, blocks []types.Block) ([]types.Span, error) {
-	leafIndex := make(map[int]int, len(blocks))
+	rangesByBlock := make([][]leafRange, len(blocks))
 	next := 0
 	for i, block := range blocks {
+		var texts []string
 		switch block := block.(type) {
 		case types.Text, types.Reasoning:
-			leafIndex[i] = next
-			next++
+			text, _ := blockText(block)
+			texts = []string{text}
 		case types.Document:
-			next += textLeafCount(block.Content)
+			texts = textLeafContents(block.Content)
 		case types.ToolResult:
-			next += textLeafCount(block.Content)
+			texts = textLeafContents(block.Content)
 		}
+		ranges := make([]leafRange, 0, len(texts))
+		for _, text := range texts {
+			ranges = append(ranges, leafRange{leaf: next, text: text})
+			next++
+		}
+		rangesByBlock[i] = ranges
 	}
 	translated := make([]types.Span, 0, len(spans))
 	for _, span := range spans {
 		if span.Block < 0 || span.Block >= len(blocks) || span.Start < 0 || span.End <= span.Start {
 			return nil, errors.New("invalid redaction span")
 		}
-		original, ok := blockText(blocks[span.Block])
-		if !ok || span.End > len(original) {
+		ranges := rangesByBlock[span.Block]
+		if len(ranges) == 0 {
 			return nil, errors.New("redaction span is outside text block")
 		}
-		leaf, ok := leafIndex[span.Block]
-		if !ok {
+		total := 0
+		for _, r := range ranges {
+			total += len(r.text)
+		}
+		if span.End > total {
 			return nil, errors.New("redaction span is outside text block")
 		}
-		translated = append(translated, types.Span{Block: leaf, Start: span.Start, End: span.End, Kind: span.Kind})
+		offset := 0
+		for _, r := range ranges {
+			start := max(span.Start, offset)
+			end := min(span.End, offset+len(r.text))
+			if start < end {
+				translated = append(translated, types.Span{
+					Block: r.leaf,
+					Start: start - offset,
+					End:   end - offset,
+					Kind:  span.Kind,
+				})
+			}
+			offset += len(r.text)
+		}
 	}
 	return translated, nil
 }
 
-func textLeafCount(blocks []types.Block) int {
-	count := 0
-	for _, block := range blocks {
-		switch block := block.(type) {
-		case types.Text, types.Reasoning:
-			count++
-		case types.Document:
-			count += textLeafCount(block.Content)
-		case types.ToolResult:
-			count += textLeafCount(block.Content)
+type leafRange struct {
+	leaf int
+	text string
+}
+
+func textLeafContents(blocks []types.Block) []string {
+	var out []string
+	for _, block := range flattenTextLeaves(blocks) {
+		if text, ok := blockText(block); ok {
+			out = append(out, text)
 		}
 	}
-	return count
+	return out
+}
+
+func flattenDetectorBlocks(blocks []types.Block) []types.Block {
+	out := make([]types.Block, len(blocks))
+	for i, block := range blocks {
+		out[i] = flattenDetectorBlock(block)
+	}
+	return out
+}
+
+func flattenDetectorBlock(block types.Block) types.Block {
+	switch block := block.(type) {
+	case types.Document:
+		block.Content = flattenedDetectorContent(block.Content)
+		return block
+	case types.ToolResult:
+		block.Content = flattenedDetectorContent(block.Content)
+		return block
+	}
+	return block
+}
+
+func flattenedDetectorContent(blocks []types.Block) []types.Block {
+	texts := textLeafContents(blocks)
+	if len(texts) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, text := range texts {
+		b.WriteString(text)
+	}
+	return []types.Block{types.Text{Text: b.String()}}
 }
 
 // blockSpan is one union redaction over a block's original coordinates; the

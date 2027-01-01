@@ -184,6 +184,44 @@ func TestConsolidation(t *testing.T) {
 	})
 }
 
+func TestConsolidationPreservesNestedOrigins(t *testing.T) {
+	c, store, _ := consolidateFixture(t, `{"fact":"flies BA100 on June 3"}`)
+	web := types.Origin{Kind: types.OriginTool, Name: "web"}
+	user := types.Origin{Kind: types.OriginUser}
+	ctx := types.WithPrincipal(context.Background(), types.Principal{Tenant: "t1", Subject: "u1"})
+	if _, err := c.Sessions.Append(ctx, "s1", 0,
+		types.Message{Role: types.RoleUser, Blocks: []types.Block{
+			types.Document{Content: []types.Block{
+				types.Text{BlockBase: types.BlockBase{Origin: user}, Text: "booked flight BA100 leaving June 3"},
+				types.ToolResult{BlockBase: types.BlockBase{Origin: web}, Content: []types.Block{
+					types.Text{Text: "confirmed"},
+				}},
+			}},
+		}},
+	); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := c.Run(consolidateCtx(), consolidateRunInfo()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	entries, err := store.Entries(context.Background(), memoryKey(consolidateRunInfo()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	want := []types.Origin{user, web}
+	if len(entries[0].Origins) != len(want) {
+		t.Fatalf("origins = %+v, want %+v", entries[0].Origins, want)
+	}
+	for i, o := range want {
+		if entries[0].Origins[i] != o {
+			t.Fatalf("origin %d = %+v, want %+v", i, entries[0].Origins[i], o)
+		}
+	}
+}
+
 func TestConsolidationRecordsOrigins(t *testing.T) {
 	c, store, _ := consolidateFixture(t, `{"fact":"flies BA100 on June 3"}`)
 	web := types.Origin{Kind: types.OriginTool, Name: "web"}

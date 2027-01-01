@@ -213,7 +213,7 @@ func (h *Handles) Release(ctx context.Context, sessionID string, owner types.Wor
 	l.gone = true
 	h.drop(sessionID, owner, l)
 	if h.cleanup != nil {
-		if err := h.cleanup.CompleteWorkspaceCleanup(ctx, l.record); err != nil {
+		if err := h.completeCleanup(ctx, l.record); err != nil {
 			slog.Warn("sandbox cleanup record removal failed", "error", err)
 		}
 	}

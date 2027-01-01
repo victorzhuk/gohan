@@ -126,43 +126,6 @@ func pageCut[S pageSource](data S, max int) int {
 	return cut
 }
 
-// alignPageStart advances start within data[:end] to the next rune boundary
-// and past any secret marker token that start would otherwise split.
-func alignPageStart[S pageSource](data S, start, end int) int {
-	for start < end && !utf8.RuneStart(data[start]) {
-		start++
-	}
-	if start >= end {
-		return end
-	}
-	i := secretMarkerStart(data, start)
-	if i < 0 {
-		return start
-	}
-	endOfToken := indexByte(data[i:], '>')
-	if endOfToken < 0 || i+endOfToken >= end {
-		return end
-	}
-	if i+endOfToken < start {
-		return start
-	}
-	return i + endOfToken + 1
-}
-
-func secretMarkerStart[S pageSource](data S, before int) int {
-	for i := before - 1; i >= 0; i-- {
-		switch data[i] {
-		case '>':
-			return -1
-		case '<':
-			if hasPrefixBytes(data[i:], secretMarkerPrefix) {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
 func hasPrefixBytes[S pageSource](data S, prefix string) bool {
 	if len(data) < len(prefix) {
 		return false

@@ -45,10 +45,13 @@ func windowOrigins(ctx context.Context) []types.Origin {
 	if !ok {
 		return nil
 	}
+	return blockOrigins(blocks)
+}
+
+func distinctOrigins(origins []types.Origin) []types.Origin {
 	var out []types.Origin
 	seen := map[types.Origin]bool{}
-	for _, b := range blocks {
-		o := b.BlockOrigin()
+	for _, o := range origins {
 		if o == (types.Origin{}) || seen[o] {
 			continue
 		}
@@ -58,19 +61,29 @@ func windowOrigins(ctx context.Context) []types.Origin {
 	return out
 }
 
-// blockOrigins collects the distinct origins of blocks, keeping first-seen
-// order.
+// blockOrigins collects the distinct origins of blocks and their nested
+// children, keeping first-seen order.
 func blockOrigins(blocks []types.Block) []types.Origin {
 	var out []types.Origin
 	seen := map[types.Origin]bool{}
-	for _, b := range blocks {
-		o := b.BlockOrigin()
-		if seen[o] {
-			continue
+	var collect func([]types.Block)
+	collect = func(list []types.Block) {
+		for _, b := range list {
+			if o := b.BlockOrigin(); o != (types.Origin{}) {
+				if !seen[o] {
+					seen[o] = true
+					out = append(out, o)
+				}
+			}
+			switch b := b.(type) {
+			case types.Document:
+				collect(b.Content)
+			case types.ToolResult:
+				collect(b.Content)
+			}
 		}
-		seen[o] = true
-		out = append(out, o)
 	}
+	collect(blocks)
 	return out
 }
 
@@ -169,7 +182,15 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 				if err != nil {
 					return types.ToolResult{}, fmt.Errorf("memory_write: redact: %w", err)
 				}
+				if !json.Valid([]byte(redacted)) {
+					return deniedWrite("memory_write denied: " + types.ErrMemoryWriteInvalid.Error()), nil
+				}
 				value = json.RawMessage(redacted)
+				id, err := redactText(ctx, &cfg, ri, args.ID)
+				if err != nil {
+					return types.ToolResult{}, fmt.Errorf("memory_write: redact: %w", err)
+				}
+				args.ID = id
 			}
 			if len(policy.Schema) > 0 {
 				if err := stores.ValidateMemoryValue(policy.Schema, value); err != nil {
@@ -211,9 +232,10 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 			if err != nil {
 				return types.ToolResult{}, fmt.Errorf("memory_read: %w", err)
 			}
+			readOrigin := types.Origin{Kind: types.OriginTool, Name: "memory_read"}
 			if len(entries) == 0 {
 				return types.ToolResult{
-					Content: []types.Block{types.Text{Text: "[]"}},
+					Content: []types.Block{types.Text{BlockBase: types.BlockBase{Origin: readOrigin}, Text: "[]"}},
 					Outcome: types.Succeeded,
 				}, nil
 			}
@@ -227,24 +249,25 @@ func Memory(store stores.NotesStore, policy stores.MemoryPolicy, opts ...Option)
 					return types.ToolResult{}, fmt.Errorf("memory_read: %w", err)
 				}
 				text := string(b)
-				origins := make([]types.Origin, 0, len(e.Origins))
-				seen := map[types.Origin]bool{}
-				for _, o := range e.Origins {
-					if o == (types.Origin{}) || seen[o] {
-						continue
-					}
-					seen[o] = true
-					origins = append(origins, o)
-				}
+				origins := distinctOrigins(e.Origins)
+				nested := make([]types.Block, 0, max(len(origins), 1))
 				if len(origins) == 0 {
-					origins = []types.Origin{{Kind: types.OriginTool, Name: "memory_read"}}
+					nested = append(nested, types.Text{
+						BlockBase: types.BlockBase{Origin: readOrigin},
+						Text:      text,
+					})
 				}
 				for _, o := range origins {
-					content = append(content, types.Text{
+					nested = append(nested, types.Text{
 						BlockBase: types.BlockBase{Origin: o},
 						Text:      text,
 					})
 				}
+				content = append(content, types.ToolResult{
+					BlockBase: types.BlockBase{Origin: readOrigin},
+					Content:   nested,
+					Outcome:   types.Succeeded,
+				})
 			}
 			return types.ToolResult{Content: content, Outcome: types.Succeeded}, nil
 		},

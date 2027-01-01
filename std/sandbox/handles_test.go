@@ -517,6 +517,20 @@ func TestSandboxReleaseDetachedFromCanceledContext(t *testing.T) {
 	if !ws.closeHasDeadline {
 		t.Fatal("Close context has no deadline, want the close timeout")
 	}
+	meta.mu.Lock()
+	completeCtxErr := meta.completeCtxErr
+	completeDeadline := meta.completeHasDeadline
+	records := len(meta.cleanups)
+	meta.mu.Unlock()
+	if completeCtxErr != nil {
+		t.Fatalf("Complete context error = %v, want a live detached context", completeCtxErr)
+	}
+	if !completeDeadline {
+		t.Fatal("Complete context has no deadline, want the close timeout")
+	}
+	if records != 0 {
+		t.Fatalf("cleanup records = %d, want 0 after a detached release completion", records)
+	}
 }
 
 type barrierSandbox struct {

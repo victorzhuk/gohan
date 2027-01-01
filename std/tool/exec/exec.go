@@ -72,7 +72,6 @@ func WithTimeout(d time.Duration) Option {
 	return func(r *runner) {
 		if d > 0 {
 			r.timeout = d
-			r.spec.Timeout = d
 		}
 	}
 }
@@ -90,6 +89,7 @@ func New(spec types.ToolSpec, cmd Cmd, opts ...Option) types.Tool {
 	for _, opt := range opts {
 		opt(r)
 	}
+	r.spec.Timeout = r.timeout
 	if !r.effectSet {
 		// Effect declares ReadOnly at int zero; an unset declaration still
 		// acts on the world, so it defaults to SideEffect.

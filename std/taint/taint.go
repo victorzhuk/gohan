@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/victorzhuk/gohan/core/types"
 )
@@ -50,12 +51,51 @@ func New(policy TaintPolicy, tel types.Telemetry) (types.TaintHook, error) {
 	if cap == 0 {
 		cap = defaultMaxWindowBytes
 	}
+	cache := &windowCache{}
 	return func(ctx context.Context, spec types.ToolSpec, args jsontext.Value) (types.TaintAction, []types.ArgTaint) {
-		return evaluate(ctx, policy, cap, tel, spec, args)
+		return evaluate(ctx, policy, cap, tel, spec, args, cache)
 	}, nil
 }
 
-func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Telemetry, spec types.ToolSpec, args jsontext.Value) (types.TaintAction, []types.ArgTaint) {
+// windowCache holds the rolling index for the current untrusted window.
+// The hook is shared across turns and runs, so the cache is validated by
+// the window's segment contents: identical contents reuse the index, and
+// a new untrusted block changes the contents and rebuilds it.
+type windowCache struct {
+	mu    sync.Mutex
+	raw   []segment
+	trunc []segment
+	index secretIndex
+}
+
+func (c *windowCache) resolve(ctx context.Context, raw []segment, cap int, tel types.Telemetry, width int) ([]segment, secretIndex) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sameSegments(c.raw, raw) {
+		return c.trunc, c.index
+	}
+	snapshot := slices.Clone(raw)
+	trunc := truncateSegments(ctx, raw, cap, tel)
+	idx := newSecretIndex(trunc, width)
+	c.raw = snapshot
+	c.trunc = trunc
+	c.index = idx
+	return trunc, idx
+}
+
+func sameSegments(a, b []segment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].origin != b[i].origin || a[i].text != b[i].text {
+			return false
+		}
+	}
+	return true
+}
+
+func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Telemetry, spec types.ToolSpec, args jsontext.Value, cache *windowCache) (types.TaintAction, []types.ArgTaint) {
 	blocks, ok := types.TaintWindowFrom(ctx)
 	if !ok {
 		return types.TaintAllow, nil
@@ -71,8 +111,7 @@ func evaluate(ctx context.Context, policy TaintPolicy, cap int, tel types.Teleme
 	segments = slices.DeleteFunc(segments, func(s segment) bool {
 		return s.origin.Kind == types.OriginSystem || s.origin.Kind == types.OriginUser
 	})
-	segments = truncateSegments(ctx, segments, cap, tel)
-	idx := newSecretIndex(segments, policy.MinMatch)
+	_, idx := cache.resolve(ctx, segments, cap, tel, policy.MinMatch)
 	var taints []types.ArgTaint
 	for path, value := range argStrings(args) {
 		for _, s := range idx.match(value) {
@@ -138,8 +177,10 @@ func truncateSegments(ctx context.Context, segments []segment, cap int, tel type
 
 type secretIndex struct {
 	width    int
-	hashes   map[uint64]struct{}
+	long     int
 	segments []segment
+	first    map[uint64]uint32
+	shared   map[uint64][]uint32
 }
 
 const secretHashBase uint64 = 0x100000001b3
@@ -150,28 +191,58 @@ func newSecretIndex(segments []segment, width int) secretIndex {
 		return idx
 	}
 	windows := 0
-	for _, s := range segments {
-		if len(s.text) >= width {
-			windows += len(s.text) - width + 1
+	for i := range segments {
+		if len(segments[i].text) >= width {
+			idx.long++
+			windows += len(segments[i].text) - width + 1
 		}
 	}
 	if windows == 0 {
 		return idx
 	}
-	idx.hashes = make(map[uint64]struct{}, windows)
+	idx.first = make(map[uint64]uint32, windows)
 	pow := windowPower(width)
-	for _, s := range segments {
-		if len(s.text) < width {
+	for i := range segments {
+		text := segments[i].text
+		if len(text) < width {
 			continue
 		}
-		h := windowHash(s.text[:width])
-		idx.hashes[h] = struct{}{}
-		for i := width; i < len(s.text); i++ {
-			h = (h-uint64(s.text[i-width])*pow)*secretHashBase + uint64(s.text[i])
-			idx.hashes[h] = struct{}{}
+		seg := uint32(i)
+		h := windowHash(text[:width])
+		idx.add(h, seg)
+		for j := width; j < len(text); j++ {
+			h = (h-uint64(text[j-width])*pow)*secretHashBase + uint64(text[j])
+			idx.add(h, seg)
 		}
 	}
 	return idx
+}
+
+// add records the segment holding one window hash. The first segment is
+// inline; shared fragments keep the remaining segments in order, so a
+// candidate hit resolves its segments without rescanning the window.
+func (idx *secretIndex) add(h uint64, seg uint32) {
+	prev, ok := idx.first[h]
+	if !ok {
+		idx.first[h] = seg
+		return
+	}
+	if prev == seg {
+		return
+	}
+	list := idx.shared[h]
+	if list == nil {
+		list = []uint32{prev}
+	}
+	for _, existing := range list {
+		if existing == seg {
+			return
+		}
+	}
+	if idx.shared == nil {
+		idx.shared = make(map[uint64][]uint32, 8)
+	}
+	idx.shared[h] = append(list, seg)
 }
 
 func windowHash(s string) uint64 {
@@ -203,23 +274,29 @@ func (idx secretIndex) match(value string) []segment {
 		}
 		return out
 	}
-	if len(idx.hashes) == 0 {
+	if len(idx.first) == 0 {
 		return nil
 	}
 	seen := make([]bool, len(idx.segments))
-	var out []segment
+	out := make([]segment, 0, idx.long)
 	verify := func(fragment string, h uint64) bool {
-		if _, ok := idx.hashes[h]; !ok {
+		first, ok := idx.first[h]
+		if !ok {
 			return false
 		}
-		for i, s := range idx.segments {
-			if seen[i] || !strings.Contains(s.text, fragment) {
-				continue
+		if shared := idx.shared[h]; shared != nil {
+			for _, seg := range shared {
+				if seen[seg] || !strings.Contains(idx.segments[seg].text, fragment) {
+					continue
+				}
+				seen[seg] = true
+				out = append(out, idx.segments[seg])
 			}
-			seen[i] = true
-			out = append(out, s)
+		} else if !seen[first] && strings.Contains(idx.segments[first].text, fragment) {
+			seen[first] = true
+			out = append(out, idx.segments[first])
 		}
-		return len(out) == len(idx.segments)
+		return len(out) == idx.long
 	}
 	h := windowHash(value[:idx.width])
 	if verify(value[:idx.width], h) {

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -105,9 +106,7 @@ func TestEgressPolicyBinding(t *testing.T) {
 		if hits := inert.hits.Load(); hits != 0 {
 			t.Fatalf("policy-bypassing client reached the inert transport %d times", hits)
 		}
-		if rest, _ := f.runs.Notices(ctx, 10); len(rest) != 0 {
-			t.Fatal("refused notice stayed pending")
-		}
+		assertAcknowledged(t, f, ctx)
 		if f.tel.total(metricEgress) != 1 || f.tel.total(metricRetried) != 0 || f.tel.total(metricDead) != 0 {
 			t.Fatalf("egress = %d, retried = %d, dead = %d; want 1, 0, 0",
 				f.tel.total(metricEgress), f.tel.total(metricRetried), f.tel.total(metricDead))
@@ -223,4 +222,51 @@ func TestEgressPolicyBinding(t *testing.T) {
 			t.Fatalf("unbound policy delivered %d notices", len(got))
 		}
 	})
+
+	t.Run("refuses a non-binding sink with an explicit client", func(t *testing.T) {
+		f := newFixture(t)
+		seedFinish(t, f, "acme")
+		inert := &inertTransport{}
+		d := New(f.runs, f.sink, &http.Client{Transport: inert}, WithClock(func() time.Time { return *f.dispNow }))
+		if err := d.Deliver(t.Context()); !errors.Is(err, ErrPolicyUnbound) {
+			t.Fatalf("Deliver() error = %v, want ErrPolicyUnbound", err)
+		}
+		if pending, _ := f.runs.Notices(t.Context(), 10); len(pending) != 1 {
+			t.Fatalf("unbound pass touched the outbox: %d notices", len(pending))
+		}
+		if got := f.sink.notices(); len(got) != 0 {
+			t.Fatalf("unbound explicit client delivered %d notices", len(got))
+		}
+		if hits := inert.hits.Load(); hits != 0 {
+			t.Fatalf("unbound explicit client reached the transport %d times", hits)
+		}
+	})
+
+	t.Run("refuses a nil client binding with an explicit client", func(t *testing.T) {
+		f := newFixture(t)
+		seedFinish(t, f, "acme")
+		sink := &nilBinderSink{inner: f.sink}
+		d := New(f.runs, sink, &http.Client{Transport: &inertTransport{}}, WithClock(func() time.Time { return *f.dispNow }))
+		if err := d.Deliver(t.Context()); !errors.Is(err, ErrPolicyUnbound) {
+			t.Fatalf("Deliver() error = %v, want ErrPolicyUnbound", err)
+		}
+		if pending, _ := f.runs.Notices(t.Context(), 10); len(pending) != 1 {
+			t.Fatalf("nil-binding pass touched the outbox: %d notices", len(pending))
+		}
+		if sink.delivered != 0 {
+			t.Fatalf("nil-binding sink delivered %d notices", sink.delivered)
+		}
+	})
 }
+
+type nilBinderSink struct {
+	inner     types.Notifier
+	delivered int
+}
+
+func (s *nilBinderSink) Notify(ctx context.Context, n types.RunNotice) error {
+	s.delivered++
+	return s.inner.Notify(ctx, n)
+}
+
+func (s *nilBinderSink) BindClient(*http.Client) types.Notifier { return nil }

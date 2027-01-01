@@ -261,8 +261,7 @@ func suspensionApproval(t *testing.T) {
 		t.Fatal("the unapproved side effect executed")
 	}
 
-	client := egress.Client(egressAllowAll())
-	d := New(runs, sink, client, WithTelemetry(f.tel), WithClock(func() time.Time { return *f.dispNow }))
+	d := New(runs, sink, nil, WithTelemetry(f.tel), WithClock(func() time.Time { return *f.dispNow }))
 	if err := d.Deliver(context.Background()); err != nil {
 		t.Fatalf("Deliver() error = %v", err)
 	}

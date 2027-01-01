@@ -11,6 +11,7 @@ import (
 	"github.com/victorzhuk/gohan/core/guards"
 	"github.com/victorzhuk/gohan/core/stores"
 	"github.com/victorzhuk/gohan/core/types"
+	"github.com/victorzhuk/gohan/std/redact"
 	"github.com/victorzhuk/gohan/std/taint"
 )
 
@@ -227,6 +228,25 @@ func TestNotesProvideTruncation(t *testing.T) {
 		}
 		if got != "éé" {
 			t.Fatalf("slot = %q, want %q", got, "éé")
+		}
+	})
+
+	t.Run("cap cuts before entity token", func(t *testing.T) {
+		const prefix = "note "
+		redactor := redact.New(redact.KeyFunc(func(context.Context, string) ([]byte, error) {
+			return []byte("fixed-key"), nil
+		}))
+		store := &stores.MemoryNotes{}
+		maps := stores.NewMemoryRedactionMaps()
+		n, err := New(store, WithRedaction(redactor, types.RedactionPolicy{}, maps), WithMaxNotes(len(prefix)+len("<gohan:")+4))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ri := runInfo("s-entity-marker")
+		writeNote(t, n, ri, prefix+"anna@example.com tail")
+		got := slotText(t, n, ri)
+		if got != prefix {
+			t.Fatalf("slot = %q, want %q", got, prefix)
 		}
 	})
 

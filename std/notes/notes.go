@@ -232,7 +232,7 @@ func truncateNotes(notes string, max int) string {
 	for cut > 0 && !utf8.RuneStart(notes[cut]) {
 		cut--
 	}
-	const marker = "<gohan:secret:"
+	const marker = "<gohan:"
 	if i := strings.LastIndex(notes[:cut], "<"); i >= 0 && strings.HasPrefix(notes[i:], marker) {
 		end := strings.IndexByte(notes[i:], '>')
 		if end < 0 || i+end >= cut {

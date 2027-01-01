@@ -44,11 +44,9 @@ const (
 	// DeadLetterAfter is the total retry budget. A notice the budget
 	// exhausts is dropped with the notice_dead audit record, never retried.
 	DeadLetterAfter = 72 * time.Hour
-	// claimBatch bounds one claim call and claimCeiling bounds the growing
-	// claim; the poll cadence of the Run loop.
-	claimBatch   = 16
-	claimCeiling = 4096
-	pollEvery    = time.Second
+	// claimBatch bounds one claim call; the poll cadence of the Run loop.
+	claimBatch = 16
+	pollEvery  = time.Second
 )
 
 // ClientBinder is a Notifier that returns a copy configured with the
@@ -66,8 +64,9 @@ var _ ClientBinder = (*webhook.Notifier)(nil)
 var ErrPolicyClientConflict = errors.New("gohan: notice dispatcher carries both an egress policy and an explicit client")
 
 // ErrPolicyUnbound reports a non-nil notice sink that cannot accept the
-// lane's egress policy: the sink cannot bind the policy-built client, so
-// its deliveries would bypass the policy.
+// lane's delivery client: the sink cannot bind the policy-built or
+// caller-supplied policy-resolved client, so its deliveries would bypass
+// that client's wiring.
 var ErrPolicyUnbound = errors.New("gohan: notice sink cannot bind the egress policy")
 
 // Dispatcher claims pending notices from the runs store and hands each to
@@ -140,9 +139,10 @@ func WithEgressPolicy(p types.EgressPolicy) Option {
 // binds WithEgressPolicy instead gets a dispatcher-built egress client.
 // New refuses to carry both a policy and an explicit client: every
 // Deliver and Run then fails with ErrPolicyClientConflict until the
-// composition is fixed. A non-nil sink that cannot accept the policy
-// fails the same way with ErrPolicyUnbound. Without a policy an arbitrary
-// sink keeps its own wiring.
+// composition is fixed. A non-nil sink that cannot bind the lane client,
+// whether built from a policy or supplied by the caller, fails the same
+// way with ErrPolicyUnbound. Without a client an arbitrary sink keeps its
+// own wiring.
 func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Option) *Dispatcher {
 	d := &Dispatcher{
 		runs:     runs,
@@ -163,13 +163,12 @@ func New(runs stores.Runs, sink types.Notifier, client *http.Client, opts ...Opt
 		}
 	}
 	if d.buildErr == nil && d.sink != nil && d.client != nil {
-		if binder, ok := d.sink.(ClientBinder); ok {
-			if bound := binder.BindClient(d.client); bound != nil {
-				d.sink = bound
-			} else if d.policy != nil {
-				d.buildErr = ErrPolicyUnbound
-			}
-		} else if d.policy != nil {
+		binder, ok := d.sink.(ClientBinder)
+		if !ok {
+			d.buildErr = ErrPolicyUnbound
+		} else if bound := binder.BindClient(d.client); bound != nil {
+			d.sink = bound
+		} else {
 			d.buildErr = ErrPolicyUnbound
 		}
 	}
@@ -186,44 +185,28 @@ func (d *Dispatcher) Deliver(ctx context.Context) error {
 	if d.sink == nil || d.runs == nil {
 		return nil
 	}
-	notices, err := d.claim(ctx)
-	if err != nil {
-		return fmt.Errorf("claim notices: %w", err)
-	}
 	now := d.clock()
-	for _, notice := range notices {
-		if len(d.only) > 0 && !d.only[notice.Kind] {
-			continue
-		}
-		if att, ok := d.schedule[notice.ID]; ok && now.Before(att.next) {
-			continue
-		}
-		if err := d.deliver(ctx, notice, now); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// claim pulls pending notices in growing batches up to claimCeiling, so
-// parked notices at the head of the outbox cannot hide due ones behind them.
-func (d *Dispatcher) claim(ctx context.Context) ([]types.RunNotice, error) {
-	var claimed []types.RunNotice
-	seen := make(map[string]bool)
-	for limit := claimBatch; ; limit = min(limit*2, claimCeiling) {
-		batch, err := d.runs.Notices(ctx, limit)
+	for {
+		batch, err := d.runs.Notices(ctx, claimBatch)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("claim notices: %w", err)
+		}
+		if len(batch) == 0 {
+			return nil
 		}
 		for _, notice := range batch {
-			if seen[notice.ID] {
+			if len(d.only) > 0 && !d.only[notice.Kind] {
 				continue
 			}
-			seen[notice.ID] = true
-			claimed = append(claimed, notice)
+			if att, ok := d.schedule[notice.ID]; ok && now.Before(att.next) {
+				continue
+			}
+			if err := d.deliver(ctx, notice, now); err != nil {
+				return err
+			}
 		}
-		if len(batch) < limit || limit == claimCeiling {
-			return claimed, nil
+		if len(batch) < claimBatch {
+			return nil
 		}
 	}
 }

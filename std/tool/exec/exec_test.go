@@ -261,17 +261,25 @@ func TestExecHostRunner(t *testing.T) {
 	})
 
 	t.Run("default timeout", func(t *testing.T) {
-		r := New(types.ToolSpec{Name: "timed"}, Cmd{Argv: staticArgv("true")}).(*runner)
-		if r.timeout != defaultTimeout {
-			t.Errorf("timeout = %s, want default %s", r.timeout, defaultTimeout)
+		cases := []struct {
+			name string
+			spec types.ToolSpec
+			opts []Option
+			want time.Duration
+		}{
+			{name: "unset advertises the default", spec: types.ToolSpec{Name: "timed"}, want: defaultTimeout},
+			{name: "declared value is advertised", spec: types.ToolSpec{Name: "timed", Timeout: 2 * time.Second}, want: 2 * time.Second},
+			{name: "negative advertises the default", spec: types.ToolSpec{Name: "timed", Timeout: -time.Second}, want: defaultTimeout},
+			{name: "non-positive override advertises the default", spec: types.ToolSpec{Name: "timed"}, opts: []Option{WithTimeout(0)}, want: defaultTimeout},
+			{name: "positive override is advertised", spec: types.ToolSpec{Name: "timed", Timeout: 2 * time.Second}, opts: []Option{WithTimeout(300 * time.Millisecond)}, want: 300 * time.Millisecond},
 		}
-		r = New(types.ToolSpec{Name: "timed", Timeout: 2 * time.Second}, Cmd{Argv: staticArgv("true")}).(*runner)
-		if r.timeout != 2*time.Second {
-			t.Errorf("timeout = %s, want the spec's 2s", r.timeout)
-		}
-		r = New(types.ToolSpec{Name: "timed"}, Cmd{Argv: staticArgv("true")}, WithTimeout(0)).(*runner)
-		if r.timeout != defaultTimeout {
-			t.Errorf("timeout = %s, want the default for a non-positive override", r.timeout)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tool := New(tc.spec, Cmd{Argv: staticArgv("true")}, append([]Option{AllowHostExec()}, tc.opts...)...)
+				if got := tool.Spec().Timeout; got != tc.want {
+					t.Errorf("Spec().Timeout = %s, want %s", got, tc.want)
+				}
+			})
 		}
 	})
 

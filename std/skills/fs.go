@@ -132,11 +132,10 @@ func (f *fsSource) Load(_ context.Context, name string) (Skill, error) {
 }
 
 // Resource opens one contained skill file under the skill's scripts/,
-// references/ or assets/ tree. The whole skill tree is reached through an
-// os.Root on the source dir, so no path component may resolve outside it,
-// and the O_NOFOLLOW open refuses a symlinked final component outright: a
-// link is refused, never read. Serving is capped like hashing, per the
-// skills spec.
+// references/ or assets/ tree. Every path component is opened from the
+// source directory with O_NOFOLLOW, so a symlinked directory or file is
+// refused at resolution time rather than after a separate check. Serving
+// is capped like hashing, per the skills spec.
 func (f *fsSource) Resource(_ context.Context, name, path string) (io.ReadCloser, error) {
 	if resourceEscapes(path) || !underResourceRoot(path) {
 		return nil, fmt.Errorf("skill resource path %q escapes the skill directory", path)
@@ -144,15 +143,12 @@ func (f *fsSource) Resource(_ context.Context, name, path string) (io.ReadCloser
 	if !filepath.IsLocal(name) {
 		return nil, fmt.Errorf("skill %q: %w", name, errSkillDirOutside)
 	}
-	root, err := os.OpenRoot(f.dir)
+	root, err := openDirRoot(f.dir)
 	if err != nil {
 		return nil, fmt.Errorf("skills: source dir %q: %w", f.dir, err)
 	}
 	defer func() { _ = root.Close() }()
 	rel := filepath.Join(name, filepath.FromSlash(path))
-	if err := refuseSymlinkElements(root, rel); err != nil {
-		return nil, fmt.Errorf("skill %q: %w", name, err)
-	}
 	file, err := openCapped(root, rel, maxResourceBytes)
 	if err != nil {
 		return nil, fmt.Errorf("skill %q: %w", name, err)
@@ -170,34 +166,109 @@ func underResourceRoot(path string) bool {
 	return false
 }
 
-// refuseSymlinkElements rejects any path component that is a symbolic
-// link, including intermediate directories that os.Root would otherwise
-// follow inside the source root.
-func refuseSymlinkElements(root *os.Root, rel string) error {
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
-	for i := range parts {
-		current := strings.Join(parts[:i+1], "/")
-		info, err := root.Lstat(filepath.FromSlash(current))
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%q is a symbolic link", current)
-		}
-	}
-	return nil
+// dirRoot is a directory handle pinned to the source dir: every lookup
+// below it walks one component at a time with O_NOFOLLOW, so a symlinked
+// intermediate directory or final file is refused while resolving the
+// path, not before it.
+type dirRoot struct {
+	fd int
 }
 
-// openRegular opens one regular file inside root. os.Root containment
-// refuses any component that resolves outside; O_NOFOLLOW refuses a
-// symlinked final component, so a link never serves bytes into the
-// catalog, the hash or the served set.
-func openRegular(root *os.Root, rel string) (*os.File, error) {
-	file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+func openDirRoot(path string) (*dirRoot, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("%q is a symbolic link", rel)
+		return nil, err
+	}
+	return &dirRoot{fd: fd}, nil
+}
+
+func (r *dirRoot) Close() error {
+	return syscall.Close(r.fd)
+}
+
+func localPathParts(rel string) ([]string, error) {
+	if rel == "" || filepath.IsAbs(rel) {
+		return nil, errSkillDirOutside
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return nil, errSkillDirOutside
 		}
+	}
+	return parts, nil
+}
+
+func symlinkRefusal(rel string, err error) error {
+	if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("%q is a symbolic link or not a directory", rel)
+	}
+	return err
+}
+
+// openFile opens rel component by component beneath the pinned source
+// directory; no component can be a symbolic link, so the bytes and the
+// hash come from the same resolved path.
+func (r *dirRoot) openFile(rel string) (*os.File, error) {
+	parts, err := localPathParts(rel)
+	if err != nil {
+		return nil, err
+	}
+	dirfd := r.fd
+	for i, part := range parts[:len(parts)-1] {
+		next, err := syscall.Openat(dirfd, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if dirfd != r.fd {
+			_ = syscall.Close(dirfd)
+		}
+		if err != nil {
+			return nil, symlinkRefusal(strings.Join(parts[:i+1], "/"), err)
+		}
+		dirfd = next
+	}
+	if dirfd != r.fd {
+		defer func() { _ = syscall.Close(dirfd) }()
+	}
+	last := parts[len(parts)-1]
+	fd, err := syscall.Openat(dirfd, last, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, symlinkRefusal(rel, err)
+	}
+	file := os.NewFile(uintptr(fd), rel)
+	if file == nil {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("open %q: invalid file descriptor", rel)
+	}
+	return file, nil
+}
+
+// openDir opens rel component by component beneath the pinned source
+// directory with O_NOFOLLOW, so a symlinked intermediate directory is
+// refused at resolution time.
+func (r *dirRoot) openDir(rel string) (*os.File, error) {
+	parts, err := localPathParts(rel)
+	if err != nil {
+		return nil, err
+	}
+	dirfd := r.fd
+	for i, part := range parts {
+		next, err := syscall.Openat(dirfd, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if dirfd != r.fd {
+			_ = syscall.Close(dirfd)
+		}
+		if err != nil {
+			return nil, symlinkRefusal(strings.Join(parts[:i+1], "/"), err)
+		}
+		dirfd = next
+	}
+	return os.NewFile(uintptr(dirfd), rel), nil
+}
+
+// openRegular opens one regular file inside root. The no-symlink open
+// refuses a symlinked intermediate directory or final component, so a link
+// never serves bytes into the catalog, the hash or the served set.
+func openRegular(root *dirRoot, rel string) (*os.File, error) {
+	file, err := root.openFile(rel)
+	if err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
@@ -215,7 +286,7 @@ func openRegular(root *os.Root, rel string) (*os.File, error) {
 // openCapped opens one regular file for serving and refuses it at once
 // when its size already exceeds max, so an oversized file costs a stat,
 // never a read.
-func openCapped(root *os.Root, rel string, max int64) (*cappedFile, error) {
+func openCapped(root *dirRoot, rel string, max int64) (*cappedFile, error) {
 	file, err := openRegular(root, rel)
 	if err != nil {
 		return nil, err
@@ -286,54 +357,70 @@ func (c *cappedFile) Close() error {
 }
 
 // read parses <dir>/<name>/SKILL.md into meta, body and resources. The
-// manifest and every resource are read through an os.Root on the source
-// dir, so symlinked files are refused instead of serving host bytes into
-// the catalog or the skill hash.
+// manifest and every resource are opened through a pinned dirRoot, so
+// symlinked components are refused instead of serving host bytes into the
+// catalog or the skill hash.
 func (f *fsSource) read(name string) (skillFile, error) {
-	if !filepath.IsLocal(name) {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, errSkillDirOutside)
-	}
-	root, err := os.OpenRoot(f.dir)
+	file, _, err := f.load(name, "")
+	return file, err
+}
+
+// loadScript reads the execution resource through the same open that
+// digests it, so the returned bytes are the ones the pin attests even if
+// the tree changes before the sandbox runs.
+func (f *fsSource) loadScript(_ context.Context, name, path string) ([]byte, string, error) {
+	file, data, err := f.load(name, path)
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skills: source dir %q: %w", f.dir, err)
+		return nil, "", err
+	}
+	if data == nil {
+		return nil, "", fmt.Errorf("skill %q: resource %q: %w", name, path, os.ErrNotExist)
+	}
+	return data, file.meta.Hash, nil
+}
+
+func (f *fsSource) load(name, capture string) (skillFile, []byte, error) {
+	if !filepath.IsLocal(name) {
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, errSkillDirOutside)
+	}
+	root, err := openDirRoot(f.dir)
+	if err != nil {
+		return skillFile{}, nil, fmt.Errorf("skills: source dir %q: %w", f.dir, err)
 	}
 	defer func() { _ = root.Close() }()
 	manifestRel := filepath.Join(name, "SKILL.md")
-	if err := refuseSymlinkElements(root, manifestRel); err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
-	}
 	manifest, err := openRegular(root, manifestRel)
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, err)
 	}
 	data, err := readBounded(manifest, maxManifestBytes)
 	cerr := manifest.Close()
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: SKILL.md: %w", name, err)
+		return skillFile{}, nil, fmt.Errorf("skill %q: SKILL.md: %w", name, err)
 	}
 	if cerr != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, cerr)
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, cerr)
 	}
 	raw, body, err := splitFrontmatter(data)
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, err)
 	}
 	entries, err := yamlmini.Parse([]byte(raw))
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, err)
 	}
 	meta, err := parseSkillFrontmatter(name, entries)
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, err)
 	}
-	resources, lines, err := scanResources(root, name)
+	resources, lines, captured, err := scanResources(root, name, capture)
 	if err != nil {
-		return skillFile{}, fmt.Errorf("skill %q: %w", name, err)
+		return skillFile{}, nil, fmt.Errorf("skill %q: %w", name, err)
 	}
 	sum := sha256.Sum256(framedHash(raw, body, lines))
 	meta.Trust = f.trust
 	meta.Hash = hex.EncodeToString(sum[:])
-	return skillFile{meta: meta, body: body, resources: resources}, nil
+	return skillFile{meta: meta, body: body, resources: resources}, captured, nil
 }
 
 // framedHash digests the skill identity with length framing: raw
@@ -462,16 +549,17 @@ func looksTypedScalar(s string) bool {
 // root is absent, not an error. The walk stays inside the os.Root, so a
 // symlinked resource directory cannot lead the hash outside the source
 // dir.
-func scanResources(root *os.Root, name string) ([]string, []string, error) {
+func scanResources(root *dirRoot, name, capture string) ([]string, []string, []byte, error) {
 	var found []resourceHash
+	var captured []byte
 	buf := make([]byte, 32<<10)
 	for _, sub := range []string{"scripts", "references", "assets"} {
-		err := collectResources(root, name, sub, &found, buf)
-		if errors.Is(err, os.ErrNotExist) {
+		err := collectResources(root, name, sub, capture, &found, &captured, buf)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].rel < found[j].rel })
@@ -481,7 +569,7 @@ func scanResources(root *os.Root, name string) ([]string, []string, error) {
 		paths = append(paths, rf.rel)
 		lines = append(lines, rf.rel+":"+rf.sum)
 	}
-	return paths, lines, nil
+	return paths, lines, captured, nil
 }
 
 type resourceHash struct {
@@ -491,12 +579,8 @@ type resourceHash struct {
 
 // collectResources walks one resource root depth-first, keeping plain
 // files only so links never enter the hash or the served set.
-func collectResources(root *os.Root, name, rel string, out *[]resourceHash, buf []byte) error {
-	dirPath := filepath.Join(name, rel)
-	if err := refuseSymlinkElements(root, dirPath); err != nil {
-		return err
-	}
-	dir, err := root.Open(dirPath)
+func collectResources(root *dirRoot, name, rel, capture string, out *[]resourceHash, captured *[]byte, buf []byte) error {
+	dir, err := root.openDir(filepath.Join(name, rel))
 	if err != nil {
 		return err
 	}
@@ -508,7 +592,7 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash, buf 
 	for _, e := range entries {
 		child := filepath.Join(rel, e.Name())
 		if e.IsDir() {
-			if err := collectResources(root, name, child, out, buf); err != nil {
+			if err := collectResources(root, name, child, capture, out, captured, buf); err != nil {
 				return err
 			}
 			continue
@@ -516,23 +600,32 @@ func collectResources(root *os.Root, name, rel string, out *[]resourceHash, buf 
 		if !e.Type().IsRegular() {
 			continue
 		}
-		filePath := filepath.Join(name, child)
-		if err := refuseSymlinkElements(root, filePath); err != nil {
-			return err
-		}
-		file, err := openRegular(root, filePath)
+		file, err := openRegular(root, filepath.Join(name, child))
 		if err != nil {
 			return err
 		}
-		sum, rerr := hashBounded(file, maxResourceBytes, buf)
+		relSlash := filepath.ToSlash(child)
+		var sum []byte
+		var rerr error
+		if relSlash == capture {
+			var data []byte
+			data, rerr = readBounded(file, maxResourceBytes)
+			if rerr == nil {
+				h := sha256.Sum256(data)
+				sum = h[:]
+				*captured = data
+			}
+		} else {
+			sum, rerr = hashBounded(file, maxResourceBytes, buf)
+		}
 		cerr := file.Close()
 		if rerr != nil {
-			return fmt.Errorf("%s: %w", filepath.ToSlash(child), rerr)
+			return fmt.Errorf("%s: %w", relSlash, rerr)
 		}
 		if cerr != nil {
 			return cerr
 		}
-		*out = append(*out, resourceHash{rel: filepath.ToSlash(child), sum: hex.EncodeToString(sum)})
+		*out = append(*out, resourceHash{rel: relSlash, sum: hex.EncodeToString(sum)})
 	}
 	return nil
 }
