@@ -6,6 +6,11 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ### Root module
 
+#### Added
+
+- `std/notify`: `ClientBinder` binds a shared egress-checked HTTP client to a sink copy without mutating the shared notifier.
+- `core/stores`: exported `ValidateMemoryValue` so callers enforce the memory value schema before writes.
+
 #### Changed
 
 - `core/chains`: moved `EmbedFunc`, `EmbedMiddleware`, `TranscribeFunc`, and `TranscribeMiddleware` from `std` into `core/chains`; `std` keeps type aliases for source compatibility.
@@ -22,6 +27,28 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 - A stalled consumer can detach instead of preempting. Cancellation keeps settled results and terminal records. Repeated shutdown shares one outcome. A replacement Stack can retry eviction cleanup when its run store retains pending IDs. Remote attach reports a missing terminal record.
 - Telemetry spool preserves synced records across failed appends and removes acknowledged records during subject erasure. Export counts in-flight work and redacts eval reasons.
 - Online evals preserve run identity and admission limits across score windows. Lazy startup requires the same judge calibration as `Start`. Calibration accepts exact error bounds, and release gates reject `NaN`.
+- Notice delivery enforces the egress policy. Webhook notices reject non-HTTP(S) URLs before dialing, and a blocked head item no longer stalls the outbox.
+- Tenant-scoped key sources fail closed when the principal or tenant is missing.
+- Egress clients strip `Authorization` and `Cookie` on cross-origin redirects, accept IPv6 literals and explicit default ports, and bound each request under one deadline.
+- Skill scripts run with quoted arguments and re-verified content pins. Filesystem skill sources refuse symlinked intermediate directories and accept CRLF frontmatter.
+- Taint windows bound oversized blocks, and secret scanning uses a rolling-hash index.
+- Guards and redaction recurse into document, tool-result, and reasoning blocks. Stream redaction carries partial markers across chunks without corrupting pseudonyms.
+- Notes and memory writes enforce context guards, redaction, and rewrite rules. Output reads cap pages and truncate on rune boundaries outside secret markers.
+- Sandbox reads are bounded, workspaces close under a fresh deadline, and overlapping secrets redact longest-first.
+- Exec tools sync configured timeouts and report clean exits correctly. Tool-search activation and saves no longer overwrite checkpoint data.
+- Context truncation and summarization keep tool-use/result pairs intact, and clearing tool results preserves unmatched results.
+- Cache keys marshal durations, hash maps deterministically, and validate scopes; prefix memoization is per-instance and store-consistent.
+- The declarative flow runtime replays suspensions by step path across nested control structures and handles listen payloads and try control errors.
+- Extraction and structured output validate schemas and bounds, include error text in repair turns, and keep partial views string-safe.
+- RAG retrieval enforces stack governance and principal propagation; fork waves respect the resolved parallel-child limit; route clones candidates.
+- Circuit-breaker probes release admission on every exit. Hedge debits budgets on fire and emits fired/won metrics. Retry preserves transient classification across admission refusal. Limits release once.
+- Flags evaluate every key before a taint ask and wake watchers on deny or expiry. State patches apply nested null replaces and preserve exact 64-bit integers.
+- Journal persists completed shielded side effects on disconnect and fails closed on fingerprint lookup errors. Verify reconciles nil journals to unknown. The explain handler returns correct problem statuses, and manifests reject duplicate entries.
+- Notice egress policy binds caller-supplied clients too, and filtered notice lanes no longer reserve unrelated notices ahead of due ones.
+- Pinned skill scripts attest the exact executed bytes, and symlinked path components are refused during open.
+- Custom redaction detectors reach nested document and tool-result content; memory writes redact identifiers and keep stored JSON valid, and memory reads preserve source provenance.
+- `read_output` returns full content for unqualified reads and exact requested ranges; oversized sandbox files spill to an output reference instead of failing.
+- Sandbox release completes its cleanup record under cancellation, and exec advertises its effective timeout.
 
 ### Integrations (separate modules)
 

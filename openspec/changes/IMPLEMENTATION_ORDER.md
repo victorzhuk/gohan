@@ -177,6 +177,8 @@ Baseline audited: `4356bc5`. Full ledger: [`docs/design/review-2026-12-28-grill5
 | 3 | `repair-std-security-and-governance`, `repair-std-telemetry-and-evals`, `repair-std-runtime-policies-and-recipes` | none, ADR-0255, none | `skip_specs: true`, 2 deltas, `skip_specs: true` | Notice egress enforcement, `TenantKey` fail-closed, `run_skill_script` quoting, taint/guard/redaction recursion, spool rollback/bounds/deadlock-free erasure, `Online` redaction/rollover/calibration, `Truncate`/`cache.Key`/`StablePrefix`/`defRuntime`/`hedge`/`breaker`/`flags`/`state` suites pass `-race`. |
 | 4 | `repair-storage-and-postgres-qualification`, `repair-provider-adapters`, `repair-runtime-and-language-adapters`, `repair-interop-and-transport-adapters`, `repair-sandbox-adapters-and-examples` | ADR-0256, ADR-0257, ADR-0258, ADR-0259, none | 1, 1, 2, 2 deltas, `skip_specs: true` | `adapter/postgres` passes `TestMigrations`, dedicated 30m `stores.bloat-bound`, and `just adapters-verify -- -mod adapter/postgres`; provider/runtime/interop/sandbox suites pass `-race`; `just api-check` passes regenerated `adapter/httpapi/gen`; `examples` `engines.*` witnesses exercise real gohan seams offline. |
 
+Wave 1-3 archive handoff: `repair-gates-and-tooling` and `reconcile-normative-contracts` archived at `openspec/changes/archive/2026-12-29-repair-gates-and-tooling` and `archive/2026-12-29-reconcile-normative-contracts`; `repair-permission-authority-and-erasure` at `archive/2026-12-29-repair-permission-authority-and-erasure`; `repair-core-lifecycle-and-recovery` at `archive/2026-12-31-repair-core-lifecycle-and-recovery`; `repair-std-telemetry-and-evals` and `repair-std-runtime-policies-and-recipes` at `archive/2027-01-01-repair-std-telemetry-and-evals` and `archive/2027-01-01-repair-std-runtime-policies-and-recipes`. `repair-std-security-and-governance` closed its Grill 6 Wave 5 follow-up round at revision `25d0458b86` and archived at `archive/2027-01-01-repair-std-security-and-governance`.
+
 ### Grill 5 acceptance
 
 Each change requires passing `just lint`, `just spec` and `just test` on the integrated revision, plus its listed checks. Record the revision, commands and results. Missing, skipped, flaky or failed required checks keep the task open. A pending or blocked adapter cannot count as verified.
@@ -199,6 +201,8 @@ Wave 2 defines the optional store interfaces and tests the memory implementation
 | `ADR-0257` | `repair-provider-adapters` |
 | `ADR-0258` | `repair-runtime-and-language-adapters` |
 | `ADR-0259` | `repair-interop-and-transport-adapters` |
+| `ADR-0261` | `repair-std-settlement-and-accounting` |
+| `ADR-0262` | `repair-declarative-replay` |
 
 ### Shared-file serialization
 
@@ -223,3 +227,33 @@ Wave 2 defines the optional store interfaces and tests the memory implementation
 | `repair-sandbox-adapters-and-examples` (1) | Reconcile labelled Docker resources after ambiguous create errors. |
 
 Retained in `docs/backlog.md`: detached children with push-based completion (Q25), CaMeL-style planner (Q26), script tier (Q21/Q22), `ToolProgress` event, and erasing journal entries with the subject.
+
+## Grill 6 implementation order
+
+Baseline audited: `8253a94` plus the std-security first round `fc9c371`. Full ledger: [`docs/design/review-2027-01-01-grill6-findings.md`](../../docs/design/review-2027-01-01-grill6-findings.md). Eight read-only lenses produced 58 new findings and 32 deduplicated task issues. Wave 4 tasks were amended in place; three new changes were created. Integrate Waves 5-7 from top to bottom; Wave 6 changes run in parallel across disjoint package sets except where the shared-file table below serializes them. The [Grill 5 acceptance](#grill-5-acceptance) section applies unchanged to every wave.
+
+| Wave | Changes | ADR | Spec mode | Exit witness |
+|---|---|---|---|---|
+| 5 | `repair-std-security-and-governance` closeout | none | `skip_specs: true` | Reopened tasks 1.1, 2.1, 2.2, 3.2, 4.1-4.4, 5.1 pass `-race`; full-read and file-ref contracts restored; `just lint`, `just spec`, `just test` green; strict validation passes; change archived. |
+| 6 | `repair-core-recovery-followups`, `repair-declarative-replay`, `repair-std-settlement-and-accounting`, plus the five Wave 4 changes | ADR-0261, ADR-0262; Wave 4: ADR-0256..0259 | `skip_specs: true`; 1 delta; 2 deltas; Wave 4 modes per the Grill 5 table | core-1..7 and std-1..9 witnesses pass `-race`; Wave 4 exit witnesses per the Grill 5 table with the amended clauses; dedicated 30m `stores.bloat-bound` lane; `adapter/postgres` re-qualified through isolated `just adapters-verify`. |
+| 7 | Integration and release qualification | none | sync | All new scenario IDs registered with terminal owner passes; types index and overview ledger regenerated; promoted backlog rows consumed; CHANGELOG `[Unreleased]` complete; all Wave 5-6 changes archived; `just test-race` CI legs, `just api-check`, and `just adapters-verify` green. |
+
+Wave 6 starts only after Wave 5 archives: `std/sandbox/` ownership hands off to the sandbox change's overflow-routing clause (sbx-5). Within Wave 6, write ADR-0256..0259 before the dependent Wave 4 implementation tasks, and ADR-0261/0262 before their deltas' implementation tasks. Each change is one sprint unit with a single outcome owner; dispatch Wave 6 units in parallel under the serialization table.
+
+### Grill 6 shared-file serialization
+
+| Shared surface | Serial handoff |
+|---|---|
+| `core/chains/limits.go` | `repair-core-recovery-followups` owns (core-6). `repair-std-settlement-and-accounting` fixes std-6 in `std/assembly.go` only and reads `limits.go`. |
+| `core/definition_options.go`, `std/flow/defrun.go` | `repair-declarative-replay` owns. Core followups must not edit them. |
+| `std/journal.go`, `std/verify.go` | `repair-std-settlement-and-accounting` owns (std-5). Declarative replay scopes journal IDs in `defrun.go` only. |
+| `std/sandbox/`, `std/outputs/`, `std/tool/exec/` | Wave 5 owns until archive; Wave 4 sandbox task 2.2 stderr routing lands after. |
+| `core/stores/` | Wave 4 storage owns; core followups and settlement read only. |
+| `openspec/scenarios.json`, `docs/design/types.md`, `docs/backlog.md`, `CHANGELOG.md`, `IMPLEMENTATION_ORDER.md` | One integration writer at a time. |
+
+### Grill 6 ADR reservations
+
+| ADR | Change |
+|---|---|
+| `ADR-0261` | `repair-std-settlement-and-accounting` (telemetry cache-hit `version` label; chains failover label parenthetical) |
+| `ADR-0262` | `repair-declarative-replay` (CallFlow cycle rejection at admission) |

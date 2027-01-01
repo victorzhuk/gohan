@@ -20,3 +20,12 @@ Every finding in this change violates an existing normative contract in `openspe
 ## Verification
 
 Run focused negative/regression tests per package under `-race` with outer timeouts (`timeout 2m go test -timeout 2m -race -p 2 -parallel 2 ./std/notify/... ./std/keys/... ./std/egress/... ./std/skills/... ./std/taint/... ./std/guard/... ./std/redact/... ./std/notes/... ./std/outputs/... ./std/sandbox/... ./std/tool/... ./std/toolsearch/...`), noting any sandbox-restricted `std/tool/exec` process-group tests separately for host verification, plus `just lint`.
+
+## Grill 6 follow-up decisions
+
+- **Explicit notice clients:** the caller-supplied policy-resolved client carries the same lane policy as `WithEgressPolicy`. Bind it through `ClientBinder` or check `egress.CheckURL` before delivery; refuse unbindable sinks rather than falling back to their original wiring. Filter `Only`/backoff before claiming so filtered lanes cannot reserve unrelated notices; denial witnesses assert acknowledgement.
+- **Pinned execution bytes:** validation and execution share one handle (or hash the opened execution bytes), and symlink refusal holds during open. A changing source tree cannot substitute unchecked bytes between Load and exec.
+- **Custom nested redaction:** configured detectors receive flattened nested text with span translation back to child coordinates; top-level custom-detector coordinates remain unchanged.
+- **Memory write/read shape:** redact `args.ID`, keep persisted values valid JSON after redaction, and return one `memory_read` entry under `OriginTool{memory_read}` with attached source origins. Consolidation preserves nested origins. `Notes.Provide` preserves every pseudonym form the redactor emits.
+- **Output contracts restored:** unqualified `read_output(ref)` returns full content and qualified ranges return the exact slice; page caps bound paged views with overflow served through the output store. `read_file` separates the safety ceiling from the inline cap so oversized files spill to a ref. No spec delta: the first round drifted from the contracts; this round restores them.
+- **Detached cleanup and advertised timeout:** Release completes its durable cleanup record under a detached bounded context; `Spec.Timeout` advertises the effective default.

@@ -24,3 +24,4 @@ Candidates raised after the capability freeze (ADR-0098). Each entry names the e
 | Fence run creation against session erasure | A `Start` committed after run deletion can leave a run and events for a removed session. Check session existence or add a foreign key. | `stores`, `adapter/postgres` |
 | Propagate context to memory cascade dependents | The memory cascade uses `context.Background()` for dependents. | `core/stores` |
 | Guard PostgreSQL run ID reuse | PostgreSQL does not reject reuse of a run ID while its erasure record is pending. | `adapter/postgres` |
+| Declare `ClientBinder` in the egress contract | `docs/design/types.md:967` lists the exported `BindClient` interface with no normative spec declaration (grill6). Name it when the egress contract next changes. | `egress`, `notify` |
