@@ -4,6 +4,15 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+## [0.4.10] - 2027-01-01
+
+### Root module
+
+#### Changed
+
+- PostgreSQL is eligible for independent release verification. Its isolated checks now require the shared query and store conformance suites.
+- The Anthropic, HTTP API and PostgreSQL adapter checkouts and their release verifier now require root `v0.4.9`. This root release does not publish new adapter versions.
+
 ## [0.4.9] - 2027-01-01
 
 ### Root module
@@ -670,7 +679,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.9...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.10...HEAD
+[0.4.10]: https://github.com/victorzhuk/gohan/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/victorzhuk/gohan/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/victorzhuk/gohan/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/victorzhuk/gohan/compare/v0.4.6...v0.4.7

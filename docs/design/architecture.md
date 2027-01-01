@@ -269,12 +269,12 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 |---|---|---|---|
 | `adapter/adkgo` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/agui` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/anthropic` | `v0.4.6` | `v0.4.6` | eligible |
+| `adapter/anthropic` | `v0.4.9` | `v0.4.9` | eligible |
 | `adapter/cel` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/docker` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/e2b` | `v0.2.0` | `v0.2.0` | blocked: needs a live E2B cloud credential (`E2B_API_KEY`) and network transport |
 | `adapter/eino` | `v0.4.6` | `v0.4.6` | eligible |
-| `adapter/httpapi` | `v0.4.1` | `v0.4.1` | eligible |
+| `adapter/httpapi` | `v0.4.9` | `v0.4.9` | eligible |
 | `adapter/jev` | `v0.4.1` | `v0.4.1` | eligible (offline fixtures) |
 | `adapter/langfuse` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/lispico` | `v0.4.1` | `v0.4.1` | eligible |
@@ -282,7 +282,7 @@ Release readiness is three separate facts per adapter: its `go.mod` pin, the roo
 | `adapter/openai` | `v0.4.6` | `v0.4.6` | eligible |
 | `adapter/openfeature` | `v0.4.1` | `v0.4.1` | eligible |
 | `adapter/otel` | `v0.4.1` | `v0.4.1` | eligible |
-| `adapter/postgres` | `v0.4.8` | `v0.4.8` | pending: hosted `TestMigrations` timed out after 10 minutes in hosted CI |
+| `adapter/postgres` | `v0.4.9` | `v0.4.9` | eligible |
 | `adapter/redis` | `v0.4.1` | `v0.4.1` | eligible |
 
 A root release alone changes neither the adapter pin nor its verifier status. A default sweep skips pending and blocked modules and reports an incomplete result. An explicit `-mod` request for one exits nonzero.
@@ -306,7 +306,7 @@ Snapshot publication returns the immutable image ID from `ContainerCommit`. `Enu
 Release rules for the multi-module repository:
 
 - Tags: `vX.Y.Z` for the root module and `adapter/<name>/vX.Y.Z` for each adapter. Examples are a development workspace consumer, not a release module.
-- The latest published root is [`v0.4.8`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.8). Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
+- The latest root release is [`v0.4.10`](https://github.com/victorzhuk/gohan/releases/tag/v0.4.10). Each adapter has its own release. See the [publication history](compatibility.md#versions-and-timeline).
 - `just adapters-verify` checks published dependencies, builds and requires passing conformance events from isolated copies with `GOWORK=off`. CI's `release-verify` job provisions Docker fixtures for the sandbox and store conformance. The recipe creates no tag or publication. Workspace replacements cannot satisfy it.
 - `just examples-test` checks examples in the development workspace, separately from release verification.
 - Promotion to a separate repository (ADR-0069) is a `git subtree split` plus an import-path change; nothing in core references adapter paths.
