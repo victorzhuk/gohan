@@ -37,6 +37,7 @@ type SessionLog struct {
 	principals stores.PrincipalSource
 	dependents []stores.SessionDependent
 	leases     stores.SessionLeaseHolder
+	audit      stores.AuditLog
 
 	historyRows  bool
 	rowOnlyWrite bool
@@ -59,6 +60,12 @@ func WithSessionDependents(d ...stores.SessionDependent) SessionLogOption {
 // WithSessionLeases injects the lease holder consulted before a delete.
 func WithSessionLeases(l stores.SessionLeaseHolder) SessionLogOption {
 	return func(s *SessionLog) { s.leases = l }
+}
+
+// WithSessionAudit attaches the trail that receives hold_set and
+// hold_cleared records for every hold transition.
+func WithSessionAudit(a stores.AuditLog) SessionLogOption {
+	return func(s *SessionLog) { s.audit = a }
 }
 
 // WithHistoryRows reads session history from the session_message row
@@ -286,7 +293,7 @@ func (s *SessionLog) loadRows(ctx context.Context, sessionID string) (stores.His
 	if err != nil {
 		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if _, err := tx.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`); err != nil {
 		return stores.History{}, fmt.Errorf("load session %s: %w", sessionID, err)
 	}
@@ -420,7 +427,7 @@ func (s *SessionLog) SetControl(ctx context.Context, sessionID string, control s
 	if err != nil {
 		return fmt.Errorf("set session %s control: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	// Admission follows the target value: ControlHandoffRequested is the
 	// outcome of a run the principal was already admitted to, so it
@@ -512,7 +519,7 @@ func (s *SessionLog) Append(ctx context.Context, sessionID string, expectedVersi
 	if err != nil {
 		return 0, fmt.Errorf("append session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	plan, err := s.appendLocked(ctx, tx, sessionID, expectedVersion, msgs)
 	if err != nil {
@@ -719,7 +726,7 @@ func (s *SessionLog) AppendCompaction(ctx context.Context, sessionID string, exp
 	if err != nil {
 		return 0, fmt.Errorf("compaction session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	load := s.getSession
 	if s.rowOnlyWrite {
@@ -983,7 +990,10 @@ func (s *SessionLog) Delete(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	if err := lockSession(ctx, txConn{tx}, sessionID); err != nil {
+		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
 
 	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
@@ -1085,7 +1095,7 @@ func (s *SessionLog) subtreeRefusal(ctx context.Context, q executor, ids []strin
 		if meta.Hold != "" {
 			return fmt.Errorf("session %s: %w", id, types.ErrSessionHeld)
 		}
-		held, err := s.leaseHeld(ctx, id)
+		held, err := s.leaseHeldTx(ctx, q, id)
 		if err != nil {
 			return fmt.Errorf("session %s: %w", id, err)
 		}
@@ -1268,7 +1278,7 @@ func (s *SessionLog) pruneSessionCursors(ctx context.Context, now time.Time) err
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if _, err := tx.Exec(ctx, `DELETE FROM session_cursor WHERE expires_at <= $1`, now); err != nil {
 		return err
 	}
@@ -1284,7 +1294,7 @@ func (s *SessionLog) purgeCandidate(ctx context.Context, id string, archived boo
 	if err != nil {
 		return false, fmt.Errorf("purge session %s: %w", id, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	tsExpr, tsArgs := s.db.clockExpr(2)
 	r, _, err := scanSessionMetaRowStamp(tx.QueryRow(ctx,
 		`SELECT `+sessionMetaColumns+`, `+tsExpr+` FROM session_record WHERE session_id = $1 FOR UPDATE`,
@@ -1397,7 +1407,7 @@ func (s *SessionLog) PurgeSession(ctx context.Context, tenant, sessionID string)
 	if err != nil {
 		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if err := lockSession(ctx, txConn{tx}, sessionID); err != nil {
 		return 0, fmt.Errorf("purge session %s: %w", sessionID, err)
 	}
@@ -1445,7 +1455,7 @@ func (s *SessionLog) PurgeSession(ctx context.Context, tenant, sessionID string)
 // errInvalidSessionCursor refuses a malformed, missing, expired or
 // filter-mismatched continuation cursor. Its message is part of the
 // adapter's cursor contract.
-var errInvalidSessionCursor = errors.New("list sessions: invalid cursor")
+var errInvalidSessionCursor = fmt.Errorf("list sessions: invalid cursor: %w", types.ErrInputInvalid)
 
 // sessionCursorFilters is the filter fingerprint stored on a session_cursor
 // header; a continuation carrying different filters is refused.
@@ -1559,7 +1569,7 @@ func (s *SessionLog) materializeSessionCursor(ctx context.Context, cursorID stri
 	if err != nil {
 		return fmt.Errorf("list sessions: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO session_cursor (cursor_id, tenant, subject, filters, created_at, expires_at)
 		 VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -1650,7 +1660,9 @@ func (s *SessionLog) readSessionCursorPage(ctx context.Context, cursorID string,
 	}
 	live := make(map[string]*sessionRow, len(ids))
 	rrows, err := s.db.pool.Query(ctx,
-		`SELECT `+sessionMetaColumns+` FROM session_record WHERE session_id = ANY($1)`, ids)
+		`SELECT `+sessionMetaColumns+` FROM session_record
+		 WHERE session_id = ANY($1) AND owner->>'Tenant' = $2 AND owner->>'Subject' = $3`,
+		ids, owner.Tenant, owner.Subject)
 	if err != nil {
 		return nil, "", fmt.Errorf("list sessions: %w", err)
 	}
@@ -1733,7 +1745,7 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 	if err != nil {
 		return fmt.Errorf("update session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
@@ -1761,7 +1773,11 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 		if !slices.Contains(pr.Scopes, scopeSessionHold) {
 			return fmt.Errorf("update session %s: %w", sessionID, stores.ErrHoldScopeMissing)
 		}
+		prev := meta.Hold
 		meta.Hold = *p.Hold
+		if err := s.auditHold(ctx, stores.SessionMeta{ID: r.id, Owner: r.owner, Hold: meta.Hold}, prev); err != nil {
+			return fmt.Errorf("update session %s: %w", sessionID, err)
+		}
 	}
 	if p.Handoff != nil {
 		meta.Handoff = p.Handoff
@@ -1785,6 +1801,34 @@ func (s *SessionLog) UpdateSession(ctx context.Context, sessionID string, p stor
 	return nil
 }
 
+// auditHold records a hold transition on the attached trail. from is the
+// hold id before the patch; an empty to value means the hold was cleared.
+// A nil trail or an unchanged id records nothing.
+func (s *SessionLog) auditHold(ctx context.Context, meta stores.SessionMeta, from string) error {
+	if s.audit == nil || meta.Hold == from {
+		return nil
+	}
+	kind := stores.AuditHoldSet
+	if meta.Hold == "" {
+		kind = stores.AuditHoldCleared
+	}
+	now, err := s.db.now(ctx, poolConn{s.db.pool})
+	if err != nil {
+		return fmt.Errorf("audit %s for session %s: %w", kind, meta.ID, err)
+	}
+	rec := stores.AuditRecord{
+		Kind:      kind,
+		At:        now,
+		SessionID: meta.ID,
+		Subject:   meta.Owner.Subject,
+		Tenant:    meta.Owner.Tenant,
+	}
+	if err := s.audit.Append(ctx, rec); err != nil {
+		return fmt.Errorf("audit %s for session %s: %w", kind, meta.ID, err)
+	}
+	return nil
+}
+
 var _ stores.SessionTitleSetter = (*SessionLog)(nil)
 
 // SetGeneratedTitle writes a generated title and locks it, but only while
@@ -1795,7 +1839,7 @@ func (s *SessionLog) SetGeneratedTitle(ctx context.Context, sessionID, title str
 	if err != nil {
 		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	r, _, _, err := s.getSessionMeta(ctx, txConn{tx}, sessionID, scopeSessionWrite)
 	if err != nil {
 		return false, fmt.Errorf("set generated title %s: %w", sessionID, err)

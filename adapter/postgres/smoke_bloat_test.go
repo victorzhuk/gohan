@@ -28,6 +28,8 @@ func newBloatDB(t *testing.T, schema string) *postgres.DB {
 		t.Fatalf("parse pool config: %v", err)
 	}
 	cfg.MaxConns = bloatWorkers
+	// The fixture measures dead tuples and reserve p99, not durability.
+	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "off"
 	return newDB(t, schema, postgres.WithPool(cfg))
 }
 
@@ -38,13 +40,14 @@ func TestBloatSmoke(t *testing.T) {
 	t.Run("bloat-smoke", func(t *testing.T) {
 		db := newBloatDB(t, fmt.Sprintf("bloat_smoke_%d", time.Now().UnixNano()))
 		cycles := bloatSmokeCycles
+		bound := int64(2*cycles + 64)
 		// The smoke finishes before autovacuum's first naptime, so it cannot
 		// hold the soak dead-tuple bound.
-		storetest.Bloat(t, bloatHarness(db, false), cycles, 500*time.Millisecond, int64(2*cycles+64))
+		storetest.Bloat(t, bloatHarness(db, false, bound), cycles, 500*time.Millisecond, bound)
 	})
 }
 
-func bloatHarness(db *postgres.DB, autovacuumDisabled bool) storetest.BloatHarness {
+func bloatHarness(db *postgres.DB, autovacuumDisabled bool, deadTupleBound int64) storetest.BloatHarness {
 	return func(ctx context.Context, cycles int) (storetest.BloatResult, error) {
 		if err := configureBloatAutovacuum(ctx, db, autovacuumDisabled); err != nil {
 			return storetest.BloatResult{}, err
@@ -63,7 +66,12 @@ func bloatHarness(db *postgres.DB, autovacuumDisabled bool) storetest.BloatHarne
 				defer wg.Done()
 				share := make([]time.Duration, 0, cycles/bloatWorkers+1)
 				for i := w; i < cycles; i += bloatWorkers {
-					k := types.CallKey{SessionID: "bloat", CallID: fmt.Sprintf("c%d", i)}
+					// Each cycle uses its own session: the partial index on
+					// (session_id) WHERE state = 0 keeps one entry per
+					// completed cycle, and with a single shared session every
+					// per-cycle lookup walks that whole dead range, so the run
+					// costs quadratic time instead of measuring bloat.
+					k := types.CallKey{SessionID: fmt.Sprintf("bloat-%d", i), CallID: fmt.Sprintf("c%d", i)}
 					start := time.Now()
 					if _, _, err := j.Reserve(ctx, k, "tool", "fp", json.RawMessage(`{}`)); err != nil {
 						once.Do(func() {
@@ -97,18 +105,59 @@ func bloatHarness(db *postgres.DB, autovacuumDisabled bool) storetest.BloatHarne
 		}
 		sort.Slice(lat, func(a, b int) bool { return lat[a] < lat[b] })
 		var stored int
-		if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM journal_record WHERE session_id = 'bloat'`).Scan(&stored); err != nil {
+		if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM journal_record`).Scan(&stored); err != nil {
 			return storetest.BloatResult{}, err
 		}
 		if stored != cycles {
 			return storetest.BloatResult{}, fmt.Errorf("journal rows = %d, want %d", stored, cycles)
 		}
-		var dead int64
-		if err := db.Pool().QueryRow(ctx, `SELECT coalesce(sum(s.n_dead_tup), 0) FROM pg_stat_user_tables s WHERE s.schemaname = $1 AND (s.relname = 'journal_record' OR s.relid IN (SELECT i.inhrelid FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhparent JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = 'journal_record'))`, db.Schema()).Scan(&dead); err != nil {
+		dead, err := bloatDeadTuples(ctx, db)
+		if err != nil {
 			return storetest.BloatResult{}, err
+		}
+		if !autovacuumDisabled && dead > deadTupleBound {
+			dead, err = drainBloatDeadTuples(ctx, db, dead, deadTupleBound)
+			if err != nil {
+				return storetest.BloatResult{}, err
+			}
 		}
 		return storetest.BloatResult{Cycles: cycles, P99Latency: lat[(len(lat)*99)/100], DeadTuples: dead}, nil
 	}
+}
+
+func bloatDeadTuples(ctx context.Context, db *postgres.DB) (int64, error) {
+	var dead int64
+	err := db.Pool().QueryRow(ctx, `SELECT coalesce(sum(s.n_dead_tup), 0) FROM pg_stat_user_tables s WHERE s.schemaname = $1 AND (s.relname = 'journal_record' OR s.relid IN (SELECT i.inhrelid FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhparent JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = 'journal_record'))`, db.Schema()).Scan(&dead)
+	return dead, err
+}
+
+// drainBloatDeadTuples polls until dead tuples fall to bound or two
+// autovacuum naptimes pass. A fast run can finish inside one naptime, before
+// autovacuum clears the dead tuples.
+func drainBloatDeadTuples(ctx context.Context, db *postgres.DB, dead, bound int64) (int64, error) {
+	var naptime int
+	if err := db.Pool().QueryRow(ctx, `SELECT setting::int FROM pg_settings WHERE name = 'autovacuum_naptime'`).Scan(&naptime); err != nil {
+		return 0, err
+	}
+	deadline := time.NewTimer(2 * time.Duration(naptime) * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for dead > bound {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-deadline.C:
+			return dead, nil
+		case <-ticker.C:
+		}
+		var err error
+		dead, err = bloatDeadTuples(ctx, db)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return dead, nil
 }
 
 func configureBloatAutovacuum(ctx context.Context, db *postgres.DB, disabled bool) error {

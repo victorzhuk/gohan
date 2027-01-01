@@ -27,19 +27,21 @@ func Build(ctx context.Context, dsn string, tags types.CostTags, opts ...Option)
 	checkpoints := NewCheckpoints(db, WithCheckpointRunInfo(types.RunInfoFrom))
 	outputs := NewOutputs(db)
 	notes := NewNotes(db)
+	audit := NewAuditLog(db)
 	return &Stores{
 		Sessions: NewSessionLog(db,
 			WithSessionPrincipals(types.PrincipalFrom),
 			WithSessionDependents(runs, outputs, checkpoints, notes),
-			WithSessionLeases(runs)),
+			WithSessionLeases(runs),
+			WithSessionAudit(audit)),
 		Runs:        runs,
 		Events:      NewEventLog(db),
 		Checkpoints: checkpoints,
 		Journal:     NewJournal(db),
 		Outputs:     outputs,
 		Notes:       notes,
-		Redaction:   NewRedactionMaps(db),
-		Audit:       NewAuditLog(db),
+		Redaction:   NewRedactionMaps(db, WithRedactionRegion(db.region)),
+		Audit:       audit,
 		DB:          db,
 	}, nil
 }

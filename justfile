@@ -38,6 +38,10 @@ spec-gate gate="M4":
     set -euo pipefail
     python3 tools/spec_legs.py gate | python3 tools/spec_coverage.py --gate "${1:-M4}"
 
+# Release qualification: storage full lanes non-short (PostgreSQL bloat soak, Redis)
+spec-qualification:
+    python3 tools/spec_legs.py qualification
+
 # Regenerate the types index, then run the ordered spec gate
 spec: spec-types spec-ledger spec-gate
 
@@ -123,9 +127,13 @@ test filter="" pkg="./...":
 
 # Run the store conformance suites under testcontainers (needs Docker)
 test-full:
-    go -C adapter/postgres test -timeout 30m -tags full -p 2 ./...
+    go -C adapter/postgres test -timeout 30m -tags full -p 2 -skip TestBloatSoak ./...
     go -C adapter/redis test -timeout 30m -tags full -p 2 ./...
     go -C examples test -timeout 10m -tags full -p 2 ./...
+
+# Dedicated 1M-cycle bloat qualification lane (non-short; needs Docker)
+test-bloat:
+    go -C adapter/postgres test -timeout 30m -tags full -p 2 -run '^TestBloatSoak$' ./...
 
 # Deep property sweep across the root module (first argument: draw count, default 1000); -run selects the properties, and packages without one only compile
 test-properties rapid_checks="1000":

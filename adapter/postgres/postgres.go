@@ -61,6 +61,7 @@ const runtimeSchemaVersion = 14
 type DB struct {
 	pool          *pgxpool.Pool
 	schema        string
+	region        string
 	clock         func() time.Time
 	checkpointTTL time.Duration
 	autoMigrate   bool
@@ -76,6 +77,7 @@ type Option func(*dbConfig)
 
 type dbConfig struct {
 	schema        string
+	region        string
 	clock         func() time.Time
 	checkpointTTL time.Duration
 	autoMigrate   bool
@@ -87,6 +89,11 @@ type dbConfig struct {
 // database with different schemas see disjoint data.
 func WithSchema(name string) Option {
 	return func(c *dbConfig) { c.schema = name }
+}
+
+// WithRegion names the region where the stores keep their data.
+func WithRegion(region string) Option {
+	return func(c *dbConfig) { c.region = region }
 }
 
 // WithAutoMigrate applies pending migrations at New. Development only: the
@@ -191,7 +198,7 @@ func New(ctx context.Context, dsn string, opts ...Option) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect: %w", err)
 	}
-	db := &DB{pool: pool, schema: schema, clock: c.clock, checkpointTTL: c.checkpointTTL, autoMigrate: c.autoMigrate, tel: c.tel}
+	db := &DB{pool: pool, schema: schema, region: c.region, clock: c.clock, checkpointTTL: c.checkpointTTL, autoMigrate: c.autoMigrate, tel: c.tel}
 	if c.autoMigrate {
 		if _, err := Migrate(ctx, pool, MigrateOptions{Schema: schema}); err != nil {
 			db.Close()

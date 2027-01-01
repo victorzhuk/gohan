@@ -259,3 +259,16 @@ jobs:
           echo "jev live leg cannot run: no official Jev API documentation or endpoint exists, so the live transport has nothing to drive" >&2
           echo "unblock: official Jev API documentation and endpoint supplied, and the adapter transport implemented against them" >&2
           exit 1
+
+  bloat-soak:
+    name: bloat soak qualification (1M cycles, disposable PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: bloat soak
+        timeout-minutes: 30
+        run: go -C adapter/postgres test -timeout 30m -tags full -p 2 -run '^TestBloatSoak$' ./...

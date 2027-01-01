@@ -54,7 +54,7 @@ func (s *Outputs) Put(ctx context.Context, ri types.RunInfo, content []types.Blo
 	if err != nil {
 		return "", fmt.Errorf("output put: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if err := lockRefsTx(ctx, tx, []string{ref}); err != nil {
 		return "", fmt.Errorf("output put: %w", err)
 	}
@@ -97,7 +97,7 @@ func (s *Outputs) EraseSubject(ctx context.Context, tenant, subject string) (int
 	if err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	refs, err := claimedRefsTx(ctx, tx,
 		`SELECT ref FROM output_claim WHERE tenant = $1 AND subject = $2
 		 UNION SELECT ref FROM output_legacy_claim WHERE tenant = $1 AND subject = $2`,
@@ -119,7 +119,10 @@ func (s *Outputs) EraseSubject(ctx context.Context, tenant, subject string) (int
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
-		`DELETE FROM output_legacy_claim WHERE tenant = $1 AND subject = $2`, tenant, subject); err != nil {
+		`DELETE FROM output_legacy_claim WHERE tenant = $1 AND subject = $2
+		   AND NOT EXISTS (SELECT 1 FROM session_blob b
+		     WHERE b.blob_ref = output_legacy_claim.ref AND b.session_id = ANY($3::text[]))`,
+		tenant, subject, held); err != nil {
 		return 0, fmt.Errorf("erase outputs: %w", err)
 	}
 	if len(refs) == 0 {
@@ -181,7 +184,7 @@ func (s *Outputs) DeleteSessionDependents(ctx context.Context, sessionID string)
 	if err != nil {
 		return fmt.Errorf("delete outputs of session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	if err := s.deleteSessionDependentsTx(ctx, tx, sessionID); err != nil {
 		return err
 	}

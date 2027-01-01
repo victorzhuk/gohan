@@ -84,7 +84,7 @@ var moduleStatuses = map[string]moduleStatus{
 	"openai":      {},
 	"openfeature": {},
 	"otel":        {},
-	"postgres":    {kind: statusPending, reason: "v0.4.8 standalone maintenance verified; hosted TestMigrations timed out after 10m in 2026-12"},
+	"postgres":    {kind: statusPending, reason: "candidate consumes core/stores erasure-generation, run-eviction, conditional-control, and run-progress interfaces absent from pinned root v0.4.8; verify after the next root release"},
 	"redis":       {},
 }
 
@@ -110,6 +110,7 @@ var requiredConformance = map[string][]string{
 		"TestRedaction",
 		"TestMigrations",
 		"TestRetention",
+		"TestBloatSoak",
 	},
 	"redis": {
 		"TestEventLog",

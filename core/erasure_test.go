@@ -679,7 +679,7 @@ func TestEraseCheckpointRefsBudget(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	refs := checkpointBlobRefs(cps)
+	refs := stores.CheckpointBlobRefs(cps)
 	runtime.ReadMemStats(&after)
 	if grew := after.TotalAlloc - before.TotalAlloc; grew > 32<<20 {
 		t.Fatalf("one checkpointBlobRefs call allocated %d bytes, want <= 32 MiB", grew)

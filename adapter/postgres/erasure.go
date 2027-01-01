@@ -42,19 +42,13 @@ func (s *Stores) EraseSubject(ctx context.Context, tenant, subject string) (goha
 	if s.Sessions == nil {
 		return report, errors.New("erase subject: no session log wired")
 	}
-	refs, err := blobRefs(ctx, s.Sessions.db, tenant, subject)
-	if err != nil {
-		return report, err
-	}
-	report.BlobRefs = refs
-
 	erased, err := s.Sessions.EraseSessions(ctx, tenant, subject)
 	if err != nil {
 		return report, err
 	}
 	report.Sessions = len(erased.Deleted)
 	report.Held = erased.Held
-	report.BlobRefs = mergeRefs(report.BlobRefs, erased.BlobRefs)
+	report.BlobRefs = erased.BlobRefs
 	if s.Audit != nil {
 		for _, id := range erased.Deleted {
 			if err := s.Audit.Append(ctx, stores.AuditRecord{Kind: stores.AuditErasure, SessionID: id, Tenant: tenant, Subject: subject, Reason: "erased"}); err != nil {
@@ -89,7 +83,7 @@ func (s *Stores) EraseSubject(ctx context.Context, tenant, subject string) (goha
 		if err != nil {
 			return report, fmt.Errorf("erase checkpoints: %w", err)
 		}
-		_ = cps
+		report.BlobRefs = mergeRefs(report.BlobRefs, stores.CheckpointBlobRefs(cps))
 	}
 	if s.Journal != nil {
 		n, err := s.Journal.EraseSessions(ctx, erased.Deleted)
@@ -162,6 +156,20 @@ func (s *SessionLog) EraseSessionsWithGeneration(ctx context.Context, tenant, su
 	return out, generation, nil
 }
 
+// leaseHeldTx reports whether the wired lease holder keeps a live lease on
+// sessionID, reading through q so an open transaction does not acquire a
+// second connection.
+func (s *SessionLog) leaseHeldTx(ctx context.Context, q executor, sessionID string) (bool, error) {
+	if r, ok := s.leases.(*Runs); ok {
+		owner, err := r.liveSessionOwner(ctx, q, sessionID)
+		if err != nil {
+			return false, err
+		}
+		return owner != "", nil
+	}
+	return s.leaseHeld(ctx, sessionID)
+}
+
 func (s *SessionLog) eraseSessions(ctx context.Context, tenant, subject string, generation stores.ErasureGeneration) (stores.ErasedSessions, error) {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
@@ -202,55 +210,110 @@ func (s *SessionLog) eraseSessions(ctx context.Context, tenant, subject string, 
 		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
 	}
 
-	rows, err := tx.Query(ctx,
-		`SELECT session_id, version, payload FROM session_record
-		 WHERE owner->>'Tenant' = $1 AND owner->>'Subject' = $2`, tenant, subject)
+	idRows, err := tx.Query(ctx,
+		`SELECT session_id, owner FROM session_record
+		 WHERE owner->>'Tenant' = $1 AND owner->>'Subject' = $2
+		 ORDER BY session_id`, tenant, subject)
 	if err != nil {
 		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
 	}
-	var live []string
-	versions := make(map[string]int64)
-	for rows.Next() {
+	var candidates []string
+	for idRows.Next() {
 		var id string
-		var version int64
-		var payload []byte
-		if err := rows.Scan(&id, &version, &payload); err != nil {
+		var owner types.SessionOwner
+		if err := idRows.Scan(&id, &owner); err != nil {
+			idRows.Close()
 			return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
 		}
-		meta, err := s.meta(ctx, &sessionRow{payload: payload})
-		if err != nil {
-			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
-		}
-		if meta.Hold != "" {
-			out.Held = append(out.Held, id)
-			continue
-		}
-		held, err := s.leaseHeld(ctx, id)
-		if err != nil {
-			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
-		}
-		if held {
-			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, types.ErrRunActive)
-		}
-		live = append(live, id)
-		versions[id] = version
-		if _, seen := deleted[id]; !seen {
-			out.Deleted = append(out.Deleted, id)
-			deleted[id] = struct{}{}
+		candidates = append(candidates, id)
+	}
+	if err := idRows.Err(); err != nil {
+		idRows.Close()
+		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+	}
+	idRows.Close()
+	for _, id := range candidates {
+		if err := lockSession(ctx, txConn{tx}, id); err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+
+	var live []string
+	versions := make(map[string]int64)
+	if len(candidates) > 0 {
+		rows, err := tx.Query(ctx,
+			`SELECT session_id, version, payload FROM session_record
+			 WHERE session_id = ANY($1) ORDER BY session_id FOR UPDATE`, candidates)
+		if err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+		}
+		defer rows.Close()
+		type lockedSession struct {
+			id      string
+			version int64
+			payload []byte
+		}
+		locked := make([]lockedSession, 0, len(candidates))
+		for rows.Next() {
+			var row lockedSession
+			if err := rows.Scan(&row.id, &row.version, &row.payload); err != nil {
+				return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+			}
+			locked = append(locked, row)
+		}
+		if err := rows.Err(); err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+		}
+		rows.Close()
+		for _, row := range locked {
+			meta, err := s.meta(ctx, &sessionRow{payload: row.payload})
+			if err != nil {
+				return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", row.id, err)
+			}
+			if meta.Hold != "" {
+				out.Held = append(out.Held, row.id)
+				continue
+			}
+			held, err := s.leaseHeldTx(ctx, txConn{tx}, row.id)
+			if err != nil {
+				return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", row.id, err)
+			}
+			if held {
+				return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", row.id, types.ErrRunActive)
+			}
+			live = append(live, row.id)
+			versions[row.id] = row.version
+			if _, seen := deleted[row.id]; !seen {
+				out.Deleted = append(out.Deleted, row.id)
+				deleted[row.id] = struct{}{}
+			}
+		}
 	}
 	slices.Sort(out.Deleted)
 	slices.Sort(out.Held)
 	slices.Sort(live)
 
-	refs, err := s.historyRefs(ctx, tx, versions)
+	for _, id := range live {
+		subtree, err := sessionSubtree(ctx, tx, id)
+		if err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
+		}
+		if err := s.subtreeRefusal(ctx, txConn{tx}, subtree, id); err != nil {
+			return stores.ErasedSessions{}, fmt.Errorf("erase session %s: %w", id, err)
+		}
+	}
+
+	hist, err := s.historyRefs(ctx, tx, versions)
 	if err != nil {
 		return stores.ErasedSessions{}, err
 	}
+	blob, err := blobRefs(ctx, tx, live)
+	if err != nil {
+		return stores.ErasedSessions{}, fmt.Errorf("erase sessions: %w", err)
+	}
+	refs := make(map[string][]string, len(live))
 	for _, id := range live {
+		refs[id] = mergeRefs(hist[id], blob[id])
 		out.BlobRefs = append(out.BlobRefs, refs[id]...)
 	}
 	if len(live) > 0 {
@@ -645,25 +708,29 @@ func (s *RedactionMaps) EraseSessions(ctx context.Context, tenant string, sessio
 
 var _ stores.RedactionMapBatchEraser = (*RedactionMaps)(nil)
 
-func blobRefs(ctx context.Context, db *DB, tenant, subject string) ([]string, error) {
-	rows, err := db.pool.Query(ctx,
-		`SELECT b.blob_ref FROM session_blob b
-		 JOIN session_record s ON s.session_id = b.session_id
-		 WHERE s.owner->>'Tenant' = $1 AND s.owner->>'Subject' = $2
-		 ORDER BY b.blob_ref`, tenant, subject)
+func blobRefs(ctx context.Context, tx pgx.Tx, sessionIDs []string) (map[string][]string, error) {
+	if len(sessionIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT session_id, blob_ref FROM session_blob
+		 WHERE session_id = ANY($1) ORDER BY session_id, blob_ref`, sessionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("list blob refs: %w", err)
 	}
 	defer rows.Close()
-	var refs []string
+	refs := make(map[string][]string)
 	for rows.Next() {
-		var ref string
-		if err := rows.Scan(&ref); err != nil {
+		var id, ref string
+		if err := rows.Scan(&id, &ref); err != nil {
 			return nil, fmt.Errorf("list blob refs: %w", err)
 		}
-		refs = append(refs, ref)
+		refs[id] = append(refs[id], ref)
 	}
-	return refs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list blob refs: %w", err)
+	}
+	return refs, nil
 }
 
 // mergeRefs concatenates blob-ref lists, then sorts and compacts once.

@@ -328,19 +328,24 @@ func (s *Checkpoints) UpdatePending(ctx context.Context, t types.ResumeToken, ex
 }
 
 // ResumeReady lists consumed checkpoints whose run still waits on the same
-// token, unexpired by store time, oldest first; the limit applies only to
-// the eligible rows.
+// token, unexpired by store time, oldest first with ties broken by token;
+// the limit applies only to the eligible rows. A limit of zero or less
+// returns every eligible row, matching the in-memory store.
 func (s *Checkpoints) ResumeReady(ctx context.Context, limit int) ([]stores.Checkpoint, error) {
 	now, err := s.db.now(ctx, poolConn{s.db.pool})
 	if err != nil {
 		return nil, fmt.Errorf("list resume ready: %w", err)
 	}
-	rows, err := s.db.pool.Query(ctx,
-		`SELECT c.payload, c.token FROM checkpoint_record c
+	query := `SELECT c.payload, c.token FROM checkpoint_record c
 		 JOIN run_record r ON r.resume_token = c.token AND r.state = $1
 		 WHERE c.consumed AND (c.expires_at IS NULL OR c.expires_at > $2)
-		 ORDER BY c.created_at LIMIT $3`,
-		stores.Suspended, now, limit)
+		 ORDER BY c.created_at, c.token`
+	args := []any{stores.Suspended, now}
+	if limit > 0 {
+		query += ` LIMIT $3`
+		args = append(args, limit)
+	}
+	rows, err := s.db.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list resume ready: %w", err)
 	}

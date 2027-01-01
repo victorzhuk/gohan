@@ -572,15 +572,19 @@ func (s *Runs) ResumingCheckpoint(ctx context.Context, runID string, t types.Res
 }
 
 // Stale lists up to limit runs whose heartbeat is older than staleAfter by
-// the store's clock, in heartbeat order, covering Running and Resuming.
+// the store's clock, in heartbeat order with ties broken by run id,
+// covering Running and Resuming. A limit of zero or less returns no runs.
 func (s *Runs) Stale(ctx context.Context, staleAfter time.Duration, limit int) ([]stores.Run, error) {
+	if limit <= 0 {
+		return []stores.Run{}, nil
+	}
 	now, err := s.db.now(ctx, poolConn{s.db.pool})
 	if err != nil {
 		return nil, fmt.Errorf("list stale runs: %w", err)
 	}
 	cutoff := now.Add(-staleAfter)
 	rows, err := s.db.pool.Query(ctx,
-		`SELECT `+runColumns+` FROM run_record WHERE state IN ($1, $2) AND heartbeat_at <= $3 ORDER BY heartbeat_at LIMIT $4`,
+		`SELECT `+runColumns+` FROM run_record WHERE state IN ($1, $2) AND heartbeat_at <= $3 ORDER BY heartbeat_at, run_id LIMIT $4`,
 		stores.Running, stores.Resuming, cutoff, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list stale runs: %w", err)
@@ -592,12 +596,16 @@ func (s *Runs) Stale(ctx context.Context, staleAfter time.Duration, limit int) (
 	return s.decodeAll(ctx, rs)
 }
 
-// Preempted lists up to limit suspended runs in heartbeat order whose
-// stored suspension reason is Preempted, or whose reasonless legacy row is
-// suspended on the checkpoint its resume token names when that
-// checkpoint's payload proves Preempted; every other suspended reason
-// stays out. The reason filter runs before the limit.
+// Preempted lists up to limit suspended runs in heartbeat order with ties
+// broken by run id whose stored suspension reason is Preempted, or whose
+// reasonless legacy row is suspended on the checkpoint its resume token
+// names when that checkpoint's payload proves Preempted; every other
+// suspended reason stays out. The reason filter runs before the limit.
+// A limit of zero or less returns no runs.
 func (s *Runs) Preempted(ctx context.Context, limit int) ([]stores.Run, error) {
+	if limit <= 0 {
+		return []stores.Run{}, nil
+	}
 	rows, err := s.db.pool.Query(ctx,
 		`SELECT `+runColumns+` FROM run_record WHERE state = $1 AND (
 		    suspend_reason = $2
@@ -605,7 +613,7 @@ func (s *Runs) Preempted(ctx context.Context, limit int) ([]stores.Run, error) {
 		        SELECT 1 FROM checkpoint_record
 		        WHERE checkpoint_record.token = run_record.resume_token
 		          AND convert_from(checkpoint_record.payload, 'UTF8')::jsonb->'payload'->>'Reason' = $2))
-		 ) ORDER BY heartbeat_at LIMIT $3`,
+		 ) ORDER BY heartbeat_at, run_id LIMIT $3`,
 		stores.Suspended, string(types.Preempted), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list preempted runs: %w", err)
@@ -730,7 +738,7 @@ func (s *Runs) Signal(ctx context.Context, runID string, sig stores.Signal) erro
 	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 
 	var state stores.RunState
-	err = tx.QueryRow(ctx, `SELECT state FROM run_record WHERE run_id = $1`, runID).Scan(&state)
+	err = tx.QueryRow(ctx, `SELECT state FROM run_record WHERE run_id = $1 FOR UPDATE`, runID).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runNotFound(runID, "run")
 	}
@@ -759,8 +767,9 @@ func (s *Runs) Signal(ctx context.Context, runID string, sig stores.Signal) erro
 	return nil
 }
 
-// Drain returns and removes the run's pending signals in arrival order;
-// only the current lease holder may drain.
+// Drain returns and removes the run's pending signals in arrival order,
+// ordered by the insert sequence rather than the stamped timestamp; only
+// the current lease holder may drain.
 func (s *Runs) Drain(ctx context.Context, l stores.Lease) ([]stores.Signal, error) {
 	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
@@ -782,7 +791,12 @@ func (s *Runs) Drain(ctx context.Context, l stores.Lease) ([]stores.Signal, erro
 	if err := s.held(r, l, now); err != nil {
 		return nil, fmt.Errorf("drain: %w", err)
 	}
-	rows, err := tx.Query(ctx, `DELETE FROM run_signal WHERE run_id = $1 RETURNING kind, message, at`, l.RunID)
+	rows, err := tx.Query(ctx,
+		`WITH picked AS (
+		     DELETE FROM run_signal WHERE run_id = $1
+		     RETURNING seq, kind, message, at
+		 )
+		 SELECT kind, message, at FROM picked ORDER BY seq`, l.RunID)
 	if err != nil {
 		return nil, fmt.Errorf("drain run %s: %w", l.RunID, err)
 	}

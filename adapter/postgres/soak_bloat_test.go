@@ -28,14 +28,15 @@ func TestBloatSoak(t *testing.T) {
 	t.Run("stores.bloat-bound", func(t *testing.T) {
 		db := newBloatDB(t, fmt.Sprintf("bloat_bound_%d", time.Now().UnixNano()))
 		cycles := bloatSoakCycles
-		storetest.Bloat(t, bloatHarness(db, false), cycles, 500*time.Millisecond, bloatDeadTupleBound(cycles))
+		bound := bloatDeadTupleBound(cycles)
+		storetest.Bloat(t, bloatHarness(db, false, bound), cycles, 500*time.Millisecond, bound)
 	})
 
 	t.Run("stores.bloat-bound-strict", func(t *testing.T) {
 		db := newBloatDB(t, fmt.Sprintf("bloat_strict_%d", time.Now().UnixNano()))
 		cycles := bloatSoakCycles
 		bound := bloatDeadTupleBound(cycles)
-		res, err := bloatHarness(db, true)(t.Context(), cycles)
+		res, err := bloatHarness(db, true, bound)(t.Context(), cycles)
 		if err != nil {
 			t.Fatalf("autovacuum-disabled control: %v", err)
 		}

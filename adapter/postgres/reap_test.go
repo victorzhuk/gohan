@@ -206,4 +206,48 @@ func TestReap(t *testing.T) {
 			t.Fatalf("terminal rows left = %d, want 15", n)
 		}
 	})
+
+	t.Run("reaping bounds non-terminal runs by retention", func(t *testing.T) {
+		schema := "reap_retention"
+		db := newDB(t, schema)
+		runs := postgres.NewRuns(db)
+		ctx := context.Background()
+		for _, r := range []struct {
+			id        string
+			heartbeat time.Duration
+		}{
+			{id: "fresh-beat", heartbeat: 30 * time.Minute},
+			{id: "stale-beat", heartbeat: 2 * time.Hour},
+		} {
+			if _, err := runs.Start(ctx,
+				stores.Run{RunID: r.id, SessionID: r.id + "-s", Flow: "chat"}, stores.LeaseTTL); err != nil {
+				t.Fatalf("start %s: %v", r.id, err)
+			}
+			if _, err := db.Pool().Exec(ctx, fmt.Sprintf(
+				`UPDATE %s.run_record
+				 SET lease_expires = now() - interval '2 hours', heartbeat_at = $1
+				 WHERE run_id = $2`, schema), time.Now().Add(-r.heartbeat), r.id); err != nil {
+				t.Fatalf("age run %s: %v", r.id, err)
+			}
+		}
+
+		report, err := postgres.Maintain(ctx, db.Pool(), postgres.MaintainOptions{
+			Schema:    schema,
+			Retention: time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("maintain: %v", err)
+		}
+		if report.Reaped != 1 {
+			t.Fatalf("reaped = %d, want 1", report.Reaped)
+		}
+		if n := count(t, db, fmt.Sprintf(
+			`SELECT count(*) FROM %s.run_record WHERE run_id = 'fresh-beat'`, schema)); n != 1 {
+			t.Fatalf("fresh-beat rows = %d, want 1", n)
+		}
+		if n := count(t, db, fmt.Sprintf(
+			`SELECT count(*) FROM %s.run_record WHERE run_id = 'stale-beat'`, schema)); n != 0 {
+			t.Fatalf("stale-beat rows = %d, want 0", n)
+		}
+	})
 }

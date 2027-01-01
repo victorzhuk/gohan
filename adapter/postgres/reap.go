@@ -17,10 +17,11 @@ const (
 )
 
 // reapDeadRuns deletes runs the store clock proves dead: terminal rows
-// past the retention age and non-terminal rows whose lease expired more
-// than reapGrace ago. Suspended rows never qualify. Each batch takes a
-// committed transaction, locking only the rows it deletes with SKIP
-// LOCKED, so live workers holding run rows never block or get reaped.
+// past the retention age, and non-terminal rows whose lease expired more
+// than reapGrace ago and whose heartbeat is past the retention age.
+// Suspended rows never qualify. Each batch takes a committed transaction,
+// locking only the rows it deletes with SKIP LOCKED, so live workers
+// holding run rows never block or get reaped.
 func reapDeadRuns(
 	ctx context.Context,
 	conn *pgxpool.Conn,
@@ -47,7 +48,7 @@ func reapDeadRuns(
 WITH dead AS (
 	SELECT run_id FROM %[1]s.run_record
 	WHERE (state IN (3, 4) AND heartbeat_at < $1)
-	   OR (state IN (0, 2) AND lease_expires IS NOT NULL AND lease_expires < $2)
+	   OR (state IN (0, 2) AND lease_expires IS NOT NULL AND lease_expires < $2 AND heartbeat_at < $1)
 	ORDER BY heartbeat_at
 	LIMIT $3
 	FOR UPDATE SKIP LOCKED)
@@ -56,7 +57,7 @@ WHERE run_record.run_id = dead.run_id
 RETURNING run_record.run_id`, quoteIdent(schema)),
 			terminal, stale, batch)
 		if err != nil {
-			_ = tx.Rollback(ctx)
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return total, fmt.Errorf("postgres reap: %w", err)
 		}
 		var ids []string
@@ -64,14 +65,14 @@ RETURNING run_record.run_id`, quoteIdent(schema)),
 			var id string
 			if err := rows.Scan(&id); err != nil {
 				rows.Close()
-				_ = tx.Rollback(ctx)
+				_ = tx.Rollback(context.WithoutCancel(ctx))
 				return total, fmt.Errorf("postgres reap: %w", err)
 			}
 			ids = append(ids, id)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			_ = tx.Rollback(ctx)
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return total, fmt.Errorf("postgres reap: %w", err)
 		}
 		rows.Close()
@@ -81,7 +82,7 @@ RETURNING run_record.run_id`, quoteIdent(schema)),
 		for _, table := range []string{"checkpoint_record", "run_notice", "run_signal"} {
 			if _, err := tx.Exec(ctx, fmt.Sprintf(
 				`DELETE FROM %[1]s.%[2]s WHERE run_id = ANY($1)`, quoteIdent(schema), table), ids); err != nil {
-				_ = tx.Rollback(ctx)
+				_ = tx.Rollback(context.WithoutCancel(ctx))
 				return total, fmt.Errorf("postgres reap: %w", err)
 			}
 		}

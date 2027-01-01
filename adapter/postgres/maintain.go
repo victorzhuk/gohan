@@ -53,6 +53,9 @@ func Maintain(ctx context.Context, pool *pgxpool.Pool, opts MaintainOptions) (re
 		return MaintainReport{}, fmt.Errorf("postgres maintain: %w", err)
 	}
 	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('gohan:' || $1))`, schema); err != nil {
+		return MaintainReport{}, fmt.Errorf("postgres maintain: advisory lock: %w", err)
+	}
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -67,9 +70,6 @@ func Maintain(ctx context.Context, pool *pgxpool.Pool, opts MaintainOptions) (re
 			err = fmt.Errorf("postgres maintain: unlock: lock not held")
 		}
 	}()
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('gohan:' || $1))`, schema); err != nil {
-		return MaintainReport{}, fmt.Errorf("postgres maintain: advisory lock: %w", err)
-	}
 	var now time.Time
 	if nowFn != nil {
 		now = nowFn()
@@ -80,7 +80,7 @@ func Maintain(ctx context.Context, pool *pgxpool.Pool, opts MaintainOptions) (re
 	if err != nil {
 		return report, fmt.Errorf("postgres maintain: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	var createdAll []string
 	created, err := ensurePartitionsTx(ctx, tx, schema, windowDays("journal_record", now, window))
 	if err != nil {

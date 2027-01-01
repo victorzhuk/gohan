@@ -284,7 +284,7 @@ WHERE session_id = $1 AND call_id = $2
   AND (state = 0 OR (state = 1 AND result->>'Outcome' = $8))`,
 		k.SessionID, k.CallID, res, at, mc.Attempts, mc.Endpoint, encoded, unknownOutcome)
 	if err != nil {
-		return stores.Entry{}, fmt.Errorf("journal complete: %w", err)
+		return stores.Entry{}, fmt.Errorf("journal complete: %w", mapPartitionErr(err))
 	}
 	if tag.RowsAffected() == 0 {
 		return stores.Entry{}, stores.ErrJournalCompleteMissed
@@ -305,12 +305,13 @@ func reserveOnTx(ctx context.Context, q executor, db *DB, reg *stores.SchemaRegi
 	// The statement reads store time after the advisory lock and locks any
 	// existing row in the same round trip.
 	tsExpr, tsArgs := db.clockExpr(3)
-	var now time.Time
+	var now, expiresAt time.Time
 	var raw []byte
 	err := q.QueryRow(ctx, `
 SELECT `+tsExpr+`,
-       coalesce((SELECT payload FROM journal_record WHERE session_id = $1 AND call_id = $2 FOR UPDATE), ''::bytea)`,
-		append([]any{k.SessionID, k.CallID}, tsArgs...)...).Scan(&now, &raw)
+       coalesce((SELECT payload FROM journal_record WHERE session_id = $1 AND call_id = $2 FOR UPDATE), ''::bytea),
+       coalesce((SELECT expires_at FROM journal_record WHERE session_id = $1 AND call_id = $2), 'epoch'::timestamptz)`,
+		append([]any{k.SessionID, k.CallID}, tsArgs...)...).Scan(&now, &raw, &expiresAt)
 	if err != nil {
 		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
 	}
@@ -340,13 +341,13 @@ VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8)`,
 	if err != nil {
 		return stores.Entry{}, false, err
 	}
-	if entry.State == stores.Completed && now.Before(entry.At.Add(ttl)) {
+	if entry.State == stores.Completed && now.Before(expiresAt) {
 		if entry.Fingerprint != fp {
 			return stores.Entry{}, false, stores.ErrJournalFingerprintMismatch
 		}
 		return entry, false, nil
 	}
-	if entry.State == stores.Reserved && now.Before(entry.At.Add(ttl)) {
+	if entry.State == stores.Reserved && now.Before(expiresAt) {
 		if entry.Fingerprint != fp {
 			return stores.Entry{}, false, stores.ErrJournalFingerprintMismatch
 		}
@@ -371,7 +372,7 @@ SET state = 0, fingerprint = $3, tool = $4, args = $5, result = NULL,
 WHERE session_id = $1 AND call_id = $2`,
 		k.SessionID, k.CallID, string(fp), tool, args, now, now.Add(ttl), encoded)
 	if err != nil {
-		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", err)
+		return stores.Entry{}, false, fmt.Errorf("journal reserve: %w", mapPartitionErr(err))
 	}
 	if tag.RowsAffected() == 0 {
 		return stores.Entry{}, false, stores.ErrJournalCompleteMissed

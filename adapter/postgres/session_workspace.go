@@ -94,8 +94,11 @@ func (s *SessionLog) SetWorkspaceMeta(ctx context.Context, sessionID string, exp
 	if err != nil {
 		return 0, fmt.Errorf("workspace session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	q := txConn{tx}
+	if err := lockSession(ctx, q, sessionID); err != nil {
+		return 0, fmt.Errorf("workspace session %s: %w", sessionID, err)
+	}
 
 	if _, _, _, err := s.getSession(ctx, q, sessionID, scopeSessionWrite); err != nil {
 		return 0, err
@@ -149,8 +152,11 @@ func (s *SessionLog) ImportWorkspaceMeta(ctx context.Context, sessionID string, 
 	if err != nil {
 		return types.WorkspaceSnapshot{}, fmt.Errorf("import session %s: %w", sessionID, err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 	q := txConn{tx}
+	if err := lockSession(ctx, q, sessionID); err != nil {
+		return types.WorkspaceSnapshot{}, fmt.Errorf("import session %s: %w", sessionID, err)
+	}
 
 	if _, _, _, err := s.getSession(ctx, q, sessionID, scopeSessionWrite); err != nil {
 		return types.WorkspaceSnapshot{}, err

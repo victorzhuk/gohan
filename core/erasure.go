@@ -2,7 +2,6 @@ package gohan
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -154,7 +153,7 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 		if err != nil {
 			return report, fmt.Errorf("erase checkpoints: %w", err)
 		}
-		report.BlobRefs = append(report.BlobRefs, checkpointBlobRefs(cps)...)
+		report.BlobRefs = append(report.BlobRefs, stores.CheckpointBlobRefs(cps)...)
 		slices.Sort(report.BlobRefs)
 		report.BlobRefs = slices.Compact(report.BlobRefs)
 	}
@@ -219,42 +218,4 @@ func (s *Stack) EraseSubject(ctx context.Context, tenant, subject string) (Erase
 
 func erasureStoreUnsupported(subject, store string) error {
 	return fmt.Errorf("erase subject %s: %s store cannot erase: %w", subject, store, types.ErrErasureUnsupported)
-}
-
-func checkpointBlobRefs(cps []stores.Checkpoint) []string {
-	var refs []string
-	for _, cp := range cps {
-		refs = append(refs, jsonBlobRefs(cp.Data)...)
-	}
-	slices.Sort(refs)
-	return slices.Compact(refs)
-}
-
-func jsonBlobRefs(data []byte) []string {
-	if len(data) == 0 {
-		return nil
-	}
-	var v any
-	if err := json.Unmarshal(data, &v); err != nil {
-		return nil
-	}
-	var refs []string
-	var walk func(node any)
-	walk = func(node any) {
-		switch n := node.(type) {
-		case map[string]any:
-			if ref, ok := n["Ref"].(string); ok && ref != "" {
-				refs = append(refs, ref)
-			}
-			for _, child := range n {
-				walk(child)
-			}
-		case []any:
-			for _, child := range n {
-				walk(child)
-			}
-		}
-	}
-	walk(v)
-	return refs
 }

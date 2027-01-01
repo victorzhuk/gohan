@@ -275,10 +275,10 @@ func (a *AuditLog) AppendCompactionAudit(ctx context.Context, record stores.Audi
 		committed, err := a.appendCompactionAuditTx(ctx, tx, pending)
 		if err != nil {
 			if !errors.Is(err, errCompactionRetry) {
-				_ = tx.Rollback(ctx)
+				_ = tx.Rollback(context.WithoutCancel(ctx))
 				return false, err
 			}
-			if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 				return false, fmt.Errorf("audit compaction append: %w", err)
 			}
 			continue
@@ -344,7 +344,7 @@ func (a *AuditLog) appendCompactionAuditTx(ctx context.Context, tx pgx.Tx, pendi
 		if isUniqueViolation(err) {
 			return false, fmt.Errorf("audit publication %s: %w", pending.Compaction.PublicationID, errCompactionRetry)
 		}
-		return false, fmt.Errorf("audit compaction append: %w", err)
+		return false, fmt.Errorf("audit compaction append: %w", mapPartitionErr(err))
 	}
 	return true, nil
 }

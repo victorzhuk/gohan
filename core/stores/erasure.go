@@ -134,6 +134,46 @@ func HistoryBlobRefs(msgs []types.Message) []string {
 	return refs
 }
 
+// CheckpointBlobRefs lists the blob refs a set of checkpoints carries, so a
+// subject erasure can report them without loading the run state again.
+func CheckpointBlobRefs(cps []Checkpoint) []string {
+	var refs []string
+	for _, cp := range cps {
+		refs = append(refs, jsonBlobRefs(cp.Data)...)
+	}
+	slices.Sort(refs)
+	return slices.Compact(refs)
+}
+
+func jsonBlobRefs(data []byte) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil
+	}
+	var refs []string
+	var walk func(node any)
+	walk = func(node any) {
+		switch n := node.(type) {
+		case map[string]any:
+			if ref, ok := n["Ref"].(string); ok && ref != "" {
+				refs = append(refs, ref)
+			}
+			for _, child := range n {
+				walk(child)
+			}
+		case []any:
+			for _, child := range n {
+				walk(child)
+			}
+		}
+	}
+	walk(v)
+	return refs
+}
+
 // EraseSessions implements RunEraser on the memory runs store: it drops the
 // sessions' run rows and the operation index entries pointing at them.
 // Every removed run id is recorded with the session whose erasure removed

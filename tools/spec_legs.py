@@ -59,6 +59,12 @@ def leg_argv(leg, gate):
     return argv
 
 
+def qualification_argv(leg):
+    # Release qualification runs the storage full lanes non-short so the
+    # PostgreSQL bloat soak executes; the fast gate stays -short.
+    return ["go", "-C", leg, "test", "-json", "-p", "2", "-timeout", "30m", "-tags", "full", "./..."]
+
+
 def leg_name(leg):
     return "root" if leg == "." else leg
 
@@ -85,16 +91,19 @@ def stop_running(signum, _frame):
 
 
 def main(argv):
-    if len(argv) != 1 or argv[0] not in ("coverage", "gate"):
-        print(f"usage: {Path(sys.argv[0]).name} {{coverage,gate}}", file=sys.stderr)
+    if len(argv) != 1 or argv[0] not in ("coverage", "gate", "qualification"):
+        print(f"usage: {Path(sys.argv[0]).name} {{coverage,gate,qualification}}", file=sys.stderr)
         return 2
-    gate = argv[0] == "gate"
+    mode = argv[0]
+    gate = mode == "gate"
+    legs = sorted(FULL_LANE_LEGS) if mode == "qualification" else LEGS
     signal.signal(signal.SIGINT, stop_running)
     signal.signal(signal.SIGTERM, stop_running)
     global _running
-    for leg in LEGS:
+    for leg in legs:
+        argv_leg = qualification_argv(leg) if mode == "qualification" else leg_argv(leg, gate)
         proc = subprocess.Popen(
-            leg_argv(leg, gate), cwd=REPO, start_new_session=(os.name == "posix")
+            argv_leg, cwd=REPO, start_new_session=(os.name == "posix")
         )
         _running = proc
         if _interrupted is not None:

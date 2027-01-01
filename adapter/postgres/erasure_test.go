@@ -634,6 +634,128 @@ func TestEraseCascadeOnlyChildKeepsNoRecord(t *testing.T) {
 	}
 }
 
+func TestEraseRefusesHeldDescendant(t *testing.T) {
+	ctx := context.Background()
+	db := newDB(t, "erase_held_child")
+	p := types.Principal{Tenant: "t1", Subject: "u1",
+		Scopes: []string{"session:read", "session:write", "session:hold"}}
+	log := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(func(context.Context) (types.Principal, bool) {
+		return p, true
+	}))
+	for _, id := range []string{"parent", "child"} {
+		if _, err := log.Append(ctx, id, 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: id}}}); err != nil {
+			t.Fatalf("append %s: %v", id, err)
+		}
+	}
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE erase_held_child.session_record SET forked_from = '{"SessionID":"parent"}'::jsonb, kind = $1 WHERE session_id = 'child'`,
+		int(stores.SessionChild)); err != nil {
+		t.Fatalf("link child: %v", err)
+	}
+	hold := "case-7"
+	if err := log.UpdateSession(ctx, "child", stores.SessionPatch{Hold: &hold}); err != nil {
+		t.Fatalf("set hold: %v", err)
+	}
+
+	if _, err := log.EraseSessions(ctx, "t1", "u1"); !errors.Is(err, types.ErrSessionHeld) {
+		t.Fatalf("erase with held descendant = %v, want ErrSessionHeld", err)
+	}
+	for _, id := range []string{"parent", "child"} {
+		if _, err := log.Load(ctx, id); err != nil {
+			t.Fatalf("load %s after refused erase: %v", id, err)
+		}
+	}
+	if got := count(t, db, `SELECT count(*) FROM erase_held_child.session_erased`); got != 0 {
+		t.Fatalf("session_erased rows = %d, want 0", got)
+	}
+}
+
+func TestEraseRefusesLeasedDescendant(t *testing.T) {
+	ctx := context.Background()
+	db := newDB(t, "erase_leased_child")
+	p := types.Principal{Tenant: "t1", Subject: "u1",
+		Scopes: []string{"session:read", "session:write"}}
+	runs := postgres.NewRuns(db)
+	log := postgres.NewSessionLog(db,
+		postgres.WithSessionPrincipals(func(context.Context) (types.Principal, bool) {
+			return p, true
+		}),
+		postgres.WithSessionDependents(runs),
+		postgres.WithSessionLeases(runs),
+	)
+	for _, id := range []string{"parent", "child"} {
+		if _, err := log.Append(ctx, id, 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: id}}}); err != nil {
+			t.Fatalf("append %s: %v", id, err)
+		}
+	}
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE erase_leased_child.session_record SET forked_from = '{"SessionID":"parent"}'::jsonb, kind = $1 WHERE session_id = 'child'`,
+		int(stores.SessionChild)); err != nil {
+		t.Fatalf("link child: %v", err)
+	}
+	if _, err := runs.Start(ctx, stores.Run{RunID: "r-child", SessionID: "child", State: stores.Running}, time.Minute); err != nil {
+		t.Fatalf("start child run: %v", err)
+	}
+
+	if _, err := log.EraseSessions(ctx, "t1", "u1"); !errors.Is(err, types.ErrRunActive) {
+		t.Fatalf("erase with leased descendant = %v, want ErrRunActive", err)
+	}
+	for _, id := range []string{"parent", "child"} {
+		if _, err := log.Load(ctx, id); err != nil {
+			t.Fatalf("load %s after refused erase: %v", id, err)
+		}
+	}
+	if got := count(t, db, `SELECT count(*) FROM erase_leased_child.run_record WHERE run_id = 'r-child'`); got != 1 {
+		t.Fatalf("child run rows = %d, want 1", got)
+	}
+	if got := count(t, db, `SELECT count(*) FROM erase_leased_child.session_erased`); got != 0 {
+		t.Fatalf("session_erased rows = %d, want 0", got)
+	}
+}
+
+func TestEraseCrossOwnerChildNotRecorded(t *testing.T) {
+	ctx := context.Background()
+	db := newDB(t, "erase_cross_owner_child")
+	owner := types.Principal{Tenant: "t1", Subject: "u1",
+		Scopes: []string{"session:read", "session:write"}}
+	other := types.Principal{Tenant: "t1", Subject: "u2",
+		Scopes: []string{"session:read", "session:write"}}
+	who := owner
+	log := postgres.NewSessionLog(db, postgres.WithSessionPrincipals(func(context.Context) (types.Principal, bool) {
+		return who, true
+	}))
+	if _, err := log.Append(ctx, "parent", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "root"}}}); err != nil {
+		t.Fatalf("append parent: %v", err)
+	}
+	who = other
+	if _, err := log.Append(ctx, "child", 0, types.Message{Role: types.RoleUser, Blocks: []types.Block{types.Text{Text: "child"}}}); err != nil {
+		t.Fatalf("append child: %v", err)
+	}
+	who = owner
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE erase_cross_owner_child.session_record SET forked_from = '{"SessionID":"parent"}'::jsonb, kind = $1 WHERE session_id = 'child'`,
+		int(stores.SessionChild)); err != nil {
+		t.Fatalf("link child: %v", err)
+	}
+
+	out, err := log.EraseSessions(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatalf("erasure: %v", err)
+	}
+	if !slices.Equal(out.Deleted, []string{"parent"}) {
+		t.Fatalf("deleted = %v, want [parent]", out.Deleted)
+	}
+	if got := count(t, db, `SELECT count(*) FROM erase_cross_owner_child.session_record WHERE session_id = 'child'`); got != 0 {
+		t.Fatalf("cross-owner child rows = %d, want the cascade to remove it", got)
+	}
+	if got := count(t, db, `SELECT count(*) FROM erase_cross_owner_child.session_erased WHERE session_id = 'child'`); got != 0 {
+		t.Fatalf("child record rows = %d, want a cross-owner cascade child absent from the record", got)
+	}
+	if got := count(t, db, `SELECT count(*) FROM erase_cross_owner_child.session_erased WHERE session_id = 'parent'`); got != 1 {
+		t.Fatalf("parent record rows = %d, want 1", got)
+	}
+}
+
 func TestPurgeWritesNoRecord(t *testing.T) {
 	ctx := context.Background()
 	db := newDB(t, "erase_purge_plain")
