@@ -4,6 +4,8 @@ Changes to the `github.com/victorzhuk/gohan` root module and separately versione
 
 ## [Unreleased]
 
+## [0.4.9] - 2027-01-01
+
 ### Root module
 
 #### Added
@@ -668,7 +670,8 @@ These changes are not included in the root module release. Verify and publish ea
 - The wall-clock budget is measured in elapsed monotonic time, so neither a store timestamp nor a system clock jump can move it.
 - A repeated prefix build for the same request is allocation-free: the assembler memoises instead of allocating on every call.
 
-[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.8...HEAD
+[unreleased]: https://github.com/victorzhuk/gohan/compare/v0.4.9...HEAD
+[0.4.9]: https://github.com/victorzhuk/gohan/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/victorzhuk/gohan/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/victorzhuk/gohan/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/victorzhuk/gohan/compare/v0.4.5...v0.4.6
