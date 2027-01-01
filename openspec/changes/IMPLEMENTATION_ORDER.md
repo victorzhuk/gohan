@@ -262,9 +262,11 @@ Wave 6 starts only after Wave 5 archives: `std/sandbox/` ownership hands off to 
 
 Wave 6 implementation and the integration join landed in `3a4657222d` (code, scenario registration, bindings, overview ledger, types index, CHANGELOG) and `90c0db3a34` (archive). `just lint`, `just test`, and `just spec` are green: 1222 registered scenarios, 1215 covered, `missing_in_scope=0`, `failed_legs=0`; the `-race` lane over `core/`, `std/`, `testkit/` passes. Seven changes archived: core-recovery-followups, declarative-replay, std-settlement-and-accounting, provider-adapters, runtime-and-language-adapters, interop-and-transport-adapters, sandbox-adapters-and-examples. The docker non-short conformance regressions (exec-timeout kill probe, egress fixture networks) are fixed and the full docker lane passes.
 
-Remaining before wave 7 exit:
+Storage hardening landed in `44fef22475`: tasks 3.2-3.5 (erasure, locking, cursor owner binding, journal replay window, reap retention, rollback cancellation, `RegionProvider`, session hold audit) and 4.3 (dedicated bloat lane). The 1M soak now passes in ~4m: the strict control's quadratic cost came from the partial `(session_id) WHERE state=0` index under one shared session; a per-cycle session fixture makes it linear. `just lint`/`just test`/`just spec` stay green; the postgres-full, docker-live, redis-full, and stores/storetest `-race` qualification lanes pass.
 
-- `repair-storage-and-postgres-qualification` stays active: tasks 3.2-3.5 (full erasure, locking, and cursor hardening beyond the parity fixes), 4.3 (bloat lane wiring and performance), 6.2 (isolated qualification). The parity slices closed the grill6 failure cluster but not the full hardening scope.
-- `stores.bloat-bound` and `stores.bloat-bound-strict` are deferred `post-v1` to a dedicated non-short qualification lane. The 2x1M soak exceeds the 30m lane budget on the current single-session harness; task 4.3 pool sizing and `deadTupleBound` work must land before a terminal soak pass.
-- `just api-check` fails loading `adapter/anthropic` against its pinned root `v0.4.6`: the stream consumes `types.DeltaSignature` (ADR-0257), which is unreleased. Release the root with `DeltaSignature` first, then bump the anthropic pin and `expectedRootVersions`. This is a wave 7 release-ordering prerequisite, not a wave 6 code defect; `go.work` builds and tests pass.
-- `just adapters-verify` and the full `just test-race` CI legs run at wave 7.
+Remaining before wave 7 exit (all gated on one root release):
+
+- `repair-storage-and-postgres-qualification` task 6.2 stays pending: the isolated candidate build consumes core/stores erasure-generation, run-eviction, conditional-control, and run-progress interfaces absent from pinned root `v0.4.8`. `adapter/postgres` is back to `statusPending` until the release.
+- `just api-check` fails loading `adapter/anthropic` against pinned root `v0.4.6`: the stream consumes `types.DeltaSignature` (ADR-0257), unreleased.
+- Release root `v0.4.9` carrying the new core types, then bump the anthropic and postgres pins and `expectedRootVersions`; `just api-check` and `just adapters-verify -- -mod adapter/postgres` then pass. This is a public-tag action requiring approval. Remove the 7 consumed backlog rows and archive the storage change after 6.2 passes.
+- The full `just test-race` CI legs run at wave 7.
