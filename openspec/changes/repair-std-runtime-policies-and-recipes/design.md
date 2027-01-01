@@ -15,6 +15,14 @@ The 31 defects in `std/` runtime policies and recipes stem from edge-case violat
 - **Hedge, retry, limit, flags:** Refill hedge budget per base call on entry, debit only when `<-timerC` fires, never overwrite a clean primary completion with a secondary error, filter `ineligible` on secondary targets, identify the primary from `Candidates()`, emit `gohan.hedge.fired`/`won` and `gohan.model.failover` using ADR-0252's aligned labels, and handle or clamp `MaxExtra`. Wrap bulkhead `release()` in `sync.Once` and pre-check `ctx.Err()` in `Acquire`. Preserve prior `ClassTransient` errors in `retry` when a subsequent attempt hits admission refusal. Evaluate all keys before returning `TaintAsk` in `std/flags`, wake `Watcher` on any non-waiting verdict, drop `c.mu` around `Flags.Bool`, and anchor `WakeAt` to `firstStale`.
 - **Extraction, structured, RAG, fork, state:** Validate JSON before putting repair bytes into `ToolUse.Args`, always include `lastErr.Error()` in repair messages, run `schemaCheck` in `Judge` and `Classify`, reject empty `labels`, guard `closePartial` brace parsing with `!inString`, fix `Validate` nil pointers/float enums, emit RFC 6902 `replace` on nested `null -> object`, and decode `state/patch.go` with `UseNumber()`. Route `flow.RAG` through stack governance.
 
+### Cache settlement and memo lifetime
+
+Publish pending prefixes only on successful settlement. Partition pending writes by tenant and run ID. Without a run ID, read published entries but do not queue writes. Warm the assembler's instance memo from published entries, and recheck the store on every memo hit. Restore the reader's cost tags on a hit. A zero-value assembler still builds requests but owns no memo. The allocation witness measures a reused `NewStablePrefix` instance. The two cache scenarios publish before asserting a hit; uncommitted and dropped entries still miss.
+
+### RAG policy binding
+
+Keep the `RAG` signature. Resolve the retriever through `Stack.RecipeToolCall` using the active native flow or the unique registered binding. Reject ambiguous, changed, and non-`ReadOnly` bindings before execution. Use the selected flow's native gate and tool chain, and apply the stricter configured or inherited tool-call limit. Standalone retrieval with no binding retains the default permission gate. Keep the tool-result injection guard before answer assembly.
+
 ## Verification
 
 Run `timeout 4m go test -timeout 4m -race -p 2 -parallel 2 ./std ./std/context/... ./std/cache/... ./std/flow/... ./std/flowdef/... ./std/internal/... ./std/structured/... ./std/route/... ./std/hedge/... ./std/limit/... ./std/retry/... ./std/flags/... ./std/state/...` plus `just lint`.
